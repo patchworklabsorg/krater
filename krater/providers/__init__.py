@@ -148,6 +148,9 @@ class ProviderInfo:
     client: Callable[[Settings], ComputeProvider | None]
     #: The provider's create request for a `Launch` (`krater.providers.launch`), passed to `create_instance`.
     create_request: Callable[[Launch], Any]
+    #: The GPU models it has, by canonical name (`krater.providers.gpus`). A job naming one it lacks is refused at
+    #: submit. `None` means any name: Vast's market changes too often to list, and its names are the canonical ones.
+    gpu_names: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         # A runner told to self-stop with no method would fall back to Vast's API, the wrong call anywhere else.

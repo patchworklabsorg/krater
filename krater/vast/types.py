@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from krater.providers import gpus
 from krater.providers import types as neutral
 from krater.providers.money import MICROUSD_PER_USD, microusd_to_usd, usd_to_microusd
 from krater.providers.phase import Phase
@@ -95,6 +96,13 @@ def _id(value: Any) -> str | None:
     return None if number is None else str(number)
 
 
+def _gpu_name(value: Any) -> str:
+    """Vast's GPU name as Krater spells it (`krater.providers.gpus`). Vast's names are the canonical ones, so this
+    changes only spacing and case; a model Krater doesn't know keeps Vast's name."""
+    name = str(value or "")
+    return gpus.canonical(name) or name
+
+
 def _timestamp(value: Any) -> datetime | None:
     seconds = _float(value)
     return None if seconds is None else datetime.fromtimestamp(seconds, tz=UTC)
@@ -135,7 +143,7 @@ class Offer(neutral.Offer):
         return cls(
             id=str(int(raw["id"])),
             machine_id=_id(raw.get("machine_id")),
-            gpu_name=str(raw.get("gpu_name") or ""),
+            gpu_name=_gpu_name(raw.get("gpu_name")),
             num_gpus=_int(raw.get("num_gpus")) or 0,
             gpu_ram_mb=_int(raw.get("gpu_ram")),
             on_demand_price=dph_base,

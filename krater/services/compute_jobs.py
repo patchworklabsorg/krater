@@ -33,6 +33,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.providers import gpus
 from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
     audit,
@@ -401,6 +402,10 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
         errors["on_max_wait"] = f"{title} has no on-demand machines to switch to."
     if spec.on_max_wait is ComputeEscalation.RAISE_BID and not can.bids:
         errors["on_max_wait"] = f"{title} sets its own prices: there is no bid to raise."
+    if provider.gpu_names is not None:
+        missing = [name for name in spec.gpu_names if gpus.canonical(name) not in provider.gpu_names]
+        if missing:
+            errors["gpu_names"] = f"{title} has no {', '.join(missing)}."
 
 
 def submit_job(
