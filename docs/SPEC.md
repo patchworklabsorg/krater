@@ -37,6 +37,11 @@ destroyed; a box is an SSH workspace stopped when idle, whose `/workspace` is sa
 continue in a later box, browse and download. The organization's Vast key never leaves the worker. Production
 runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [compute/README.md](compute/README.md) pass.
 
+Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
+the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
+project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
+members.
+
 **Core capabilities**
 
 - Proposal submission, with drafts and resubmission after rejection

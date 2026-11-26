@@ -600,9 +600,9 @@ def _build_detail_context(
     )
     can_review = actor.is_reviewer and not conflicted and current_is_pending
 
-    compute_mode = get_settings().compute_mode
+    compute_on = get_settings().compute_on
     budget_flag = None
-    if compute_mode != "off":
+    if compute_on:
         budget_flag = current_budget_flag(
             session,
             project,
@@ -713,8 +713,8 @@ def _build_detail_context(
         "my_invitation": my_invitation,
         "can_invite": team_open and (is_team or actor.is_admin),
         "is_admin": actor.is_admin,
-        "show_compute_off_notice": compute_mode == "off" and project.status in LAUNCHABLE_STATUSES,
-        "compute_on": compute_mode != "off",
+        "show_compute_off_notice": not compute_on and project.status in LAUNCHABLE_STATUSES,
+        "compute_on": compute_on,
         "has_draft": has_draft,
         "can_edit_draft": is_team and has_draft,
         "can_submit": is_team and has_draft and current.kind is not RevisionKind.COMPLETION,

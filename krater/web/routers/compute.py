@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, sta
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute import metrics as compute_metrics
 from krater.config import get_settings
 from krater.db import get_session
@@ -48,6 +49,7 @@ from krater.services import (
     price_history,
     project_files,
     project_secrets,
+    provider_settings,
     smoke,
     ssh_keys,
     teams,
@@ -347,9 +349,29 @@ def _form_page(
             # first, and the submit checks Weave fresh. `None`: Weave couldn't say right now.
             **_verification(db_session, weave_client, project),
             "weave_verification_url": weave_links.verification_url(),
+            # Where the job runs, offered only when more than one provider is enabled (`provider_settings.choices`).
+            "provider_choices": _provider_choices(db_session, weave_client, project),
+            "multiplier_notes": _multiplier_notes(db_session, project),
         },
         status_code=status_code,
     )
+
+
+def _provider_choices(session: Session, weave_client: WeaveClient, project: Project) -> list:
+    found = provider_settings.choices(session, weave_client, project)
+    return found if len(found) > 1 else []
+
+
+def _multiplier_notes(session: Session, project: Project) -> list[str]:
+    """For each enabled provider not at 1.00x: "Azure prices are counted at 0.2x of Azure's own price." """
+    notes = []
+    for info in providers.enabled(get_settings()):
+        note = provider_settings.multiplier_text(
+            provider_settings.get(session, info.name), info.title_for(session, project)
+        )
+        if note is not None:
+            notes.append(note)
+    return notes
 
 
 @router.get("/projects/{project_id}/compute/new")
@@ -422,6 +444,7 @@ def _posted_from(job: ComputeJob) -> dict:
         "on_max_wait": job.on_max_wait.value,
         "max_runtime_minutes": str(job.max_runtime_minutes),
         "inputs": "\n".join(job.input_names or []),
+        "provider": job.provider,
     }
     if job.smoke_minutes:
         posted["smoke"] = "on"
@@ -493,6 +516,7 @@ async def submit_job(
             if upload_every and kind is ComputeJobKind.JOB
             else None,
             max_spend_cents=_spend_cap(spend_cap) if spend_cap else None,
+            provider=posted.get("provider") or None,
             **_workspace_fields(posted, kind),
         )
         store = get_compute_store() if spec.inputs else None

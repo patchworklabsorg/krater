@@ -18,7 +18,9 @@ from krater.worker.app import kick_live_quote, kick_live_table
 def start(session: Session, project: Project, spec: JobSpec) -> dict | None:
     """The live quote for `spec`'s shape (`live_prices.view`, plus its `key` to poll), asking the worker to check it
     when it's stale; `None` when there's nothing to price (no GPU chosen) or compute isn't on Vast. Commits."""
-    if get_settings().compute_mode != "vast" or not (spec.gpu_names or spec.min_gpu_ram_gb is not None):
+    # Live prices are Vast's market only so far: a job for another provider gets no quote.
+    on_vast = "vast" in get_settings().compute_provider_names and spec.provider in (None, "vast")
+    if not on_vast or not (spec.gpu_names or spec.min_gpu_ram_gb is not None):
         return None
     policy = compute_settings.effective_policy(session, project)
     row, needs_check = live_prices.request(session, live_prices.shape_of(spec, policy), now=datetime.now(UTC))
@@ -34,7 +36,7 @@ def start_table(session: Session) -> dict | None:
     """Ask the worker to refresh the form's "Cheapest now" column if it's stale, and return it as it stands
     (`live_prices.view_table`); `None` when compute isn't on Vast. Commits."""
     settings = get_settings()
-    if settings.compute_mode != "vast":
+    if "vast" not in settings.compute_provider_names:
         return None
     needs = live_prices.request_table(
         session, settings.price_history_gpus, price_history.RENTAL_TYPES, now=datetime.now(UTC)

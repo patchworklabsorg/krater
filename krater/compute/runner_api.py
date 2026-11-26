@@ -179,7 +179,8 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
     session.flush()
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else ()
     secrets_env = project_secrets.environment(session, job.project_id, settings)
-    provider = providers.active(settings)
+    # The provider this machine was rented from, whichever providers are enabled now.
+    provider = providers.info(instance.provider) or providers.active(settings)
     if provider is None or provider.capabilities.self_stop:
         self_stop_seconds = compute_settings.effective_policy(session, job.project).runner_self_stop_minutes * 60
     else:

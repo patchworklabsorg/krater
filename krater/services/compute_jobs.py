@@ -44,6 +44,7 @@ from krater.services import (
     compute_settings,
     funding_holds,
     image_checks,
+    provider_settings,
     smoke,
     teams,
     workspaces,
@@ -233,6 +234,9 @@ class JobSpec:
     end_holder: bool = False
     # Set from the image's checks, not by the member: the CUDA major version a machine's driver must support.
     min_cuda_major: int | None = None
+    # Where it runs (`krater.providers`, by name). `None`: the only provider the project may use; required when it
+    # may use several (`provider_settings.resolve`).
+    provider: str | None = None
 
 
 @dataclass(frozen=True)
@@ -384,10 +388,25 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
         raise ValidationFailed(errors)
 
 
+def spec_provider(spec: JobSpec) -> providers.ProviderInfo | None:
+    """The enabled provider `spec` runs on, without a project's allowed list or gates (`submit_job` checks those):
+    the one it names, or the only one enabled. `None` when compute is off, or when it names none of several."""
+    enabled = providers.enabled(get_settings())
+    if spec.provider:
+        return next((info for info in enabled if info.name == spec.provider), None)
+    return enabled[0] if len(enabled) == 1 else None
+
+
 def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
-    """Refuse what the provider in use can't do (`krater.providers.Capabilities`)."""
-    provider = providers.active(get_settings())
+    """Refuse what the job's provider can't do (`krater.providers.Capabilities`), naming it."""
+    enabled = providers.enabled(get_settings())
+    provider = spec_provider(spec)
     if provider is None:
+        if spec.provider and enabled:
+            names = ", ".join(info.name for info in enabled)
+            errors["provider"] = f"Krater Compute doesn't run on {spec.provider!r} here. Choose {names}."
+        elif len(enabled) > 1:
+            errors["provider"] = f"Choose where the job runs: {', '.join(info.name for info in enabled)}."
         return
     can, title = provider.capabilities, provider.title
     if spec.kind is ComputeJobKind.BOX and not can.boxes:
@@ -431,6 +450,10 @@ def submit_job(
         raise NotAllowed("Only the project's team can run jobs on its budget.")
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
+    # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
+    chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
+    if chosen is not None:
+        spec = replace(spec, provider=chosen.name)
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
     report = check_image(registry, spec.image, spec=spec, session=session, now=now)
     spec = replace(spec, min_cuda_major=report.min_cuda_major)
@@ -445,6 +468,7 @@ def submit_job(
         submitter_id=actor.user.id,
         kind=spec.kind,
         name=spec.name.strip(),
+        provider=spec.provider or "vast",
         image=spec.image,
         command=spec.command,
         gpu_names=list(spec.gpu_names),

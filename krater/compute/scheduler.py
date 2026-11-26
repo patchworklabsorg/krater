@@ -1730,7 +1730,12 @@ class Scheduler:
     # -- 5. Start queued jobs --------------------------------------------------------------------------
 
     def _start_queued(self) -> None:
-        stmt = sa.select(ComputeJob).where(ComputeJob.state == ComputeJobState.QUEUED).order_by(ComputeJob.queued_at)
+        # Only this provider's jobs: another provider's are its own pass's to start.
+        stmt = (
+            sa.select(ComputeJob)
+            .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
+            .order_by(ComputeJob.queued_at)
+        )
         taken: set[str] = set()
         try:
             for job in list(self.session.scalars(stmt)):

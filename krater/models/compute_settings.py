@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from krater.db import Base
@@ -127,6 +127,9 @@ class ProjectComputeSettings(Base):
     transfer_warn_percent: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     max_machines: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     job_idle_warn_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The providers the project's jobs may run on, by name (`krater.services.provider_settings.allowed_for`). `None`:
+    # every enabled provider whose gates the project passes.
+    allowed_providers: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
 
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()

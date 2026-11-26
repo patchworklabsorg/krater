@@ -118,7 +118,7 @@ _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "t
 
 def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[dict]:
     """Each registered provider's own settings (`krater.services.provider_settings`), for its row on the page."""
-    enabled = providers.active(get_settings())
+    enabled = {info.name for info in providers.enabled(get_settings())}
     rows = []
     for name, info in sorted(providers.registered().items()):
         own = provider_settings.get(db_session, name)
@@ -127,7 +127,7 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
             {
                 "name": name,
                 "title": info.title,
-                "enabled": enabled is not None and enabled.name == name,
+                "enabled": name in enabled,
                 "bids": info.capabilities.bids,
                 "settings": own,
                 "multiplier": mine["price_multiplier"]
@@ -438,7 +438,15 @@ def _get_project(db_session: Session, project_id: uuid.UUID) -> Project:
 
 
 def _project_page(
-    request: Request, db_session: Session, project: Project, *, errors=None, posted=None, reason="", status_code=200
+    request: Request,
+    db_session: Session,
+    project: Project,
+    *,
+    errors=None,
+    posted=None,
+    reason="",
+    status_code=200,
+    provider_errors=None,
 ):
     overrides = compute_settings.project_overrides(db_session, project)
     defaults = compute_settings.global_policy(db_session).values()
@@ -448,7 +456,16 @@ def _project_page(
     return templates.TemplateResponse(
         request,
         "admin/compute_project.html",
-        {"project": project, "rows": rows, "errors": errors or {}, "reason": reason},
+        {
+            "project": project,
+            "rows": rows,
+            "errors": errors or {},
+            "reason": reason,
+            "all_providers": list(providers.registered().values()),
+            "enabled_providers": {info.name for info in providers.enabled(get_settings())},
+            "allowed_providers": provider_settings.allowed_for(db_session, project),
+            "provider_errors": provider_errors or {},
+        },
         status_code=status_code,
     )
 
@@ -485,6 +502,27 @@ async def update_project_compute_settings(
     db_session.commit()
     flash(request, "Compute settings for this project saved.", "success")
     return RedirectResponse(f"/admin/compute/projects/{project.id}", status_code=303)
+
+
+@router.post("/admin/compute/projects/{project_id}/providers", dependencies=[Depends(verify_csrf_token)])
+async def update_project_providers(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    """Which providers the project's jobs may run on (`provider_settings.set_allowed`)."""
+    project = _get_project(db_session, project_id)
+    form = await request.form()
+    names = None if form.get("mode", "all") == "all" else [str(name) for name in form.getlist("provider")]
+    try:
+        provider_settings.set_allowed(db_session, actor, project, names, reason=str(form.get("reason", "")))
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _project_page(request, db_session, project, provider_errors=exc.errors, status_code=422)
+    db_session.commit()
+    flash(request, "Providers for this project saved.", "success")
+    return RedirectResponse(f"/admin/compute/projects/{project.id}#providers", status_code=303)
 
 
 __all__ = ["router"]

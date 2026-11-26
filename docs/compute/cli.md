@@ -111,6 +111,9 @@ submit.
 - `krater init [FOLDER]` (`krater_cli.init`) writes the starter job from the package's `starter/` folder, a copy of
   `examples/starter` (dot files stored without the dot); `tests/test_cli.py` fails if the two differ. It works
   without signing in, refuses to overwrite files unless `--force`, and puts `--project` into `job.toml`.
+- `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
+  provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
+  providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.

@@ -36,4 +36,33 @@
     </div>
   </form>
 </section>
+
+<section class="card form-card" id="providers" aria-labelledby="providers-title">
+  <h2 id="providers-title">Providers</h2>
+  <p>
+    Where this project's jobs may run. "Every enabled provider" follows what Krater has turned on, and each provider's
+    own checks still apply. Jobs already queued or running keep their provider.
+  </p>
+  <form method="post" action="/admin/compute/projects/{{ project.id }}/providers" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <div class="choice-list">
+        <label><input type="radio" name="mode" value="all" {% if allowed_providers is none %}checked{% endif %}> Every enabled provider</label>
+        <label><input type="radio" name="mode" value="only" {% if allowed_providers is not none %}checked{% endif %}> Only these:</label>
+        {% for info in all_providers %}
+          <label><input type="checkbox" name="provider" value="{{ info.name }}" {% if allowed_providers and info.name in allowed_providers %}checked{% endif %}> {{ info.title }}{% if info.name not in enabled_providers %} <span class="badge badge--info">not in use here</span>{% endif %}</label>
+        {% endfor %}
+      </div>
+      {% if provider_errors.allowed_providers %}<p class="field-error">{{ provider_errors.allowed_providers }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="providers-reason">Reason (required)</label>
+      <textarea id="providers-reason" name="reason" rows="2"></textarea>
+      {% if provider_errors.reason %}<p class="field-error">{{ provider_errors.reason }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Save providers</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

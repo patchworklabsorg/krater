@@ -68,7 +68,8 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
     """One reconciliation. Commits; run it under the scheduler's lock, since both write instance estimates."""
     result = ReconcileResult()
     # The provider's charges cover only its own machines.
-    ours = ComputeInstance.provider == settings.compute_mode
+    provider = providers.active(settings)
+    ours = ComputeInstance.provider == (provider.name if provider is not None else settings.compute_mode)
     rows = list(
         session.scalars(
             sa.select(ComputeInstance).where(

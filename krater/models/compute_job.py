@@ -48,6 +48,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     submitter_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
     kind: Mapped[ComputeJobKind] = mapped_column(pg_enum(ComputeJobKind, name="compute_job_kind"), nullable=False)
     name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    # The provider the job runs on (`krater.providers`), chosen at submit. Every job from before the choice is Vast's.
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False, default="vast", server_default="vast")
 
     image: Mapped[str] = mapped_column(sa.String(500), nullable=False)
     command: Mapped[str | None] = mapped_column(sa.Text, nullable=True)

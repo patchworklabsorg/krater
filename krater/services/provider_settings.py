@@ -10,6 +10,9 @@
   Vast's hosts'. Blank uses the global cap.
 
 A provider without a row has the defaults. Every change needs an admin and a reason, and writes an `AuditEvent`.
+
+Which providers a project's jobs may use (`allowed_for`, `choices`, `resolve`): every enabled provider whose gates the
+project passes, narrowed by the project's own list when an admin set one (`ProjectComputeSettings.allowed_providers`).
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.models import ComputeProviderSettings
+from krater.config import Settings, get_settings
+from krater.models import ComputeProviderSettings, Project, ProjectComputeSettings
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
 from krater.services import audit
 from krater.services.actor import Actor
@@ -31,6 +35,7 @@ from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 AUDIT_UPDATE = "compute_provider_settings_changed"
 AUDIT_PAUSE = "compute_provider_paused"
 AUDIT_RESUME = "compute_provider_resumed"
+AUDIT_ALLOWED = "compute_project_providers_changed"
 
 #: The most a provider's own transfer cap may be, micro-dollars per GB ($1,000/TB).
 TRANSFER_CAP_MAX = 1_000_000
@@ -208,17 +213,127 @@ def resume(session: Session, actor: Actor, provider: str, *, reason: str, now: d
     session.flush()
 
 
+# -- Which providers a project may use ---------------------------------------------------------------------------
+
+
+def allowed_for(session: Session, project: Project) -> list[str] | None:
+    """The providers an admin allowed `project`'s jobs on, or `None` for every enabled one."""
+    row = session.get(ProjectComputeSettings, project.id)
+    return list(row.allowed_providers) if row is not None and row.allowed_providers is not None else None
+
+
+def set_allowed(session: Session, actor: Actor, project: Project, names: list[str] | None, *, reason: str) -> None:
+    """Limit `project`'s jobs to the providers `names` (`None`: every enabled provider). Names must be registered;
+    an empty list lets the project run nothing. Admin only, with a reason."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may change which providers a project uses.")
+    if not (reason and reason.strip()):
+        raise ValidationFailed({"reason": "A reason is required."})
+    if names is not None:
+        unknown = [name for name in names if providers.info(name) is None]
+        if unknown:
+            raise ValidationFailed({"allowed_providers": f"No provider is called {', '.join(map(repr, unknown))}."})
+        names = sorted(set(names))
+    before = allowed_for(session, project)
+    if before == names:
+        return
+    row = session.get(ProjectComputeSettings, project.id)
+    if row is None:
+        row = ProjectComputeSettings(project_id=project.id)
+        session.add(row)
+    row.allowed_providers = names
+    row.updated_by_id = actor.user.id
+    audit.record(
+        session,
+        actor,
+        AUDIT_ALLOWED,
+        project=project,
+        payload={"before": before, "after": names},
+        reason=reason.strip(),
+    )
+    session.flush()
+
+
+@dataclass(frozen=True)
+class Choice:
+    """An enabled provider, and why `project` may not use it (`None`: it may)."""
+
+    info: providers.ProviderInfo
+    title: str
+    refused: str | None
+
+    @property
+    def name(self) -> str:
+        return self.info.name
+
+
+def choices(
+    session: Session, weave_client: object, project: Project, *, settings: Settings | None = None
+) -> list[Choice]:
+    """Every enabled provider, in the order configured, with what stops `project` using it: the project's allowed
+    list, then the provider's own gates (`ProviderInfo.gates`)."""
+    allowed = allowed_for(session, project)
+    found = []
+    for info in providers.enabled(settings or get_settings()):
+        title = info.title_for(session, project)
+        refused = None
+        if allowed is not None and info.name not in allowed:
+            refused = f"This project's jobs can't run on {title}. An admin chooses which providers it may use."
+        elif info.gates is not None:
+            refused = info.gates(session, weave_client, project)
+        found.append(Choice(info=info, title=title, refused=refused))
+    return found
+
+
+def resolve(
+    session: Session,
+    weave_client: object,
+    project: Project,
+    requested: str | None,
+    *,
+    settings: Settings | None = None,
+) -> providers.ProviderInfo | None:
+    """The provider a job for `project` runs on: `requested`, or the only one the project may use. Raises
+    `ValidationFailed` (on `provider`) when the request names one it may not use, or names none while it may use
+    several. `None` when Krater Compute is off."""
+    found = choices(session, weave_client, project, settings=settings)
+    if not found:
+        return None
+    if requested:
+        match = next((c for c in found if c.name == requested), None)
+        if match is None:
+            names = ", ".join(c.name for c in found)
+            raise ValidationFailed({"provider": f"Krater Compute doesn't run on {requested!r} here. Choose {names}."})
+        if match.refused is not None:
+            raise ValidationFailed({"provider": match.refused})
+        return match.info
+    usable = [c for c in found if c.refused is None]
+    if len(usable) == 1:
+        return usable[0].info
+    if not usable:
+        reasons = " ".join(dict.fromkeys(c.refused for c in found if c.refused))
+        raise ValidationFailed({"provider": reasons or "This project may use no provider."})
+    names = ", ".join(c.name for c in usable)
+    raise ValidationFailed({"provider": f"Choose where the job runs: {names}."})
+
+
 __all__ = [
+    "AUDIT_ALLOWED",
     "AUDIT_PAUSE",
     "AUDIT_RESUME",
     "AUDIT_UPDATE",
+    "Choice",
     "ProviderSettings",
+    "allowed_for",
+    "choices",
     "format_multiplier",
     "get",
     "multiplier_text",
     "parse_multiplier",
     "pause",
+    "resolve",
     "resume",
+    "set_allowed",
     "transfer_cap",
     "update",
 ]

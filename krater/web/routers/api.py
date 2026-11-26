@@ -159,6 +159,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "project_id": str(job.project_id),
         "name": job.name,
         "kind": job.kind.value,
+        "provider": job.provider,
         "state": job.state.value,
         "state_reason": job.state_reason,
         "image": job.image,
@@ -266,6 +267,7 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "data_in_gb": job.data_in_gb,
         "data_out_gb": job.data_out_gb,
         "inputs": list(job.input_names or []),
+        "provider": job.provider,
     }
     if job.smoke_minutes:
         body["smoke_minutes"] = job.smoke_minutes
@@ -340,8 +342,19 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         smoke_minutes=_int(body, "smoke_minutes", None),
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
+        provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _provider(body: dict) -> str | None:
+    """The `provider` a submit names (`None`: the only one the project may use)."""
+    value = body.get("provider")
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > 32:
+        raise ValidationFailed({"provider": 'Give the provider name, like "vast".'})
+    return value.strip().lower()
 
 
 def _workspace_spec(body: dict, session: Session | None, project: Project | None) -> dict:

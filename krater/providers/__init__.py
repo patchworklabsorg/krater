@@ -9,7 +9,8 @@ needs). It holds:
   estimate as the spend.
 - `ComputeProvider`: the calls the scheduler, the reconciler and the price history make. A provider's package (like
   `krater.vast`) implements them and is the only code that knows that provider's URLs and wire shapes.
-- The registry: `KRATER_COMPUTE_MODE` names the provider in use (`off` for none). Like the Vast key, a provider's
+- The registry: `KRATER_COMPUTE_PROVIDERS` (or the older `KRATER_COMPUTE_MODE`) names the providers in use, and
+  each job names its own (`ComputeJob.provider`). Like the Vast key, a provider's
   credentials are read only by the worker.
 
 Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
@@ -54,7 +55,9 @@ __all__ = [
     "ProviderUnavailableError",
     "active",
     "client_for",
+    "enabled",
     "get_provider",
+    "info",
     "register",
     "registered",
 ]
@@ -151,6 +154,15 @@ class ProviderInfo:
     #: The GPU models it has, by canonical name (`krater.providers.gpus`). A job naming one it lacks is refused at
     #: submit. `None` means any name: Vast's market changes too often to list, and its names are the canonical ones.
     gpu_names: frozenset[str] | None = None
+    #: Why `project` may not use the provider, or `None` when it may: `(session, weave_client, project) -> str | None`.
+    #: Checked at submit, on top of the project's allowed providers. `None`: no gate (Vast).
+    gates: Callable[[Any, Any, Any], str | None] | None = None
+    #: The provider's name for members who see it on `project`: `(session, project) -> str`. `None`: `title`.
+    display_title: Callable[[Any, Any], str] | None = None
+
+    def title_for(self, session: Any, project: Any) -> str:
+        """What members on `project` call this provider; `title` unless the provider names itself per project."""
+        return self.display_title(session, project) if self.display_title is not None else self.title
 
     def __post_init__(self) -> None:
         # A runner told to self-stop with no method would fall back to Vast's API, the wrong call anywhere else.
@@ -171,14 +183,28 @@ def registered() -> dict[str, ProviderInfo]:
     return dict(_REGISTRY)
 
 
+def info(name: str) -> ProviderInfo | None:
+    """The registered provider called `name`, or `None`."""
+    return _REGISTRY.get(name)
+
+
+def enabled(settings: Settings) -> list[ProviderInfo]:
+    """The providers Krater Compute rents from (`Settings.compute_provider_names`), in the order configured. An unknown
+    name is a configuration error."""
+    found = []
+    for name in settings.compute_provider_names:
+        if name not in _REGISTRY:
+            raise ValueError(f"Krater Compute is set to use {name!r}, which names no registered provider")
+        found.append(_REGISTRY[name])
+    return found
+
+
 def active(settings: Settings) -> ProviderInfo | None:
-    """The provider `KRATER_COMPUTE_MODE` selects, or `None` when compute is off."""
-    if settings.compute_mode == "off":
-        return None
-    try:
-        return _REGISTRY[settings.compute_mode]
-    except KeyError:
-        raise ValueError(f"KRATER_COMPUTE_MODE={settings.compute_mode!r} names no registered provider") from None
+    """The first enabled provider, or `None` when compute is off. The scheduler, the reconciler and the runner's
+    `/start` still work one provider at a time (docs/compute/providers.md, "Several providers"); each job names its own
+    (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
+    found = enabled(settings)
+    return found[0] if found else None
 
 
 def client_for(name: str, settings: Settings) -> ComputeProvider | None:

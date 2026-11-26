@@ -115,6 +115,20 @@
 
     <fieldset class="form-fieldset">
       <legend>Machine</legend>
+      {% if provider_choices %}
+        <div class="field">
+          <span class="field-label">Where it runs</span>
+          <div class="choice-list">
+            {% for choice in provider_choices %}
+              <label><input type="radio" name="provider" value="{{ choice.name }}" {% if posted.provider == choice.name or (not posted.provider and loop.first and not choice.refused) %}checked{% endif %} {% if choice.refused %}disabled{% endif %}> {{ choice.title }}{% if choice.refused %} <span class="field-hint">({{ choice.refused }})</span>{% endif %}</label>
+            {% endfor %}
+          </div>
+          {% if errors.provider %}<p class="field-error">{{ errors.provider }}</p>{% endif %}
+        </div>
+      {% elif errors.provider %}
+        <p class="field-error">{{ errors.provider }}</p>
+      {% endif %}
+      {% for note in multiplier_notes %}<p class="field-hint">{{ note }}</p>{% endfor %}
       <div class="field">
         <span class="field-label">GPU models</span>
         <div class="choice-list">

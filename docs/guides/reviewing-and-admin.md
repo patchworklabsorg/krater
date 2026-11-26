@@ -257,6 +257,10 @@ Under **Providers**, each provider has its own stop switch and two settings, eac
   The organization's spending caps and the credit reserve still count the provider's own prices.
 - **Data transfer price cap.** Replaces the global cap for that provider; blank uses the global one.
 
+With more than one provider on, members choose one per job. A project's own compute settings page has a
+**Providers** section: leave it on "Every enabled provider", or tick the ones its jobs may use. Jobs already queued
+or running keep theirs.
+
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
 
 ## Watching compute

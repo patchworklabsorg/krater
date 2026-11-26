@@ -39,12 +39,15 @@ Anything not checked against a provider's own system is marked **unverified**.
   - `ProviderRequestFailedError`: refused. Its `may_have_happened` tells the scheduler to settle a create by its label instead of trying again.
 
   Vast's errors subclass them.
-- **The registry.** `KRATER_COMPUTE_MODE` names the provider (`off` for none). `providers.active(settings)` and
-  `providers.get_provider(settings)` are how the worker and the portal find it; `Settings.compute_on` replaces the old
-  `compute_mode == "vast"` checks.
+- **The registry.** `KRATER_COMPUTE_PROVIDERS` lists the providers in use, as JSON (`["vast", "azure"]`) or with
+  commas; the older `KRATER_COMPUTE_MODE=vast` still works and means `["vast"]` (setting both to different things
+  refuses to start). `providers.enabled(settings)` lists them in that order, `providers.info(name)` finds one by name,
+  `providers.client_for(name, settings)` builds its client, and `Settings.compute_on` is true when any is enabled.
+  `providers.active(settings)` is the first enabled one, for the parts that still run one provider at a time (see
+  "Several providers" below).
 - **`compute_instances.provider`.** Every rental records its provider. A scheduler pass watches, settles and
   reconciles only its own provider's rows, and the provider's instance id is unique per provider.
-- **Job validation** (`krater.services.compute_jobs`) refuses whatever the active provider can't do, with a message
+- **Job validation** (`krater.services.compute_jobs`) refuses whatever the job's provider can't do, with a message
   naming the provider ("Vast.ai has no interruptible machines.").
 
 Vast behaves exactly as before: the full suite passes unchanged apart from the worker tests' patch target.
@@ -107,11 +110,23 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
   (`tests/providers/test_import_boundary.py`). Price history and live prices reach Vast through
   `providers.client_for("vast", settings)`. `krater.ospool.accounting`, the grants' usage import, isn't a provider.
 
+### Several providers (2026-11-26)
+
+- **Each job names its provider** (`compute_jobs.provider`, `vast` for every job from before). The member picks it on
+  the job form, in the API (`provider` in the submit body) or with `krater submit --provider`; with only one provider
+  the project may use, the form shows no choice and the field may be left out. "Run again", `krater rerun` and job
+  files carry it.
+- **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
+  project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
+  on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
+  says why a project may not use it. Submit refuses a provider the project may not use with that reason.
+- `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
+  (`title_for`); `title` is what admins see.
+
 ### Still Vast-shaped (to change with the second provider)
 
-- **One provider at a time.** `KRATER_COMPUTE_MODE` names one provider. Running two at once needs a `provider` column
-  on jobs (backfilled `vast`), validation against the job's provider, a scheduler pass per active provider, and
-  `KRATER_COMPUTE_MODE` taking a list. Rentals already record their provider.
+- **A scheduler pass per provider** is still to come. Until then the scheduler, the reconciler and the price history
+  run for the first enabled provider only, and start only that provider's jobs; another provider's jobs stay queued.
 - **Search quota and price history.** The table is `vast_search_quota`, `/pricing/history` samples Vast's market,
   and the public catalog behind the budget estimator is SkyPilot's Vast CSV. The admin compute page and the pricing
   pages say "Vast" for these.

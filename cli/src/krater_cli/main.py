@@ -166,6 +166,11 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-runtime", type=int, help="minutes (default 480)")
     parser.add_argument(
+        "--provider",
+        metavar="NAME",
+        help="where it runs, when the project may use more than one provider (the job form lists them; e.g. vast)",
+    )
+    parser.add_argument(
         "--max-spend",
         type=_spend,
         metavar="DOLLARS",
@@ -730,6 +735,14 @@ def _queue(
                 "before it started. Leave out --max-spend, or set a shorter --max-runtime to limit what it can cost.",
                 status=1,
             )
+        if body.get("provider") and job.get("provider", "vast") != body["provider"]:
+            # A Krater from before providers per job ignores the field and runs it on its one provider.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                f"This Krater doesn't take --provider yet, so it queued the job on its own provider; it was "
+                f"cancelled before it started. Leave out --provider {body['provider']}.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -826,6 +839,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["checkpoint_upload_minutes"] = args.checkpoint_upload
     if getattr(args, "max_spend", None) is not None:
         body["max_spend_cents"] = args.max_spend
+    if getattr(args, "provider", None):
+        body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
     return body
