@@ -1,0 +1,196 @@
+"""The shapes every compute provider's calls take and return.
+
+Krater Compute (the scheduler, offer ranking, live prices, reconciliation) reads only these fields. A provider's
+package parses its own wire format and fills them in; it may subclass a shape to keep fields of its own (Vast's
+`dph_total`, `actual_status` ...), which only that package reads.
+
+Money: prices are `Decimal` dollars (per hour for machines, per GB-month for disk), and per-GB transfer prices are
+integer micro-dollars (`krater.providers.money`).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Literal
+
+from krater.providers.phase import Phase
+
+#: "bid" is an interruptible rental (the provider can take the machine back), "ondemand" one at a fixed price.
+RentalType = Literal["bid", "ondemand"]
+
+#: Hours in the month that per-GB-month storage prices assume (Vast's own UI divides by 730; so does Azure's).
+HOURS_PER_MONTH = Decimal(730)
+
+#: The most rows a search asks for, and what Vast returns at most whatever `limit` asks (measured 2026-10-11). A
+#: search that returns this many may have left offers out.
+SEARCH_RESULT_CAP = 512
+
+
+@dataclass(frozen=True, kw_only=True)
+class Offer:
+    """One rentable machine from a search.
+
+    `on_demand_price` is the machine's GPU price per hour at a fixed price. `interruptible_price` is the lowest an
+    interruptible rental costs: the minimum bid where Krater bids, the provider's own price where it sets one, `None`
+    when the offer has no interruptible rental. Disk is priced separately, per GB-month.
+    """
+
+    id: str
+    #: The physical host, when the provider names one. Krater bans a host that failed a job only when the
+    #: provider's `machine_is_host` says this is one machine (Vast), not a size in a region.
+    machine_id: str | None
+    gpu_name: str
+    num_gpus: int
+    gpu_ram_mb: int | None
+    on_demand_price: Decimal
+    interruptible_price: Decimal | None
+    disk_price_gb_month: Decimal
+    #: Data into the machine (image pulls, datasets, checkpoint restores), micro-dollars per GB.
+    transfer_in_microusd_per_gb: int
+    #: Data out of the machine (checkpoints, outputs), micro-dollars per GB.
+    transfer_out_microusd_per_gb: int
+    reliability: float | None
+    #: A performance score in the provider's own unit, for ranking offers of several GPU models by performance per
+    #: dollar. Only offers from one provider are ever compared. `None` when the provider doesn't say.
+    perf: float | None
+    #: The host's measured network speeds, Mbps.
+    inet_down_mbps: float | None = None
+    inet_up_mbps: float | None = None
+    location: str | None = None
+    #: Dollars per hour billed whatever the machine does (a public IP address), on top of GPU and disk.
+    fixed_hourly: Decimal = Decimal(0)
+
+    def gpu_price(self, rental_type: RentalType) -> Decimal:
+        """The GPU's own hourly price: the interruptible price for an interruptible rental, the on-demand price on
+        demand."""
+        if rental_type == "bid":
+            return self.interruptible_price if self.interruptible_price is not None else self.on_demand_price
+        return self.on_demand_price
+
+    def disk_hourly(self, disk_gb: int | Decimal) -> Decimal:
+        return self.disk_price_gb_month * Decimal(disk_gb) / HOURS_PER_MONTH
+
+    def full_hourly(self, rental_type: RentalType, disk_gb: int | Decimal, *, bid: Decimal | None = None) -> Decimal:
+        """GPU plus disk (plus any fixed hourly charge) per hour, comparable across offers and rental types.
+        Bandwidth is per GB used, so it's left out here. `bid` replaces the interruptible price."""
+        gpu = bid if (rental_type == "bid" and bid is not None) else self.gpu_price(rental_type)
+        return gpu + self.disk_hourly(disk_gb) + self.fixed_hourly
+
+
+@dataclass(frozen=True, kw_only=True)
+class Instance:
+    """One of the account's machines, as the provider reports it now."""
+
+    id: str
+    label: str | None
+    phase: Phase
+    #: Still running, but no longer meant to (a stop is under way).
+    stopping: bool
+    #: The provider's own word for the machine's state, for display and `last_provider_status`.
+    status: str | None
+    status_msg: str | None
+    machine_id: str | None
+    ssh_host: str | None
+    ssh_port: int | None
+    public_ipaddr: str | None
+    ports: dict[str, Any] = field(default_factory=dict)
+    #: When the machine last started running, if the provider says.
+    started_at: datetime | None = None
+    #: The provider's current hourly price when it moves while the machine runs (a spot price); else `None`.
+    current_hourly: Decimal | None = None
+    #: For an interruptible machine, the lowest price that would keep it running now (Vast's `min_bid`), if the
+    #: provider says. Recorded on a "paused" event as evidence of an outbid.
+    going_price: Decimal | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self.phase is Phase.RUNNING
+
+    def status_detail(self) -> dict[str, Any]:
+        """What the provider said about the machine's state, kept on a "paused" event. A provider with more to say
+        (Vast's four status fields) overrides this."""
+        return {"status": self.status, "status_msg": self.status_msg}
+
+
+#: Neutral kinds of charge item.
+ChargeKind = Literal["gpu", "disk", "transfer_in", "transfer_out", "other"]
+
+
+@dataclass(frozen=True)
+class ChargeItem:
+    #: The provider's own name for the item (Vast's `gpu`, `disk`, `bwd`, `bwu`), kept as is on the instance row.
+    type: str
+    amount: Decimal  # dollars
+    description: str | None
+    #: What the item is for, in Krater's words.
+    kind: ChargeKind = "other"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Charge:
+    """What the provider billed one machine over a span. Reconcile on a machine's cumulative total."""
+
+    #: The provider's id of the machine billed, or `None` for a charge that isn't a machine's.
+    instance_id: str | None
+    label: str | None
+    amount: Decimal
+    items: tuple[ChargeItem, ...]
+    start: datetime | None
+    end: datetime | None
+
+
+@dataclass(frozen=True)
+class SearchQuota:
+    """A provider's quota of search rows (Vast: 20,000 a day for the account, reset at 00:00 UTC), from its answer to
+    a search. Once `remaining` reaches 0, every search fails until `reset_at`, so Krater can't find offers and rents
+    nothing."""
+
+    limit: int
+    remaining: int
+    reset_at: datetime
+
+    def exhausted(self, now: datetime) -> bool:
+        return self.remaining <= 0 and now < self.reset_at
+
+    def fraction_left(self, now: datetime) -> float:
+        """What's left of the quota, 1.0 once the reset has passed."""
+        if now >= self.reset_at or self.limit <= 0:
+            return 1.0
+        return max(self.remaining, 0) / self.limit
+
+
+@dataclass(frozen=True)
+class OfferQuery:
+    """A search for offers. Each provider turns it into its own search (`krater.vast.types.query_body`), sorted by
+    full hourly cost ascending. `krater.compute.offers.shape_query` is the one place that builds it."""
+
+    rental_type: RentalType = "bid"
+    gpu_names: tuple[str, ...] = ()
+    min_gpu_ram_gb: float | None = None
+    num_gpus: int = 1
+    disk_gb: int = 16
+    min_reliability: float = 0.95
+    #: The CUDA version the host's driver must support (from the job's `min_cuda_major`). Vast filters on its
+    #: hosts' `cuda_max_good`; a cloud whose driver comes from the image Krater picks meets it when that image does.
+    min_cuda: float | None = None
+    min_direct_ports: int = 0
+    machine_id: str | None = None
+    verified: bool = True
+    limit: int = SEARCH_RESULT_CAP
+    #: Only offers that could cost this much or less an hour, in micro-dollars: the interruptible price at or under
+    #: it for a bid (the GPU alone, so a necessary condition), GPU plus this query's disk on demand. A waiting job's
+    #: search then returns no rows at all, and rows are what a search quota counts.
+    max_price_microusd: int | None = None
+    #: Only hosts charging at most this per GB of data into and out of the machine, in micro-dollars per GB.
+    max_transfer_microusd_per_gb: int | None = None
+    #: Sort by the price this rental type pays rather than the full hourly cost, so the first few rows are the
+    #: cheapest: a live price check asks for only a few (`krater.services.live_prices`).
+    order_by_price: bool = False
+
+    def cache_key(self) -> str:
+        """A stable string for this exact search, for pacing and for sharing one search's answer within a pass.
+        Two queries have the same key exactly when every field is the same."""
+        return json.dumps(asdict(self), sort_keys=True, default=str)

@@ -13,8 +13,10 @@ needs). It holds:
   credentials are read only by the worker.
 
 Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
-request, and the runner's self-stop method. The shapes the calls return (`Offer`, `Instance`, `Charge`) still carry
-Vast's fields in `krater.vast.types`; docs/compute/providers.md lists what changes with a second provider.
+request, the runner's self-stop method, and the shapes the calls take and return (`krater.providers.types`: `Offer`,
+`Instance`, `Charge`, `OfferQuery`, `SearchQuota`; money helpers in `krater.providers.money`). Only a provider's own
+package imports it (`krater.vast`), apart from the registration below; docs/compute/providers.md lists what changes
+with a second provider.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.vast import Charge, CreateInstance, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "Capabilities",
@@ -51,6 +53,7 @@ __all__ = [
     "ProviderSearchQuotaError",
     "ProviderUnavailableError",
     "active",
+    "client_for",
     "get_provider",
     "register",
     "registered",
@@ -100,7 +103,9 @@ class ComputeProvider(Protocol):
 
     def search_offers(self, query: OfferQuery) -> list[Offer]: ...
 
-    def create_instance(self, offer_id: str, request: CreateInstance) -> str: ...
+    def create_instance(self, offer_id: str, request: Any) -> str:
+        """Rent `offer_id` with the provider's own create request (`ProviderInfo.create_request`)."""
+        ...
 
     def show_instance(self, instance_id: str) -> Instance | None: ...
 
@@ -171,6 +176,12 @@ def active(settings: Settings) -> ProviderInfo | None:
         return _REGISTRY[settings.compute_mode]
     except KeyError:
         raise ValueError(f"KRATER_COMPUTE_MODE={settings.compute_mode!r} names no registered provider") from None
+
+
+def client_for(name: str, settings: Settings) -> ComputeProvider | None:
+    """The worker's client for the registered provider `name`, whether or not it's the active one (price history and
+    live prices read Vast's market even with compute off)."""
+    return _REGISTRY[name].client(settings)
 
 
 def get_provider(settings: Settings) -> ComputeProvider | None:

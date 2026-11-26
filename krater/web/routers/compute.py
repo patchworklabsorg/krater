@@ -32,6 +32,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, RegistryError, get_registry, parse_reference
 from krater.services import (
     box_access,
@@ -58,7 +59,6 @@ from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.storage import StorageError, get_compute_store
-from krater.vast import microusd_to_usd, usd_to_microusd
 from krater.weave import WeaveClient, get_weave_client
 from krater.weave import links as weave_links
 from krater.web import live_quote

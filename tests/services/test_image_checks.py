@@ -13,6 +13,7 @@ from krater.registry import FakeRegistry, HistoryStep, ImageDetails
 from krater.services import compute_jobs, image_checks
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
+from krater.vast import query_body
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 GB = 1_000_000_000
@@ -157,4 +158,4 @@ def test_offers_need_a_driver_for_the_images_cuda_major_version() -> None:
         limit=10,
         min_cuda_major=13,
     )
-    assert query.to_body()["cuda_max_good"] == {"gte": 13.0}
+    assert query_body(query)["cuda_max_good"] == {"gte": 13.0}

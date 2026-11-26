@@ -31,7 +31,7 @@ Anything not checked against a provider's own system is marked **unverified**.
   - charges;
   - account SSH keys.
 
-  `krater.vast.VastClient` implements it.
+  `krater.vast.VastClient` implements it. The shapes they take and return are in `krater.providers.types`.
 - **Neutral errors** (`krater.providers.errors`). The scheduler, the reconciler and the price history catch only these:
   - `ProviderUnavailableError`: retry later.
   - `ProviderRateLimitedError`.
@@ -83,12 +83,32 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
   `vast_api_url` fields are still sent for runners already on machines (docs/compute/runner.md).
 - **Members' reasons and events** name the provider from `ProviderInfo.title`.
 
+### Neutral shapes (2026-11-26)
+
+- **`krater.providers.types`** holds the shapes every provider's calls take and return: `Offer`, `Instance`,
+  `Charge` and `ChargeItem`, `OfferQuery`, `SearchQuota`, `RentalType`. Money helpers (`usd_to_microusd`,
+  `microusd_to_usd`) are in `krater.providers.money`. The scheduler, offer ranking, live prices, price history and
+  reconcile read only these fields:
+  - `Offer`: `on_demand_price`, `interruptible_price` (the minimum bid, or the provider's own spot price),
+    `disk_price_gb_month`, transfer prices in and out per GB, `perf` (a performance score in the provider's own unit),
+    `location`, `fixed_hourly` (a public IP, say), and the GPU model, count and memory.
+  - `Instance`: `phase`, `stopping`, `status`, the SSH endpoint, `started_at`, `current_hourly` (a price that moves
+    while it runs) and `going_price` (Vast's `min_bid`, kept as evidence on a "paused" event).
+    `status_detail()` is what a "paused" event records.
+  - `ChargeItem.kind` is `gpu`, `disk`, `transfer_in`, `transfer_out` or `other`. Its `type` keeps the provider's own
+    word, which `compute_instances.charged_items` stores.
+  - `OfferQuery.cache_key()` is what pacing and a pass's shared searches key on.
+- **A provider subclasses them** to keep its own fields. `krater.vast.Offer` adds `dph_base`, `min_bid`,
+  `cuda_max_good` ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
+  `OfferQuery` into Vast's search body.
+- **`ProviderRequestFailedError.unavailable`** says the offer can't be rented now. Vast sets it for 410,
+  `no_such_ask` and "GPU conflict"; the scheduler reads only the flag.
+- **Only a provider's own package imports it,** apart from the registration in `krater.providers`
+  (`tests/providers/test_import_boundary.py`). Price history and live prices reach Vast through
+  `providers.client_for("vast", settings)`. `krater.ospool.accounting`, the grants' usage import, isn't a provider.
+
 ### Still Vast-shaped (to change with the second provider)
 
-- **The shapes in `krater.vast.types`.** `Offer`, `Instance` and `Charge` still carry Vast's fields (`dph_base`,
-  `min_bid`, `storage_cost`, `actual_status` ...), and the scheduler and offer ranking read some of them. Move the
-  neutral parts (GPU model and count, GPU memory, prices, disk, reliability, location, label, phase, SSH endpoint) to
-  `krater.providers`, and keep the parsing in each provider's package.
 - **One provider at a time.** `KRATER_COMPUTE_MODE` names one provider. Running two at once needs a `provider` column
   on jobs (backfilled `vast`), validation against the job's provider, a scheduler pass per active provider, and
   `KRATER_COMPUTE_MODE` taking a list. Rentals already record their provider.

@@ -37,7 +37,16 @@ from krater.vast.errors import (
     VastSearchQuotaError,
     VastUnavailableError,
 )
-from krater.vast.types import Charge, CreateInstance, Instance, Offer, OfferQuery, SearchQuota, vast_id
+from krater.vast.types import (
+    Charge,
+    CreateInstance,
+    Instance,
+    Offer,
+    OfferQuery,
+    SearchQuota,
+    query_body,
+    vast_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +89,7 @@ class VastClient:
 
     def search_offers(self, query: OfferQuery) -> list[Offer]:
         """Offers matching `query`, cheapest `dph_total` first. Vast returns at most 512 per search."""
-        data = self._request("POST", "/api/v0/bundles/", json=query.to_body(), on_response=self._note_search_quota)
+        data = self._request("POST", "/api/v0/bundles/", json=query_body(query), on_response=self._note_search_quota)
         return [Offer.from_json(raw) for raw in data.get("offers") or ()]
 
     def _note_search_quota(self, response: httpx.Response) -> None:

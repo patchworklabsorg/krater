@@ -33,9 +33,10 @@ from sqlalchemy.orm import Session
 from krater.compute import offers
 from krater.models import ComputeJobKind, LivePrice, LivePriceUsage, LiveQuote
 from krater.providers import ComputeProvider, ProviderError, ProviderRateLimitedError
+from krater.providers.money import microusd_to_usd, usd_to_microusd
+from krater.providers.types import RentalType
 from krater.services import compute_settings
 from krater.services.compute_settings import ComputePolicy
-from krater.vast import RentalType, microusd_to_usd, usd_to_microusd
 
 #: A check this recent answers again without searching.
 QUOTE_FRESH = timedelta(minutes=2)

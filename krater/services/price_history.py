@@ -28,9 +28,9 @@ from sqlalchemy.orm import Session
 from krater.compute.offers import within_transfer_cap
 from krater.models import GpuOfferObservation, GpuPriceSample
 from krater.providers import ComputeProvider, ProviderError, ProviderRateLimitedError
+from krater.providers.money import usd_to_microusd
+from krater.providers.types import SEARCH_RESULT_CAP, Offer, OfferQuery, RentalType
 from krater.services import compute_settings
-from krater.vast import Offer, OfferQuery, RentalType, usd_to_microusd
-from krater.vast.types import SEARCH_RESULT_CAP
 
 logger = logging.getLogger(__name__)
 

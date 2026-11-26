@@ -22,7 +22,7 @@ from krater.compute import search_quota as compute_search_quota
 from krater.compute import ssh_reach as compute_ssh_reach
 from krater.compute import storage_cleanup as compute_storage
 from krater.compute.search_pacing import SearchPacer
-from krater.config import get_settings
+from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
 from krater.models import Project, ProjectRevision
 from krater.ospool.accounting import get_accounting_client
@@ -46,10 +46,14 @@ from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
 from krater.storage import StorageError, get_compute_store, get_object_store
-from krater.vast import get_vast_client
 from krater.weave import WeaveUnavailableError, get_weave_client
 
 logger = logging.getLogger(__name__)
+
+
+def _price_client(settings: Settings) -> providers.ComputeProvider | None:
+    """The client price history and live prices search: Vast's, whether or not compute runs on it."""
+    return providers.client_for("vast", settings)
 
 
 def _psycopg_conninfo(database_url: str) -> str:
@@ -229,7 +233,7 @@ PRICE_HISTORY_SEARCH_PAUSE_SECONDS = 2.0
 def price_history_record(timestamp: int) -> None:
     """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history."""
     settings = get_settings()
-    client = get_vast_client()
+    client = _price_client(settings)
     if client is None:
         return
     session = get_sessionmaker()()
@@ -910,7 +914,7 @@ def stash_archive_now() -> None:
 def live_quote(key: str) -> None:
     """Search Vast once for a job shape a member asked to estimate (`krater.services.live_prices`). Fails soft: the
     page then says the check didn't happen."""
-    client = get_vast_client()
+    client = _price_client(get_settings())
     if client is None:
         return
     session = get_sessionmaker()()
@@ -943,7 +947,7 @@ LIVE_TABLE_LOCK = "live_table"
 def live_table() -> None:
     """Refresh the job form's "Cheapest now" column (`krater.services.live_prices.check_table`), committing each row
     as it's searched so the page fills in. Fails soft: the page then shows the hourly prices only."""
-    client = get_vast_client()
+    client = _price_client(get_settings())
     if client is None:
         return
     session = get_sessionmaker()()

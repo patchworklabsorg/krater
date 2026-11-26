@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from krater.vast import SearchQuota
+from krater.providers.types import SearchQuota
 
 #: Minutes between searches after 0, 1, 2, ... searches in a row that rented nothing.
 BACKOFF_MINUTES = (1, 1, 2, 4, 8, 15)

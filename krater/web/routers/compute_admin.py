@@ -29,10 +29,10 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
+from krater.providers.types import SearchQuota
 from krater.services import budget, compute_halt, compute_jobs, compute_settings, compute_watch, ops_alerts
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
-from krater.vast import SearchQuota
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash

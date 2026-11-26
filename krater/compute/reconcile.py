@@ -41,16 +41,16 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.providers import ComputeProvider
+from krater.providers.money import usd_to_microusd
 from krater.services import audit, budget, compute_settings
 from krater.services.compute_jobs import AUDIT_TRANSFER_WARNING
-from krater.vast import usd_to_microusd
 
 logger = logging.getLogger(__name__)
 
 AUDIT_RECONCILE_MISMATCH = "compute_reconcile_mismatch"
 AUDIT_UNKNOWN_CHARGES = "compute_unknown_charges"
-#: Vast's charge item types for data into (`bwd`, "download") and out of (`bwu`, "upload") the machine.
-TRANSFER_ITEM_TYPES = frozenset({"bwd", "bwu"})
+#: Charge items for data into and out of the machine (Vast's `bwd` and `bwu`).
+TRANSFER_KINDS = frozenset({"transfer_in", "transfer_out"})
 #: Instances destroyed longer ago than this are settled and no longer checked.
 SETTLED_AFTER = timedelta(days=3)
 #: Differences under a cent are Vast's $0.001 rounding, never worth an alert.
@@ -93,7 +93,7 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
             charge.amount
         )
         transfer_by_instance[charge.instance_id] = transfer_by_instance.get(charge.instance_id, 0) + sum(
-            usd_to_microusd(item.amount) for item in charge.items if item.type in TRANSFER_ITEM_TYPES
+            usd_to_microusd(item.amount) for item in charge.items if item.kind in TRANSFER_KINDS
         )
         items = items_by_instance.setdefault(charge.instance_id, {})
         for item in charge.items:

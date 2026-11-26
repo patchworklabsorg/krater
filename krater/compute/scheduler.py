@@ -64,6 +64,8 @@ from krater.providers import (
     ProviderSearchQuotaError,
     ProviderUnavailableError,
 )
+from krater.providers.money import microusd_to_usd, usd_to_microusd
+from krater.providers.types import Instance, Offer, RentalType
 from krater.registry import Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
@@ -83,7 +85,6 @@ from krater.services import (
 )
 from krater.services.compute_settings import ComputePolicy
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
-from krater.vast import Instance, Offer, RentalType, microusd_to_usd, usd_to_microusd
 from krater.weave import WeaveClient, WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -151,11 +152,6 @@ BAD_HOST_WINDOW = timedelta(hours=6)
 #: answer comes when someone else rented the offer first, so the machine is kept from every job for less time.
 UNAVAILABLE = "the provider couldn't start it"
 UNAVAILABLE_WINDOW = timedelta(hours=1)
-#: Vast's error code for an offer it can't rent out now.
-NO_SUCH_ASK = "no_such_ask"
-#: Vast's 400 for an offer whose GPU someone else already rents ("error 400/3763: GPU conflict: requesting already
-#: rented gpus {205411}", seen live 2026-11-19): the offer was still listed, so the next pass asked for it again.
-GPU_CONFLICT = "gpu conflict"
 MICROUSD_PER_CENT = 10_000
 #: A box is idle while its GPU use stays under this (percent), and its CPU use, when reported, under that.
 IDLE_GPU_PERCENT = 5
@@ -207,22 +203,18 @@ def _event(session: Session, job: ComputeJob, kind: str, message: str, *, now: d
 
 
 def _pause_detail(seen: Instance, row: ComputeInstance) -> dict:
-    """What Vast said about a machine that stopped without Krater stopping it, kept on the "paused" event.
+    """What the provider said about a machine that stopped without Krater stopping it, kept on the "paused" event.
 
-    Vast reports an outbid machine, one its host stopped and one stopped by hand on Vast's site the same way
-    (`intended_status` and `cur_state` "stopped", `actual_status` "exited"), so Krater calls every interruptible pause
-    "outbid" (`docs/compute/vast-api.md`). These fields are the evidence for telling them apart later: if the
-    machine's lowest winning bid (`min_bid`) is still at or under Krater's own, nobody outbid it, and `status_msg`
-    may say what did happen. Recorded only; nothing decides on them yet.
+    Vast reports an outbid machine, one its host stopped and one stopped by hand on Vast's site the same way, so
+    Krater calls every interruptible pause "outbid" (`docs/compute/vast-api.md`). These fields are the evidence for
+    telling them apart later: if the machine's going price (Vast's lowest winning bid, `min_bid`) is still at or under
+    Krater's own bid, nobody outbid it, and `status_msg` may say what did happen. Recorded only; nothing decides on
+    them yet.
     """
-    min_bid = usd_to_microusd(seen.min_bid) if seen.min_bid is not None else None
+    min_bid = usd_to_microusd(seen.going_price) if seen.going_price is not None else None
     our_bid = row.gpu_microusd if row.interruptible else None
     return {
-        "actual_status": seen.actual_status,
-        "intended_status": seen.intended_status,
-        "cur_state": seen.cur_state,
-        "next_state": seen.next_state,
-        "status_msg": seen.status_msg,
+        **seen.status_detail(),
         "min_bid_microusd": min_bid,
         "our_bid_microusd": our_bid,
         # True: the going price is above what Krater bid (outbid); False: it isn't (something else stopped it).
@@ -2012,7 +2004,7 @@ class Scheduler:
             max_price_microusd=limit,
             min_cuda_major=job.min_cuda_major,
         )
-        key = json.dumps(query.to_body(), sort_keys=True)
+        key = query.cache_key()
         # The price is part of what's paced: an escalated job (a higher limit) searches at once.
         pace_key = f"{key}|{rental_type}|{limit}"
         if key not in self._searches:
@@ -2166,7 +2158,7 @@ class Scheduler:
                 )
                 return True
             row.state = ComputeInstanceState.CREATE_FAILED
-            if _unavailable(exc):
+            if exc.unavailable:
                 row.destroy_reason = UNAVAILABLE  # nothing to destroy: this keeps the machine out of the next search
             queued_at, wait_started_at = job.queued_at, job.wait_started_at
             _requeue(self.session, job, "The offer was taken before Krater could rent it; trying again.", now=self.now)
@@ -2195,15 +2187,6 @@ class Scheduler:
         )
         self.result.rented.append(label)
         return False
-
-
-def _unavailable(exc: ProviderRequestFailedError) -> bool:
-    """Whether a refused create means the offer can't be rented now. Vast's create reference gives this as 410
-    `no_such_ask`, and as 404 `invalid_args` with "no_such_ask" in the message; live, it also answers a 400 "GPU
-    conflict" when the offer's GPU is already rented. Any of them counts. Left unmarked, the machine stays in the
-    search, and the job would ask for it every pass."""
-    said = str(exc)
-    return exc.status_code == 410 or exc.error == NO_SUCH_ASK or NO_SUCH_ASK in said or GPU_CONFLICT in said.lower()
 
 
 def run_pass(

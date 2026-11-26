@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.models import VastSearchQuota
 from krater.models.vast_search_quota import QUOTA_ID
+from krater.providers.types import SearchQuota
 from krater.services import audit
-from krater.vast import SearchQuota
 
 logger = logging.getLogger(__name__)
 

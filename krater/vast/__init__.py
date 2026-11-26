@@ -31,6 +31,7 @@ from krater.vast.types import (
     RentalType,
     SearchQuota,
     microusd_to_usd,
+    query_body,
     usd_to_microusd,
     vast_id,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "build_vast_client",
     "get_vast_client",
     "microusd_to_usd",
+    "query_body",
     "usd_to_microusd",
     "vast_id",
 ]

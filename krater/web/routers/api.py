@@ -27,6 +27,7 @@ from krater.compute import runner_api
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeEscalation, ComputeEvent, ComputeJob, ComputeJobKind, ComputeOutbid, Project, User
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, get_registry
 from krater.services import (
     boxes,
@@ -58,7 +59,6 @@ from krater.services.errors import (
 )
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.storage import StorageError, get_compute_store
-from krater.vast import microusd_to_usd, usd_to_microusd
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.worker.app import slack_post_project_update
