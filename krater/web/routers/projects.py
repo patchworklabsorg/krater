@@ -641,6 +641,9 @@ def _build_detail_context(
         actor.is_admin and not conflicted and ospool_grant is None and project.status in funding_holds.HOLDABLE_STATUSES
     )
     can_value_ospool = actor.is_admin and not conflicted and ospool_grant is not None
+    # Who reads the OSPool's name here (docs/SPEC.md "OSPool grants"): on a granted project its team, reviewers and
+    # admins; the residency line names it to admins on any project.
+    ospool_named = ospool_grant is not None and ospool_grants.names_ospool(actor, project)
     estimated = project.approved_revision or current
     # An admin may change the team's answers and compute, for a partner (`krater.services.application_edits`,
     # `krater.services.compute_requests`). The team, reviewers and admins see every change in the change log.
@@ -741,6 +744,7 @@ def _build_detail_context(
             project,
             verification_held=held_grant is not None or bool(verification_pending),
             ospool=ospool_grant is not None,
+            ospool_named=ospool_named,
         ),
         "funding_hold_explanation": funding_holds.EXPLANATIONS[project.funding_hold]
         if project.funding_hold is not None and project.status not in _TERMINAL_STATUSES
@@ -774,6 +778,8 @@ def _build_detail_context(
         "application_edits": application_edits_by_revision,
         "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
+        "ospool_named": ospool_named,
+        "residency_names_ospool": ospool_named or actor.is_admin,
         "ospool_summary": ospool_grants.summary(ospool_grant) if ospool_grant is not None else None,
         "ospool_rate_text": ospool_grants.rate_text(ospool_grant) if ospool_grant is not None else "",
         "ospool_cpu_rate_text": ospool_grants.cpu_rate_text(session) if ospool_grant is not None else "",
@@ -1440,10 +1446,10 @@ def admin_record_ospool_grant(
     def _notify() -> None:
         slack_post_admin_override.defer(
             project_id=str(project.id),
-            action=ospool_grants.SLACK_RECORD,
+            action=ospool_grants.AUDIT_RECORD,
             actor_sub=actor.user.weave_sub,
             reason=reason,
-            extra=f"Partner grant under the project name {name}, usage from {since}, valued at {rate_line}.",
+            extra=f"OSPool project {name}, usage from {since}, valued at {rate_line}.",
         )
 
     message = f"OSPool grant recorded. Usage under {name} shows here after the next daily import."
@@ -1499,7 +1505,7 @@ def admin_ospool_valuation(
     def _notify() -> None:
         slack_post_admin_override.defer(
             project_id=str(project.id),
-            action=ospool_grants.SLACK_VALUATION,
+            action=ospool_grants.AUDIT_VALUATION,
             actor_sub=actor.user.weave_sub,
             reason=reason,
             extra=f"Usage from now on valued at {rate_line}.",

@@ -464,6 +464,8 @@ def notify_decision(session: Session, slack_client: SlackClient, *, revision: Pr
         project,
         verification_held=grants.pending(session, project) is not None,
         ospool=ospool_grants.for_project(session, project) is not None,
+        # Posted to the project's own channels, which only its team and reviewers read.
+        ospool_named=ospool_grants.names_ospool(None, project),
     )
     blocks = [
         {

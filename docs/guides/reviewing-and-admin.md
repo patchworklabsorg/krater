@@ -270,8 +270,9 @@ The page also shows Vast's daily search quota and any hourly spend check that di
   are verified US residents. Tick the projects and the fields to include, and download a PDF to send. It never
   includes emails, Patchwork IDs, demographics or secrets, names members under 18 as the gallery setting says, asks
   Weave again on each download, and is audited.
-- **Partner grants** let a partner fund a project's compute instead of Krater's budget. Signed in as an admin, Help
-  lists the guides for both.
+- **Partner grants** let a partner fund a project's compute instead of Krater's budget. On a project with one, its
+  team and reviewers see the partner named on the project's page and in its Slack channels. Signed in as an admin,
+  Help lists the guides for both.
 
 ## Alerts
 

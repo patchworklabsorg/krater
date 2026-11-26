@@ -611,9 +611,12 @@ values the usage at what renting the GPU would have cost.
   aren't counted twice. Days imported before Krater read the CPU-only part are read again from the start, once.
 - **Display.** The project shows *Approved · Partner grant*. Its page has a *Partner grant* card (totals, worth, the
   last 30 days with usage, when it was last read), seen by anyone who can see the project.
-- **Not named outside admin pages.** What members and reviewers see (the badge, the card, the project's Slack
-  channel, the residency line, the review queue and the public Help guides) says "partner" and never OSPool or OSG. Admin pages, the audit log, the funder packet and the two OSPool guides on Help
-  (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
+- **Named only on a granted project.** On a project with a recorded grant, its team (and people invited to it),
+  reviewers and admins read "OSPool": the badge ("Approved · OSPool"), the grant card, the residency line and the
+  posts in the project's Slack channels. `ospool_grants.names_ospool` decides, in one place. Everywhere else it says
+  "partner", or nothing: other projects (the residency line names the OSPool to admins only), the review queue's
+  residency filter, and the public Help guides. Admin pages, the audit log, the funder packet and the two OSPool
+  guides on Help (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
   packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
 
 ## Admin overrides
