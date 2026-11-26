@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
+from krater.providers import pricing
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import Offer, OfferQuery, RentalType
 
@@ -117,9 +118,18 @@ def shape_query(
     max_price_microusd: int | None = None,
     order_by_price: bool = False,
     min_cuda_major: int | None = None,
+    multiplier_bp: int = pricing.ONE_BP,
 ) -> OfferQuery:
     """The search for a job's shape: what the scheduler rents from, and what a live price check asks Vast for, so the
-    two can't drift. A box needs a direct port for SSH."""
+    two can't drift. A box needs a direct port for SSH.
+
+    `max_price_microusd` and `transfer_cap_microusd_per_gb` are what the budget pays; the provider filters on its own
+    prices, so they are sent divided back by the provider's multiplier (rounded up, so the filter never drops an offer
+    that is within them once multiplied). The offers that come back are multiplied and checked again."""
+    if max_price_microusd is not None:
+        max_price_microusd = pricing.list_ceiling(max_price_microusd, multiplier_bp)
+    if transfer_cap_microusd_per_gb is not None:
+        transfer_cap_microusd_per_gb = pricing.list_ceiling(transfer_cap_microusd_per_gb, multiplier_bp)
     return OfferQuery(
         rental_type=rental_type,
         gpu_names=gpu_names,

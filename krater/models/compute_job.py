@@ -181,6 +181,11 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The GPU price per hour Krater rented at (the bid for interruptible), the disk per hour, and their sum.
     gpu_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
     disk_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    # The provider's price multiplier when Krater rented it (`ComputeProviderSettings.price_multiplier_bp`): every
+    # rate and accrual on this row is the provider's own price times it, so it is what the budget pays. A later change
+    # to the setting moves new rentals only. `krater.compute.spend.list_microusd` turns a figure back into the
+    # provider's own price.
+    price_multiplier_bp: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=10_000, server_default="10000")
     # The host's prices for data into the machine (Vast's `inet_down_cost`: the image pull, datasets, checkpoint
     # restores) and out of it (`inet_up_cost`: checkpoints, outputs), in micro-dollars per GB, and what Vast had
     # charged for transfer at the last hourly reconciliation. Billed per GB on top of the hourly cost.

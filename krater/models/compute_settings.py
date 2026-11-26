@@ -134,3 +134,44 @@ class ProjectComputeSettings(Base):
     updated_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=True
     )
+
+
+#: `ComputeProviderSettings.price_multiplier_bp` at 1.00x, and its bounds (0.01x to 10x).
+MULTIPLIER_ONE_BP = 10_000
+MULTIPLIER_MIN_BP = 100
+MULTIPLIER_MAX_BP = 100_000
+
+
+class ComputeProviderSettings(Base):
+    """What an admin set for one provider (`krater.providers`): its own stop switch, the multiplier its prices count
+    against budgets at, and its own data transfer price cap. A provider without a row has the defaults
+    (`krater.services.provider_settings`). Every change writes an `AuditEvent`."""
+
+    __tablename__ = "compute_provider_settings"
+    __table_args__ = (
+        sa.CheckConstraint(
+            f"price_multiplier_bp BETWEEN {MULTIPLIER_MIN_BP} AND {MULTIPLIER_MAX_BP}", name="multiplier_range"
+        ),
+    )
+
+    #: The provider's registered name (`ProviderInfo.name`).
+    provider: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    # The provider's own stop switch, with the global switch's modes ("regular" saves first, "emergency" doesn't).
+    paused_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    paused_mode: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    paused_reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    # What the provider's prices count as against a project's budget, in basis points of its own (10000 = 1.00x).
+    price_multiplier_bp: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=MULTIPLIER_ONE_BP, server_default=str(MULTIPLIER_ONE_BP)
+    )
+    # The provider's own cap on data transfer prices, micro-dollars per GB, in place of the global one. Null: global.
+    transfer_cap_microusd_per_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # How many of a project's jobs may run on it at once (a provider that bills nothing is rationed by this). Null: no
+    # limit of its own.
+    max_concurrent_per_project: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
+    )
+    updated_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=True
+    )

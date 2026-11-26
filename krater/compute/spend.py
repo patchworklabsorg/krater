@@ -34,6 +34,7 @@ from krater.models import (
     SpendSnapshot,
     SpendSource,
 )
+from krater.providers import pricing
 from krater.services import budget, quilt_events
 
 MICROUSD_PER_CENT = 10_000
@@ -52,6 +53,14 @@ BILLING_STATES = (
 def ceil_div(numerator: int, denominator: int) -> int:
     """`numerator / denominator` rounded up, in integers: money never goes through a float."""
     return -(-numerator // denominator)
+
+
+def list_microusd(instance: ComputeInstance, microusd: int | None = None) -> int:
+    """`microusd` of `instance`'s (its accrued cost when not given) at the provider's own price: every figure on the
+    row is the provider's price times the multiplier it was rented at. The organization's caps and the credit reserve
+    guard real money, so they read this."""
+    amount = instance.accrued_microusd if microusd is None else microusd
+    return pricing.list_microusd(amount, instance.price_multiplier_bp)
 
 
 def hourly_rate_microusd(instance: ComputeInstance) -> int:
@@ -161,6 +170,25 @@ def project_compute_spend_cents(session: Session, project: Project) -> int:
     return ceil_div(int(total or 0), MICROUSD_PER_CENT)
 
 
+def project_list_spend_cents(session: Session, project: Project) -> int:
+    """The project's compute spend at the providers' own prices (`list_microusd`), rounded up once."""
+    total = session.scalar(
+        sa.select(
+            sa.func.coalesce(
+                sa.func.sum(
+                    # Half up, as `pricing.list_microusd` rounds each figure.
+                    (ComputeInstance.accrued_microusd * 20_000 + ComputeInstance.price_multiplier_bp)
+                    / (2 * ComputeInstance.price_multiplier_bp)
+                ),
+                0,
+            )
+        )
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .where(ComputeJob.project_id == project.id)
+    )
+    return ceil_div(int(total or 0), MICROUSD_PER_CENT)
+
+
 def record_snapshots(
     session: Session, project_ids: set[uuid.UUID], *, now: datetime, allow_lower: bool = False
 ) -> None:
@@ -173,9 +201,15 @@ def record_snapshots(
         latest = budget.latest_spend_cents(session, project)
         if total == latest or (total < latest and not allow_lower):
             continue
+        listed = project_list_spend_cents(session, project)
         session.add(
             SpendSnapshot(
-                project_id=project.id, estimated_spend_cents=total, source=SpendSource.VAST_ESTIMATE, taken_at=now
+                project_id=project.id,
+                estimated_spend_cents=total,
+                # Kept only where a multiplier makes it differ, so the caps read it (`compute_halt`).
+                list_spend_cents=listed if listed != total else None,
+                source=SpendSource.VAST_ESTIMATE,
+                taken_at=now,
             )
         )
         session.flush()

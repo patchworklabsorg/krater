@@ -24,6 +24,10 @@ class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
 
     project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False)
     estimated_spend_cents: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    # The same spend at the providers' own prices, before any price multiplier (`krater.compute.spend`): what the
+    # organization's spending caps count. Null where it is the same as `estimated_spend_cents` (every snapshot from
+    # before multipliers, and every one not written by the scheduler).
+    list_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     source: Mapped[SpendSource] = mapped_column(pg_enum(SpendSource, name="spend_source"), nullable=False)
     # Set in Python, not by the server default alone: Postgres `now()` is frozen for the whole transaction, so snapshots
     # written together (as the reconciler does) would tie and "latest" would be arbitrary.

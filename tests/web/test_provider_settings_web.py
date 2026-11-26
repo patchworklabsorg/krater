@@ -1,0 +1,94 @@
+"""The Providers section of /admin/compute: each provider's stop switch, price multiplier and transfer cap."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from krater.models import ComputeProviderSettings
+from krater.services import provider_settings
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+
+
+def _form(page: str, **fields: str) -> dict[str, str]:
+    return {"price_multiplier": "1", "transfer_cap": "", "reason": "r", **fields, "csrf_token": get_csrf_token(page)}
+
+
+def test_an_admin_sees_each_provider(client: TestClient, login_as) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute")
+
+    assert page.status_code == 200
+    assert 'id="provider-vast"' in page.text
+    assert "Price multiplier" in page.text and "takes bids in its own dollars" in page.text
+
+
+def test_an_admin_sets_a_providers_transfer_cap(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+
+    response = client.post(
+        "/admin/compute/providers/vast",
+        data=_form(page, transfer_cap="35", reason="Vast hosts"),
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303 and response.headers["location"] == "/admin/compute#provider-vast"
+    assert provider_settings.get(db_session, "vast").transfer_cap_microusd_per_gb == 35_000
+
+    client.post("/admin/compute/providers/vast", data=_form(page, transfer_cap="", reason="Back"))
+    assert provider_settings.get(db_session, "vast").transfer_cap_microusd_per_gb is None
+
+
+def test_a_bad_multiplier_shows_the_form_again(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+
+    bad = client.post("/admin/compute/providers/vast", data=_form(page, price_multiplier="20"))
+    assert bad.status_code == 422 and "from 0.01 to 10" in bad.text
+
+    bids = client.post("/admin/compute/providers/vast", data=_form(page, price_multiplier="0.2"))
+    assert bids.status_code == 422 and "takes bids in its own dollars" in bids.text
+    assert 'value="0.2"' in bids.text  # what the admin typed stays in the box
+    assert db_session.get(ComputeProviderSettings, "vast") is None
+
+
+def test_an_admin_stops_and_restarts_one_provider(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+
+    stopped = client.post(
+        "/admin/compute/providers/vast/stop",
+        data={"reason": "Odd charges", "mode": "regular", "csrf_token": get_csrf_token(page)},
+        follow_redirects=False,
+    )
+    assert stopped.status_code == 303
+    assert provider_settings.get(db_session, "vast").paused_reason == "Odd charges"
+    page = client.get("/admin/compute").text
+    assert "Vast.ai is stopped" in page and "Turn Vast.ai back on" in page
+
+    client.post("/admin/compute/providers/vast/start", data={"reason": "Fixed", "csrf_token": get_csrf_token(page)})
+    assert not provider_settings.get(db_session, "vast").paused
+
+
+def test_an_unknown_provider_is_not_found(client: TestClient, login_as) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+
+    for path in ("/admin/compute/providers/nope", "/admin/compute/providers/nope/stop"):
+        assert client.post(path, data=_form(page)).status_code == 404
+
+
+def test_only_admins_may(client: TestClient, login_as, create_project, db_session) -> None:
+    member = login_as(MEMBER_SUB)
+    project = create_project(member)
+    token = get_csrf_token(client.get(f"/projects/{project.id}").text)
+    for sub in (MEMBER_SUB, REVIEWER_SUB):
+        login_as(sub)
+        for path in (
+            "/admin/compute/providers/vast",
+            "/admin/compute/providers/vast/stop",
+            "/admin/compute/providers/vast/start",
+        ):
+            data = {"price_multiplier": "1", "transfer_cap": "5", "reason": "r", "csrf_token": token}
+            assert client.post(path, data=data).status_code == 403
+    assert db_session.get(ComputeProviderSettings, "vast") is None

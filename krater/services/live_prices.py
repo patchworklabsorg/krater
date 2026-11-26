@@ -32,10 +32,10 @@ from sqlalchemy.orm import Session
 
 from krater.compute import offers
 from krater.models import ComputeJobKind, LivePrice, LivePriceUsage, LiveQuote
-from krater.providers import ComputeProvider, ProviderError, ProviderRateLimitedError
+from krater.providers import ComputeProvider, ProviderError, ProviderRateLimitedError, pricing
 from krater.providers.money import microusd_to_usd, usd_to_microusd
-from krater.providers.types import RentalType
-from krater.services import compute_settings
+from krater.providers.types import Offer, RentalType
+from krater.services import compute_settings, provider_settings
 from krater.services.compute_settings import ComputePolicy
 
 #: A check this recent answers again without searching.
@@ -155,6 +155,17 @@ def refusal(session: Session, client: ComputeProvider, purpose: str, searches: i
     return None
 
 
+#: The provider live prices search. Vast's market only, for now.
+PROVIDER = "vast"
+
+
+def _budget_offers(session: Session, found: list[Offer]) -> list[Offer]:
+    """Offers at what the budget would pay for them (`krater.providers.pricing`): a live price is what the job would
+    be charged."""
+    multiplier = provider_settings.get(session, PROVIDER).price_multiplier_bp
+    return [pricing.budget_offer(offer, multiplier) for offer in found]
+
+
 def check(session: Session, client: ComputeProvider, key: str, *, now: datetime) -> LiveQuote | None:
     """Search Vast for the quote `key` names, unless it was checked within `QUOTE_FRESH`, and record the cheapest
     offers Krater would rent at what Krater would pay. Flushes; the caller commits."""
@@ -162,6 +173,7 @@ def check(session: Session, client: ComputeProvider, key: str, *, now: datetime)
     if row is None or (row.checked_at is not None and now - row.checked_at < QUOTE_FRESH):
         return row
     shape = Shape.from_json(row.shape)
+    cap = provider_settings.transfer_cap(session, PROVIDER, shape.transfer_cap_microusd_per_gb)
     why_not = refusal(session, client, PURPOSE_QUOTE, 1, now=now)
     if why_not is not None:
         row.error, row.checked_at, row.cheapest_microusd, row.offers = why_not, now, None, []
@@ -175,14 +187,15 @@ def check(session: Session, client: ComputeProvider, key: str, *, now: datetime)
         disk_gb=shape.disk_gb,
         box=shape.box,
         reliability_floor=shape.reliability_floor,
-        transfer_cap_microusd_per_gb=shape.transfer_cap_microusd_per_gb,
+        transfer_cap_microusd_per_gb=cap,
         limit=QUOTE_ROWS,
         order_by_price=True,
         min_cuda_major=shape.min_cuda_major,
+        multiplier_bp=provider_settings.get(session, PROVIDER).price_multiplier_bp,
     )
     count_searches(session, PURPOSE_QUOTE, 1, now=now)
     try:
-        found = client.search_offers(query)
+        found = _budget_offers(session, client.search_offers(query))
     except ProviderError:
         row.error, row.checked_at, row.cheapest_microusd, row.offers = (
             "Vast didn't answer Krater's search. Try again in a minute.",
@@ -203,7 +216,7 @@ def check(session: Session, client: ComputeProvider, key: str, *, now: datetime)
                     disk_gb=shape.disk_gb,
                     margin_percent=shape.bid_margin_percent,
                     max_microusd=10**12,
-                    transfer_cap_microusd_per_gb=shape.transfer_cap_microusd_per_gb,
+                    transfer_cap_microusd_per_gb=cap,
                 )
             )
         ),
@@ -259,6 +272,7 @@ def check_table(
     commits there, so the page fills in as it goes). A quota refusal or a rate limit ends the run, marking the rows
     left with why; another failure marks only its row. Returns the searches made."""
     policy = compute_settings.global_policy(session)
+    cap = provider_settings.transfer_cap(session, PROVIDER, policy.transfer_cap_microusd_per_gb)
     waiting = [
         row
         for row in session.scalars(sa.select(LivePrice).order_by(LivePrice.gpu_name, LivePrice.rental_type))
@@ -282,14 +296,15 @@ def check_table(
             disk_gb=disk_gb,
             box=False,
             reliability_floor=policy.reliability_floor,
-            transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
+            transfer_cap_microusd_per_gb=cap,
             limit=TABLE_ROWS,
             order_by_price=True,
+            multiplier_bp=provider_settings.get(session, PROVIDER).price_multiplier_bp,
         )
         count_searches(session, PURPOSE_TABLE, 1, now=now)
         searched += 1
         try:
-            found = client.search_offers(query)
+            found = _budget_offers(session, client.search_offers(query))
         except ProviderRateLimitedError:
             _give_up(waiting[i:], "Vast asked Krater to slow down. Try again in a few minutes.", now=clock())
             on_row()
@@ -303,7 +318,7 @@ def check_table(
         costs = sorted(
             usd_to_microusd(offer.full_hourly(row.rental_type, disk_gb))
             for offer in found
-            if offer.num_gpus == 1 and offers.within_transfer_cap(offer, policy.transfer_cap_microusd_per_gb)
+            if offer.num_gpus == 1 and offers.within_transfer_cap(offer, cap)
         )
         row.cheapest_microusd = costs[0] if costs else None
         row.error = None

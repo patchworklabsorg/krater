@@ -11,11 +11,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute import search_quota
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.config import get_settings
@@ -30,7 +31,15 @@ from krater.models import (
 )
 from krater.models.compute_settings import GLOBAL_ID
 from krater.providers.types import SearchQuota
-from krater.services import budget, compute_halt, compute_jobs, compute_settings, compute_watch, ops_alerts
+from krater.services import (
+    budget,
+    compute_halt,
+    compute_jobs,
+    compute_settings,
+    compute_watch,
+    ops_alerts,
+    provider_settings,
+)
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
 from krater.web.csrf import verify_csrf_token
@@ -104,10 +113,42 @@ def _switch_view(db_session: Session) -> dict:
     }
 
 
+_TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "transfer_cap_microusd_per_gb")
+
+
+def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[dict]:
+    """Each registered provider's own settings (`krater.services.provider_settings`), for its row on the page."""
+    enabled = providers.active(get_settings())
+    rows = []
+    for name, info in sorted(providers.registered().items()):
+        own = provider_settings.get(db_session, name)
+        mine = posted if posted is not None and posted.get("provider") == name else None
+        rows.append(
+            {
+                "name": name,
+                "title": info.title,
+                "enabled": enabled is not None and enabled.name == name,
+                "bids": info.capabilities.bids,
+                "settings": own,
+                "multiplier": mine["price_multiplier"]
+                if mine
+                else provider_settings.format_multiplier(own.price_multiplier_bp),
+                "transfer_cap": mine["transfer_cap"]
+                if mine
+                else compute_settings.format_value(_TRANSFER_FIELD, own.transfer_cap_microusd_per_gb),
+                "reason": mine["reason"] if mine else "",
+                "errors": (errors or {}) if mine else {},
+            }
+        )
+    return rows
+
+
 def _global_page(
     request: Request,
     db_session: Session,
     *,
+    provider_errors=None,
+    provider_posted=None,
     errors=None,
     posted=None,
     reason="",
@@ -141,6 +182,8 @@ def _global_page(
             "org_errors": org_errors or {},
             "org_reason": org_reason,
             "switch": _switch_view(db_session),
+            "provider_rows": _providers_view(db_session, errors=provider_errors, posted=provider_posted),
+            "global_transfer_cap": compute_settings.format_value(_TRANSFER_FIELD, policy.transfer_cap_microusd_per_gb),
             "switch_errors": switch_errors or {},
             "switch_reason": switch_reason,
             "caps": compute_halt.cap_statuses(db_session, datetime.now(UTC)),
@@ -445,3 +488,93 @@ async def update_project_compute_settings(
 
 
 __all__ = ["router"]
+
+
+def _provider_or_404(name: str) -> providers.ProviderInfo:
+    info = providers.registered().get(name)
+    if info is None:
+        raise HTTPException(status_code=404)
+    return info
+
+
+@router.post("/admin/compute/providers/{name}", dependencies=[Depends(verify_csrf_token)])
+async def update_provider_settings(
+    name: str,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    """A provider's price multiplier and its own transfer cap (`krater.services.provider_settings`)."""
+    info = _provider_or_404(name)
+    form = await request.form()
+    posted = {
+        "provider": name,
+        "price_multiplier": str(form.get("price_multiplier", "")),
+        "transfer_cap": str(form.get("transfer_cap", "")),
+        "reason": str(form.get("reason", "")),
+    }
+    try:
+        multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
+        try:
+            cap = compute_settings.parse_value(_TRANSFER_FIELD, posted["transfer_cap"])
+        except ValidationFailed:
+            raise ValidationFailed({"transfer_cap": "Enter a price in USD per TB, or leave it blank."}) from None
+        provider_settings.update(
+            db_session,
+            actor,
+            name,
+            price_multiplier_bp=multiplier,
+            transfer_cap_microusd_per_gb=cap,
+            reason=posted["reason"],
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _global_page(request, db_session, provider_errors=exc.errors, provider_posted=posted, status_code=422)
+    db_session.commit()
+    flash(request, f"{info.title} settings saved. New rentals use them; running machines keep theirs.", "success")
+    return RedirectResponse(f"/admin/compute#provider-{name}", status_code=303)
+
+
+@router.post("/admin/compute/providers/{name}/stop", dependencies=[Depends(verify_csrf_token)])
+async def stop_provider(
+    name: str,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    info = _provider_or_404(name)
+    form = await request.form()
+    reason = str(form.get("reason", ""))
+    mode = str(form.get("mode", compute_halt.STOP_REGULAR))
+    try:
+        provider_settings.pause(db_session, actor, name, reason=reason, now=datetime.now(UTC), mode=mode)
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
+        return RedirectResponse(f"/admin/compute#provider-{name}", status_code=303)
+    db_session.commit()
+    flash(
+        request, f"{info.title} stopped. Within a minute Krater rents nothing there and stops its machines.", "success"
+    )
+    return RedirectResponse(f"/admin/compute#provider-{name}", status_code=303)
+
+
+@router.post("/admin/compute/providers/{name}/start", dependencies=[Depends(verify_csrf_token)])
+async def start_provider(
+    name: str,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    info = _provider_or_404(name)
+    form = await request.form()
+    reason = str(form.get("reason", ""))
+    try:
+        provider_settings.resume(db_session, actor, name, reason=reason, now=datetime.now(UTC))
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
+        return RedirectResponse(f"/admin/compute#provider-{name}", status_code=303)
+    db_session.commit()
+    flash(request, f"{info.title} is back on. Its queued jobs start on the next pass.", "success")
+    return RedirectResponse(f"/admin/compute#provider-{name}", status_code=303)

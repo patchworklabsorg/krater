@@ -167,6 +167,29 @@ Off by default. With the organization limit "Credit reserve" above 0 hours, a jo
 account's credit, read in the last 2 hours, wouldn't cover that many hours of every machine Krater holds plus the new
 one. With no fresh reading nothing is held back: a wrong or missing reading mustn't stop all compute.
 
+### Per-provider settings
+
+Admins set three things for each provider on `/admin/compute` under **Providers**
+(`krater.services.provider_settings`, the `compute_provider_settings` table; no row means the defaults). Each change
+needs a reason and writes an `AuditEvent`.
+
+- **Its own stop switch**, with the global switch's two modes. A stopped provider's pass rents nothing and stops its
+  machines (saving first for a regular stop). The global stop switch still stops everything.
+- **The price multiplier** (basis points, 10000 = 1.00×, from 0.01× to 10×). Every offer passes through
+  `krater.providers.pricing.budget_offer` as it arrives, so a job's target and max, the project's hourly cap, the budget
+  hold, spend, and the prices members see are all the multiplied price: at 0.2× a machine the provider charges
+  $1.00/h costs the budget $0.20/h. The search asks the provider for its own prices, so a job's limit and the transfer
+  cap are divided back (rounded up) before they're sent (`offers.shape_query`). A rental keeps the multiplier it was
+  rented at (`compute_instances.price_multiplier_bp`), and the hourly correction multiplies the provider's charges by
+  it (`charged_microusd` stays what was charged). A provider that takes bids (Vast) stays at 1.00×: its bids, bid
+  raises and outbid checks are in its own dollars.
+- **Its own transfer price cap**, in place of the global one; blank uses the global cap. It is compared with the
+  multiplied price.
+
+The organization's daily and monthly spending caps and the credit reserve count the provider's own prices, since they
+protect real money: spend snapshots keep `list_spend_cents` where it differs from the budget estimate, and
+`compute_halt` reads that. Project budgets and a job's spend cap count the multiplied price.
+
 ### Out of credit
 
 Always on. Vast stops every machine of an account with no credit. When a running machine stops without Krater

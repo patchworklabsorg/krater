@@ -458,6 +458,10 @@ Uploads use presigned URLs, and only objects from approved completion revisions 
 - **Spend** is Krater's live estimate from the price each machine was actually rented at (disk from create, GPU only
   while running), corrected every hour from Vast's own charges. A correction downwards reaches Quilt as
   `spend.corrected`.
+- **Price multiplier** (added Nov 26, 2026). An admin can set, per provider, the multiple of its own price a budget
+  pays: at 0.2× a $1.00/h machine costs the budget $0.20/h. A rental keeps the multiplier it was rented at. Budgets,
+  holds, a job's target and max, and its spend cap count the multiplied price; the organization's spending caps and
+  the credit reserve count the provider's own. Vast takes bids, so it stays at 1.00×.
 - **Enforcement** (details in [compute/scheduler.md](compute/scheduler.md)): Krater only rents within the project's
   hourly cap and remaining budget (holding a job's expected cost), warns the project channel at 80% of the ceiling and
   again at 95% (a final warning to save work), and stops and destroys the project's machines one minute before it

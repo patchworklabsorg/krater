@@ -40,7 +40,7 @@ from krater.models import (
     Project,
     SpendReconciliation,
 )
-from krater.providers import ComputeProvider
+from krater.providers import ComputeProvider, pricing
 from krater.providers.money import usd_to_microusd
 from krater.services import audit, budget, compute_settings
 from krater.services.compute_jobs import AUDIT_TRANSFER_WARNING
@@ -124,11 +124,14 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
 
     by_project: dict[uuid.UUID, list[tuple[ComputeInstance, int, int]]] = {}
     for row in rows:
-        actual = actual_by_instance.get(row.provider_instance_id)
-        if actual is None:
+        charged = actual_by_instance.get(row.provider_instance_id)
+        if charged is None:
             continue  # nothing charged yet (just created): keep the estimate
         estimate = row.accrued_microusd
-        row.charged_microusd = actual
+        # The provider's own figures stay as charged; the budget's is the charge times the rental's multiplier, like
+        # the estimate it replaces (`krater.providers.pricing`).
+        actual = pricing.multiply_microusd(charged, row.price_multiplier_bp)
+        row.charged_microusd = charged
         row.transfer_charged_microusd = transfer_by_instance.get(row.provider_instance_id, 0)
         row.charged_items = items_by_instance.get(row.provider_instance_id) or None
         row.charged_at = now

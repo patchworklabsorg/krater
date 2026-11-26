@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 
@@ -63,6 +63,7 @@ from krater.providers import (
     ProviderRequestFailedError,
     ProviderSearchQuotaError,
     ProviderUnavailableError,
+    pricing,
 )
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import Instance, Offer, RentalType
@@ -80,6 +81,7 @@ from krater.services import (
     image_checks,
     job_costs,
     network_watch,
+    provider_settings,
     smoke,
     workspaces,
 )
@@ -327,6 +329,9 @@ class Scheduler:
         if provider is None:
             raise ValueError("Krater Compute is off: no provider to schedule on")
         self.provider = provider
+        # What an admin set for this provider (`krater.services.provider_settings`): its price multiplier and its own
+        # transfer cap, read once a pass.
+        self.provider_settings = provider_settings.get(session, provider.name)
         self.now = now
         # `None` when the runner binary isn't there to serve: nothing new is rented (it couldn't start).
         self.runner_sha256 = runner_sha256
@@ -357,8 +362,8 @@ class Scheduler:
         spend.record_snapshots(self.session, changed, now=self.now)
         self.session.commit()
         self._enforce_budgets()
-        self.halt = compute_halt.halt_reason(self.session, self.now)
-        self.save_first = compute_halt.saves_first(self.session)
+        self.halt = compute_halt.halt_reason(self.session, self.now, provider=self.provider)
+        self.save_first = compute_halt.saves_first(self.session, provider=self.provider.name)
         compute_halt.record(self.session, self.halt, now=self.now)
         self.session.commit()
 
@@ -406,7 +411,12 @@ class Scheduler:
 
     def _policy(self, project: Project) -> ComputePolicy:
         if project.id not in self._policies:
-            self._policies[project.id] = compute_settings.effective_policy(self.session, project)
+            policy = compute_settings.effective_policy(self.session, project)
+            own_cap = self.provider_settings.transfer_cap_microusd_per_gb
+            if own_cap is not None:
+                # The provider's own transfer price cap replaces the project's (an admin set it for that provider).
+                policy = replace(policy, transfer_cap_microusd_per_gb=own_cap)
+            self._policies[project.id] = policy
         return self._policies[project.id]
 
     # -- 1. Budgets ------------------------------------------------------------------------------------
@@ -1977,7 +1987,10 @@ class Scheduler:
         running = self.session.scalars(
             sa.select(ComputeInstance).where(self._ours(), ComputeInstance.state.in_(spend.BILLING_STATES))
         )
-        hourly = sum(spend.hourly_rate_microusd(row) for row in running) + choice.full_microusd
+        # The provider's own prices: the credit pays those, not the multiplied ones.
+        hourly = sum(spend.list_microusd(row, spend.hourly_rate_microusd(row)) for row in running) + (
+            pricing.list_microusd(choice.full_microusd, self.provider_settings.price_multiplier_bp)
+        )
         if credit.credit_microusd >= hourly * hours:
             return None
         return (
@@ -2003,6 +2016,7 @@ class Scheduler:
             limit=SEARCH_LIMIT,
             max_price_microusd=limit,
             min_cuda_major=job.min_cuda_major,
+            multiplier_bp=self.provider_settings.price_multiplier_bp,
         )
         key = query.cache_key()
         # The price is part of what's paced: an escalated job (a higher limit) searches at once.
@@ -2014,7 +2028,11 @@ class Scheduler:
                 return None
             if not self.pacer.due(pace_key, now=self.now, quota=quota):
                 return None
-            self._searches[key] = self.client.search_offers(query)
+            # Every price from here on is what the budget pays: the provider's own times its multiplier.
+            multiplier = self.provider_settings.price_multiplier_bp
+            self._searches[key] = [
+                pricing.budget_offer(offer, multiplier) for offer in self.client.search_offers(query)
+            ]
         self._searched.add(pace_key)
         return pace_key, self._searches[key]
 
@@ -2087,6 +2105,7 @@ class Scheduler:
             interruptible=choice.rental_type == "bid",
             gpu_microusd=choice.gpu_microusd,
             disk_microusd=choice.disk_microusd,
+            price_multiplier_bp=self.provider_settings.price_multiplier_bp,
             transfer_in_microusd_per_gb=choice.offer.transfer_in_microusd_per_gb,
             transfer_out_microusd_per_gb=choice.offer.transfer_out_microusd_per_gb,
             link_down_mbps=_mbps(choice.offer.inet_down_mbps),
