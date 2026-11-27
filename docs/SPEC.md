@@ -42,6 +42,12 @@ the member picks one per job from those the project may use: every enabled provi
 project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
 members.
 
+A job may be CPU only (added Nov 27, 2026): no GPU (`num_gpus = 0`), with the CPU cores it needs (1 to 512) and,
+optionally, at least so much memory. Only a provider with CPU-only machines (`ProviderInfo.cpu_only`) runs one; Vast
+has none, so submit refuses a CPU-only job for Vast, naming it. The job form offers the choice only when a provider
+the project may use has CPU-only machines, so a Vast-only Krater looks as before. A GPU job may give cores and memory
+as minimums too.
+
 **Core capabilities**
 
 - Proposal submission, with drafts and resubmission after rejection

@@ -39,12 +39,21 @@
     {% if job.kind.value == "job" %}<dt>Checkpoint uploads</dt><dd>changed files in <code>$KRATER_CHECKPOINT_DIR</code> go up every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes{% if not job.checkpoint_upload_minutes %} (the default){% endif %}, and when the command ends</dd>{% endif %}
     {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest.strftime("%H:%M UTC") }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
     {% if job.input_names %}<dt>Inputs</dt><dd>{% for name in job.input_names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %} ({{ job.inputs_bytes | filesize }}), in <code>$KRATER_INPUT_DIR</code></dd>{% endif %}
-    <dt>GPU</dt>
-    <dd>
-      {{ job.num_gpus }} &times;
-      {% if job.gpu_names %}{{ job.gpu_names | join(", ") }}{% else %}any GPU with {{ job.min_gpu_ram_gb }} GB or more{% endif %},
-      {{ job.disk_gb }} GB disk
-    </dd>
+    {% if job.cpu_only %}
+      <dt>Machine</dt>
+      <dd>
+        CPU only, {{ job.cores_text }}{% if job.memory_gb %}, {{ job.memory_gb }} GB memory{% endif %},
+        {{ job.disk_gb }} GB disk
+      </dd>
+    {% else %}
+      <dt>GPU</dt>
+      <dd>
+        {{ job.num_gpus }} &times;
+        {% if job.gpu_names %}{{ job.gpu_names | join(", ") }}{% else %}any GPU with {{ job.min_gpu_ram_gb }} GB or more{% endif %},
+        {% if job.cpu_cores %}at least {{ job.cores_text }}, {% endif %}{% if job.memory_gb %}{{ job.memory_gb }} GB memory, {% endif %}
+        {{ job.disk_gb }} GB disk
+      </dd>
+    {% endif %}
     <dt>Price</dt>
     <dd>
       {% if job.is_limit_order %}

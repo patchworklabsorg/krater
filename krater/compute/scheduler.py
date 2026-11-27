@@ -56,7 +56,7 @@ from krater.models import (
     ComputeOutbid,
     Project,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
 from krater.providers import (
     ComputeProvider,
     Phase,
@@ -251,6 +251,19 @@ def _stopped(row: ComputeInstance) -> dict:
 
 def _cents(cents: int) -> str:
     return f"${cents / 100:,.2f}"
+
+
+def _several_models(job: ComputeJob) -> bool:
+    """Whether offers rank by performance per dollar (several GPU models) rather than by cost. A CPU-only job has no
+    GPU score to rank by, so it takes the cheapest."""
+    return job.num_gpus > 0 and len(job.gpu_names) != 1
+
+
+def _machine_words(job: ComputeJob, offer: Offer) -> str:
+    """Says "2 × RTX 4090", or "8 cores" for a CPU-only job (the offer's own count when it says, else the job's)."""
+    if job.cpu_only:
+        return cores_text(offer.cpu_cores or job.cpu_cores or 0)
+    return f"{job.num_gpus} × {offer.gpu_name}"
 
 
 def _dollars(microusd: int) -> str:
@@ -1076,6 +1089,8 @@ class Scheduler:
         After the GPU is busy again, a new idle stretch can warn again."""
         minutes = policy.job_idle_warn_minutes
         beat = row.last_heartbeat or {}
+        if job.cpu_only:
+            return  # no GPU to be idle: a CPU-only machine's runner reports no GPU use
         if minutes <= 0 or "gpu_util" not in beat or row.runner_starts < row.runner_starts_needed:
             return  # off, nothing to judge by, or a heartbeat from before the container restarted
         if not self._beat_is_fresh(row):
@@ -1794,7 +1809,7 @@ class Scheduler:
             margin_percent=policy.bid_margin_percent,
             limit_microusd=limit,
             max_microusd=limit,
-            several_models=len(job.gpu_names) != 1,
+            several_models=_several_models(job),
             transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
             transfer=_transfer(job),
         )
@@ -1980,7 +1995,7 @@ class Scheduler:
             margin_percent=policy.bid_margin_percent,
             limit_microusd=limit,
             max_microusd=min(job.max_microusd, cap_microusd),
-            several_models=len(job.gpu_names) != 1,
+            several_models=_several_models(job),
             exclude=taken,
             transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
             transfer=transfer,
@@ -2176,6 +2191,8 @@ class Scheduler:
             max_price_microusd=limit,
             min_cuda_major=job.min_cuda_major,
             multiplier_bp=self.provider_settings.price_multiplier_bp,
+            min_cpu_cores=job.cpu_cores,
+            min_memory_gb=job.memory_gb,
         )
         key = query.cache_key()
         # The price is part of what's paced: an escalated job (a higher limit) searches at once.
@@ -2284,7 +2301,7 @@ class Scheduler:
         self.session.add(row)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
-        job.state_reason = f"Renting {job.num_gpus} × {choice.offer.gpu_name} at {_dollars(choice.full_microusd)}."
+        job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
         job.hold_cents = hold_cents
         taken.add(choice.offer.id)
         _event(

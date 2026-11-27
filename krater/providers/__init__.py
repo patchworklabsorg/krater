@@ -173,6 +173,9 @@ class ProviderInfo:
     #: after the runner and Krater destroys the machine: Vast restarts a container whose main process ends. Not a
     #: `Capabilities` flag: it is how a machine ends, not something Krater offers members.
     ends_on_exit: bool = False
+    #: It rents machines with no GPU, so a CPU-only job (`num_gpus = 0`) may run on it. A `ProviderInfo` flag, not a
+    #: `Capabilities` one, because Vast lacks it and Vast's tests require it to have every capability.
+    cpu_only: bool = False
     #: Who pays for its machines (docs/SPEC.md "Budgets"): `cash` (Vast, paid from Patchwork's money, the only spend
     #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
     #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).

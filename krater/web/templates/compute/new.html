@@ -115,6 +115,7 @@
 
     <fieldset class="form-fieldset">
       <legend>Machine</legend>
+      {% set cpu_job = posted.machine == "cpu" %}
       {% if provider_choices %}
         <div class="field">
           <span class="field-label">Where it runs</span>
@@ -128,8 +129,19 @@
       {% elif errors.provider %}
         <p class="field-error">{{ errors.provider }}</p>
       {% endif %}
+      {% if errors.num_gpus and cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
       {% for note in multiplier_notes %}<p class="field-hint">{{ note }}</p>{% endfor %}
-      <div class="field">
+      {% if cpu_titles %}
+        <div class="field">
+          <span class="field-label">Machine</span>
+          <div class="choice-list">
+            <label><input type="radio" name="machine" value="gpu" data-role="machine-choice" {% if not cpu_job %}checked{% endif %}> GPUs</label>
+            <label><input type="radio" name="machine" value="cpu" data-role="machine-choice" {% if cpu_job %}checked{% endif %}> CPU only</label>
+          </div>
+          <p class="field-hint">CPU-only machines run on {{ cpu_titles | join(" or ") }}. A CPU-only job gives its cores, and the GPU fields aren't used.</p>
+        </div>
+      {% endif %}
+      <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
         <span class="field-label">GPU models</span>
         <div class="choice-list">
           {% for name in gpus %}
@@ -139,16 +151,28 @@
         {% if errors.gpu_names %}<p class="field-error">{{ errors.gpu_names }}</p>{% endif %}
       </div>
       <div class="form-grid">
-        <div class="field">
+        <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
           <label for="job-vram">Or any GPU with at least (GB of memory)</label>
           <input type="text" inputmode="numeric" id="job-vram" name="min_vram" value="{{ posted.min_vram or '' }}">
           {% if errors.min_gpu_ram_gb %}<p class="field-error">{{ errors.min_gpu_ram_gb }}</p>{% endif %}
         </div>
-        <div class="field">
+        <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
           <label for="job-gpus">GPUs</label>
           <input type="text" inputmode="numeric" id="job-gpus" name="num_gpus" value="{{ posted.num_gpus or '1' }}">
-          {% if errors.num_gpus %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
+          {% if errors.num_gpus and not cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
         </div>
+        {% if cpu_titles %}
+          <div class="field">
+            <label for="job-cores">CPU cores (at least; required for CPU only)</label>
+            <input type="text" inputmode="numeric" id="job-cores" name="cpu_cores" value="{{ posted.cpu_cores or '' }}">
+            {% if errors.cpu_cores %}<p class="field-error">{{ errors.cpu_cores }}</p>{% endif %}
+          </div>
+          <div class="field">
+            <label for="job-memory">Memory (GB, at least; optional)</label>
+            <input type="text" inputmode="numeric" id="job-memory" name="memory_gb" value="{{ posted.memory_gb or '' }}">
+            {% if errors.memory_gb %}<p class="field-error">{{ errors.memory_gb }}</p>{% endif %}
+          </div>
+        {% endif %}
         <div class="field">
           <label for="job-disk">Disk (GB)</label>
           <input type="text" inputmode="numeric" id="job-disk" name="disk_gb" value="{{ posted.disk_gb or '32' }}">

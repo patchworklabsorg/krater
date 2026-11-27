@@ -15,7 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from krater.providers import Capabilities, ComputeProvider, Launch, Phase, ProviderInfo, register, registered
+from krater.providers import Capabilities, ComputeProvider, Launch, Phase, ProviderInfo, gpus, register, registered
 from krater.providers.errors import ProviderRequestFailedError, ProviderUnavailableError
 from krater.providers.types import Charge, ChargeItem, Instance, Offer, OfferQuery, SearchQuota
 
@@ -51,6 +51,19 @@ def cloud_offer(offer_id: str, gpu_name: str = "RTX 3060", *, hourly: str = "0.0
         transfer_out_microusd_per_gb=2_000,
         reliability=0.99,
         perf=None,
+    )
+
+
+def cpu_offer(
+    offer_id: str, *, cores: int = 8, memory_gb: int = 32, hourly: str = "0.04", spot: str | None = "0.02"
+) -> Offer:
+    """One of the cloud's CPU-only machine types (`num_gpus = 0`), priced as `cloud_offer`'s."""
+    return dataclasses.replace(
+        cloud_offer(offer_id, gpus.CPU, hourly=hourly, spot=spot),
+        num_gpus=0,
+        gpu_ram_mb=None,
+        cpu_cores=cores,
+        memory_gb=memory_gb,
     )
 
 
@@ -106,7 +119,13 @@ class FakeCloud(ComputeProvider):
     def search_offers(self, query: OfferQuery) -> list[Offer]:
         self._call("search_offers")
         self.queries.append(query)
-        found = [o for o in self.offers if not query.gpu_names or o.gpu_name in query.gpu_names]
+        # A CPU-only search (`num_gpus = 0`) finds only CPU-only machines, and a GPU search none of them.
+        found = [o for o in self.offers if (o.num_gpus == 0) == (query.num_gpus == 0)]
+        found = [o for o in found if not query.gpu_names or o.gpu_name in query.gpu_names]
+        if query.min_cpu_cores is not None:
+            found = [o for o in found if o.cpu_cores is not None and o.cpu_cores >= query.min_cpu_cores]
+        if query.min_memory_gb is not None:
+            found = [o for o in found if o.memory_gb is not None and o.memory_gb >= query.min_memory_gb]
         if query.rental_type == "bid":
             found = [o for o in found if o.interruptible_price is not None]
         return found[: query.limit]
@@ -228,6 +247,7 @@ def register_fake_cloud(
     funding: str = "cash",
     self_stop_method: str = "shutdown",
     ends_on_exit: bool = False,
+    cpu_only: bool = False,
     **capabilities: bool,
 ) -> ProviderInfo:
     """Register a `FakeCloud` provider called `name` (its client comes from the test, through `run_all`'s `clients`),
@@ -243,10 +263,11 @@ def register_fake_cloud(
         machine_is_host=False,
         funding=funding,
         ends_on_exit=ends_on_exit,
+        cpu_only=cpu_only,
     )
     assert name not in registered() or registered()[name].title == "Fake Cloud"
     register(info)
     return info
 
 
-__all__ = ["CLOUD_CAPABILITIES", "FakeCloud", "cloud_offer", "register_fake_cloud"]
+__all__ = ["CLOUD_CAPABILITIES", "FakeCloud", "cloud_offer", "cpu_offer", "register_fake_cloud"]

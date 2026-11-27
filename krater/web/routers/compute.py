@@ -317,6 +317,7 @@ def _form_page(
     # The newest sample's time: the table is Krater's hourly check, not live prices, and says so.
     sampled_at = max((sample.sampled_at for sample in latest), default=None)
     age_minutes = None if sampled_at is None else max(0, int((datetime.now(UTC) - sampled_at).total_seconds() // 60))
+    choices = provider_settings.choices(db_session, weave_client, project)
     return templates.TemplateResponse(
         request,
         "compute/new.html",
@@ -350,16 +351,14 @@ def _form_page(
             **_verification(db_session, weave_client, project),
             "weave_verification_url": weave_links.verification_url(),
             # Where the job runs, offered only when more than one provider is enabled (`provider_settings.choices`).
-            "provider_choices": _provider_choices(db_session, weave_client, project),
+            "provider_choices": choices if len(choices) > 1 else [],
+            # CPU only, offered only when a provider the project may use has CPU-only machines: a Vast-only Krater
+            # shows the form as it always did.
+            "cpu_titles": [c.title for c in choices if c.refused is None and c.info.cpu_only],
             "multiplier_notes": _multiplier_notes(db_session, project),
         },
         status_code=status_code,
     )
-
-
-def _provider_choices(session: Session, weave_client: WeaveClient, project: Project) -> list:
-    found = provider_settings.choices(session, weave_client, project)
-    return found if len(found) > 1 else []
 
 
 def _multiplier_notes(session: Session, project: Project) -> list[str]:
@@ -436,7 +435,10 @@ def _posted_from(job: ComputeJob) -> dict:
         "command": job.command or "",
         "gpu": list(job.gpu_names),
         "min_vram": str(job.min_gpu_ram_gb) if job.min_gpu_ram_gb else "",
-        "num_gpus": str(job.num_gpus),
+        "num_gpus": str(job.num_gpus or 1),
+        "machine": "cpu" if job.cpu_only else "gpu",
+        "cpu_cores": "" if job.cpu_cores is None else str(job.cpu_cores),
+        "memory_gb": "" if job.memory_gb is None else str(job.memory_gb),
         "disk_gb": str(job.disk_gb),
         "data_in_gb": "" if job.data_in_gb is None else str(job.data_in_gb),
         "data_out_gb": "" if job.data_out_gb is None else str(job.data_out_gb),
@@ -481,6 +483,9 @@ async def submit_job(
     try:
         kind = ComputeJobKind.BOX if posted.get("kind") == "box" else ComputeJobKind.JOB
         min_vram = posted.get("min_vram", "").strip()
+        # CPU only: the GPU fields are hidden and not read (as the price fields of the order not chosen).
+        cpu_only = posted.get("machine") == "cpu"
+        cores, memory = posted.get("cpu_cores", "").strip(), posted.get("memory_gb", "").strip()
         data_in, data_out = posted.get("data_in_gb", "").strip(), posted.get("data_out_gb", "").strip()
         upload_every = posted.get("checkpoint_upload_minutes", "").strip()
         spend_cap = posted.get("max_spend", "").strip()
@@ -496,9 +501,11 @@ async def submit_job(
             image=posted.get("image", "").strip(),
             command=posted.get("command") or None,
             kind=kind,
-            gpu_names=tuple(posted["gpu"]),
-            min_gpu_ram_gb=_int(min_vram, "min_gpu_ram_gb", "GPU memory") if min_vram else None,
-            num_gpus=_int(posted.get("num_gpus", "1"), "num_gpus", "GPUs"),
+            gpu_names=() if cpu_only else tuple(posted["gpu"]),
+            min_gpu_ram_gb=_int(min_vram, "min_gpu_ram_gb", "GPU memory") if min_vram and not cpu_only else None,
+            num_gpus=0 if cpu_only else _int(posted.get("num_gpus", "1"), "num_gpus", "GPUs"),
+            cpu_cores=_int(cores, "cpu_cores", "CPU cores") if cores else None,
+            memory_gb=_int(memory, "memory_gb", "memory") if memory else None,
             disk_gb=_int(posted.get("disk_gb", "32"), "disk_gb", "disk"),
             target_microusd=target,
             max_microusd=high,

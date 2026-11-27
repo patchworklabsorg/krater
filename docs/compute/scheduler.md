@@ -65,7 +65,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    - job finished (cancelled, failed, succeeded) → machine destroyed;
    - a running batch job whose runner reports GPU use under 5% for `job_idle_warn_minutes` (per project, default 30;
      0 is off) → one `compute_job_idle` audit event, posted in the project's channel. Warn only: nothing stops. It
-     warns again only after the GPU has been busy in between.
+     warns again only after the GPU has been busy in between. Never for a CPU-only job: it has no GPU, and its
+     runner sends no `gpu_util` (without `nvidia-smi` the runner reports no GPU use rather than 0%).
 5. **Notify endings.** Every batch job that finished since the last pass gets one `compute_job_ended` audit event
    (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
    member aren't posted; a job that ended over an hour ago (a backlog after downtime) is marked and skipped.
@@ -78,7 +79,10 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    place) waits too, with no search. For each other job, search offers for its shape (GPU models or minimum VRAM, GPU
    count, disk, the reliability floor), price every offer at full hourly cost (the bid, min bid plus the margin, or
    `dph_base` on demand, plus disk), and take the cheapest at or under the target (several GPU models: best
-   performance per dollar). After `max_wait_minutes` the job does what the member chose: keep waiting, accept up to
+   performance per dollar; a CPU-only job, with no GPU score, always takes the cheapest). A CPU-only job's search asks
+   for `num_gpus = 0` with its `cpu_cores` and `memory_gb` as minimums (a GPU job's minimums go in its search too),
+   its instance row's `gpu_name` is `CPU`, and its reasons say "Renting 8 cores at ..." rather than a GPU model. After
+   `max_wait_minutes` the job does what the member chose: keep waiting, accept up to
    its max price, switch to on demand up to its max price, or cancel.
 
    Searches are paced (`search_pacing.py`), because Vast counts their rows against a daily quota
@@ -153,7 +157,8 @@ It writes a `limits_changed` event, and an audit event when an admin makes the c
 
 A job whose image says its CUDA version (`docs/compute/images.md`) only takes offers with `cuda_max_good` at least
 its major version (`offers.shape_query(min_cuda_major=...)`), so a CUDA 13 image isn't put on a host whose driver
-only runs 12.
+only runs 12. A CPU-only job has no driver to match: submit stores no `min_cuda_major` for it, and its search sends
+no CUDA filter. Live price checks and Krater's GPU price history skip CPU-only jobs too.
 
 ### Checkpoints overdue
 

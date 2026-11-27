@@ -70,7 +70,7 @@ runs it against Vast (the real `VastClient` against `FakeVast`) and `FakeCloud`.
    `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
    as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
    is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
-   `Capabilities` (Vast's tests require it to have every capability). Add its name to `Settings.compute_mode`.
+   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. Add its name to `Settings.compute_mode`.
 4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
    `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
    against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
@@ -89,7 +89,8 @@ runs it against Vast (the real `VastClient` against `FakeVast`) and `FakeCloud`.
    - offers carry a canonical GPU name (`krater.providers.gpus`, and one of `ProviderInfo.gpu_names` when it lists
      them) and no negative price;
    - the runner's token is in neither the create request's repr nor any log line;
-   - with `charges`: the charges name the instances Krater made.
+   - with `charges`: the charges name the instances Krater made;
+   - with `cpu_only`: a CPU-only search (`num_gpus = 0`, minimum cores and memory) finds only CPU-only machines.
 5. **Run the scheduler suite against its fake** (`krater.providers.testing.FakeCloud` shows the shape a fake needs for
    `scheduler.run_all`). Then do a paid round on staging as [README.md](README.md#paid-checks) describes before
    production.
@@ -187,6 +188,17 @@ runs it against Vast (the real `VastClient` against `FakeVast`) and `FakeCloud`.
 - The runner reads its token from `KRATER_JOB_TOKEN_FILE` when set (for a provider that can't put it in the
   environment), and falls back to `$_CONDOR_SCRATCH_DIR/krater` before `/tmp/krater` for its directories.
 - `vast_instance_id` and `vast_api_url` go only to Vast machines. Details in [runner.md](runner.md).
+
+### CPU-only jobs (2026-11-27)
+
+- `ProviderInfo.cpu_only` (false for Vast): the provider rents machines with no GPU, so a job with `num_gpus = 0` (and
+  its `cpu_cores`) may run on it. Submit refuses a CPU-only job for any other provider, naming it. A `ProviderInfo`
+  flag for the same reason as `ends_on_exit`.
+- `OfferQuery.min_cpu_cores` and `min_memory_gb` carry a job's minimums; `num_gpus = 0` asks for CPU-only machines,
+  which the provider returns with `num_gpus = 0`, `gpu_name` `krater.providers.gpus.CPU` and `Offer.cpu_cores` (and
+  `memory_gb` when it knows). Vast's `query_body` maps the minimums to `cpu_cores_effective` and `cpu_ram` (not yet
+  checked against the live API) and raises on a `num_gpus = 0` query.
+- The contract kit checks a `cpu_only` provider's CPU-only search finds only CPU-only machines with enough cores.
 
 ## Generic clouds: AWS and GCP
 

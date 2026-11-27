@@ -12,8 +12,9 @@ A provider's test module imports these tests and gives them a `harness` fixture 
 The tests read the provider's capabilities and skip what they turn off (charges, say). What they pin is what Krater
 Compute relies on and can't check for itself: a machine is found by its label even when the create's answer was lost,
 a destroy is confirmed by `show_instance` returning `None`, every machine has a `Phase` whatever the provider says,
-every failure is a `krater.providers.errors` subclass, offers are priced and named in Krater's terms, and the runner's
-token never reaches a repr or a log line.
+every failure is a `krater.providers.errors` subclass, offers are priced and named in Krater's terms (a CPU-only
+search, with `ProviderInfo.cpu_only`, finds only CPU-only machines), and the runner's token never reaches a repr or a
+log line.
 """
 
 from __future__ import annotations
@@ -210,7 +211,7 @@ def test_contract_offers_carry_a_canonical_gpu_name_and_no_negative_price(harnes
     assert offers
     for offer in offers:
         assert gpus.canonical(offer.gpu_name) == offer.gpu_name, offer.gpu_name
-        assert isinstance(offer.id, str) and offer.num_gpus >= 1
+        assert isinstance(offer.id, str) and offer.num_gpus >= 1  # a GPU search finds no CPU-only machine
         prices = [offer.on_demand_price, offer.disk_price_gb_month, offer.fixed_hourly]
         if offer.interruptible_price is not None:
             prices.append(offer.interruptible_price)
@@ -218,6 +219,20 @@ def test_contract_offers_carry_a_canonical_gpu_name_and_no_negative_price(harnes
         assert offer.transfer_in_microusd_per_gb >= 0 and offer.transfer_out_microusd_per_gb >= 0
         if harness.info.gpu_names is not None:
             assert offer.gpu_name in harness.info.gpu_names
+
+
+def test_contract_a_cpu_only_search_finds_only_cpu_machines(harness: Harness) -> None:
+    if not harness.info.cpu_only:
+        pytest.skip("the provider has no CPU-only machines")
+    query = OfferQuery(rental_type=_rental(harness), num_gpus=0, min_cpu_cores=4, min_memory_gb=8)
+
+    offers = harness.client.search_offers(query)
+
+    assert offers, "a provider with cpu_only needs a CPU-only offer in its fake"
+    for offer in offers:
+        assert offer.num_gpus == 0 and offer.gpu_name == gpus.CPU, offer
+        assert offer.cpu_cores is not None and offer.cpu_cores >= 4
+        assert offer.memory_gb is None or offer.memory_gb >= 8
 
 
 # -- The runner's token ----------------------------------------------------------------------------------------

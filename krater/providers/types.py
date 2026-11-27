@@ -62,6 +62,10 @@ class Offer:
     location: str | None = None
     #: Dollars per hour billed whatever the machine does (a public IP address), on top of GPU and disk.
     fixed_hourly: Decimal = Decimal(0)
+    #: The machine's CPU cores and memory (GB), when the provider says. A CPU-only offer has `num_gpus = 0` and
+    #: `gpu_name` `krater.providers.gpus.CPU`.
+    cpu_cores: int | None = None
+    memory_gb: float | None = None
 
     def gpu_price(self, rental_type: RentalType) -> Decimal:
         """The GPU's own hourly price: the interruptible price for an interruptible rental, the on-demand price on
@@ -189,6 +193,10 @@ class OfferQuery:
     #: Sort by the price this rental type pays rather than the full hourly cost, so the first few rows are the
     #: cheapest: a live price check asks for only a few (`krater.services.live_prices`).
     order_by_price: bool = False
+    #: At least this many CPU cores and GB of memory (`ComputeJob.cpu_cores`, `memory_gb`). `num_gpus = 0` asks for
+    #: CPU-only machines, which only a provider with `ProviderInfo.cpu_only` has.
+    min_cpu_cores: int | None = None
+    min_memory_gb: int | None = None
 
     def cache_key(self) -> str:
         """A stable string for this exact search, for pacing and for sharing one search's answer within a pass.

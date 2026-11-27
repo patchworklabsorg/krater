@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from krater import providers
-from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer
+from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer, cpu_offer
 from krater.vast.client import VastClient
 from krater.vast.fake import API_HOST, FakeVast
 from tests.providers.contract import *  # noqa: F403
@@ -53,7 +53,9 @@ def _vast() -> Harness:
 
 
 def _cloud() -> Harness:
-    fake = FakeCloud(offers=[cloud_offer("c-1"), cloud_offer("c-2", "RTX 4090", hourly="0.40", spot=None)])
+    fake = FakeCloud(
+        offers=[cloud_offer("c-1"), cloud_offer("c-2", "RTX 4090", hourly="0.40", spot=None), cpu_offer("cpu-1")]
+    )
     info = providers.ProviderInfo(
         name="contract-cloud",
         title="Fake Cloud",
@@ -63,6 +65,7 @@ def _cloud() -> Harness:
         client=lambda settings: fake,
         create_request=lambda launch: launch,
         machine_is_host=False,
+        cpu_only=True,
     )
     return Harness(
         info=info,

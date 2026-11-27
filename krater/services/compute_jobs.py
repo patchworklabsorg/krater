@@ -193,6 +193,9 @@ MAX_DATA_GB = 100_000
 #: The same as `krater.compute.runner_api.CHECKPOINT_SYNC_SECONDS`, which a test keeps in step.
 DEFAULT_CHECKPOINT_UPLOAD_MINUTES = 10
 MAX_CHECKPOINT_UPLOAD_MINUTES = 60
+#: The most CPU cores and memory (GB) a job may ask for.
+MAX_CPU_CORES = 512
+MAX_MEMORY_GB = 4096
 
 
 @dataclass(frozen=True)
@@ -207,7 +210,11 @@ class JobSpec:
     kind: ComputeJobKind = ComputeJobKind.JOB
     gpu_names: tuple[str, ...] = ()
     min_gpu_ram_gb: int | None = None
+    # 0: CPU only (no GPU models or GPU memory), on a provider with `ProviderInfo.cpu_only`, with `cpu_cores` given.
     num_gpus: int = 1
+    # CPU cores (required for CPU only; a minimum for a GPU job) and memory, GB (an optional minimum).
+    cpu_cores: int | None = None
+    memory_gb: int | None = None
     disk_gb: int = 32
     interruptible: bool = True
     max_wait_minutes: int = 12 * 60
@@ -338,14 +345,27 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
         errors["command"] = "Enter the command to run."
     if spec.command is not None and len(spec.command) > 2000:
         errors["command"] = "The command can be up to 2,000 characters; put longer scripts in the image."
-    if not 1 <= spec.num_gpus <= 8:
+    if spec.num_gpus == 0:
+        # CPU only: its cores instead of GPU models (docs/compute/multi-cloud.md 4.9).
+        if spec.gpu_names:
+            errors["gpu_names"] = "A CPU-only job has no GPU models."
+        if spec.min_gpu_ram_gb is not None:
+            errors["min_gpu_ram_gb"] = "A CPU-only job has no GPU memory."
+        if spec.cpu_cores is None:
+            errors["cpu_cores"] = f"Choose how many CPU cores a CPU-only job needs (1 to {MAX_CPU_CORES})."
+    elif not 1 <= spec.num_gpus <= 8:
         errors["num_gpus"] = "Choose 1 to 8 GPUs."
+    else:
+        if not spec.gpu_names and spec.min_gpu_ram_gb is None:
+            errors["gpu_names"] = "Choose GPU models, or a minimum amount of GPU memory."
+        if spec.min_gpu_ram_gb is not None and not 1 <= spec.min_gpu_ram_gb <= 256:
+            errors["min_gpu_ram_gb"] = "Choose 1 to 256 GB of GPU memory."
+    if spec.cpu_cores is not None and not 1 <= spec.cpu_cores <= MAX_CPU_CORES:
+        errors["cpu_cores"] = f"Choose 1 to {MAX_CPU_CORES} CPU cores."
+    if spec.memory_gb is not None and not 1 <= spec.memory_gb <= MAX_MEMORY_GB:
+        errors["memory_gb"] = f"Choose 1 to {MAX_MEMORY_GB:,} GB of memory, or leave it blank."
     if not 8 <= spec.disk_gb <= 2000:
         errors["disk_gb"] = "Choose 8 to 2,000 GB of disk."
-    if not spec.gpu_names and spec.min_gpu_ram_gb is None:
-        errors["gpu_names"] = "Choose GPU models, or a minimum amount of GPU memory."
-    if spec.min_gpu_ram_gb is not None and not 1 <= spec.min_gpu_ram_gb <= 256:
-        errors["min_gpu_ram_gb"] = "Choose 1 to 256 GB of GPU memory."
     if spec.target_microusd <= 0:
         errors["target"] = "Enter a target price above zero."
     elif spec.target_microusd > spec.max_microusd:
@@ -407,6 +427,9 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
             errors["provider"] = f"Krater Compute doesn't run on {spec.provider!r} here. Choose {names}."
         elif len(enabled) > 1:
             errors["provider"] = f"Choose where the job runs: {', '.join(info.name for info in enabled)}."
+        elif spec.num_gpus == 0:
+            # No provider to ask (compute is off): a job here would be Vast's, which has none.
+            errors["num_gpus"] = "Krater Compute has no CPU-only machines here: choose a GPU."
         return
     can, title = provider.capabilities, provider.title
     if spec.kind is ComputeJobKind.BOX and not can.boxes:
@@ -421,6 +444,8 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
         errors["on_max_wait"] = f"{title} has no on-demand machines to switch to."
     if spec.on_max_wait is ComputeEscalation.RAISE_BID and not can.bids:
         errors["on_max_wait"] = f"{title} sets its own prices: there is no bid to raise."
+    if spec.num_gpus == 0 and not provider.cpu_only:
+        errors["num_gpus"] = f"{title} has no CPU-only machines: choose a GPU."
     if provider.gpu_names is not None:
         missing = [name for name in spec.gpu_names if gpus.canonical(name) not in provider.gpu_names]
         if missing:
@@ -456,7 +481,8 @@ def submit_job(
         spec = replace(spec, provider=chosen.name)
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
     report = check_image(registry, spec.image, spec=spec, session=session, now=now)
-    spec = replace(spec, min_cuda_major=report.min_cuda_major)
+    # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
+    spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
     funding_holds.require_not_held(project)
     clearance.require_team_cleared(session, weave_client, project)
     inputs_bytes = inputs_size(store, project, spec)
@@ -474,6 +500,8 @@ def submit_job(
         gpu_names=list(spec.gpu_names),
         min_gpu_ram_gb=spec.min_gpu_ram_gb,
         num_gpus=spec.num_gpus,
+        cpu_cores=spec.cpu_cores,
+        memory_gb=spec.memory_gb,
         disk_gb=spec.disk_gb,
         target_microusd=spec.target_microusd,
         max_microusd=spec.max_microusd,

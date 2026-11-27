@@ -39,7 +39,12 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         sa.Index("ix_compute_jobs_state_queued_at", "state", "queued_at"),
         sa.CheckConstraint("target_microusd > 0 AND target_microusd <= max_microusd", name="prices"),
-        sa.CheckConstraint("num_gpus >= 1 AND disk_gb >= 1 AND max_runtime_minutes >= 1", name="shape"),
+        # `num_gpus = 0` is a CPU-only job, which must give its cores (a NULL would pass a plain `cpu_cores >= 1`).
+        sa.CheckConstraint(
+            "num_gpus >= 0 AND disk_gb >= 1 AND max_runtime_minutes >= 1"
+            " AND (num_gpus >= 1 OR (cpu_cores IS NOT NULL AND cpu_cores >= 1))",
+            name="job_shape",
+        ),
     )
 
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -56,7 +61,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Allowed Vast GPU model names (empty = any model with at least `min_gpu_ram_gb`).
     gpu_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     min_gpu_ram_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # 0: a CPU-only job (no GPU; `gpu_names` empty), on a provider with `ProviderInfo.cpu_only`.
     num_gpus: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1)
+    # CPU cores: required for a CPU-only job, an optional minimum for a GPU job. Memory: an optional minimum, GB.
+    cpu_cores: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    memory_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     disk_gb: Mapped[int] = mapped_column(sa.Integer, nullable=False)
 
     # Start when an offer's full hourly cost is at or under the target; never pay more than the max.
@@ -130,6 +139,16 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     @property
     def is_active(self) -> bool:
         return self.state in ACTIVE_JOB_STATES
+
+    @property
+    def cpu_only(self) -> bool:
+        """A job with no GPU (`num_gpus = 0`), which says its cores instead (docs/compute/multi-cloud.md 4.9)."""
+        return self.num_gpus == 0
+
+    @property
+    def cores_text(self) -> str:
+        """Says "8 cores": what events, reasons and pages say for a CPU-only job's machine instead of a GPU name."""
+        return cores_text(self.cpu_cores or 0)
 
     @property
     def is_limit_order(self) -> bool:
@@ -344,3 +363,8 @@ class ComputeEvent(UUIDPrimaryKeyMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ComputeEvent {self.kind} job={self.job_id}>"
+
+
+def cores_text(cores: int) -> str:
+    """Says "1 core" or "8 cores"."""
+    return f"{cores} core" + ("" if cores == 1 else "s")

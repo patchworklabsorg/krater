@@ -227,6 +227,8 @@ _CHANGES = {
     "max_price_microusd": 400_000,
     "max_transfer_microusd_per_gb": 20_000,
     "order_by_price": True,
+    "min_cpu_cores": 8,
+    "min_memory_gb": 32,
 }
 
 

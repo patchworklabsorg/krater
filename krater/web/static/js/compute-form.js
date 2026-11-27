@@ -22,6 +22,24 @@
     update();
   }
 
+  // The machine choice (shown only where a provider has CPU-only machines): hides the GPU fields for CPU only, as
+  // the server then doesn't read them.
+  function initMachine() {
+    var choices = document.querySelectorAll('[data-role="machine-choice"]');
+    if (!choices.length) return;
+    function update() {
+      var chosen = document.querySelector('[data-role="machine-choice"]:checked');
+      var machine = chosen ? chosen.value : "gpu";
+      document.querySelectorAll("[data-machine]").forEach(function (el) {
+        el.hidden = el.getAttribute("data-machine") !== machine;
+      });
+    }
+    choices.forEach(function (choice) {
+      choice.addEventListener("change", update);
+    });
+    update();
+  }
+
   // The estimate's live price: the worker searches Vast for this job's shape, and this asks for the answer every
   // 2 seconds for up to a minute (krater/services/live_prices.py).
   function pollQuote() {
@@ -83,6 +101,7 @@
 
   function start() {
     init();
+    initMachine();
     pollQuote();
     pollTable();
   }

@@ -14,6 +14,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+#: The `gpu_name` of a CPU-only offer (`num_gpus = 0`) and of the instance row it rents: not a GPU model, and never
+#: in `names()`.
+CPU = "CPU"
+
 
 @dataclass(frozen=True)
 class GpuModel:

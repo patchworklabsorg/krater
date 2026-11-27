@@ -158,6 +158,9 @@ class Offer(neutral.Offer):
             inet_down_mbps=_float(raw.get("inet_down")),
             inet_up_mbps=_float(raw.get("inet_up")),
             location=geolocation,
+            cpu_cores=_int(raw.get("cpu_cores_effective")),
+            # `cpu_ram` is MB, like `gpu_ram`.
+            memory_gb=cpu_ram / 1000 if (cpu_ram := _float(raw.get("cpu_ram"))) is not None else None,
             gpu_frac=_float(raw.get("gpu_frac")),
             dph_base=dph_base,
             dph_total=dph_total,
@@ -177,7 +180,10 @@ class Offer(neutral.Offer):
 def query_body(query: OfferQuery) -> dict[str, Any]:
     """A neutral `OfferQuery` as Vast's search filter body, sorted by `dph_total` ascending server-side (which, at
     the job's own `disk_gb`, is the same order as `Offer.full_hourly` on demand). Vast's search took `order` by
-    `min_bid` on 2026-11-13, for `order_by_price`."""
+    `min_bid` on 2026-11-13, for `order_by_price`. Vast has no CPU-only machines: a query with `num_gpus = 0` is a
+    bug (submit refuses such a job for Vast first), so it raises rather than searching."""
+    if query.num_gpus < 1:
+        raise ValueError("Vast.ai has no CPU-only machines: a query needs num_gpus >= 1")
     body: dict[str, Any] = {
         "limit": min(query.limit, SEARCH_RESULT_CAP),
         "type": query.rental_type,
@@ -213,6 +219,11 @@ def query_body(query: OfferQuery) -> dict[str, Any]:
         per_gb = float(microusd_to_usd(query.max_transfer_microusd_per_gb))
         body["inet_down_cost"] = {"lte": per_gb}
         body["inet_up_cost"] = {"lte": per_gb}
+    # A GPU job's minimums (`ComputeJob.cpu_cores`, `memory_gb`). Not yet checked against the live API.
+    if query.min_cpu_cores is not None:
+        body["cpu_cores_effective"] = {"gte": query.min_cpu_cores}
+    if query.min_memory_gb is not None:
+        body["cpu_ram"] = {"gte": query.min_memory_gb * 1000}  # MB, like `gpu_ram`
     return body
 
 
