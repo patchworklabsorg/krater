@@ -148,8 +148,9 @@ class ProviderInfo:
     title: str
     capabilities: Capabilities
     #: How the runner stops its own machine when Krater is gone (`StartInfo.self_stop`, docs/compute/runner.md):
-    #: `vast_api` (Vast's API with the container's own key) or `shutdown` (a cloud VM whose shutdown behaviour is
-    #: stop). `None` with `capabilities.self_stop` off.
+    #: `vast_api` (Vast's API with the container's own key), `shutdown` (a cloud VM whose shutdown behaviour is
+    #: stop) or `flag_file` (the runner writes a file, and a helper on the host ends the machine). `None` with
+    #: `capabilities.self_stop` off.
     self_stop_method: str | None
     #: The worker's client for these settings, or `None` when Krater has no usable account with the provider. Called
     #: on every pass, so a rotated credential takes effect without a restart; cache inside if building is costly.
@@ -167,6 +168,11 @@ class ProviderInfo:
     #: Whether `Offer.machine_id` names one physical host, so a host that failed a job is kept from later ones
     #: (`Scheduler._bad_machines`). A cloud's VM size in a region isn't one host.
     machine_is_host: bool = True
+    #: The provider frees the machine when the job's process ends (a batch system's slot), so the runner exits when
+    #: the job is done (`StartInfo.lifecycle`) and the bootstrap doesn't wait. Without it the bootstrap waits forever
+    #: after the runner and Krater destroys the machine: Vast restarts a container whose main process ends. Not a
+    #: `Capabilities` flag: it is how a machine ends, not something Krater offers members.
+    ends_on_exit: bool = False
     #: Who pays for its machines (docs/SPEC.md "Budgets"): `cash` (Vast, paid from Patchwork's money, the only spend
     #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
     #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
@@ -180,9 +186,14 @@ class ProviderInfo:
         # A runner told to self-stop with no method would fall back to Vast's API, the wrong call anywhere else.
         if self.capabilities.self_stop != (self.self_stop_method is not None):
             raise ValueError(f"{self.name}: self_stop_method must be set exactly when capabilities.self_stop is on")
+        if self.self_stop_method is not None and self.self_stop_method not in SELF_STOP_METHODS:
+            raise ValueError(f"{self.name}: self_stop_method must be one of {', '.join(SELF_STOP_METHODS)}")
         if self.funding not in FUNDING_KINDS:
             raise ValueError(f"{self.name}: funding must be one of {', '.join(FUNDING_KINDS)}")
 
+
+#: `ProviderInfo.self_stop_method` values, each one the runner knows (`runner/selfstop.go`).
+SELF_STOP_METHODS = ("vast_api", "shutdown", "flag_file")
 
 #: `ProviderInfo.funding` values.
 FUNDING_CASH = "cash"

@@ -68,8 +68,10 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 4. **Register it** (`providers.register(ProviderInfo(...))`) with honest capabilities, its `title` (members read it
    in reasons and events), a `create_request` that turns Krater's neutral `Launch` (image, disk, label, bootstrap
    script, box or job, bid, environment) into its own create (EC2 user data, a GCE startup script, an HTCondor submit
-   file), and a `self_stop_method` (`vast_api`, `shutdown`, or `None` with `capabilities.self_stop` off). Add its name
-   to `Settings.compute_mode`.
+   file), and a `self_stop_method` (`vast_api`, `shutdown`, `flag_file`, or `None` with `capabilities.self_stop`
+   off). Set `ends_on_exit` when the provider frees the machine as soon as the job's process ends (a batch slot): the
+   bootstrap then doesn't wait and the runner exits when the job is done ([runner.md](runner.md#when-the-job-is-done)).
+   Add its name to `Settings.compute_mode`.
 5. **Run the scheduler suite against its fake.** Then do a paid round on staging as [README.md](README.md#paid-checks)
    describes before production.
 
@@ -154,6 +156,18 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
   machines at once), and the budget stop leaves its jobs alone.
 - `krater.providers.testing.FakeCloud` is a small in-memory provider for tests of several providers at once
   (`tests/compute/test_several_providers.py`).
+
+### The runner's lifecycle (2026-11-26)
+
+- `ProviderInfo.ends_on_exit` (false for Vast): the provider frees the machine when the job's process ends. Then the
+  bootstrap doesn't wait (`launch.bootstrap_script(..., wait=False)`), `/start` says `lifecycle: {"on_exit": "exit"}`,
+  and the runner returns the job's exit code after its final upload, with the self-stop switch off. It is on
+  `ProviderInfo` rather than `Capabilities`: it says how a machine ends, not what Krater can offer members.
+- A third self-stop method, `flag_file` (`{"method": "flag_file", "path": "/krater/selfstop/stop"}`): the runner writes
+  the file once and a helper on the host ends the machine. `ProviderInfo` refuses a method the runner doesn't know.
+- The runner reads its token from `KRATER_JOB_TOKEN_FILE` when set (for a provider that can't put it in the
+  environment), and falls back to `$_CONDOR_SCRATCH_DIR/krater` before `/tmp/krater` for its directories.
+- `vast_instance_id` and `vast_api_url` go only to Vast machines. Details in [runner.md](runner.md).
 
 ## Generic clouds: AWS and GCP
 

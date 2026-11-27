@@ -117,20 +117,38 @@ class StartInfo:
     # `runner_self_stop_minutes`), through Vast's API with the instance's own key, which Vast puts in the container.
     # -1 turns the switch off, for a provider whose machines can't stop themselves (`Capabilities.self_stop`).
     self_stop_after_seconds: int = 0
-    # How the runner stops its machine: `{"method": "vast_api", "url", "instance_id"}`, `{"method": "shutdown"}`, or
-    # None when the provider has no self-stop. Built from the provider's `self_stop_method`, never from its name.
+    # How the runner stops its machine: `{"method": "vast_api", "url", "instance_id"}`, `{"method": "shutdown"}`,
+    # `{"method": "flag_file", "path"}`, or None when the provider has no self-stop. Built from the provider's
+    # `self_stop_method`, never from its name.
     self_stop: dict[str, str] | None = None
+    # What the runner does when the job is done: `{"on_exit": "wait"}` (stay up until Krater destroys the machine) or
+    # `{"on_exit": "exit"}` (return, and the provider frees the machine: `Capabilities.ends_on_exit`). A runner that
+    # gets none waits, as before.
+    lifecycle: dict[str, str] = field(default_factory=lambda: {"on_exit": "wait"})
     # Whether the job asked for any of its project's inputs: the runner copies them in before the command.
     inputs: bool = False
-    # Legacy wire names, still sent for runners already on machines, which know only Vast's integer id for the
-    # machine and its API's address (`runner/api.go` ignores them when `self_stop` is present).
+    # Legacy wire names, still sent for runners already on Vast machines, which know only Vast's integer id for the
+    # machine and its API's address (`runner/api.go` ignores them when `self_stop` is present). `None` for any other
+    # provider's machine, and then left off the wire (`wire`).
     vast_instance_id: int | None = None
-    vast_api_url: str = ""
+    vast_api_url: str | None = None
     # The project's secrets, name -> value. Never logged or shown (kept out of the repr).
     secrets: dict[str, str] = field(default_factory=dict, repr=False)
     # A smoke test (`krater.services.smoke`): the runner sets KRATER_SMOKE=1 and stops the command after this many
     # seconds, then reports its exit with `smoke_stopped`. 0 for an ordinary job.
     smoke_seconds: int = 0
+
+    def wire(self) -> dict:
+        """The JSON body of the answer to /start."""
+        body = {**self.__dict__, "ssh_keys": list(self.ssh_keys)}
+        if self.vast_api_url is None:
+            del body["vast_instance_id"], body["vast_api_url"]
+        return body
+
+
+#: Where a `flag_file` runner writes its stop request: a host directory mounted into the container, watched by a helper
+#: on the host that ends the machine (an Azure VM deallocates itself through its managed identity).
+SELF_STOP_FLAG_PATH = "/krater/selfstop/stop"
 
 
 def _vast_wire_id(instance: ComputeInstance) -> int | None:
@@ -146,6 +164,8 @@ def _self_stop_descriptor(method: str | None, instance: ComputeInstance, setting
         return {"method": method, "url": settings.vast_api_url, "instance_id": instance.provider_instance_id or ""}
     if method == "shutdown":
         return {"method": method}
+    if method == "flag_file":
+        return {"method": method, "path": SELF_STOP_FLAG_PATH}
     return None
 
 
@@ -195,8 +215,9 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
         ssh_keys=keys,
         self_stop_after_seconds=self_stop_seconds,
         self_stop=self_stop,
+        lifecycle={"on_exit": "exit" if provider is not None and provider.ends_on_exit else "wait"},
         vast_instance_id=_vast_wire_id(instance),
-        vast_api_url=settings.vast_api_url,
+        vast_api_url=settings.vast_api_url if instance.provider == "vast" else None,
         secrets=secrets_env,
         inputs=bool(job.input_names),
         smoke_seconds=(job.smoke_minutes or 0) * 60,

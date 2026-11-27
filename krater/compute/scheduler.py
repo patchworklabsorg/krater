@@ -2309,6 +2309,7 @@ class Scheduler:
                 env=launch.job_env(job, attempt, runner_url=self.runner_url, token=token),
                 runner_sha256=self.runner_sha256,
                 image=image,
+                wait=not self.provider.ends_on_exit,
             )
         )
         try:

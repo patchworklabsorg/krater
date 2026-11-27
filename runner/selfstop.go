@@ -38,6 +38,9 @@ const (
 	MethodVastAPI = "vast_api"
 	// MethodShutdown has the machine shut itself down, for a cloud VM whose shutdown behaviour is stop.
 	MethodShutdown = "shutdown"
+	// MethodFlagFile writes a file (the descriptor's path, a host directory mounted into the container) that a helper
+	// on the host watches; it ends the machine (an Azure VM deallocates itself).
+	MethodFlagFile = "flag_file"
 )
 
 // SelfStopDescriptor is how Krater says this machine stops itself. The instance id is a string because providers'
@@ -46,6 +49,8 @@ type SelfStopDescriptor struct {
 	Method     string `json:"method"`
 	URL        string `json:"url"`
 	InstanceID string `json:"instance_id"`
+	// Where flag_file writes its file.
+	Path string `json:"path"`
 }
 
 // shutdownCommands are tried in turn: the first that runs ends the machine.
@@ -100,6 +105,7 @@ type SelfStop struct {
 	instanceID int64
 	vastURL    string
 	method     string // "" is Vast's API, as before /start named a method
+	flagPath   string // flag_file's file
 	disabled   string // why the stop call is off (an unknown method, an unusable id): logged once, when it fires
 	before     func()
 	fired      atomic.Bool
@@ -136,6 +142,10 @@ func (s *SelfStop) Configure(info *StartInfo) {
 		// Krater's provider can't stop a machine from inside it: the provider ends abandoned work itself.
 		s.after = 0
 	}
+	if info.ExitsWhenDone() {
+		// The provider frees the machine when the runner exits, and its own limits end work that runs too long.
+		s.after = 0
+	}
 	if d := info.SelfStop; d != nil {
 		// The descriptor wins over the legacy Vast fields: a Krater that sends it names the method itself.
 		s.configureMethod(d)
@@ -159,6 +169,7 @@ type selfStopState struct {
 	InstanceID   int64  `json:"instance_id"`
 	VastURL      string `json:"vast_url"`
 	Method       string `json:"method"`
+	FlagPath     string `json:"flag_path,omitempty"`
 	Disabled     string `json:"disabled"`
 }
 
@@ -172,6 +183,7 @@ func (s *SelfStop) save() {
 		InstanceID:   s.instanceID,
 		VastURL:      s.vastURL,
 		Method:       s.method,
+		FlagPath:     s.flagPath,
 		Disabled:     s.disabled,
 	})
 	tmp := s.StatePath + ".tmp"
@@ -208,7 +220,7 @@ func (s *SelfStop) Load() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.after = time.Duration(st.AfterSeconds) * time.Second
-	s.instanceID, s.method, s.disabled = st.InstanceID, st.Method, st.Disabled
+	s.instanceID, s.method, s.flagPath, s.disabled = st.InstanceID, st.Method, st.FlagPath, st.Disabled
 	if st.VastURL != "" {
 		s.vastURL = st.VastURL
 	}
@@ -235,6 +247,11 @@ func (s *SelfStop) configureMethod(d *SelfStopDescriptor) {
 		}
 		s.instanceID = id
 	case MethodShutdown:
+	case MethodFlagFile:
+		s.flagPath = d.Path
+		if d.Path == "" || !filepath.IsAbs(d.Path) {
+			s.disabled = fmt.Sprintf("Krater named the flag_file self-stop with a path this runner can't use: %q", d.Path)
+		}
 	default:
 		s.disabled = fmt.Sprintf("Krater named a self-stop method this runner doesn't know: %s", d.Method)
 	}
@@ -275,7 +292,7 @@ func (s *SelfStop) Check(ctx context.Context) {
 		return
 	}
 	s.mu.Lock()
-	after, before, method, disabled := s.after, s.before, s.method, s.disabled
+	after, before, method, disabled, flagPath := s.after, s.before, s.method, s.disabled, s.flagPath
 	s.mu.Unlock()
 	if after <= 0 {
 		return
@@ -297,6 +314,17 @@ func (s *SelfStop) Check(ctx context.Context) {
 			s.stopped.Store(true)
 			return
 		}
+	}
+	if method == MethodFlagFile {
+		if err := writeFlag(flagPath, silent); err != nil {
+			logf("could not ask the host to stop this machine: %v; trying again in a minute", err)
+			return
+		}
+		// Written once: the host's helper ends the machine. Until it does, the runner carries on (a box keeps
+		// heartbeating), so a Krater that comes back first still hears from it.
+		s.stopped.Store(true)
+		logf("asked the host to stop this machine (%s)", flagPath)
+		return
 	}
 	if method == MethodShutdown {
 		if err := s.shutDown(); err != nil {
@@ -326,6 +354,19 @@ func (s *SelfStop) shutDown() error {
 		failures = append(failures, fmt.Sprintf("%s: %v", argv[0], err))
 	}
 	return fmt.Errorf("%s", strings.Join(failures, "; "))
+}
+
+// writeFlag writes flag_file's file, whole or not at all: the host's helper may act as soon as it appears.
+func writeFlag(path string, silent time.Duration) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	body := fmt.Sprintf("krater-runner: no answer from Krater for %s; stop this machine\n", silent.Round(time.Minute))
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func runCommand(name string, args ...string) error {

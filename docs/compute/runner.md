@@ -14,6 +14,11 @@ script as `args` (`krater/compute/launch.py`). The bootstrap:
 4. waits forever afterwards. Vast restarts a container whose main process exits and keeps billing, so only Krater
    ends a machine, by destroying it (or the runner stops it, below).
 
+A provider that frees the machine when the job's process ends (`ProviderInfo.ends_on_exit`, a batch system's slot)
+gets a bootstrap without the wait (`bootstrap_script(..., wait=False)`): the shell `exec`s the runner, so the job ends
+with the runner's exit code, and a runner that couldn't be fetched ends it with 1. See
+[When the job is done](#when-the-job-is-done).
+
 Checked locally on 2026-10-11 with alpine (busybox wget), python:3.12-slim (Python only) and debian:bookworm-slim
 (none: it prints why and waits; Krater's runner start deadline then tries other machines, and fails the job after
 three).
@@ -44,6 +49,20 @@ The runner then:
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
    carries only the code (and `smoke_stopped`), so the job still shows as finished.
+
+## When the job is done
+
+`/start` carries `lifecycle: {"on_exit": "wait" | "exit"}`, from the provider's `ends_on_exit`:
+
+- `wait` (Vast, and any provider without `ends_on_exit`): after reporting the exit the runner stays up (`select {}`)
+  until Krater destroys the machine, with the dead-man switch running.
+- `exit`: after the final upload and the exit report, the runner returns the job's exit code (`runAndFinish` in
+  `runner/main.go`), and the provider frees the machine. The self-stop switch is off whatever
+  `self_stop_after_seconds` says: the provider's own limits end work that runs too long.
+
+A runner that gets no `lifecycle` (an older Krater) or an `on_exit` it doesn't know waits, as before. A runner from
+before this field ignores it, and only ever runs under a waiting bootstrap. Until `/start` answers, the runner doesn't
+know which: one whose `/start` never gets through waits.
 
 ## Restarts on the same machine
 
@@ -194,12 +213,14 @@ provider's `self_stop_method` (never from its name):
 |---|---|
 | `{"method": "vast_api", "url", "instance_id"}` | `PUT`s the stop to Vast's API as above; `instance_id` is a string of digits (anything else disables the stop call) |
 | `{"method": "shutdown"}` | runs `shutdown -h now`, falling back to `poweroff`, then `halt`, retrying every minute until one runs (a cloud VM whose shutdown behaviour is stop) |
+| `{"method": "flag_file", "path"}` | writes a short file at `path` (Krater sends `/krater/selfstop/stop`, a host directory mounted into the container) once, retrying every minute until it's written; a helper on the host watches for it and ends the machine (an Azure VM deallocates itself). The runner carries on meanwhile: a box keeps heartbeating, so a Krater that comes back first still hears from it. A path that isn't absolute disables the stop call |
 | `null` | has no stop call; Krater then also sends `self_stop_after_seconds: -1` |
 | any other `method` | logs once, when it fires, "Krater named a self-stop method this runner doesn't know: X"; it still stops the command first and leaves the machine running |
 
-The descriptor wins over the legacy fields. Krater still sends `vast_instance_id` (an integer) and `vast_api_url`
-next to it, for runners already on machines: they ignore the unknown `self_stop` key and keep stopping through Vast
-as before. A runner that gets no descriptor (an older Krater) falls back to those two fields.
+The descriptor wins over the legacy fields. On a Vast machine Krater still sends `vast_instance_id` (an integer) and
+`vast_api_url` next to it, for runners already on machines: they ignore the unknown `self_stop` key and keep stopping
+through Vast as before. Another provider's machine gets neither field. A runner that gets no descriptor (an older
+Krater) falls back to those two fields.
 `self_stop_after_seconds` keeps its meaning whatever the method: above 0 the silence in seconds, below 0 off, 0 the
 3-hour default.
 
@@ -218,12 +239,14 @@ had reported moments before.
 
 **A restart while Krater is down.** A machine's container can restart on the same machine (an outbid machine Vast
 resumes, a host reboot), and its runner then can't fetch `/start`. So the runner keeps what `/start` last said about
-self-stopping (the silence, the method and the instance) in `$KRATER_STATE_DIR/selfstop.json` (default
-`/krater/state`, or `/tmp/krater/state` for a user who can't create it), on the container's disk, which a restart
+self-stopping (the silence, the method, the instance and a flag file's path) in `$KRATER_STATE_DIR/selfstop.json`
+(default `/krater/state`, or for a user who can't create it `$_CONDOR_SCRATCH_DIR/krater/state` under HTCondor, then
+`/tmp/krater/state`), on the container's disk, which a restart
 keeps. A restarted runner stops on the project's setting, not the 3-hour default, and by the method Krater named; its
 silence counts from its own start, like a new runner's. Seen on staging (2026-10-15): a Titan Xp's container
 restarted at 7 minutes and its runner came back on the default. A runner whose `/start` never got through at all
-still uses the default.
+still uses the default. A re-run on a fresh slot (an HTCondor job evicted and started elsewhere) has no state from the
+last run: the runner restores its checkpoints from storage, as a later attempt on another machine does.
 
 The scheduler doesn't count Krater's own downtime against a runner either: a live instance it hasn't looked at for
 5 minutes or more restarts its runner deadlines (`watch_resumed_at`), so the first pass after an outage doesn't fail
@@ -394,7 +417,8 @@ Write a checkpoint under a temporary name ending in `.tmp` or `.partial` and ren
 runner skips those names, so it never uploads a half-written file. The image needs a POSIX `sh` and one of curl, wget
 or Python; its own ENTRYPOINT is not run, so put any setup in the command. An image whose `USER` isn't root can't
 create `/krater/...`, so the runner uses `/tmp/krater/checkpoints` and `/tmp/krater/outputs` instead (the variables
-say which). If it can't make its directories at all it reports exit code 125.
+say which), or the same names under `$_CONDOR_SCRATCH_DIR` when HTCondor sets it, before `/tmp`. The job's log
+(`krater-logs`) goes there too. If it can't make its directories at all it reports exit code 125.
 
 ## Project secrets
 
@@ -412,7 +436,10 @@ machine's host can read anything on the machine. Members should use tokens they 
 
 ## Security
 
-The runner holds one secret, `KRATER_JOB_TOKEN`. It works for this instance only and only while it is live (Krater
+The runner holds one secret, `KRATER_JOB_TOKEN`. Where a provider can't put it in the machine's environment, it
+delivers a file and sets `KRATER_JOB_TOKEN_FILE`: the file then wins over the variable, and a missing or empty file
+stops the runner with a message naming `KRATER_JOB_TOKEN_FILE` (exit code 125) rather than falling back. It works for
+this instance only and only while it is live (Krater
 stores its sha256). Storage is reached through presigned URLs for this job's own keys
 (`projects/<project>/jobs/<job>/checkpoints|outputs|logs/`, and its workspace's prefix), single PUTs up to 64 MB and multipart parts above that, so no
 request body passes Cloudflare's cap in front of the storage host. Each URL is signed for its exact size, so a

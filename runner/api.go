@@ -45,6 +45,20 @@ type StartInfo struct {
 	Inputs bool `json:"inputs"`
 	// A smoke test: set KRATER_SMOKE=1 and stop the command after this many seconds (0: an ordinary job).
 	SmokeSeconds int `json:"smoke_seconds"`
+	// What to do when the job is done (nil from an older Krater: wait, as before).
+	Lifecycle *Lifecycle `json:"lifecycle"`
+}
+
+// Lifecycle is what the runner does once the job is done.
+type Lifecycle struct {
+	// "wait": stay up until Krater destroys the machine (Vast restarts a container whose main process ends).
+	// "exit": return with the job's exit code; the provider frees the machine (a batch system's slot).
+	OnExit string `json:"on_exit"`
+}
+
+// ExitsWhenDone says whether Krater told the runner to exit when the job is done rather than wait.
+func (i *StartInfo) ExitsWhenDone() bool {
+	return i != nil && i.Lifecycle != nil && i.Lifecycle.OnExit == "exit"
 }
 
 // Reply is Krater's answer to a heartbeat.

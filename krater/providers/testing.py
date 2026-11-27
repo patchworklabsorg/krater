@@ -188,18 +188,27 @@ class _Unavailable(ProviderRequestFailedError):
         return True
 
 
-def register_fake_cloud(name: str = "cloud", *, funding: str = "cash", **capabilities: bool) -> ProviderInfo:
+def register_fake_cloud(
+    name: str = "cloud",
+    *,
+    funding: str = "cash",
+    self_stop_method: str = "shutdown",
+    ends_on_exit: bool = False,
+    **capabilities: bool,
+) -> ProviderInfo:
     """Register a `FakeCloud` provider called `name` (its client comes from the test, through `run_all`'s `clients`),
-    paid for as `funding` says. Tests remove it again (the `cloud` fixture's `monkeypatch`)."""
+    paid for as `funding` says, stopping itself by `self_stop_method` when `self_stop` is on. Tests remove it again
+    (the `cloud` fixture's `monkeypatch`)."""
     info = ProviderInfo(
         name=name,
         title="Fake Cloud",
         capabilities=dataclasses.replace(CLOUD_CAPABILITIES, **capabilities),
-        self_stop_method="shutdown" if capabilities.get("self_stop") else None,
+        self_stop_method=self_stop_method if capabilities.get("self_stop") else None,
         client=lambda settings: None,
         create_request=lambda launch: launch,
         machine_is_host=False,
         funding=funding,
+        ends_on_exit=ends_on_exit,
     )
     assert name not in registered() or registered()[name].title == "Fake Cloud"
     register(info)
