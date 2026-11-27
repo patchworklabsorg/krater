@@ -339,6 +339,8 @@ def compute_reconcile(timestamp: int) -> None:
     del timestamp
     settings = get_settings()
     for provider in providers.enabled(settings):
+        if not provider.capabilities.charges:
+            continue  # without the provider's charges, Krater's estimate is the spend (no credit read, as before)
         client = provider.client(settings)
         if client is None:
             continue
@@ -348,22 +350,19 @@ def compute_reconcile(timestamp: int) -> None:
 def _reconcile_one(provider: providers.ProviderInfo, client, settings: Settings) -> None:
     session = get_sessionmaker()()
     try:
-        if provider.capabilities.charges:  # without the provider's charges, Krater's estimate is the spend
-            try:
-                result = compute_reconciler.run(
-                    session, client, settings, now=datetime.now(UTC), provider=provider.name
-                )
-                logger.info(
-                    "krater compute_reconcile %s: %d projects, %d alerts, %d unknown sources",
-                    provider.name,
-                    result.projects,
-                    result.alerts,
-                    len(result.unknown_sources),
-                )
-            except Exception as exc:
-                logger.exception("krater.compute_reconcile failed for %s", provider.name)
-                session.rollback()
-                _report_failure("compute_reconcile", _failure(exc))
+        try:
+            result = compute_reconciler.run(session, client, settings, now=datetime.now(UTC), provider=provider.name)
+            logger.info(
+                "krater compute_reconcile %s: %d projects, %d alerts, %d unknown sources",
+                provider.name,
+                result.projects,
+                result.alerts,
+                len(result.unknown_sources),
+            )
+        except Exception as exc:
+            logger.exception("krater.compute_reconcile failed for %s", provider.name)
+            session.rollback()
+            _report_failure("compute_reconcile", _failure(exc))
         try:
             # The account's credit, for the low credit alert and the admin overview. Its own step: a failure here
             # mustn't count as a failed reconciliation, and the last reading stays on the page.
