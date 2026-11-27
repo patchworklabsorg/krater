@@ -188,9 +188,9 @@ class _Unavailable(ProviderRequestFailedError):
         return True
 
 
-def register_fake_cloud(name: str = "cloud", **capabilities: bool) -> ProviderInfo:
-    """Register a `FakeCloud` provider called `name` (its client comes from the test, through `run_all`'s `clients`).
-    Tests remove it again (the `cloud` fixture's `monkeypatch`)."""
+def register_fake_cloud(name: str = "cloud", *, funding: str = "cash", **capabilities: bool) -> ProviderInfo:
+    """Register a `FakeCloud` provider called `name` (its client comes from the test, through `run_all`'s `clients`),
+    paid for as `funding` says. Tests remove it again (the `cloud` fixture's `monkeypatch`)."""
     info = ProviderInfo(
         name=name,
         title="Fake Cloud",
@@ -199,6 +199,7 @@ def register_fake_cloud(name: str = "cloud", **capabilities: bool) -> ProviderIn
         client=lambda settings: None,
         create_request=lambda launch: launch,
         machine_is_host=False,
+        funding=funding,
     )
     assert name not in registered() or registered()[name].title == "Fake Cloud"
     register(info)

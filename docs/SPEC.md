@@ -467,6 +467,11 @@ Uploads use presigned URLs, and only objects from approved completion revisions 
   pays: at 0.2× a $1.00/h machine costs the budget $0.20/h. A rental keeps the multiplier it was rented at. Budgets,
   holds, a job's target and max, and its spend cap count the multiplied price; the organization's spending caps and
   the credit reserve count the provider's own. Vast takes bids, so it stays at 1.00×.
+- **Who pays** (added Nov 26, 2026). Each provider is funded by `cash` (Vast), `credits` (a cloud's credits) or is
+  `free` (nothing billed). Cash and credits spend both count against the budget: the ceiling, the warnings and the
+  stop read the total. Quilt hears only the cash part. A free provider's machines accrue nothing and hold no budget, so
+  they start with no budget left and the budget stop leaves them running; an admin's limit on one project's jobs at
+  once there (`max_concurrent_per_project`, under **Providers** on `/admin/compute`) rations them.
 - **Enforcement** (details in [compute/scheduler.md](compute/scheduler.md)): Krater only rents within the project's
   hourly cap and remaining budget (holding a job's expected cost), warns the project channel at 80% of the ceiling and
   again at 95% (a final warning to save work), and stops and destroys the project's machines one minute before it

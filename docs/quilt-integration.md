@@ -58,10 +58,16 @@ amendments and the completion review. The `status` is Krater's project status, f
 | `BudgetEntry` with a positive amount: `initial_approval`, an amendment that adds budget, an admin adjustment up | `record_review`, `admin_decide`, `admin_adjust_budget` when Weave clears the team; otherwise the `grant_release` worker task once it does (`grants.release_ready`) | `budget.committed` | `amount_cents` (the entry's amount), `actor_sub` (the Weave sub of the entry's actor: the approver or admin, also on a release) |
 | `BudgetEntry` with a negative amount: an amendment that cuts budget, an admin adjustment down, a `reclaim` (admin, withdrawal, completion) | `record_review`, `admin_decide`, `admin_adjust_budget`, `reclaim_budget`, `withdraw` | `budget.released` | `amount_cents` (the entry's amount, capped, see below), `actor_sub` |
 | `BudgetEntry` with amount 0 (an amendment that keeps the budget) | | nothing | The row is stored as `skipped` |
-| A new `SpendSnapshot` with a higher total | Krater Compute's spend loop and hourly reconciliation (`krater.compute.spend`, `krater.compute.reconcile`) | `spend.recorded` | `spent_cents_total` (the cumulative total) |
-| A new `SpendSnapshot` with a lower total | Hourly reconciliation, when finished machines' final charges came in under the estimate | `spend.corrected` | `spent_cents_total` and a fixed `reason` |
+| A new `SpendSnapshot` with a higher cash total | Krater Compute's spend loop and hourly reconciliation (`krater.compute.spend`, `krater.compute.reconcile`) | `spend.recorded` | `spent_cents_total` (the cumulative cash total) |
+| A new `SpendSnapshot` with a lower cash total | Hourly reconciliation, when finished machines' final charges came in under the estimate | `spend.corrected` | `spent_cents_total` and a fixed `reason` |
 
 Rules of the mapping:
+
+- **Quilt hears only cash spend** (`SpendSnapshot.cash_cents`, from 2026-11-26): the machines of providers whose
+  `funding` is `cash` (Vast). A cloud paid from credits counts against the project's budget, but its spend isn't
+  Patchwork's money, so it stays out of `spent_cents_total`; a correction on a credits machine sends nothing. A
+  provider that bills nothing (`free`) adds no spend at all. With only Vast on, the cash total is the whole total
+  (`cash_spend_cents` is null) and the events are as before.
 
 - A grant held for the team's verification (`HeldGrant`, docs/SPEC.md "Verification before funding") sends
   nothing: it isn't in the ledger. Its `budget.committed` goes when it's released; a cancelled one never sends.

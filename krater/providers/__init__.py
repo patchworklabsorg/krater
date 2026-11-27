@@ -43,6 +43,10 @@ if TYPE_CHECKING:
     from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
 
 __all__ = [
+    "FUNDING_CASH",
+    "FUNDING_CREDITS",
+    "FUNDING_FREE",
+    "FUNDING_KINDS",
     "Capabilities",
     "ComputeProvider",
     "Launch",
@@ -58,6 +62,7 @@ __all__ = [
     "enabled",
     "get_provider",
     "info",
+    "not_cash",
     "register",
     "registered",
 ]
@@ -162,6 +167,10 @@ class ProviderInfo:
     #: Whether `Offer.machine_id` names one physical host, so a host that failed a job is kept from later ones
     #: (`Scheduler._bad_machines`). A cloud's VM size in a region isn't one host.
     machine_is_host: bool = True
+    #: Who pays for its machines (docs/SPEC.md "Budgets"): `cash` (Vast, paid from Patchwork's money, the only spend
+    #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
+    #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
+    funding: str = "cash"
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -171,6 +180,15 @@ class ProviderInfo:
         # A runner told to self-stop with no method would fall back to Vast's API, the wrong call anywhere else.
         if self.capabilities.self_stop != (self.self_stop_method is not None):
             raise ValueError(f"{self.name}: self_stop_method must be set exactly when capabilities.self_stop is on")
+        if self.funding not in FUNDING_KINDS:
+            raise ValueError(f"{self.name}: funding must be one of {', '.join(FUNDING_KINDS)}")
+
+
+#: `ProviderInfo.funding` values.
+FUNDING_CASH = "cash"
+FUNDING_CREDITS = "credits"
+FUNDING_FREE = "free"
+FUNDING_KINDS = (FUNDING_CASH, FUNDING_CREDITS, FUNDING_FREE)
 
 
 _REGISTRY: dict[str, ProviderInfo] = {}
@@ -208,6 +226,12 @@ def active(settings: Settings) -> ProviderInfo | None:
     (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
     found = enabled(settings)
     return found[0] if found else None
+
+
+def not_cash() -> list[str]:
+    """Registered providers whose spend isn't Patchwork's cash (`funding` other than `cash`). A row whose provider
+    isn't registered counts as cash: real money until shown otherwise."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding != FUNDING_CASH)
 
 
 def client_for(name: str, settings: Settings) -> ComputeProvider | None:

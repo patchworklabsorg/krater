@@ -146,6 +146,12 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
   `price_changed`); over the job's max it destroys with `PRICE_OVER_MAX` and requeues.
 - **`ProviderInfo.machine_is_host`** (true for Vast): a cloud's machine id is a size in a region, not one host, so
   with it false the scheduler bans no machine for host failures; the short "can't rent this now" window still applies.
+- **Funding (2026-11-26).** `ProviderInfo.funding` is `cash` (Vast), `credits` or `free`. Snapshots keep the cash
+  part (`spend_snapshots.cash_spend_cents`, null when it is the whole), and Quilt hears only that
+  (docs/quilt-integration.md); an unregistered provider's rows count as cash. A `free` provider's offers are priced
+  at 0 as they arrive (`pricing.free_offer`), so its rentals accrue and hold nothing; its starts skip the budget and
+  credit-reserve checks and are limited by `max_concurrent_per_project` (none set: no limit beyond the project's
+  machines at once), and the budget stop leaves its jobs alone.
 - `krater.providers.testing.FakeCloud` is a small in-memory provider for tests of several providers at once
   (`tests/compute/test_several_providers.py`).
 

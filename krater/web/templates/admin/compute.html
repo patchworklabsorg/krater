@@ -184,6 +184,14 @@
             <p class="field-hint">Blank uses the global cap (${{ global_transfer_cap }} per TB). Compared with the multiplied price.</p>
             {% if row.errors.transfer_cap %}<p class="field-error">{{ row.errors.transfer_cap }}</p>{% endif %}
           </div>
+          {% if row.free %}
+            <div class="field">
+              <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-max-concurrent" name="max_concurrent" value="{{ row.max_concurrent }}">
+              <p class="field-hint">{{ row.title }} bills nothing, so this is what rations it. Blank: no limit beyond the project's machines at once.</p>
+              {% if row.errors.max_concurrent %}<p class="field-error">{{ row.errors.max_concurrent }}</p>{% endif %}
+            </div>
+          {% endif %}
         </div>
         <div class="field">
           <label for="{{ row.name }}-reason">Reason (required)</label>

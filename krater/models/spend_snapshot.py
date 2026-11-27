@@ -28,6 +28,15 @@ class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
     # organization's spending caps count. Null where it is the same as `estimated_spend_cents` (every snapshot from
     # before multipliers, and every one not written by the scheduler).
     list_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The part paid in cash (machines of providers with `funding == "cash"`): what Quilt is told. Null where it is the
+    # whole of `estimated_spend_cents` (every snapshot with no credits spend, and every one from before 2026-11-26).
+    cash_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+
+    @property
+    def cash_cents(self) -> int:
+        """The spend Quilt hears of."""
+        return self.estimated_spend_cents if self.cash_spend_cents is None else self.cash_spend_cents
+
     source: Mapped[SpendSource] = mapped_column(pg_enum(SpendSource, name="spend_source"), nullable=False)
     # Set in Python, not by the server default alone: Postgres `now()` is frozen for the whole transaction, so snapshots
     # written together (as the reconciler does) would tie and "latest" would be arbitrary.

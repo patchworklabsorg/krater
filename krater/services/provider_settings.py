@@ -40,6 +40,12 @@ AUDIT_ALLOWED = "compute_project_providers_changed"
 #: The most a provider's own transfer cap may be, micro-dollars per GB ($1,000/TB).
 TRANSFER_CAP_MAX = 1_000_000
 
+#: The highest limit on one project's jobs at once on a provider.
+MAX_CONCURRENT = 1000
+
+#: `update`'s `max_concurrent_per_project` when the request leaves it as it is.
+UNCHANGED = object()
+
 
 @dataclass(frozen=True)
 class ProviderSettings:
@@ -140,9 +146,11 @@ def update(
     price_multiplier_bp: int,
     transfer_cap_microusd_per_gb: int | None,
     reason: str,
+    max_concurrent_per_project=UNCHANGED,
 ) -> None:
-    """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). New rentals use them; machines
-    already rented keep the multiplier they were rented at."""
+    """Set `provider`'s multiplier, its own transfer cap (`None`: the global one) and, when given, its limit on one
+    project's jobs at once (`None`: none). New rentals use them; machines already rented keep the multiplier they were
+    rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
     if not (MULTIPLIER_MIN_BP <= price_multiplier_bp <= MULTIPLIER_MAX_BP):
@@ -153,15 +161,23 @@ def update(
         )
     if transfer_cap_microusd_per_gb is not None and not (0 <= transfer_cap_microusd_per_gb <= TRANSFER_CAP_MAX):
         errors["transfer_cap"] = "Enter a cap from $0 to $1,000 per TB, or leave it blank for the global cap."
+    concurrent_set = max_concurrent_per_project is not UNCHANGED and max_concurrent_per_project is not None
+    if concurrent_set and not (1 <= max_concurrent_per_project <= MAX_CONCURRENT):
+        errors["max_concurrent"] = f"Enter a whole number from 1 to {MAX_CONCURRENT}, or leave it blank for none."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
     before = {"price_multiplier_bp": row.price_multiplier_bp, "transfer_cap": row.transfer_cap_microusd_per_gb}
     after = {"price_multiplier_bp": price_multiplier_bp, "transfer_cap": transfer_cap_microusd_per_gb}
+    if max_concurrent_per_project is not UNCHANGED:
+        before["max_concurrent_per_project"] = row.max_concurrent_per_project
+        after["max_concurrent_per_project"] = max_concurrent_per_project
     if before == after:
         return
     row.price_multiplier_bp = price_multiplier_bp
     row.transfer_cap_microusd_per_gb = transfer_cap_microusd_per_gb
+    if max_concurrent_per_project is not UNCHANGED:
+        row.max_concurrent_per_project = max_concurrent_per_project
     row.updated_by_id = actor.user.id
     audit.record(
         session, actor, AUDIT_UPDATE, payload={"provider": provider, "before": before, "after": after}, reason=reason

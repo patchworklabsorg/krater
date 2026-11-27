@@ -92,3 +92,26 @@ def test_only_admins_may(client: TestClient, login_as, create_project, db_sessio
             data = {"price_multiplier": "1", "transfer_cap": "5", "reason": "r", "csrf_token": token}
             assert client.post(path, data=data).status_code == 403
     assert db_session.get(ComputeProviderSettings, "vast") is None
+
+
+def test_a_free_provider_has_a_limit_on_jobs_at_once(client: TestClient, login_as, db_session, monkeypatch) -> None:
+    from krater import providers
+    from krater.providers.testing import register_fake_cloud
+
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    register_fake_cloud(funding="free")
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    assert 'name="max_concurrent"' in page and page.count('name="max_concurrent"') == 1  # not on Vast's row
+
+    saved = client.post(
+        "/admin/compute/providers/cloud", data=_form(page, max_concurrent="4", reason="Ration"), follow_redirects=False
+    )
+    assert saved.status_code == 303
+    assert provider_settings.get(db_session, "cloud").max_concurrent_per_project == 4
+
+    bad = client.post("/admin/compute/providers/cloud", data=_form(page, max_concurrent="four"))
+    assert bad.status_code == 422 and "whole number" in bad.text
+
+    client.post("/admin/compute/providers/cloud", data=_form(page, max_concurrent="", reason="No limit"))
+    assert provider_settings.get(db_session, "cloud").max_concurrent_per_project is None

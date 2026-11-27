@@ -129,6 +129,7 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "title": info.title,
                 "enabled": name in enabled,
                 "bids": info.capabilities.bids,
+                "free": info.funding == providers.FUNDING_FREE,
                 "settings": own,
                 "multiplier": mine["price_multiplier"]
                 if mine
@@ -136,6 +137,9 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "transfer_cap": mine["transfer_cap"]
                 if mine
                 else compute_settings.format_value(_TRANSFER_FIELD, own.transfer_cap_microusd_per_gb),
+                "max_concurrent": mine.get("max_concurrent", "")
+                if mine
+                else ("" if own.max_concurrent_per_project is None else str(own.max_concurrent_per_project)),
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
             }
@@ -542,7 +546,8 @@ async def update_provider_settings(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
 ):
-    """A provider's price multiplier and its own transfer cap (`krater.services.provider_settings`)."""
+    """A provider's price multiplier, its own transfer cap and, for a provider that bills nothing, its limit on one
+    project's jobs at once (`krater.services.provider_settings`)."""
     info = _provider_or_404(name)
     form = await request.form()
     posted = {
@@ -551,12 +556,23 @@ async def update_provider_settings(
         "transfer_cap": str(form.get("transfer_cap", "")),
         "reason": str(form.get("reason", "")),
     }
+    concurrent = provider_settings.UNCHANGED
+    if "max_concurrent" in form:
+        posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
     try:
         multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
         try:
             cap = compute_settings.parse_value(_TRANSFER_FIELD, posted["transfer_cap"])
         except ValidationFailed:
             raise ValidationFailed({"transfer_cap": "Enter a price in USD per TB, or leave it blank."}) from None
+        if "max_concurrent" in posted:
+            raw = posted["max_concurrent"]
+            if not raw:
+                concurrent = None
+            elif raw.isdigit():
+                concurrent = int(raw)
+            else:
+                raise ValidationFailed({"max_concurrent": "Enter a whole number, or leave it blank for none."})
         provider_settings.update(
             db_session,
             actor,
@@ -564,6 +580,7 @@ async def update_provider_settings(
             price_multiplier_bp=multiplier,
             transfer_cap_microusd_per_gb=cap,
             reason=posted["reason"],
+            max_concurrent_per_project=concurrent,
         )
     except ValidationFailed as exc:
         db_session.rollback()

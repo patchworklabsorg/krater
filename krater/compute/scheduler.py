@@ -206,6 +206,11 @@ class PassResult:
         self.problems += other.problems
 
 
+def _free_providers() -> list[str]:
+    """Registered providers that bill nothing (`ProviderInfo.funding == "free"`)."""
+    return sorted(name for name, found in providers.registered().items() if found.funding == providers.FUNDING_FREE)
+
+
 def _event(session: Session, job: ComputeJob, kind: str, message: str, *, now: datetime, instance=None, **payload):
     session.add(
         ComputeEvent(
@@ -486,9 +491,12 @@ class Scheduler:
             self.session.commit()
 
     def _stop_project(self, project: Project, *, ceiling_cents: int, spend_cents: int) -> None:
-        jobs = self.session.scalars(
-            sa.select(ComputeJob).where(ComputeJob.project_id == project.id, ComputeJob.state.in_(ACTIVE_JOB_STATES))
-        )
+        stmt = sa.select(ComputeJob).where(ComputeJob.project_id == project.id, ComputeJob.state.in_(ACTIVE_JOB_STATES))
+        free = _free_providers()
+        if free:
+            # A provider that bills nothing spends none of the budget, so reaching it doesn't stop its jobs.
+            stmt = stmt.where(ComputeJob.provider.not_in(free))
+        jobs = self.session.scalars(stmt)
         stopped: list[int] = []
         for job in list(jobs):
             _finish(job, ComputeJobState.FAILED, "Stopped: the project reached its budget.", now=self.now)
@@ -960,6 +968,8 @@ class Scheduler:
     def _price_moved(self, row: ComputeInstance, job: ComputeJob, hourly: Decimal) -> bool:
         """The provider's price for a running machine moved (a spot price): bill the new one, at the rental's
         multiplier. Over the job's max, destroy the machine and queue the job again; returns `True` then."""
+        if self.free:
+            return False  # nothing is billed, whatever the provider says its price is
         gpu = pricing.multiply_microusd(usd_to_microusd(hourly), row.price_multiplier_bp)
         if gpu == row.gpu_microusd:
             return False
@@ -1927,6 +1937,10 @@ class Scheduler:
                 f"Waiting: the project has {in_use} machines at once, its limit. It starts when one of them ends."
             )
             return False
+        concurrent = self._concurrent_short(job)
+        if concurrent is not None:
+            job.state_reason = concurrent
+            return False
         plan = self._plan(job)
         if plan is None:
             market.record_wait(
@@ -1985,6 +1999,13 @@ class Scheduler:
             )
             return False
 
+        if self.free:
+            # Nothing is billed, so nothing is held: the provider's per-project limit on jobs at once rations it.
+            self._rented_from.add(pace_key)
+            return self._rent(
+                job, choice, hold_cents=0, taken=taken, image_bytes=transfer.image_bytes or None, limit_microusd=limit
+            )
+
         short = self._credit_short(choice)
         if short is not None:
             job.state_reason = short
@@ -2024,6 +2045,36 @@ class Scheduler:
             taken=taken,
             image_bytes=transfer.image_bytes or None,
             limit_microusd=limit,
+        )
+
+    @property
+    def free(self) -> bool:
+        """Whether this provider bills nothing (`ProviderInfo.funding == "free"`)."""
+        return self.provider.funding == providers.FUNDING_FREE
+
+    def _concurrent_short(self, job: ComputeJob) -> str | None:
+        """Why `job` can't start for the provider's limit on one project's jobs at once
+        (`max_concurrent_per_project`, how a provider that bills nothing is rationed), or `None`. No limit set: none
+        beyond the project's machines at once."""
+        cap = self.provider_settings.max_concurrent_per_project
+        if cap is None:
+            return None
+        running = self.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(ComputeJob)
+            .where(
+                ComputeJob.project_id == job.project_id,
+                ComputeJob.provider == self.provider.name,
+                ComputeJob.state.in_(ACTIVE_JOB_STATES),
+                ComputeJob.id != job.id,
+            )
+        )
+        if running < cap:
+            return None
+        return (
+            f"Waiting: the project has {running} {'job' if running == 1 else 'jobs'} on "
+            f"{self.provider.title_for(self.session, job.project)} at once, "
+            "its limit there. It starts when one of them ends."
         )
 
     def _org_limits(self) -> compute_settings.OrgLimits:
@@ -2136,11 +2187,15 @@ class Scheduler:
                 return None
             if not self.pacer.due(pace_key, now=self.now, quota=quota):
                 return None
-            # Every price from here on is what the budget pays: the provider's own times its multiplier.
+            # Every price from here on is what the budget pays: the provider's own times its multiplier, or nothing at
+            # all for a provider that bills nothing.
             multiplier = self.provider_settings.price_multiplier_bp
-            self._searches[key] = [
-                pricing.budget_offer(offer, multiplier) for offer in self.client.search_offers(query)
-            ]
+            found = self.client.search_offers(query)
+            self._searches[key] = (
+                [pricing.free_offer(offer) for offer in found]
+                if self.free
+                else [pricing.budget_offer(offer, multiplier) for offer in found]
+            )
         self._searched.add(pace_key)
         return pace_key, self._searches[key]
 

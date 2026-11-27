@@ -56,6 +56,20 @@ def budget_offer(offer: Offer, multiplier_bp: int) -> Offer:
     )
 
 
+def free_offer(offer: Offer) -> Offer:
+    """`offer` at no cost, for a provider that bills nothing (`ProviderInfo.funding == "free"`): its rental accrues
+    nothing and holds no budget."""
+    return dataclasses.replace(
+        offer,
+        on_demand_price=Decimal(0),
+        interruptible_price=Decimal(0) if offer.interruptible_price is not None else None,
+        disk_price_gb_month=Decimal(0),
+        transfer_in_microusd_per_gb=0,
+        transfer_out_microusd_per_gb=0,
+        fixed_hourly=Decimal(0),
+    )
+
+
 def list_microusd(microusd: int, multiplier_bp: int) -> int:
     """A multiplied figure back at the provider's own price, rounded half up."""
     if multiplier_bp == ONE_BP or microusd == 0:
