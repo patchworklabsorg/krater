@@ -54,26 +54,45 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 
 ### Adding a provider
 
+The contract kit (`tests/providers/contract.py`) is the definition of done for a provider's code: one suite its fake
+and client must pass, which reads its capabilities and skips what they turn off. `tests/providers/test_contract.py`
+runs it against Vast (the real `VastClient` against `FakeVast`) and `FakeCloud`.
+
 1. **A package of its own** (`krater/<provider>/`), the only code that knows its URLs and wire shapes. Its errors
    subclass `krater.providers.errors`. Its credentials are read only by the worker, from a file setting like
-   `KRATER_VAST_API_KEY_FILE`.
+   `KRATER_VAST_API_KEY_FILE`. `tests/providers/test_import_boundary.py` keeps everything else out of it.
 2. **A fake** that serves the provider's API to its real client in tests, the way `FakeVast` is an
    `httpx.MockTransport`. Copy the behaviours that cost money to get wrong.
-3. **A client implementing `ComputeProvider`.** It needs:
-   - instances labelled at create, and listable by label prefix (the lost-create settle and the sweep depend on it);
-   - `show_instance` answering `None` once an instance is gone;
-   - each instance's neutral `phase` (`krater.providers.Phase`: provisioning, running, interrupted, stopped, gone),
-     plus `stopping` for a machine still running after a stop, and its raw `status` for display. Map only what the
-     provider can tell apart: Vast shows an outbid machine and a self-stopped one alike, so both are `stopped`.
-4. **Register it** (`providers.register(ProviderInfo(...))`) with honest capabilities, its `title` (members read it
-   in reasons and events), a `create_request` that turns Krater's neutral `Launch` (image, disk, label, bootstrap
-   script, box or job, bid, environment) into its own create (EC2 user data, a GCE startup script, an HTCondor submit
-   file), and a `self_stop_method` (`vast_api`, `shutdown`, `flag_file`, or `None` with `capabilities.self_stop`
-   off). Set `ends_on_exit` when the provider frees the machine as soon as the job's process ends (a batch slot): the
-   bootstrap then doesn't wait and the runner exits when the job is done ([runner.md](runner.md#when-the-job-is-done)).
-   Add its name to `Settings.compute_mode`.
-5. **Run the scheduler suite against its fake.** Then do a paid round on staging as [README.md](README.md#paid-checks)
-   describes before production.
+3. **A client implementing `ComputeProvider`**, and a **registration** (`providers.register(ProviderInfo(...))`) with
+   honest capabilities, its `title` (members read it in reasons and events), a `create_request` that turns Krater's
+   neutral `Launch` (image, disk, label, bootstrap script, box or job, bid, environment) into its own create (EC2 user
+   data, a GCE startup script, an HTCondor submit file), and a `self_stop_method` (`vast_api`, `shutdown`,
+   `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
+   as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
+   is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
+   `Capabilities` (Vast's tests require it to have every capability). Add its name to `Settings.compute_mode`.
+4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
+   `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
+   against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
+   call out, set a status of the provider's own that Krater has never seen (when the fake has its own statuses), and
+   bill an instance (with `charges`). The kit checks:
+   - a create is listed by its label, and a create whose answer was lost is still found by label (the scheduler's
+     lost-create settle and the sweep depend on it);
+   - `show_instance` answers `None` after a confirmed destroy, and destroying twice is safe (the second answers
+     `False`);
+   - every instance has a `Phase` (`krater.providers.Phase`: provisioning, running, interrupted, stopped, gone) and a
+     `stopping` flag, and a status the provider has never shown maps to a phase rather than raising. Map only what the
+     provider can tell apart: Vast shows an outbid machine and a self-stopped one alike, so both are `stopped`;
+   - a timeout is `ProviderUnavailableError` on every call (`list_ssh_keys` excepted for a provider without SSH, which
+     may answer from nothing), and calls on a machine the account lacks (`change_bid` included) raise nothing but
+     `krater.providers.errors` subclasses (the scheduler catches nothing else);
+   - offers carry a canonical GPU name (`krater.providers.gpus`, and one of `ProviderInfo.gpu_names` when it lists
+     them) and no negative price;
+   - the runner's token is in neither the create request's repr nor any log line;
+   - with `charges`: the charges name the instances Krater made.
+5. **Run the scheduler suite against its fake** (`krater.providers.testing.FakeCloud` shows the shape a fake needs for
+   `scheduler.run_all`). Then do a paid round on staging as [README.md](README.md#paid-checks) describes before
+   production.
 
 ### Done on `claude/provider-neutral` (2026-10-14)
 

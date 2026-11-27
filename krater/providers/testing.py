@@ -62,17 +62,46 @@ class FakeCloud(ComputeProvider):
     instances: dict[str, dict[str, Any]] = field(default_factory=dict)
     credit: Decimal | None = None
     search_quota: SearchQuota | None = None
-    #: Method names that raise `ProviderUnavailableError` (the cloud's API down) until removed.
+    #: Method names that raise `ProviderUnavailableError` (the cloud's API down) until removed; `CALLS` is them all.
     failing: set[str] = field(default_factory=set)
+    #: Method names whose next call does its work and then raises `ProviderUnavailableError`, as an answer lost on
+    #: the way back (a create the cloud made though Krater never heard).
+    lose_next: set[str] = field(default_factory=set)
     #: Offer ids whose create is refused as "can't rent this now" (`ProviderRequestFailedError.unavailable`).
     unavailable: set[str] = field(default_factory=set)
     queries: list[OfferQuery] = field(default_factory=list)
     charged: list[Charge] = field(default_factory=list)
     _ids: Any = field(default_factory=lambda: itertools.count(9001))
 
+    #: Every call `failing` can take down.
+    CALLS = frozenset(
+        {
+            "search_offers",
+            "create_instance",
+            "show_instance",
+            "list_instances",
+            "stop_instance",
+            "start_instance",
+            "destroy_instance",
+            "charges",
+            "account_credit",
+        }
+    )
+
     def _call(self, name: str) -> None:
         if name in self.failing:
             raise ProviderUnavailableError(f"fake cloud: {name} is down")
+
+    def _answer(self, name: str) -> None:
+        if name in self.lose_next:
+            self.lose_next.discard(name)
+            raise ProviderUnavailableError(f"fake cloud: {name}'s answer was lost")
+
+    def _known(self, instance_id: str) -> dict[str, Any]:
+        row = self.instances.get(instance_id)
+        if row is None:
+            raise _Refused(f"fake cloud: no instance {instance_id}", status_code=404)
+        return row
 
     def search_offers(self, query: OfferQuery) -> list[Offer]:
         self._call("search_offers")
@@ -97,6 +126,7 @@ class FakeCloud(ComputeProvider):
             "current_hourly": None,
             "status_msg": None,
         }
+        self._answer("create_instance")
         return instance_id
 
     def _shape(self, instance_id: str) -> Instance:
@@ -128,15 +158,15 @@ class FakeCloud(ComputeProvider):
         ]
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
-        raise ProviderRequestFailedError("fake cloud: no bids", status_code=400)
+        raise _Refused("fake cloud: no bids", status_code=400)
 
     def stop_instance(self, instance_id: str) -> None:
         self._call("stop_instance")
-        self.instances[instance_id]["phase"] = Phase.STOPPED
+        self._known(instance_id)["phase"] = Phase.STOPPED
 
     def start_instance(self, instance_id: str) -> None:
         self._call("start_instance")
-        self.instances[instance_id]["phase"] = Phase.PROVISIONING
+        self._known(instance_id)["phase"] = Phase.PROVISIONING
 
     def destroy_instance(self, instance_id: str) -> bool:
         self._call("destroy_instance")
@@ -177,12 +207,16 @@ class FakeCloud(ComputeProvider):
         )
 
 
-class _Unavailable(ProviderRequestFailedError):
+class _Refused(ProviderRequestFailedError):
+    """The fake cloud answered and refused."""
+
     def __init__(self, message: str, *, status_code: int | None = None, error: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error = error
 
+
+class _Unavailable(_Refused):
     @property
     def unavailable(self) -> bool:
         return True
