@@ -3,6 +3,8 @@
 `krater/compute/scheduler.py` is the only code that rents or destroys Vast machines. The worker runs one pass a
 minute (`compute_schedule`), under a procrastinate lock so passes never overlap, and only with
 `KRATER_COMPUTE_MODE=vast` and a usable Vast client. In production `vast` requires `KRATER_VAST_MODE=live`.
+With several providers in `KRATER_COMPUTE_PROVIDERS` it runs `run_all`, one watch and start step per provider after
+the shared steps (`docs/compute/providers.md` "A scheduler pass per provider").
 
 ## A pass
 

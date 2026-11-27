@@ -27,3 +27,19 @@ class VastSearchQuota(Base):
     # The reset each alert was written for, so each is written once a day.
     low_alerted_reset_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     exhausted_alerted_reset_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+
+class ProviderSearchQuota(Base):
+    """Each provider's search quota as of `observed_at` (`krater.compute.search_quota`), one row per provider that
+    reports one (`Capabilities.search_quota`). Replaces `VastSearchQuota`, which stays unread until a later contract
+    migration drops it."""
+
+    __tablename__ = "provider_search_quota"
+
+    provider: Mapped[str] = mapped_column(sa.String(32), primary_key=True)
+    limit_rows: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    remaining_rows: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    reset_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    low_alerted_reset_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    exhausted_alerted_reset_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -172,6 +173,13 @@ NETWORK_HOLD_REMINDER = timedelta(hours=1)
 MOVED_BY_MEMBER = "moved by member"
 #: `destroy_reason` of a machine Krater destroyed because compute was halted. Its job goes back in the queue.
 HALTED = "compute stopped"
+#: `destroy_reason` of a machine the provider ended for good (`Phase.GONE`). Its job goes back in the queue.
+ENDED_BY_PROVIDER = "ended by the provider"
+#: `destroy_reason` of a machine whose price rose over its job's max (`Instance.current_hourly`). Its job goes back in
+#: the queue.
+PRICE_OVER_MAX = "price over the job's max"
+#: The reasons whose job goes back in the queue once the machine is confirmed gone.
+_REQUEUE_REASONS = (MOVED_BY_MEMBER, HALTED, ENDED_BY_PROVIDER, PRICE_OVER_MAX)
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
 #: that was down for a day shouldn't post a backlog).
 END_NOTICE_WINDOW = timedelta(hours=1)
@@ -183,12 +191,19 @@ SEARCH_LIMIT = 64
 @dataclass
 class PassResult:
     rented: list[str] = field(default_factory=list)  # labels
-    destroyed: list[int] = field(default_factory=list)  # Vast ids
-    swept: list[int] = field(default_factory=list)  # Vast ids destroyed without a Krater record
+    destroyed: list[str] = field(default_factory=list)  # provider instance ids
+    swept: list[str] = field(default_factory=list)  # provider instance ids destroyed without a Krater record
     errors: int = 0
     #: What failed and why, one line per error (`Scheduler._note_error`), for the admin alert: "1 provider error"
     #: alone sent admins to a log they may not be able to read.
     problems: list[str] = field(default_factory=list)
+
+    def add(self, other: PassResult) -> None:
+        self.rented += other.rented
+        self.destroyed += other.destroyed
+        self.swept += other.swept
+        self.errors += other.errors
+        self.problems += other.problems
 
 
 def _event(session: Session, job: ComputeJob, kind: str, message: str, *, now: datetime, instance=None, **payload):
@@ -308,6 +323,7 @@ class Scheduler:
         registry: Registry | None = None,
         network: network_watch.NetworkCheck | None = None,
         ssh_check: ssh_reach.SshCheck | None = None,
+        provider: providers.ProviderInfo | None = None,
     ) -> None:
         self.session = session
         # Asked whether a box's direct SSH port takes connections (`_record_ssh`). Without one (tests, one-off
@@ -325,10 +341,12 @@ class Scheduler:
         # Each project's clearance, asked of Weave once per pass: a reason string while it is held, else `None`.
         self._held: dict = {}
         self.settings = settings
-        provider = providers.active(settings)
+        provider = provider or providers.active(settings)
         if provider is None:
             raise ValueError("Krater Compute is off: no provider to schedule on")
         self.provider = provider
+        # The other providers' passes this run (`run_all`), for destroying their machines at a budget stop.
+        self.peers: dict[str, Scheduler] = {}
         # What an admin set for this provider (`krater.services.provider_settings`): its price multiplier and its own
         # transfer cap, read once a pass.
         self.provider_settings = provider_settings.get(session, provider.name)
@@ -357,24 +375,45 @@ class Scheduler:
     # -- Entry point -----------------------------------------------------------------------------------
 
     def run(self) -> PassResult:
-        # Spend first, at the states instances were in since the last pass, then stop anything over budget.
+        """One pass for this provider alone: the shared steps, then its own (`run_all` runs several)."""
+        self.begin()
+        self.read_halt()
+        compute_halt.record(self.session, compute_halt.halt_reason(self.session, self.now), now=self.now)
+        self.session.commit()
+        self.watch_step()
+        self.shared_after()
+        self.start_step()
+        return self.result
+
+    def begin(self) -> None:
+        """The steps every provider shares, once a run: spend first, at the states instances were in since the last
+        pass, then stop anything over budget."""
         changed = spend.accrue(self.session, now=self.now)
         spend.record_snapshots(self.session, changed, now=self.now)
         self.session.commit()
         self._enforce_budgets()
+        self._give_boxes_workspaces()
+
+    def read_halt(self) -> None:
+        """Why this provider is halted this pass: the global stop switch and caps, or its own stop switch."""
         self.halt = compute_halt.halt_reason(self.session, self.now, provider=self.provider)
         self.save_first = compute_halt.saves_first(self.session, provider=self.provider.name)
-        compute_halt.record(self.session, self.halt, now=self.now)
-        self.session.commit()
 
-        self._give_boxes_workspaces()
+    def watch_step(self) -> None:
+        """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest."""
         listing = {i.id: i for i in self.client.list_instances(label_prefix=self.prefix)}
         by_label = {i.label: i for i in listing.values() if i.label}
         self._settle_creates(by_label)
         self._sweep(listing)
         self._watch(listing)
+
+    def shared_after(self) -> None:
+        """Once a run, after every provider's watch: requeue orphaned jobs, post job endings."""
         self._requeue_orphans()
         self._notify_endings()
+
+    def start_step(self) -> None:
+        """Start this provider's queued jobs, unless it's halted or out of credit, and record its search quota."""
         if self.halt is not None:
             self._hold_queue(f"Waiting: {self.halt}.")
         elif self.runner_sha256 is None:
@@ -388,9 +427,8 @@ class Scheduler:
             )
         else:
             self._start_queued()
-        search_quota.record(self.session, self.client.search_quota, now=self.now)
+        search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
         self.session.commit()
-        return self.result
 
     def _give_boxes_workspaces(self) -> None:
         """A box queued by an older release (one rolled back to, say) has no workspace row: give it one at its own
@@ -457,8 +495,11 @@ class Scheduler:
             _event(self.session, job, "budget_stop", "Stopped: the project reached its budget.", now=self.now)
             for row in job.instances:
                 if row.is_live and row.provider_instance_id is not None:
+                    owner = self if row.provider == self.provider.name else self.peers.get(row.provider)
+                    if owner is None:
+                        continue  # its provider isn't running this pass: its watch destroys it for the finished job
                     try:
-                        self._destroy(row, "budget reached")
+                        owner._destroy(row, "budget reached")
                     except ProviderError as exc:
                         # The job is finished, so the next pass's watch retries the destroy.
                         logger.exception("krater.compute: budget stop of instance %s failed", row.provider_instance_id)
@@ -631,7 +672,7 @@ class Scheduler:
                     instance=row,
                     provider_instance_id=row.provider_instance_id,
                 )
-                if job.state is ComputeJobState.PAUSED or row.destroy_reason in (MOVED_BY_MEMBER, HALTED):
+                if job.state is ComputeJobState.PAUSED or row.destroy_reason in _REQUEUE_REASONS:
                     self._requeue_moved(job)
             elif job.is_active:
                 _event(
@@ -660,7 +701,7 @@ class Scheduler:
         self._record_ssh(row, seen)
 
         if row.destroy_requested_at is not None:
-            moving = job.state is ComputeJobState.PAUSED or row.destroy_reason in (MOVED_BY_MEMBER, HALTED)
+            moving = job.state is ComputeJobState.PAUSED or row.destroy_reason in _REQUEUE_REASONS
             if self._destroy(row, row.destroy_reason or "requested") and moving:
                 self._requeue_moved(job)
             return
@@ -681,6 +722,11 @@ class Scheduler:
             self._destroy(row, f"project {job.project.status.value}")
             return
 
+        if seen.phase is Phase.GONE:
+            self._gone(row, job, seen)
+            return
+        if seen.current_hourly is not None and self._price_moved(row, job, seen.current_hourly):
+            return
         policy = self._policy(job.project)
         if job.kind is ComputeJobKind.BOX and job.end_requested_at is not None:
             self._end_box(row, job, policy)
@@ -890,6 +936,56 @@ class Scheduler:
             elif paused_for >= timedelta(minutes=policy.pause_grace_minutes) and row.interruptible:
                 self._raise_bid(row, job, policy)
 
+    def _gone(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
+        """The provider ended the machine for good (an evicted spot VM, a batch slot that finished): clean up what's
+        left of it and queue the job again, to carry on from its last checkpoint elsewhere."""
+        detail = f": {seen.status_msg}" if seen.status_msg else ""
+        _event(
+            self.session,
+            job,
+            "gone",
+            f"{self.provider.title} ended instance {row.provider_instance_id}{detail}.",
+            now=self.now,
+            instance=row,
+        )
+        if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
+            _requeue(
+                self.session,
+                job,
+                f"{self.provider.title} ended its machine. Waiting for another offer; it resumes from its last "
+                "checkpoint.",
+                now=self.now,
+            )
+
+    def _price_moved(self, row: ComputeInstance, job: ComputeJob, hourly: Decimal) -> bool:
+        """The provider's price for a running machine moved (a spot price): bill the new one, at the rental's
+        multiplier. Over the job's max, destroy the machine and queue the job again; returns `True` then."""
+        gpu = pricing.multiply_microusd(usd_to_microusd(hourly), row.price_multiplier_bp)
+        if gpu == row.gpu_microusd:
+            return False
+        before, row.gpu_microusd = row.gpu_microusd, gpu
+        _event(
+            self.session,
+            job,
+            "price_changed",
+            f"{self.provider.title}'s price for this machine moved from {_dollars(before)} to {_dollars(gpu)}/h.",
+            now=self.now,
+            instance=row,
+            before_microusd=before,
+            after_microusd=gpu,
+        )
+        if row.full_microusd <= job.max_microusd:
+            return False
+        if self._destroy(row, PRICE_OVER_MAX) and self._still_active(job):
+            _requeue(
+                self.session,
+                job,
+                f"The machine's price rose to {_dollars(row.full_microusd)}/h, over the job's max of "
+                f"{_dollars(job.max_microusd)}/h. Waiting for another offer; it resumes from its last checkpoint.",
+                now=self.now,
+            )
+        return True
+
     def _halt_one(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """Compute is halted: stop this machine. A batch job's machine is destroyed and the job requeued (it resumes
         from its last checkpoint in storage); unless it's an emergency stop, a running job first saves its checkpoints,
@@ -956,7 +1052,9 @@ class Scheduler:
 
     def _hold_queue(self, reason: str) -> None:
         """Compute is halted, or the account is out of credit: queued jobs wait, without searching, and say why."""
-        stmt = sa.select(ComputeJob).where(ComputeJob.state == ComputeJobState.QUEUED)
+        stmt = sa.select(ComputeJob).where(
+            ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name
+        )
         for job in list(self.session.scalars(stmt)):
             if job.state_reason != reason:
                 job.state_reason = reason
@@ -1037,8 +1135,12 @@ class Scheduler:
         self.session.commit()
 
     def _failed_machines(self, job: ComputeJob) -> set[str]:
-        """The machines whose container, or Krater's runner in it, never started for `job`."""
+        """The machines whose container, or Krater's runner in it, never started for `job`. Only where a machine id
+        names one physical host (`ProviderInfo.machine_is_host`): elsewhere the next machine with that id is another."""
+        if not self.provider.machine_is_host:
+            return set()
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
+            self._ours(),
             ComputeInstance.job_id == job.id,
             ComputeInstance.destroy_reason.in_([HOST_FAILED, RUNNER_NOT_STARTED]),
             ComputeInstance.provider_machine_id.is_not(None),
@@ -1047,20 +1149,21 @@ class Scheduler:
 
     def _bad_machines(self) -> set[str]:
         """The machines that failed any job in the last BAD_HOST_WINDOW: no job is rented onto them. Without this, each
-        job found the same broken hosts for itself, a few minutes apiece."""
+        job found the same broken hosts for itself, a few minutes apiece. Host failures count only where a machine id
+        names one host (`ProviderInfo.machine_is_host`); an offer the provider couldn't start is kept out a while on
+        any provider, since that means "not now", not "broken"."""
+        unavailable = sa.and_(
+            ComputeInstance.destroy_reason == UNAVAILABLE,
+            ComputeInstance.created_at >= self.now - UNAVAILABLE_WINDOW,
+        )
+        host_failed = sa.and_(
+            ComputeInstance.destroy_reason.in_([HOST_FAILED, NOT_STARTED]),
+            ComputeInstance.destroy_requested_at >= self.now - BAD_HOST_WINDOW,
+        )
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
             ComputeInstance.provider_machine_id.is_not(None),
-            sa.or_(
-                sa.and_(
-                    ComputeInstance.destroy_reason.in_([HOST_FAILED, NOT_STARTED]),
-                    ComputeInstance.destroy_requested_at >= self.now - BAD_HOST_WINDOW,
-                ),
-                sa.and_(
-                    ComputeInstance.destroy_reason == UNAVAILABLE,
-                    ComputeInstance.created_at >= self.now - UNAVAILABLE_WINDOW,
-                ),
-            ),
+            sa.or_(host_failed, unavailable) if self.provider.machine_is_host else unavailable,
         )
         return set(self.session.scalars(stmt))
 
@@ -1935,7 +2038,7 @@ class Scheduler:
         decides, and a missing reading or a failed check never counts as out."""
         if self._credit_out_now is not None:
             return self._credit_out_now
-        latest = compute_watch.latest_credit(self.session)
+        latest = compute_watch.latest_credit(self.session, self.provider.name)
         known_out = latest is not None and latest.credit_microusd <= 0
         if not live and not known_out:
             return False
@@ -1986,7 +2089,7 @@ class Scheduler:
         hours = self._org_limits().credit_reserve_hours
         if hours <= 0:
             return None
-        credit = compute_watch.latest_credit(self.session)
+        credit = compute_watch.latest_credit(self.session, self.provider.name)
         if credit is None or self.now - credit.observed_at > CREDIT_FRESH:
             return None
         running = self.session.scalars(
@@ -2211,6 +2314,88 @@ class Scheduler:
         )
         self.result.rented.append(label)
         return False
+
+
+def run_all(
+    session: Session,
+    settings: Settings,
+    *,
+    now: datetime,
+    runner_sha256: str | None,
+    weave_client: WeaveClient,
+    clients: dict[str, ComputeProvider | None] | None = None,
+    pacer: SearchPacer | None = None,
+    registry: Registry | None = None,
+    network: network_watch.NetworkCheck | None = None,
+    ssh_check: ssh_reach.SshCheck | None = None,
+) -> PassResult:
+    """One run over every enabled provider (`providers.enabled`), each in its own `try` so one failing provider
+    doesn't stop the next: the shared steps once (spend, budgets, the global halt), each provider's watch, the shared
+    after-steps (orphans, endings), then each provider's starts. `clients` replaces each provider's own client
+    (tests); a provider without a usable client is skipped, and its queued jobs say so."""
+    result = PassResult()
+    passes: list[Scheduler] = []
+    for info in providers.enabled(settings):
+        client = clients.get(info.name) if clients is not None else info.client(settings)
+        if client is None:
+            continue
+        passes.append(
+            Scheduler(
+                session,
+                client,
+                settings,
+                now=now,
+                runner_sha256=runner_sha256,
+                weave_client=weave_client,
+                pacer=pacer,
+                registry=registry,
+                network=network,
+                ssh_check=ssh_check,
+                provider=info,
+            )
+        )
+    by_name = {each.provider.name: each for each in passes}
+    for each in passes:
+        each.peers = by_name
+    _wait_unscheduled(session, set(by_name))
+    if not passes:
+        return result
+    first = passes[0]
+    first.begin()
+    for each in passes:
+        each.read_halt()
+    compute_halt.record(session, compute_halt.halt_reason(session, now), now=now)
+    session.commit()
+    for each in passes:
+        _guarded(each, "watching its machines", each.watch_step)
+    first.shared_after()
+    for each in passes:
+        _guarded(each, "starting its queued jobs", each.start_step)
+    for each in passes:
+        result.add(each.result)
+    return result
+
+
+def _guarded(each: Scheduler, what: str, step: Callable[[], None]) -> None:
+    """Run one provider's step; a provider error is counted against that provider and the run carries on."""
+    try:
+        step()
+    except ProviderError as exc:
+        each.session.rollback()
+        logger.exception("krater.compute: %s: %s failed", each.provider.name, what)
+        each._note_error(f"{each.provider.title}: {what}", exc)
+
+
+def _wait_unscheduled(session: Session, running: set[str]) -> None:
+    """Queued jobs whose provider has no pass this run (turned off, or no usable account) wait, and say why."""
+    stmt = sa.select(ComputeJob).where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider.not_in(running))
+    for job in list(session.scalars(stmt)):
+        info = providers.info(job.provider)
+        title = info.title if info is not None else job.provider
+        reason = f"Waiting: Krater Compute isn't running on {title} right now."
+        if job.state_reason != reason:
+            job.state_reason = reason
+    session.commit()
 
 
 def run_pass(

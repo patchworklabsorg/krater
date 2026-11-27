@@ -116,7 +116,7 @@ What Krater does about it:
 - The form's **Cheapest now** column (`live_prices.check_table`, task `live_table`) searches each tracked GPU model and
   rental type with 4 rows, 1.5 s apart, when the form is opened and the column is over 5 minutes old: 36 searches,
   about 150 rows. The same half-quota guard, and its own cap of 864 searches a UTC day (about 24 refreshes).
-- After each scheduler pass and price-history run the worker saves the quota (`vast_search_quota`), which
+- After each scheduler pass and price-history run the worker saves the quota (`provider_search_quota`, row `vast`; before 2026-11-26 `vast_search_quota`), which
   `/admin/compute` shows. Under a quarter left, and used up, each write an `AuditEvent`
   (`compute_search_quota_low`, `compute_search_quota_exhausted`) and log an error, once per day.
 

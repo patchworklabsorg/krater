@@ -90,6 +90,7 @@ def record(
     now: datetime,
     pause_seconds: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
+    provider: str = "vast",
 ) -> RecordResult:
     """Search and write one sample per (GPU model, rental type), `pause_seconds` apart. One model failing is logged
     and skipped; a rate limit, or Vast's search quota falling under `QUOTA_RESERVE`, stops the run (the next run
@@ -136,6 +137,7 @@ def record(
         session.add(
             GpuPriceSample(
                 sampled_at=now,
+                provider=provider,
                 gpu_name=gpu_name,
                 rental_type=rental_type,
                 num_gpus=1,

@@ -159,6 +159,9 @@ class ProviderInfo:
     gates: Callable[[Any, Any, Any], str | None] | None = None
     #: The provider's name for members who see it on `project`: `(session, project) -> str`. `None`: `title`.
     display_title: Callable[[Any, Any], str] | None = None
+    #: Whether `Offer.machine_id` names one physical host, so a host that failed a job is kept from later ones
+    #: (`Scheduler._bad_machines`). A cloud's VM size in a region isn't one host.
+    machine_is_host: bool = True
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""

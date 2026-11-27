@@ -125,11 +125,29 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 
 ### Still Vast-shaped (to change with the second provider)
 
-- **A scheduler pass per provider** is still to come. Until then the scheduler, the reconciler and the price history
-  run for the first enabled provider only, and start only that provider's jobs; another provider's jobs stay queued.
-- **Search quota and price history.** The table is `vast_search_quota`, `/pricing/history` samples Vast's market,
-  and the public catalog behind the budget estimator is SkyPilot's Vast CSV. The admin compute page and the pricing
-  pages say "Vast" for these.
+- **Price history and live prices.** `/pricing/history` samples only Vast's market (`gpu_price_samples.provider` is
+  there for later), live quotes on the job form are Vast's only, and the public catalog behind the budget estimator is
+  SkyPilot's Vast CSV. The admin compute page and the pricing pages say "Vast" for these.
+
+### A scheduler pass per provider (2026-11-26)
+
+- With more than one enabled provider the worker runs `scheduler.run_all`: the shared steps once (accrual, budgets,
+  the global halt, orphans and endings), then for each provider with a client its own watch and start steps, each
+  touching only its own machines and starting only its own jobs. A `ProviderError` in one provider's step is noted
+  ("{title}: {what}") and the others go on. A queued job whose provider is off or has no client waits with "Krater
+  Compute isn't running on {title} right now." With one provider the worker still runs `run_pass`, as before.
+- **Per provider:** the stop switch (a provider's own stop isn't recorded in the global halt, so queued jobs get no
+  time back after it), the credit reading (`latest_credit(session, provider)`; out of credit holds only that
+  provider's queue, and the ops alerts name each account), the search quota (`provider_search_quota`, keyed by
+  provider; `vast_search_quota` is no longer written) and the hourly reconciliation (`reconcile.run(...,
+  provider=)`, for each provider whose capabilities include charges).
+- **What a provider says about a machine:** `Phase.GONE` (the provider ended it, as a cloud's spot eviction) destroys
+  the row with `ENDED_BY_PROVIDER` and requeues the job. A `current_hourly` that moved updates the rate (event
+  `price_changed`); over the job's max it destroys with `PRICE_OVER_MAX` and requeues.
+- **`ProviderInfo.machine_is_host`** (true for Vast): a cloud's machine id is a size in a region, not one host, so
+  with it false the scheduler bans no machine for host failures; the short "can't rent this now" window still applies.
+- `krater.providers.testing.FakeCloud` is a small in-memory provider for tests of several providers at once
+  (`tests/compute/test_several_providers.py`).
 
 ## Generic clouds: AWS and GCP
 

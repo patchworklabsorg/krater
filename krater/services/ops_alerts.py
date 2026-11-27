@@ -266,34 +266,56 @@ def _unknown_charges(session: Session, now: datetime) -> str | None:
     )
 
 
+def _credit_rows(session: Session) -> list:
+    """Each provider's latest credit reading (`ProviderAccount`), by provider name: every provider's account is its
+    own (one running out holds only its own queue)."""
+    from krater.models import ProviderAccount
+
+    return list(session.scalars(sa.select(ProviderAccount).order_by(ProviderAccount.provider)))
+
+
+def _account_name(provider: str) -> str:
+    """How the alert names a provider's account: "Vast" for Vast, as admins call it, else the provider's title."""
+    from krater import providers
+
+    if provider == "vast":
+        return "Vast"
+    info = providers.info(provider)
+    return info.title if info is not None else provider
+
+
 def _low_credit(session: Session) -> str | None:
-    from krater.services import compute_settings, compute_watch
+    from krater.services import compute_settings
 
     threshold = compute_settings.org_limits(session).credit_alert_cents
-    latest = compute_watch.latest_credit(session)
-    if threshold <= 0 or latest is None or latest.credit_microusd >= threshold * 10_000:
+    if threshold <= 0:
         return None
-    if latest.credit_microusd <= 0:
-        return None  # `credit_out` says so
-    return (
-        f"${latest.credit_microusd / 1_000_000:,.2f} left as of {latest.observed_at:%Y-%m-%d %H:%M} UTC, under the "
-        f"${threshold / 100:,.2f} alert. Vast stops every machine when the credit runs out. Add credit on Vast."
-    )
+    lines = []
+    for latest in _credit_rows(session):
+        if latest.credit_microusd >= threshold * 10_000 or latest.credit_microusd <= 0:
+            continue  # enough, or out (`credit_out` says so)
+        name = _account_name(latest.provider)
+        lines.append(
+            f"${latest.credit_microusd / 1_000_000:,.2f} left as of {latest.observed_at:%Y-%m-%d %H:%M} UTC, under the "
+            f"${threshold / 100:,.2f} alert. {name} stops every machine when the credit runs out. Add credit on {name}."
+        )
+    return " ".join(lines) or None
 
 
 def _credit_out(session: Session) -> str | None:
-    """The account has no credit left: Vast has stopped every machine and rents nothing. Always on, with or without
-    a low credit alert."""
-    from krater.services import compute_watch
-
-    latest = compute_watch.latest_credit(session)
-    if latest is None or latest.credit_microusd > 0:
-        return None
-    return (
-        f"${latest.credit_microusd / 1_000_000:,.2f} left as of {latest.observed_at:%Y-%m-%d %H:%M} UTC. Vast has "
-        "stopped every machine and rents nothing. Krater keeps the stopped machines, with their disks, starts them "
-        "again once there is credit, and holds the queue until then. Add credit on Vast."
-    )
+    """A provider account has no credit left: the provider has stopped every machine and rents nothing. Always on,
+    with or without a low credit alert."""
+    lines = []
+    for latest in _credit_rows(session):
+        if latest.credit_microusd > 0:
+            continue
+        name = _account_name(latest.provider)
+        lines.append(
+            f"${latest.credit_microusd / 1_000_000:,.2f} left as of {latest.observed_at:%Y-%m-%d %H:%M} UTC. {name} "
+            "has stopped every machine and rents nothing. Krater keeps the stopped machines, with their disks, starts "
+            f"them again once there is credit, and holds the queue until then. Add credit on {name}."
+        )
+    return " ".join(lines) or None
 
 
 def _edge_ping_stale(session: Session, settings: Settings, now: datetime) -> str | None:

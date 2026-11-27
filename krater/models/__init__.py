@@ -53,7 +53,7 @@ from krater.models.ssh_key import UserSshKey
 from krater.models.stash_archive import StashArchive
 from krater.models.storage_reservation import StorageReservation
 from krater.models.user import User
-from krater.models.vast_search_quota import VastSearchQuota
+from krater.models.vast_search_quota import ProviderSearchQuota, VastSearchQuota
 
 __all__ = [
     "AdminBoxAccess",
@@ -119,6 +119,7 @@ __all__ = [
     "StorageReservation",
     "StorageUsage",
     "User",
+    "ProviderSearchQuota",
     "VastSearchQuota",
     "WorkerHeartbeat",
     "UserSshKey",

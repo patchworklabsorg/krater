@@ -64,12 +64,22 @@ class ReconcileResult:
     unknown_sources: list[str] = field(default_factory=list)
 
 
-def run(session: Session, client: ComputeProvider, settings: Settings, *, now: datetime) -> ReconcileResult:
-    """One reconciliation. Commits; run it under the scheduler's lock, since both write instance estimates."""
+def run(
+    session: Session,
+    client: ComputeProvider,
+    settings: Settings,
+    *,
+    now: datetime,
+    provider: str | None = None,
+) -> ReconcileResult:
+    """One reconciliation of `provider`'s machines (by default the first enabled provider) against `client`'s
+    charges. Commits; run it under the scheduler's lock, since both write instance estimates."""
     result = ReconcileResult()
     # The provider's charges cover only its own machines.
-    provider = providers.active(settings)
-    ours = ComputeInstance.provider == (provider.name if provider is not None else settings.compute_mode)
+    info = providers.info(provider) if provider is not None else providers.active(settings)
+    name = info.name if info is not None else (provider or settings.compute_mode)
+    title = info.title if info is not None else name
+    ours = ComputeInstance.provider == name
     rows = list(
         session.scalars(
             sa.select(ComputeInstance).where(
@@ -100,7 +110,7 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
         for item in charge.items:
             items[item.type] = items.get(item.type, 0) + usd_to_microusd(item.amount)
         labels[charge.instance_id] = charge.label
-    rows.extend(_adopt_unconfirmed(session, labels, ours, provider=_title(settings), now=now))
+    rows.extend(_adopt_unconfirmed(session, labels, ours, provider=title, now=now))
 
     known = set(
         session.scalars(
@@ -201,11 +211,6 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
     spend.record_snapshots(session, set(by_project), now=now, allow_lower=True)
     session.commit()
     return result
-
-
-def _title(settings: Settings) -> str:
-    info = providers.active(settings)
-    return info.title if info else settings.compute_mode
 
 
 def _adopt_unconfirmed(
