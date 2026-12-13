@@ -225,10 +225,17 @@ in nanoseconds and a symlink's target. Owners aren't kept: a box runs as root.
 
 - **Saving** walks `/workspace` without following symlinks, uploads files whose size or modification time changed,
   and stores the manifest when it changed. The manifest names only what storage holds: a file whose upload failed
-  keeps its last stored entry. Only a save that uploaded everything, over a complete restore, then deletes from
+  keeps its last stored entry. A file gone by the time its upload opens it (deleted or renamed since the walk, as
+  pip does with its temporary `.name.so.XXXXXX` files) doesn't fail the save: it keeps its stored entry, if it
+  has one, and goes up under its new name with the next save, which then drops the old one. Only a save that uploaded everything, over a complete restore, then deletes from
   storage the files the manifest no longer names, with `POST /runner/v1/files/workspace/delete {"names": [...]}` in
   batches of 500. Krater allows that endpoint only for a box's workspace; a failed delete only leaves files in
   storage, where a restore ignores them.
+- **A long save keeps its progress.** Every 30 seconds while files are still going up, the save also stores the
+  manifest as it stands: each changed file already sent by its new entry, the others by their last stored one (a
+  new file not sent yet isn't named). A box stopped halfway through a save (outbid, or its machine lost) then
+  resumes from what that save had sent, instead of sending it all again. These manifests never delete anything from
+  storage, and a save that couldn't read the stored manifest stores none of them either.
 - **Names:** a path Krater's stored-name rule refuses (letters, digits, spaces and `. _ - = + , @ ~`), or a top-level
   path starting `.krater-`, is stored as `.krater-files/<40 hex characters of its sha256>`. The manifest maps it back.
 - **Restoring** makes the folders, then each file that's missing or older here than in the manifest, with its

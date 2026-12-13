@@ -152,9 +152,19 @@ type pendingDownload struct {
 }
 
 // uploadAll uploads the files, beginning them a batch at a time and sending each batch's transferWorkers at a
-// time. It returns each file's error (nil once stored) and the number of calls to Krater it made.
-func (s *Syncer) uploadAll(ctx context.Context, files []pendingUpload) ([]error, int) {
+// time. It returns each file's error (nil once stored) and the number of calls to Krater it made. `finished`, when
+// not nil, is called as each file is done, with its index and error, one call at a time.
+func (s *Syncer) uploadAll(ctx context.Context, files []pendingUpload, finished func(i int, err error)) ([]error, int) {
 	errs := make([]error, len(files))
+	var mu sync.Mutex
+	report := func(i int, err error) {
+		errs[i] = err
+		if finished != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			finished(i, err)
+		}
+	}
 	calls := 0
 	for start := 0; start < len(files); start += uploadBatch {
 		chunk := files[start:min(start+uploadBatch, len(files))]
@@ -169,12 +179,12 @@ func (s *Syncer) uploadAll(ctx context.Context, files []pendingUpload) ([]error,
 		}
 		if err != nil {
 			for i := range chunk {
-				errs[start+i] = err
+				report(start+i, err)
 			}
 			var denied *ErrDenied
 			if errors.As(err, &denied) {
 				for i := start + len(chunk); i < len(files); i++ {
-					errs[i] = err
+					report(i, err)
 				}
 				break
 			}
@@ -184,11 +194,11 @@ func (s *Syncer) uploadAll(ctx context.Context, files []pendingUpload) ([]error,
 			up, f := ups[i], chunk[i]
 			switch {
 			case up.Error != "":
-				errs[start+i] = errors.New(up.Error)
+				report(start+i, errors.New(up.Error))
 			case up.Name != f.name:
-				errs[start+i] = fmt.Errorf("krater answered for %q", up.Name)
+				report(start+i, fmt.Errorf("krater answered for %q", up.Name))
 			default:
-				errs[start+i] = s.send(ctx, f.name, f.local, f.size, &up.Upload)
+				report(start+i, s.send(ctx, f.name, f.local, f.size, &up.Upload))
 			}
 		})
 	}
@@ -274,11 +284,13 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		local, _ := s.localPath(name) // from the walk: always inside the directory
 		todo = append(todo, pendingUpload{name, local, stamps[name].size})
 	}
-	errs, _ := s.uploadAll(ctx, todo)
+	errs, _ := s.uploadAll(ctx, todo, nil)
 	pushed := 0
 	var firstErr error
 	for i, name := range names {
-		if err := errs[i]; err != nil {
+		if err := errs[i]; vanished(err) {
+			continue // deleted or renamed since the walk: nothing to keep
+		} else if err != nil {
 			// Keep going: one refused file (the project's storage quota, say) mustn't stop the others.
 			if ctx.Err() == nil {
 				// Not when the caller cancelled it (the command ended mid-sync): the final push uploads it again.
@@ -540,6 +552,13 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 		return "", resp.StatusCode, fmt.Errorf("storage answered %d", resp.StatusCode)
 	}
 	return resp.Header.Get("ETag"), resp.StatusCode, nil
+}
+
+// vanished reports whether an upload failed because its file was gone by the time it was opened: deleted or renamed
+// since the scan. Installers write that way (production 2026-12-12: pip's `.name.so.ynXfNK`, renamed into place
+// while the save ran), and each such file failed the whole save.
+func vanished(err error) bool {
+	return err != nil && errors.Is(err, fs.ErrNotExist)
 }
 
 func isPartial(name string) bool {

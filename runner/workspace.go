@@ -121,12 +121,29 @@ func (s *Syncer) scanWorkspace() ([]manifestEntry, error) {
 	return entries, err
 }
 
+// progressEvery is how often a long save stores the manifest of what it has uploaded so far. A save's files are
+// named only once the manifest names them, and a box stopped halfway through a save (outbid, its machine lost, or
+// before 2026-12-12 its heartbeats stopped by the save itself) left every file it had sent unnamed: the next box
+// restored the save before and had to send them all again, for as long as it took the last time (production
+// 2026-12-12: sh 48's last finished save stayed the one from 20:43 through four stops, the first after a 1.7 GB save).
+var progressEvery = 30 * time.Second
+
+// uploadState is where one changed file's upload in a save stands.
+type uploadState int
+
+const (
+	notSent uploadState = iota // not yet, or failed: storage holds its previous copy, if any
+	sent                       // stored
+	gone                       // deleted or renamed since the scan
+)
+
 // pushWorkspace saves the workspace: changed files, then the manifest, then removes from storage what the
-// manifest no longer names.
+// manifest no longer names. A save that takes longer than progressEvery also stores the manifest as it goes.
 //
-// The manifest names only what storage holds: a file whose upload failed keeps its stored entry, if it has one. And
-// until a restore has completed it keeps every stored entry too, since the files still missing here aren't deleted,
-// only not back yet. Only a save that uploaded everything over a complete restore removes anything from storage.
+// The manifest names only what storage holds: a file not uploaded yet, or whose upload failed, keeps its stored entry,
+// if it has one. And until a restore has completed it keeps every stored entry too, since the files still missing
+// here aren't deleted, only not back yet. Only a save that uploaded everything over a complete restore removes
+// anything from storage.
 func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 	if !s.restored {
 		if _, err := s.restore(ctx, true); err != nil {
@@ -137,10 +154,15 @@ func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	previous := s.storedEntries
 	stored := map[string]manifestEntry{}
-	for _, e := range s.storedEntries {
+	for _, e := range previous {
 		stored[e.Path] = e
 	}
+	// Without a complete restore, the stored manifest is the only record of what isn't back yet: if it couldn't be
+	// read at all, a manifest written now would replace it without those entries. The uploads still go ahead; the
+	// next save over a complete restore names them.
+	unreadable := !s.restored && previous == nil && !s.manifestRead
 	started := time.Now()
 	current := map[string]bool{}
 	var todo []pendingUpload
@@ -156,15 +178,45 @@ func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 		upload[e.Path] = len(todo)
 		todo = append(todo, pendingUpload{e.Stored, filepath.Join(s.Dir, filepath.FromSlash(e.Path)), e.Size})
 	}
-	errs, calls := s.uploadAll(ctx, todo)
-	pushed := 0
+	states := make([]uploadState, len(todo))
+	lastStored := started
+	done := 0
+	var progressErr error
+	errs, calls := s.uploadAll(ctx, todo, func(i int, err error) {
+		switch {
+		case err == nil:
+			states[i] = sent
+		case vanished(err):
+			states[i] = gone
+		}
+		done++
+		if unreadable || done == len(todo) || time.Since(lastStored) < progressEvery || ctx.Err() != nil {
+			return
+		}
+		// Uploads finishing meanwhile wait for this; their files keep going.
+		lastStored = time.Now()
+		if err := s.storeManifest(ctx, s.saveManifest(entries, stored, previous, upload, states)); err != nil {
+			if progressErr == nil {
+				logf("storing the workspace manifest so far failed: %v", err)
+			}
+			progressErr = err
+			return
+		}
+		if progressErr != nil {
+			logf("stored the workspace manifest so far again")
+			progressErr = nil
+		}
+	})
+	pushed, missing := 0, 0
 	var savedBytes int64
 	var firstErr error
-	manifest := make([]manifestEntry, 0, len(entries))
 	for _, e := range entries {
-		i, sent := upload[e.Path]
-		if !sent {
-			manifest = append(manifest, e)
+		i, ok := upload[e.Path]
+		if !ok {
+			continue
+		}
+		if states[i] == gone {
+			missing++
 			continue
 		}
 		if err := errs[i]; err != nil {
@@ -174,19 +226,19 @@ func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("uploading %s: %w", e.Path, err)
 			}
-			if old, ok := stored[e.Path]; ok && old.Type == "file" {
-				manifest = append(manifest, old)
-			}
 			continue
 		}
 		s.uploaded[e.Path] = fileStamp{e.Size, e.MTime}
-		manifest = append(manifest, e)
 		pushed++
 		savedBytes += e.Size
 	}
 	if len(todo) > 0 {
-		logf("saved %d of %d changed workspace files (%d bytes) in %s, %d upload calls",
-			pushed, len(todo), savedBytes, time.Since(started).Round(time.Millisecond), calls)
+		gonePart := ""
+		if missing > 0 {
+			gonePart = fmt.Sprintf(", %d gone before they were sent", missing)
+		}
+		logf("saved %d of %d changed workspace files (%d bytes) in %s, %d upload calls%s",
+			pushed, len(todo), savedBytes, time.Since(started).Round(time.Millisecond), calls, gonePart)
 	}
 	for path := range s.uploaded {
 		if !current[path] {
@@ -194,32 +246,12 @@ func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 		}
 	}
 	complete := firstErr == nil && s.restored
-	if !s.restored {
-		if s.storedEntries == nil && !s.manifestRead {
-			// The stored manifest couldn't be read: one written now would replace it without its entries. The
-			// uploaded files are stored; the next save over a complete restore names them.
-			return pushed, errors.New("the saved /workspace couldn't be read, so its manifest isn't replaced")
-		}
-		listed := map[string]bool{}
-		for _, e := range manifest {
-			listed[e.Path] = true
-		}
-		for _, e := range s.storedEntries {
-			if !listed[e.Path] {
-				manifest = append(manifest, e)
-			}
-		}
-		sort.Slice(manifest, func(i, j int) bool { return manifest[i].Path < manifest[j].Path })
+	if unreadable {
+		return pushed, errors.New("the saved /workspace couldn't be read, so its manifest isn't replaced")
 	}
-	data, err := json.Marshal(workspaceManifest{Version: 1, Entries: manifest})
-	if err != nil {
-		return pushed, err
-	}
-	if !bytes.Equal(data, s.lastManifest) {
-		if err := s.uploadBytes(ctx, manifestName, data); err != nil {
-			return pushed, fmt.Errorf("uploading the workspace manifest: %w", err)
-		}
-		s.lastManifest, s.storedEntries, s.pruned = data, manifest, false
+	manifest := s.saveManifest(entries, stored, previous, upload, states)
+	if err := s.storeManifest(ctx, manifest); err != nil {
+		return pushed, fmt.Errorf("uploading the workspace manifest: %w", err)
 	}
 	if firstErr != nil {
 		return pushed, firstErr
@@ -231,6 +263,55 @@ func (s *Syncer) pushWorkspace(ctx context.Context) (int, error) {
 		s.pruned = s.pruneStored(ctx, manifest)
 	}
 	return pushed, nil
+}
+
+// saveManifest is the manifest of a save as it stands: each scanned entry, except that a changed file (in `upload`)
+// is named by its new entry only once it was sent, and by its stored entry until then or when it is gone (not at all
+// when it has none). Until a restore has completed, every entry of the `previous` manifest that this one doesn't name is
+// kept too.
+func (s *Syncer) saveManifest(entries []manifestEntry, stored map[string]manifestEntry, previous []manifestEntry,
+	upload map[string]int, states []uploadState) []manifestEntry {
+	manifest := make([]manifestEntry, 0, len(entries))
+	for _, e := range entries {
+		i, changed := upload[e.Path]
+		switch {
+		case !changed || states[i] == sent:
+			manifest = append(manifest, e)
+		default: // not sent, or gone: a stored copy stays named until a save no longer finds the path
+			if old, ok := stored[e.Path]; ok && old.Type == "file" {
+				manifest = append(manifest, old)
+			}
+		}
+	}
+	if !s.restored {
+		listed := map[string]bool{}
+		for _, e := range manifest {
+			listed[e.Path] = true
+		}
+		for _, e := range previous {
+			if !listed[e.Path] {
+				manifest = append(manifest, e)
+			}
+		}
+		sort.Slice(manifest, func(i, j int) bool { return manifest[i].Path < manifest[j].Path })
+	}
+	return manifest
+}
+
+// storeManifest uploads the manifest unless it is the one last stored.
+func (s *Syncer) storeManifest(ctx context.Context, manifest []manifestEntry) error {
+	data, err := json.Marshal(workspaceManifest{Version: 1, Entries: manifest})
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(data, s.lastManifest) {
+		return nil
+	}
+	if err := s.uploadBytes(ctx, manifestName, data); err != nil {
+		return err
+	}
+	s.lastManifest, s.storedEntries, s.pruned = data, manifest, false
+	return nil
 }
 
 // StoredTotals is how many files, and how many bytes of them, the stored workspace holds by its manifest.
