@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -60,6 +61,15 @@ type fakeKrater struct {
 	noSaveReports bool
 	// Called with each key storage stores a PUT under.
 	onPut func(key string)
+	// Each storage PUT waits this long first (outside the lock, so heartbeats still get through), as on a slow link.
+	putDelay time.Duration
+	// The first hangPuts storage PUTs hang until the runner gives up on them; the first breakPuts drop the connection.
+	hangPuts  atomic.Int32
+	breakPuts atomic.Int32
+	// Called (under the lock) as each heartbeat arrives.
+	onBeat func()
+	// The stored workspace notes.txt when the runner confirmed a save.
+	wsAtSync string
 
 	mu         sync.Mutex
 	objects    map[string][]byte // "area/name" -> content
@@ -103,6 +113,9 @@ func (f *fakeKrater) writeJSON(w http.ResponseWriter, v any) {
 }
 
 func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/storage/") && !f.slowPut(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	path := r.URL.Path
@@ -134,6 +147,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			"smoke_seconds": f.smokeSeconds})
 	case path == "/runner/v1/heartbeat":
 		f.heartbeats = append(f.heartbeats, body)
+		if f.onBeat != nil {
+			f.onBeat()
+		}
 		n := len(f.heartbeats)
 		if f.home != "" {
 			seen, _ := os.ReadFile(filepath.Join(f.home, ".ssh", "authorized_keys"))
@@ -150,6 +166,7 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 	case path == "/runner/v1/synced":
 		f.synced++
 		f.ckptAtSync = string(f.objects["checkpoints/ckpt.txt"])
+		f.wsAtSync = string(f.objects["workspace/notes.txt"])
 		f.writeJSON(w, map[string]any{"ok": true})
 	case path == "/runner/v1/workspace/saved" || path == "/runner/v1/workspace/save-failed":
 		f.saveReports++
@@ -230,6 +247,28 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// slowPut plays a slow, hanging or breaking storage link for a PUT; false when the request got no answer.
+func (f *fakeKrater) slowPut(w http.ResponseWriter, r *http.Request) bool {
+	if f.hangPuts.Add(-1) >= 0 {
+		// Take the body, then never answer: the server notices the runner abandoning it only once the body is read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+		return false
+	}
+	if f.breakPuts.Add(-1) >= 0 {
+		_, _ = io.CopyN(io.Discard, r.Body, 1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			f.t.Error(err)
+			return false
+		}
+		conn.Close()
+		return false
+	}
+	time.Sleep(f.putDelay)
+	return true
 }
 
 // beginUpload is Krater's answer for one file: a URL, a multipart upload, or a refusal (f.refuse).

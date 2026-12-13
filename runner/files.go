@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -354,13 +355,15 @@ func (s *Syncer) download(ctx context.Context, url, local string) error {
 	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	reqCtx, p, stop := watchStall(ctx)
+	defer stop()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {
-		return err
+		return stallError(reqCtx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -371,10 +374,10 @@ func (s *Syncer) download(ctx context.Context, url, local string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
+	if _, err := io.Copy(out, progressReader{resp.Body, p}); err != nil {
 		out.Close()
 		os.Remove(tmp)
-		return err
+		return stallError(reqCtx, err)
 	}
 	if err := out.Close(); err != nil {
 		return err
@@ -416,17 +419,89 @@ func (s *Syncer) send(ctx context.Context, name, local string, size int64, up *U
 	return s.API.CompleteUpload(ctx, s.Area, name, up.UploadID, etags)
 }
 
-// putTries is how many times a PUT is tried when storage is briefly unavailable or rate-limits (429, 5xx).
-const putTries = 3
+// putTries is how many times a PUT is tried when storage is briefly unavailable or rate-limits (429, 5xx), or the
+// connection breaks or stalls on the way.
+const putTries = 4
+
+// stallTimeout abandons a transfer that has moved no bytes for this long, so that it is tried again (an upload) or
+// fails (a download) instead of waiting forever: the storage client has no overall timeout, since a big part at a
+// slow link takes as long as it takes.
+var stallTimeout = 2 * time.Minute
+
+// errStalled is the cause of a transfer abandoned by stallTimeout.
+var errStalled = errors.New("no progress")
+
+// progress records when a transfer last moved a byte.
+type progress struct{ last atomic.Int64 }
+
+func (p *progress) touch() { p.last.Store(time.Now().UnixNano()) }
+
+// progressReader touches `p` on every read, and once more at the end of the body, so that the wait for storage's
+// answer after the last byte counts from then.
+type progressReader struct {
+	r io.Reader
+	p *progress
+}
+
+func (r progressReader) Read(b []byte) (int, error) {
+	n, err := r.r.Read(b)
+	if n > 0 || err != nil {
+		r.p.touch()
+	}
+	return n, err
+}
+
+// watchStall returns a context that ends with errStalled once `p` hasn't been touched for stallTimeout, and the
+// function that stops watching.
+func watchStall(ctx context.Context) (context.Context, *progress, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	p := &progress{}
+	p.touch()
+	stop := make(chan struct{})
+	limit := stallTimeout // read here: the watcher may outlive the transfer by a tick
+	go func() {
+		ticker := time.NewTicker(max(limit/8, time.Millisecond))
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if time.Since(time.Unix(0, p.last.Load())) >= limit {
+					cancel(errStalled)
+					return
+				}
+			}
+		}
+	}()
+	return ctx, p, func() {
+		close(stop)
+		cancel(nil)
+	}
+}
+
+// stallError says that a transfer was abandoned for making no progress, in place of the bare "context canceled".
+func stallError(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+		return fmt.Errorf("no progress for %s: %w", stallTimeout, errStalled)
+	}
+	return err
+}
 
 // put uploads `length` bytes of `local` from `offset` and returns the ETag storage answered with.
 func (s *Syncer) put(ctx context.Context, url, local string, offset, length int64) (string, error) {
 	wait := retryFirstWait / 4
 	for try := 1; ; try++ {
 		etag, status, err := s.putOnce(ctx, url, local, offset, length)
-		if err == nil || try == putTries || !(status == http.StatusTooManyRequests || status >= 500) {
+		// status 0: the request never got an answer (a broken or stalled connection, production 2026-12-12: an
+		// HTTP/2 PROTOCOL_ERROR from the storage proxy halfway through a 60 MB part). Each try sends the part anew.
+		retryable := status == 0 || status == http.StatusTooManyRequests || status >= 500
+		if err == nil || try == putTries || !retryable || ctx.Err() != nil {
 			return etag, err
 		}
+		logf("uploading to storage failed (%v); trying again", err)
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -439,18 +514,25 @@ func (s *Syncer) put(ctx context.Context, url, local string, offset, length int6
 func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length int64) (string, int, error) {
 	file, err := os.Open(local)
 	if err != nil {
-		return "", 0, err
+		// Not a storage error: trying again won't help (the file was deleted or renamed since the scan).
+		return "", http.StatusBadRequest, err
 	}
 	defer file.Close()
-	body := io.NewSectionReader(file, offset, length)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, body)
+	reqCtx, p, stop := watchStall(ctx)
+	defer stop()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, url, progressReader{io.NewSectionReader(file, offset, length), p})
 	if err != nil {
-		return "", 0, err
+		return "", http.StatusBadRequest, err
 	}
 	req.ContentLength = length
+	// With GetBody, Go's HTTP/2 client sends the body again itself when the server refuses a stream it may retry
+	// (without it: "cannot retry err ... after Request.Body was written; define Request.GetBody").
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(progressReader{io.NewSectionReader(file, offset, length), p}), nil
+	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {
-		return "", 0, err
+		return "", 0, stallError(reqCtx, err)
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

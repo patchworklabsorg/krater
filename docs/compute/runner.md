@@ -176,7 +176,10 @@ bootstrap runs as its startup script, starting the runner in the background. The
 4. saves `/workspace` every 10 minutes, and when a heartbeat reply says `sync` (Krater is about to stop the box),
    then confirms with `POST /runner/v1/synced`, but only once the save succeeded (retried for up to a minute).
    After a failed save it stays silent: Krater keeps asking on each heartbeat until its sync deadline, and records
-   the box as not saved;
+   the box as not saved. Saves run beside the heartbeats, one at a time (2026-12-12 on): before, a save that took
+   longer than the heartbeat timeout (a multi-GB virtual environment at a few MB/s) silenced the runner, and Krater
+   stopped the box as lost. A `sync` that arrives during a timed save waits for it, then saves again, so what
+   changed meanwhile is stored before the confirmation;
 5. reports every save, timed or asked for (2026-11-17 on): `POST /runner/v1/workspace/saved {"scan_seconds",
    "files", "bytes"}` when it stored everything, or `POST /runner/v1/workspace/save-failed {"error"}` (500 characters
    at most) when it didn't. Krater records the save as of when the scan began (`now - scan_seconds`, clamped to 6
@@ -242,7 +245,10 @@ in nanoseconds and a symlink's target. Owners aren't kept: a box runs as root.
 - **Many files.** Uploads of any area begin 250 at a time with `POST /runner/v1/files/{area}/upload-batch
   {"files": [{"name", "size"}, ...]}` (up to 500): one quota check for the batch, and a file Krater refuses (a bad
   name, the quota) comes back as `{"name", "error"}` without stopping the others. Files then go up, and restores come
-  down, 16 at a time, and a PUT answered 429 or 5xx is tried 3 times. Before this (2026-11-12), each file was its own
+  down, 16 at a time. A PUT answered 429 or 5xx, or whose connection broke or stalled, is tried 4 times; the
+  part is sent anew each time, and Go's HTTP/2 client may resend it itself (`GetBody`) when storage's proxy resets
+  the stream. A transfer that moves no bytes for 2 minutes is abandoned (an upload is then tried again; a download
+  fails): the storage client has no overall timeout, so a stalled connection used to hang a save forever. Before this (2026-11-12), each file was its own
   call, each listing the project's whole storage, and a virtual environment of 2,357 files didn't save within the
   10 minutes a stop waits. While restoring, the runner sends a heartbeat every minute (`phase: restoring`), so a long
   restore isn't taken for a lost runner. Each save and restore logs its file count, bytes, seconds and calls.
