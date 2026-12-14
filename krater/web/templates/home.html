@@ -91,7 +91,12 @@
     <ul class="project-list">
       {% for project in my_projects %}
         <li class="project-list__item">
-          <a class="project-list__title" href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a>
+          <span class="project-list__main">
+            <a class="project-list__title" href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a>
+            {% if project.status.value == "draft" %}
+              <span class="project-list__meta">Not submitted yet: it goes to reviewers once you submit it.</span>
+            {% endif %}
+          </span>
           {{ macros.status_badge(project.status, holds.get(project.id)) }}
         </li>
       {% endfor %}

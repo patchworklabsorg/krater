@@ -68,6 +68,18 @@
   </div>
 {% endif %}
 
+{% if can_submit or (is_team and can_submit_completion) %}
+  {# Many proposals sat as drafts because their teams took "Save draft" for sending: say so above everything else. #}
+  <div class="notice notice--warn draft-notice" role="status">
+    <p><strong>Not submitted yet.</strong> This {{ "write-up" if can_submit_completion else "draft" }} isn't sent to
+      reviewers, and they can't decide on it, until you submit it.</p>
+    <div class="action-row">
+      <a class="button button--primary" href="#your-actions">Submit it</a>
+      {% if can_edit_draft %}<a class="button" href="/projects/{{ project.id }}/edit">Edit draft</a>{% endif %}
+    </div>
+  </div>
+{% endif %}
+
 {% if budget_flag == "teardown" %}
   <p class="budget-banner" role="status">
     Budget reached: this project's machines have been torn down. New launches are blocked until the ceiling is
@@ -436,7 +448,7 @@
 </section>
 
 {% if is_team and (can_edit_draft or can_submit or can_submit_completion or can_start_amendment or can_start_completion or can_withdraw) %}
-<section class="card">
+<section class="card" id="your-actions">
   <h2>Your actions</h2>
   {% set cur = summary.current_revision %}
   {% set status = project.status.value %}

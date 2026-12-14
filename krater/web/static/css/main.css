@@ -1049,6 +1049,23 @@ form {
   margin: 0;
 }
 
+/* The application form's last block (projects/_application.html `submit_actions`): what submitting does, the
+   Submission Criteria box, then "Save draft" and "Save and submit for review". */
+.form-actions--submit {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.form-actions__title {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+/* The project page's "Not submitted yet" banner (projects/detail.html). */
+.draft-notice .action-row {
+  margin: 0;
+}
+
 /* Budget estimator (proposal and amendment draft form). */
 .estimator {
   display: grid;

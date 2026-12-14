@@ -4,8 +4,8 @@
   krater.web.application_form.
 
   The two compute estimators work without JavaScript: "Estimate" is a plain submit (form_action=estimate_<prefix>)
-  that comes back with the amount filled in. budget-estimator.js estimates as the fields change instead, and fills
-  the amount unless the team typed their own. application-form.js counts words; budget-estimator.js shows the
+  that comes back with the amount filled in, and saves nothing. budget-estimator.js estimates as the fields change
+  instead, hides "Estimate", and fills the amount unless the team typed their own. application-form.js counts words; budget-estimator.js shows the
   "another card" and "CPU only" fields.
 #}
 
@@ -246,4 +246,32 @@
                  "For reviewers' information only.",
                  values, errors, summaries.full, gpu_options, other_gpu, cpu_only) }}
   </fieldset>
+{% endmacro %}
+
+{#
+  The form's buttons: "Save draft" and "Save and submit for review" (form_action=submit), with the Submission Criteria
+  box that submitting needs. Submitting saves the edits first, so nothing typed is left out. "Save draft" comes first:
+  the first submit button is what Enter presses, and Enter shouldn't send an application.
+#}
+{% macro submit_actions(errors) %}
+  <div class="form-actions form-actions--submit">
+    <h2 class="form-actions__title">Ready to send it?</h2>
+    <p class="field-hint">
+      Your application goes to reviewers only once you submit it. Until then it's a draft, and
+      <strong>Save draft</strong> keeps it for later.
+    </p>
+    <div class="field">
+      <label class="choice">
+        <input type="checkbox" name="criteria_read" value="yes"
+               {% if errors.criteria_read %}aria-invalid="true" aria-describedby="criteria-read-error"{% endif %}>
+        <span>I've read the <a href="{{ submission_criteria_url() }}" target="_blank" rel="noopener">Ganymede Submission
+        Criteria</a>, and my project meets them. (Needed to submit, not to save.)</span>
+      </label>
+      {% if errors.criteria_read %}<p class="field-error" id="criteria-read-error">{{ errors.criteria_read }}</p>{% endif %}
+    </div>
+    <div class="action-row">
+      <button type="submit" name="form_action" value="save" class="button">Save draft</button>
+      <button type="submit" name="form_action" value="submit" class="button button--primary">Save and submit for review</button>
+    </div>
+  </div>
 {% endmacro %}

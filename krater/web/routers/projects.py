@@ -246,6 +246,16 @@ def _fill_from_action(form_action: str) -> str | None:
     return prefix if form_action.startswith("estimate_") and prefix in application_form.SECTIONS else None
 
 
+#: Flashed after "Save draft". Many drafts were left unsent by people who took saving for sending.
+_DRAFT_SAVED = "Draft saved. It isn't sent to reviewers until you submit it."
+
+
+def _wants_submit(form) -> tuple[bool, bool]:
+    """`(submitting, criteria_read)` from the application form: "Save and submit for review" posts
+    form_action=submit, with the Submission Criteria box in the same form."""
+    return str(form.get("form_action", "save")) == "submit", str(form.get("criteria_read", "")) == "yes"
+
+
 def _check_teammates(weave_client: WeaveClient, raw: str) -> str | None:
     """Why the "Invite teammates" entries can't all be invited, or `None` when every one is a Patchwork member."""
     entries = application_form.teammate_entries(raw)
@@ -292,9 +302,11 @@ async def create_project(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
+    store: Annotated[ObjectStore, Depends(get_object_store)],
 ):
     form = await request.form()
     fill = _fill_from_action(str(form.get("form_action", "save")))
+    submitting, criteria_read = _wants_submit(form)
     posted = application_form.parse(db_session, form, get_settings(), fill=fill)
 
     def _again(status_code: int):
@@ -328,7 +340,11 @@ async def create_project(
         posted.errors["teammates"] = exc.errors["teammates"] if isinstance(exc, ValidationFailed) else str(exc)
         return _again(422)
     db_session.commit()
-    flash(request, "Draft saved.", "success")
+    if submitting:
+        return _submit_application(
+            request, db_session, actor, weave_client, store, project, criteria_read=criteria_read, saved=True
+        )
+    flash(request, _DRAFT_SAVED, "success")
     return RedirectResponse(f"/projects/{project.id}", status_code=303)
 
 
@@ -426,7 +442,14 @@ def edit_draft_form(
     project, draft = _editable(request, db_session, actor, project_id)
     if draft is None:
         return _redirect_to_project(project.id)
-    context = _edit_context(db_session, weave_client, store, actor, project, draft)
+    errors = None
+    if request.query_params.get("check") and draft.kind is not RevisionKind.COMPLETION:
+        # After "Save and submit for review" was refused: mark what stops the draft from being submitted. The box is
+        # unticked again either way, so it's marked only when it was the one thing missing.
+        errors = project_service.application_errors(project, draft)
+        if set(errors) != {"criteria_read"}:
+            errors.pop("criteria_read", None)
+    context = _edit_context(db_session, weave_client, store, actor, project, draft, errors=errors)
     return templates.TemplateResponse(request, "projects/edit.html", context)
 
 
@@ -468,10 +491,11 @@ async def update_draft(
             tags=parse_tags(values["tags"]),
         )
         db_session.commit()
-        flash(request, "Draft saved.", "success")
+        flash(request, _DRAFT_SAVED, "success")
         return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
 
     fill = _fill_from_action(str(form.get("form_action", "save")))
+    submitting, criteria_read = _wants_submit(form)
     posted = application_form.parse(
         db_session, form, get_settings(), fill=fill, base_cents=_amendment_base(db_session, project, draft)
     )
@@ -508,7 +532,11 @@ async def update_draft(
         posted.errors["teammates"] = exc.errors["teammates"] if isinstance(exc, ValidationFailed) else str(exc)
         return _again(422)
     db_session.commit()
-    flash(request, "Draft saved.", "success")
+    if submitting:
+        return _submit_application(
+            request, db_session, actor, weave_client, store, project, criteria_read=criteria_read, saved=True
+        )
+    flash(request, _DRAFT_SAVED, "success")
     return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
 
 
@@ -762,21 +790,29 @@ def project_detail(
 # --------------------------------------------------------------------------------------------------
 
 
-@router.post("/projects/{project_id}/submit", dependencies=[Depends(verify_csrf_token)])
-def submit_project(
-    request: Request,
-    project_id: uuid.UUID,
-    db_session: Annotated[Session, Depends(get_session)],
-    actor: Annotated[Actor, Depends(fresh_actor)],
-    weave_client: Weave,
-    store: Annotated[ObjectStore, Depends(get_object_store)],
-    criteria_read: Annotated[str, Form()] = "",
-):
-    project = _get_visible_project(db_session, actor, project_id)
+#: Flashed before the reason when "Save and submit for review" saved the draft but couldn't submit it.
+_SAVED_NOT_SUBMITTED = "Your draft is saved, but it isn't submitted yet."
 
+
+def _submit_application(
+    request: Request,
+    db_session: Session,
+    actor: Actor,
+    weave_client: WeaveClient,
+    store: ObjectStore,
+    project: Project,
+    *,
+    criteria_read: bool,
+    saved: bool = False,
+):
+    """Submit the project's proposal or amendment draft for review, with every check the submit button has: Slack
+    membership, the application's answers and the criteria box (`project_service.submit`), then Weave's demographics.
+    `saved` says "Save and submit for review" has just saved and committed the draft, so a refusal says it's kept."""
     membership_error = _enforce_slack_membership(db_session, actor)
     if membership_error is not None:
         db_session.rollback()
+        if saved:
+            flash(request, _SAVED_NOT_SUBMITTED, "info")
         flash(request, membership_error, "error")
         return _redirect_to_project(project.id)
 
@@ -789,14 +825,20 @@ def submit_project(
         demographics_error = exc
 
     try:
-        project_service.submit(db_session, actor, project=project, criteria_read=criteria_read == "yes")
+        project_service.submit(db_session, actor, project=project, criteria_read=criteria_read)
     except ValidationFailed as exc:
         db_session.rollback()
+        if saved:
+            flash(request, _SAVED_NOT_SUBMITTED, "info")
         if set(exc.errors) == {"criteria_read"}:
             # Every answer is there: only the Submission Criteria box was left unticked.
             flash(request, exc.errors["criteria_read"], "error")
         else:
             flash(request, "Some answers are missing or too long. They're marked below.", "error")
+        if saved:
+            # The edits are committed, so redirect (a reload can't post the form again, which for a new proposal
+            # would make a second one); the edit page marks the same answers (`check`).
+            return RedirectResponse(f"/projects/{project.id}/edit?check=1", status_code=303)
         context = _edit_context(
             db_session, weave_client, store, actor, project, project.current_revision, errors=exc.errors
         )
@@ -807,7 +849,7 @@ def submit_project(
     # The demographics gate runs last, so a member fixes missing answers first. The rollback undoes the submit and
     # leaves the saved draft as it was. The page links to Weave's form, which sends the member back here.
     if isinstance(demographics_error, DemographicsRequired):
-        db_session.rollback()
+        db_session.rollback()  # DemographicsRequired's message says the draft is saved
         context = _build_detail_context(
             db_session, weave_client, project, actor, demographics_error=str(demographics_error)
         )
@@ -821,6 +863,22 @@ def submit_project(
         slack_notify_revision_submitted.defer(revision_id=str(revision_id))
 
     return _success_redirect(db_session, request, project.id, "Project submitted for review.", after_commit=_notify)
+
+
+@router.post("/projects/{project_id}/submit", dependencies=[Depends(verify_csrf_token)])
+def submit_project(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+    criteria_read: Annotated[str, Form()] = "",
+):
+    project = _get_visible_project(db_session, actor, project_id)
+    return _submit_application(
+        request, db_session, actor, weave_client, store, project, criteria_read=criteria_read == "yes"
+    )
 
 
 @router.post("/projects/{project_id}/submit-completion", dependencies=[Depends(verify_csrf_token)])

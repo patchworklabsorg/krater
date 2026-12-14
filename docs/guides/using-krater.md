@@ -20,7 +20,8 @@ This guide covers everything except running compute. For that, start with [Your 
 
 ## The life of a project
 
-1. **Draft**: you write the proposal and choose **Submit for review**.
+1. **Draft**: you write the proposal and choose **Save and submit for review**. Saving a draft doesn't send it:
+   reviewers aren't asked to look at it until you submit it.
 2. **Pending review**: reviewers decide. A rejection, with a reason, sends it to **Changes requested**; you edit it
    and submit again.
 3. **Approved**: you have a budget and run your work, and share progress updates as you go. Need more? Ask for a
@@ -73,6 +74,8 @@ your verification early, since it takes time.
 ## Writing your application
 
 Choose **New proposal** on your home page. Nothing is required while you draft, and **Save draft** keeps your work.
+A saved draft isn't sent to anyone: when it's ready, **Save and submit for review** at the bottom of the form sends it
+([Submitting](#submitting)).
 The form has three parts.
 
 ### You
@@ -106,7 +109,9 @@ Your name and Patchwork ID come from Weave. Then:
     it later with an amendment.
 
   For each, pick a **card** (a GPU model), **how many**, about how many **hours**, the **rental** type
-  (interruptible is much cheaper and can pause) and a **safety margin**. Krater works out the cost. You can give your
+  (interruptible is much cheaper and can pause) and a **safety margin**. Krater works out the cost as you fill these
+  in and puts it in the amount to request; there's nothing to press. (Without JavaScript, an **Estimate** button does
+  it instead; it doesn't save.) You can give your
   own price per card-hour (for a card Krater has no price for, say) and request a different amount from the
   estimate. If your project needs no GPU, pick **CPU only** instead of a card and say how many cores; Krater prices
   it per core-hour (if it has no CPU price yet, give the machine's price per hour). Reviewers see the estimate, Krater's price when you gave your own, and the amount you asked for, flagged
@@ -140,8 +145,10 @@ The gallery credits the whole team.
 ## Submitting
 
 When the draft is complete, tick **I've read the Ganymede Submission Criteria, and my project meets them** (it links
-the criteria) and choose **Submit for review**. Krater checks that every answer and both estimates are there, and that
-you're a full Slack member with demographics answered. If something is missing, the page says what.
+the criteria) at the bottom of the form and choose **Save and submit for review**. It saves your edits first, then
+submits. Krater checks that every answer and both estimates are there, and that you're a full Slack member with
+demographics answered. If something is missing, your edits are still saved and the form marks what's missing. A
+draft's project page says **Not submitted yet** until you do, and has a **Submit for review** button too.
 
 Once it's submitted:
 
