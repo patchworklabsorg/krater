@@ -781,7 +781,11 @@ def project_detail(
     weave_client: Weave,
 ):
     project = _get_visible_project(db_session, actor, project_id)
-    context = _build_detail_context(db_session, weave_client, project, actor)
+    # "Save and submit for review" redirects here when the demographics gate refuses (`_submit_application`).
+    demographics_error = None
+    if request.query_params.get("demographics") == "required" and teams.on_team(project, actor.user.id):
+        demographics_error = str(DemographicsRequired())
+    context = _build_detail_context(db_session, weave_client, project, actor, demographics_error=demographics_error)
     return templates.TemplateResponse(request, "projects/detail.html", context)
 
 
@@ -844,17 +848,24 @@ def _submit_application(
         )
         return templates.TemplateResponse(request, "projects/edit.html", context, status_code=422)
     except InvalidState as exc:
+        if saved:
+            flash(request, _SAVED_NOT_SUBMITTED, "info")
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
     # The demographics gate runs last, so a member fixes missing answers first. The rollback undoes the submit and
     # leaves the saved draft as it was. The page links to Weave's form, which sends the member back here.
     if isinstance(demographics_error, DemographicsRequired):
         db_session.rollback()  # DemographicsRequired's message says the draft is saved
+        if saved:
+            # Redirect, as for missing answers above: a reload mustn't post the new-proposal form again.
+            return RedirectResponse(f"/projects/{project.id}?demographics=required", status_code=303)
         context = _build_detail_context(
             db_session, weave_client, project, actor, demographics_error=str(demographics_error)
         )
         return templates.TemplateResponse(request, "projects/detail.html", context, status_code=409)
     if isinstance(demographics_error, DemographicsCheckUnavailable):
+        if saved:
+            flash(request, _SAVED_NOT_SUBMITTED, "info")
         return _invalid_state_redirect(db_session, request, project.id, demographics_error)
 
     revision_id = project.current_revision_id
