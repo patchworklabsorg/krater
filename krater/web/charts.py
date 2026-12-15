@@ -9,7 +9,7 @@ in the same hue, so a target can be read off against both.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from html import escape
 
@@ -94,5 +94,92 @@ def price_chart_svg(points: list[PricePoint], *, title: str) -> str:
         + f'<polyline class="chart__line" points="{line}"/>'
         + f'<circle class="chart__end" cx="{x(last.at.timestamp()):.1f}" cy="{y(last.min_microusd):.1f}" r="4"/>'
         + f'<line class="chart__crosshair" x1="0" x2="0" y1="{PAD_TOP}" y2="{HEIGHT - PAD_BOTTOM}" hidden/>'
+        + "</svg>"
+    )
+
+
+# Machine use (a job's page): small line charts of one figure over a fixed window, so the charts line up.
+METRIC_WIDTH, METRIC_HEIGHT = 720, 150
+METRIC_PAD_LEFT, METRIC_PAD_RIGHT, METRIC_PAD_TOP, METRIC_PAD_BOTTOM = 56, 16, 10, 24
+#: Points further apart than this are drawn as separate lines: the machine was stopped, or its minutes never came.
+METRIC_GAP_SECONDS = 5 * 60
+
+
+def metric_chart_svg(
+    points: list[tuple[datetime, float]],
+    *,
+    title: str,
+    start: datetime,
+    end: datetime,
+    y_max: float,
+    unit: str,
+    limit: float | None = None,
+) -> str:
+    """One figure over [start, end] as a line, broken where minutes are missing, with an optional dashed `limit`
+    (a memory limit, say). Ticks are 0, half and `y_max`, labelled with `unit`. Empty string with no points."""
+    if not points or y_max <= 0:
+        return ""
+    t0, t1 = start.timestamp(), max(end.timestamp(), start.timestamp() + 1)
+    plot_w = METRIC_WIDTH - METRIC_PAD_LEFT - METRIC_PAD_RIGHT
+    plot_h = METRIC_HEIGHT - METRIC_PAD_TOP - METRIC_PAD_BOTTOM
+
+    def x(t: float) -> float:
+        return METRIC_PAD_LEFT + (t - t0) / (t1 - t0) * plot_w
+
+    def y(v: float) -> float:
+        return METRIC_PAD_TOP + (1 - min(max(v, 0), y_max) / y_max) * plot_h
+
+    def label(v: float) -> str:
+        return f"{v:.0f}{unit}" if v >= 10 or v == 0 else f"{v:.1f}{unit}"
+
+    grid = []
+    for v in (0, y_max / 2, y_max):
+        gy = y(v)
+        grid.append(
+            f'<line class="chart__grid" x1="{METRIC_PAD_LEFT}" x2="{METRIC_WIDTH - METRIC_PAD_RIGHT}" '
+            f'y1="{gy:.1f}" y2="{gy:.1f}"/>'
+            f'<text class="chart__tick" x="{METRIC_PAD_LEFT - 6}" y="{gy + 4:.1f}" text-anchor="end">'
+            f"{escape(label(v))}</text>"
+        )
+    hours = max(1, round((t1 - t0) / 3600 / 6))  # about six time labels
+    ticks = []
+    tick = start.replace(minute=0, second=0, microsecond=0)
+    while tick.timestamp() <= t1:
+        if tick.timestamp() >= t0 and tick.hour % hours == 0:
+            ticks.append(
+                f'<text class="chart__tick" x="{x(tick.timestamp()):.1f}" y="{METRIC_HEIGHT - 6}" '
+                f'text-anchor="middle">{tick:%H:%M}</text>'
+            )
+        tick += timedelta(hours=1)
+    lines, segment, previous = [], [], None
+    for at, value in points:
+        t = at.timestamp()
+        if previous is not None and t - previous > METRIC_GAP_SECONDS and segment:
+            lines.append(segment)
+            segment = []
+        segment.append(f"{x(t):.1f},{y(value):.1f}")
+        previous = t
+    lines.append(segment)
+    drawn = "".join(
+        f'<polyline class="chart__line" points="{" ".join(s)}"/>'
+        if len(s) > 1
+        else f'<circle class="chart__end" cx="{s[0].split(",")[0]}" cy="{s[0].split(",")[1]}" r="2.5"/>'
+        for s in lines
+        if s
+    )
+    limit_line = ""
+    if limit is not None and 0 < limit <= y_max:
+        ly = y(limit)
+        limit_line = (
+            f'<line class="chart__limit" x1="{METRIC_PAD_LEFT}" x2="{METRIC_WIDTH - METRIC_PAD_RIGHT}" '
+            f'y1="{ly:.1f}" y2="{ly:.1f}"/>'
+        )
+    return (
+        f'<svg class="chart chart--metric" viewBox="0 0 {METRIC_WIDTH} {METRIC_HEIGHT}" role="img" '
+        f'aria-label="{escape(title)}"><title>{escape(title)}</title>'
+        + "".join(grid)
+        + "".join(ticks)
+        + limit_line
+        + drawn
         + "</svg>"
     )

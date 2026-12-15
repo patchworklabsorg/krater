@@ -90,6 +90,47 @@ Krater keeps a report only if it raises the count, and by no more than the host'
 report ([scheduler.md](scheduler.md#data-transfer)): the member's code runs as root beside the runner and could send
 anything.
 
+## Machine use (metrics)
+
+Beside the heartbeat, every runner (jobs and boxes, Dec 2026 on) records what the machine is using and uploads it to
+`POST /runner/v1/metrics` (`runner/metrics.go`, `krater/compute/metrics.py`). Its team and admins read it on the
+job's page ("Machine use": the newest figures and charts of the last 24 hours) and download every minute as CSV.
+
+**What it measures.** Every 15 s:
+
+| Figure | From | Kept per minute as |
+|---|---|---|
+| CPU: cores busy, of the cores the container may use | the cgroup's `cpu.stat` `usage_usec` (v1: `cpuacct.usage`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset | mean |
+| Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` | mean, peak; limit |
+| Out-of-memory kills in the container | `memory.events` `oom_kill` (v1: `memory.oom_control`) | running total |
+| Each GPU: use, memory used and total, temperature, power and power limit | one `nvidia-smi --query-gpu` call (10 s timeout) | mean use and power, peak memory, highest temperature |
+| Disk: used and total of `/` | `statfs` | last |
+| Network totals | `netcount.go`, as the heartbeat reports them | last |
+
+CPU and memory come only from the container's own cgroup: in a Vast container `/proc/stat` and `/proc/meminfo`
+describe the whole host, other renters included, so without a readable cgroup the runner leaves them out (the one
+exception is `MemTotal` as the memory limit when the cgroup sets none: then the machine's memory is the ceiling).
+
+**When Krater is down.** A minute's samples become one record, numbered (`seq`) within the runner's run (`boot`, a
+random id). Records wait in memory, up to a day of them (then the oldest go, with one log line). Every minute the
+runner sends the backlog oldest first, up to 120 records a request, and drops records only after Krater answers 2xx.
+A failure (a refused connection, a proxy's 502 page while Krater restarts, a timeout) keeps everything and waits
+longer each time, 1, 2, 4 ... up to 10 minutes, give or take a fifth so machines don't all come back at once, with one
+log line when it starts failing and one when it works again. A 404 (a Krater older than this endpoint) waits 30
+minutes. A 403 (the job ended, the machine is being destroyed) ends the uploads. None of this touches the heartbeat,
+which decides stops, saves and SSH keys. A runner restart loses the minutes it hadn't sent (at most the outage).
+
+**What Krater keeps.** Each record carries its age, not the machine's clock: Krater dates it `now - age_seconds`.
+`(instance_id, boot, seq)` is unique, so a batch the runner resends after a lost answer is stored once. The runner
+runs the member's code as root, so every figure is a claim: Krater drops a figure out of range (a percentage over
+100, more cores than the limit, a negative size), skips records without a usable `seq` or age, older than 26 hours or
+from before the machine was rented, and stores at most two rows a minute per machine over 26 hours. Metrics are for
+people only: nothing bills, caps or stops on them (the idle check still reads the heartbeat's `gpu_util`). Rows older
+than `KRATER_COMPUTE_METRICS_RETENTION_DAYS` (30) are deleted daily by the worker's `compute_metrics_cleanup`.
+
+A machine keeps the runner it was rented with, so only machines rented after a deploy with this send figures; the
+page says "No figures yet" for the others.
+
 ## When Krater is gone: the machine stops itself
 
 Krater ends machines only while it is up. On staging (2026-10-14) Krater went down with a box running, and the box

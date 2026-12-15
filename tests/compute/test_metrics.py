@@ -1,0 +1,213 @@
+"""A machine's resource use: `POST /runner/v1/metrics` and `krater.compute.metrics` (runner/metrics.go sends it)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import sqlalchemy as sa
+
+from krater.compute import metrics
+from krater.models import ComputeInstanceState, ComputeMetric
+from krater.services.errors import ValidationFailed
+from krater.web.charts import metric_chart_svg
+from tests.compute.test_runner_api import _auth, http, machine  # noqa: F401  (fixtures)
+
+
+def _record(seq: int, age: float = 30.0, **figures) -> dict:
+    return {
+        "seq": seq,
+        "age_seconds": age,
+        "seconds": 60,
+        "samples": 4,
+        "cpu_cores": 1.5,
+        "cpu_limit": 8,
+        "mem_bytes": 2 << 30,
+        "mem_peak_bytes": 3 << 30,
+        "mem_limit_bytes": 16 << 30,
+        "oom_kills": 0,
+        "disk_used_bytes": 10 << 30,
+        "disk_total_bytes": 32 << 30,
+        "net_in_bytes": 1000,
+        "net_out_bytes": 2000,
+        "gpus": [
+            {
+                "index": 0,
+                "util": 97.5,
+                "mem_bytes": 30 << 30,
+                "mem_peak_bytes": 31 << 30,
+                "mem_total_bytes": 80 << 30,
+                "temp_c": 71,
+                "power_w": 312.4,
+                "power_limit_w": 400,
+            }
+        ],
+        **figures,
+    }
+
+
+def _rows(db_session) -> list[ComputeMetric]:
+    return list(db_session.scalars(sa.select(ComputeMetric).order_by(ComputeMetric.boot, ComputeMetric.seq)))
+
+
+def test_the_runner_reports_minutes_and_krater_dates_them_by_its_own_clock(http, machine, db_session) -> None:  # noqa: F811
+    job, row, token = machine
+    before = datetime.now(UTC)
+
+    answer = http.post(
+        "/runner/v1/metrics",
+        headers=_auth(token),
+        json={"boot": "a1b2c3d4e5f60718", "records": [_record(1, age=120), _record(2, age=60)]},
+    )
+
+    assert answer.status_code == 200
+    assert answer.json() == {"stored": 2}
+    first, second = _rows(db_session)
+    assert first.job_id == job.id and first.instance_id == row.id
+    assert before - timedelta(seconds=125) <= first.sampled_at <= datetime.now(UTC) - timedelta(seconds=115)
+    assert first.sampled_at < second.sampled_at
+    assert first.cpu_cores == 1.5 and first.mem_peak_bytes == 3 << 30 and first.disk_total_bytes == 32 << 30
+    assert first.gpus == [
+        {
+            "index": 0,
+            "util": 97.5,
+            "mem_bytes": 30 << 30,
+            "mem_peak_bytes": 31 << 30,
+            "mem_total_bytes": 80 << 30,
+            "temp_c": 71.0,
+            "power_w": 312.4,
+            "power_limit_w": 400.0,
+        }
+    ]
+
+
+def test_a_batch_sent_again_is_stored_once(http, machine, db_session) -> None:  # noqa: F811
+    """The runner resends a batch whose answer it lost; a restarted runner counts from 1 again under a new boot."""
+    _, _, token = machine
+    batch = {"boot": "first", "records": [_record(1), _record(2)]}
+
+    first = http.post("/runner/v1/metrics", headers=_auth(token), json=batch)
+    again = http.post("/runner/v1/metrics", headers=_auth(token), json=batch)
+    restarted = http.post("/runner/v1/metrics", headers=_auth(token), json={"boot": "second", "records": [_record(1)]})
+
+    assert (first.json(), again.json(), restarted.json()) == ({"stored": 2}, {"stored": 0}, {"stored": 1})
+    assert [(r.boot, r.seq) for r in _rows(db_session)] == [("first", 1), ("first", 2), ("second", 1)]
+
+
+def test_only_a_live_machines_token_reports(http, machine, db_session) -> None:  # noqa: F811
+    _, row, token = machine
+    batch = {"boot": "b", "records": [_record(1)]}
+
+    wrong = http.post("/runner/v1/metrics", headers=_auth("not-a-token"), json=batch)
+    missing = http.post("/runner/v1/metrics", json=batch)
+    row.state = ComputeInstanceState.DESTROYED
+    db_session.flush()
+    gone = http.post("/runner/v1/metrics", headers=_auth(token), json=batch)
+
+    assert (wrong.status_code, missing.status_code, gone.status_code) == (403, 403, 403)
+    assert _rows(db_session) == []
+
+
+def test_a_malformed_batch_is_refused(http, machine) -> None:  # noqa: F811
+    _, _, token = machine
+
+    for body in ({}, {"boot": "b"}, {"boot": "b", "records": {}}, {"boot": "has spaces", "records": []}):
+        assert http.post("/runner/v1/metrics", headers=_auth(token), json=body).status_code == 422
+
+
+def test_figures_that_cant_be_true_are_dropped_and_the_rest_kept(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    now = datetime.now(UTC)
+    bad = _record(
+        1,
+        cpu_cores=500,  # more than its 8 cores
+        mem_bytes=-1,
+        mem_peak_bytes=True,
+        disk_used_bytes="lots",
+        gpus=[{"index": 0, "util": 150, "temp_c": 900, "mem_bytes": 1}, {"index": 0, "util": 5}, "x", {"util": 1}],
+    )
+
+    stored = metrics.record(db_session, row, {"boot": "b", "records": [bad]}, now=now)
+
+    assert stored == 1
+    (kept,) = _rows(db_session)
+    assert kept.cpu_cores is None and kept.cpu_limit == 8
+    assert kept.mem_bytes is None and kept.mem_peak_bytes is None and kept.disk_used_bytes is None
+    assert kept.mem_limit_bytes == 16 << 30
+    assert kept.gpus == [{"index": 0, "mem_bytes": 1}]
+
+
+def test_records_without_a_seq_or_too_old_are_skipped(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    now = datetime.now(UTC)
+    records = [
+        _record(0),
+        {**_record(2), "seq": "3"},
+        _record(4, age=27 * 3600),  # older than the runner keeps them
+        _record(5, age=-5),
+        _record(6, age=(now - row.created_at).total_seconds() + 600),  # before the machine was rented
+        "not a record",
+        _record(7),
+    ]
+
+    stored = metrics.record(db_session, row, {"boot": "b", "records": records}, now=now)
+
+    assert stored == 1
+    assert [r.seq for r in _rows(db_session)] == [7]
+
+
+def test_a_machine_can_store_only_so_much(machine, db_session, monkeypatch) -> None:  # noqa: F811
+    _, row, _ = machine
+    monkeypatch.setattr(metrics, "MAX_ROWS_PER_WINDOW", 3)
+    now = datetime.now(UTC)
+
+    first = metrics.record(db_session, row, {"boot": "a", "records": [_record(n) for n in (1, 2)]}, now=now)
+    second = metrics.record(db_session, row, {"boot": "b", "records": [_record(n) for n in (1, 2, 3)]}, now=now)
+    third = metrics.record(db_session, row, {"boot": "c", "records": [_record(1)]}, now=now)
+
+    assert (first, second, third) == (2, 1, 0)
+
+
+def test_a_bad_envelope_raises_for_the_route(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    with pytest.raises(ValidationFailed):
+        metrics.record(db_session, row, {"boot": "", "records": []}, now=datetime.now(UTC))
+
+
+def test_old_rows_are_deleted(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    now = datetime.now(UTC)
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, age=3600), _record(2, age=60)]}, now=now)
+
+    deleted = metrics.delete_old(db_session, now=now + timedelta(days=30) - timedelta(minutes=30), days=30)
+
+    assert deleted == 1
+    assert [r.seq for r in _rows(db_session)] == [2]
+
+
+def test_the_csv_has_a_line_per_minute_and_gpu(machine, db_session) -> None:  # noqa: F811
+    job, row, _ = machine
+    now = datetime.now(UTC)
+    two_gpus = _record(2, gpus=[{"index": 0, "util": 10}, {"index": 1, "util": 90}])
+    no_gpus = _record(3, gpus=[], age=10)
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, age=90), two_gpus, no_gpus]}, now=now)
+
+    lines = metrics.csv_rows(metrics.for_job(db_session, job))
+
+    assert len(lines) == 4
+    assert all(len(line) == len(metrics.CSV_COLUMNS) for line in lines)
+    gpu_index = metrics.CSV_COLUMNS.index("gpu_index")
+    assert [line[gpu_index] for line in lines] == [0, 0, 1, ""]
+
+
+def test_a_metric_chart_breaks_where_minutes_are_missing() -> None:
+    start = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+    points = [(start + timedelta(minutes=m), 50.0) for m in (0, 1, 2, 30, 31)]
+
+    end = start + timedelta(hours=1)
+    svg = metric_chart_svg(points, title="CPU", start=start, end=end, y_max=100, unit="%")
+    limited = metric_chart_svg(points, title="Mem", start=start, end=end, y_max=10, unit="", limit=8)
+
+    assert svg.count("<polyline") == 2
+    assert "chart__limit" in limited and "chart__limit" not in svg
+    assert metric_chart_svg([], title="x", start=start, end=start, y_max=1, unit="") == ""

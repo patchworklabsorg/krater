@@ -6,6 +6,8 @@ jobs and requests, and the worker's scheduler acts on them.
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -14,9 +16,10 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
+from krater.compute import metrics as compute_metrics
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import (
@@ -59,7 +62,7 @@ from krater.vast import microusd_to_usd, usd_to_microusd
 from krater.weave import WeaveClient, get_weave_client
 from krater.weave import links as weave_links
 from krater.web import live_quote
-from krater.web.charts import PricePoint, price_chart_svg
+from krater.web.charts import PricePoint, metric_chart_svg, price_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
@@ -592,6 +595,72 @@ def quote_status(
     return shown
 
 
+#: How far back a job's page charts its machine's use.
+MACHINE_USE_HOURS = 24
+#: The newest figures count as "now" for this long; older ones say when they're from.
+MACHINE_USE_FRESH = timedelta(minutes=5)
+_GB = 1024**3
+
+
+def _machine_use(session: Session, job: ComputeJob, *, now: datetime) -> dict | None:
+    """What a job's page shows of its machines' resource use (`krater.compute.metrics`): the newest figures and
+    charts of the last MACHINE_USE_HOURS. None for a job that never had a machine."""
+    if not job.instances:
+        return None
+    start = now - timedelta(hours=MACHINE_USE_HOURS)
+    rows = compute_metrics.for_job(session, job, since=start)
+    latest = compute_metrics.latest(rows)
+    charts = []
+
+    def chart(caption: str, points, *, y_max: float, unit: str, limit: float | None = None) -> None:
+        svg = metric_chart_svg(points, title=caption, start=start, end=now, y_max=y_max, unit=unit, limit=limit)
+        if svg:
+            charts.append({"caption": caption, "svg": svg})
+
+    cpu = [(r.sampled_at, r.cpu_cores / r.cpu_limit * 100) for r in rows if r.cpu_cores is not None and r.cpu_limit]
+    chart("CPU, % of the cores it may use", cpu, y_max=100, unit="%")
+    mem = [(r.sampled_at, (r.mem_peak_bytes or r.mem_bytes or 0) / _GB) for r in rows if r.mem_bytes is not None]
+    mem_limit = max((r.mem_limit_bytes or 0 for r in rows), default=0) / _GB
+    if mem:
+        peak = max(v for _, v in mem)
+        chart(
+            "Memory, GB (peak each minute)", mem, y_max=max(mem_limit, peak, 1) * 1.05, unit="", limit=mem_limit or None
+        )
+    with_gpus = [r for r in rows if r.gpus]
+    util = [
+        (r.sampled_at, sum(g["util"] for g in r.gpus if "util" in g) / len([g for g in r.gpus if "util" in g]))
+        for r in with_gpus
+        if any("util" in g for g in r.gpus)
+    ]
+    chart(
+        "GPU use, % (mean of its GPUs)" if any(len(r.gpus) > 1 for r in with_gpus) else "GPU use, %",
+        util,
+        y_max=100,
+        unit="%",
+    )
+    vram = [
+        (r.sampled_at, sum(g.get("mem_peak_bytes", g.get("mem_bytes", 0)) for g in r.gpus) / _GB)
+        for r in with_gpus
+        if any("mem_peak_bytes" in g or "mem_bytes" in g for g in r.gpus)
+    ]
+    vram_total = max((sum(g.get("mem_total_bytes", 0) for g in r.gpus) for r in with_gpus), default=0) / _GB
+    if vram:
+        peak = max(v for _, v in vram)
+        chart(
+            "GPU memory, GB (peak each minute)",
+            vram,
+            y_max=max(vram_total, peak, 1) * 1.05,
+            unit="",
+            limit=vram_total or None,
+        )
+    return {
+        "latest": latest,
+        "fresh": latest is not None and now - latest.at <= MACHINE_USE_FRESH,
+        "charts": charts,
+        "hours": MACHINE_USE_HOURS,
+    }
+
+
 @router.get("/projects/{project_id}/compute/{job_id}")
 def job_page(
     request: Request,
@@ -680,7 +749,33 @@ def job_page(
             "admin_has_keys": actor.is_admin and bool(ssh_keys.authorized_keys_for(db_session, actor.user.id)),
             "is_admin": actor.is_admin,
             "image_reference": _pinned_reference(job.image, live[-1].image_digest if live else None),
+            "machine_use": _machine_use(db_session, job, now=now) if can_read_files else None,
         },
+    )
+
+
+@router.get("/projects/{project_id}/compute/{job_id}/metrics.csv")
+def job_metrics_csv(
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+):
+    """Every minute of resource use Krater keeps for the job's machines, one line per minute and GPU. For the team and
+    admins, like the job's files."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    if not compute_files.can_read(actor, project):
+        raise NotAllowed("Only the project's team and admins can read a job's machine use.")
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(compute_metrics.CSV_COLUMNS)
+    writer.writerows(compute_metrics.csv_rows(compute_metrics.for_job(db_session, job)))
+    return Response(
+        out.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="krater-{job.id}-metrics.csv"'},
     )
 
 

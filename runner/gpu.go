@@ -12,7 +12,10 @@ import (
 // nvidiaSMI returns the mean utilization (0-100) across the machine's GPUs, or false when nvidia-smi isn't usable.
 // Vast's own gpu_util lags 50-105 s and flickers, so the runner's sample is Krater's main idle signal.
 func nvidiaSMI() (float64, bool) {
-	out, err := exec.Command("nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits").Output()
+	// The first sample is taken before the first heartbeat: a wedged driver must not hold that up.
+	ctx, cancel := context.WithTimeout(context.Background(), nvidiaSMITimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return 0, false
 	}

@@ -7,6 +7,7 @@ from krater.models.box_admin import BoxAdmin
 from krater.models.budget_entry import BudgetEntry
 from krater.models.compute_job import ComputeEvent, ComputeInstance, ComputeJob, SpendReconciliation
 from krater.models.compute_market import ComputeWaitSample, GpuOfferObservation, ImageSize
+from krater.models.compute_metric import ComputeMetric
 from krater.models.compute_settings import ComputeSettings, ProjectComputeSettings
 from krater.models.compute_watch import ProviderAccount, StorageUsage
 from krater.models.compute_workspace import ComputeWorkspace
@@ -70,6 +71,7 @@ __all__ = [
     "ComputeWorkspace",
     "ComputeJobKind",
     "ComputeJobState",
+    "ComputeMetric",
     "ComputeSettings",
     "GalleryMinorNames",
     "GpuPrice",

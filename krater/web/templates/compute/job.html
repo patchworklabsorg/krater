@@ -141,6 +141,82 @@
   {% endif %}
 </section>
 
+{% if machine_use %}
+{% set use = machine_use.latest %}
+<section class="card" id="machine-use" aria-labelledby="machine-use-head">
+  <div class="card-head">
+    <h2 id="machine-use-head">Machine use</h2>
+    {% if use %}<a class="muted" href="/projects/{{ project.id }}/compute/{{ job.id }}/metrics.csv">Download every minute (CSV)</a>{% endif %}
+  </div>
+  {% if use %}
+    <p class="muted">
+      {% if machine_use.fresh %}Now{% else %}Last reported at {{ use.at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %},
+      as the machine's runner measures it every minute. A machine that loses Krater for a while keeps its figures and
+      sends them when it's back.
+    </p>
+    <dl class="stats stats--compact">
+      {% if use.cpu_cores is not none %}
+        <div class="stat">
+          <dt>CPU</dt>
+          <dd>{% if use.cpu_percent is not none %}{{ "%.0f" | format(use.cpu_percent) }}%{% else %}{{ "%.1f" | format(use.cpu_cores) }} cores{% endif %}
+            <span class="stat__note">{{ "%.1f" | format(use.cpu_cores) }} of {{ "%g" | format(use.cpu_limit) }} cores</span></dd>
+        </div>
+      {% endif %}
+      {% if use.mem_bytes is not none %}
+        <div class="stat">
+          <dt>Memory</dt>
+          <dd>{{ use.mem_bytes | filesize }}{% if use.mem_limit_bytes %} <span class="stat__note">of {{ use.mem_limit_bytes | filesize }}</span>{% endif %}</dd>
+        </div>
+      {% endif %}
+      {% for gpu in use.gpus %}
+        {% set vram = gpu.mem_peak_bytes if gpu.mem_peak_bytes is defined else gpu.mem_bytes %}
+        <div class="stat">
+          <dt>GPU {{ gpu.index }}</dt>
+          <dd>{% if gpu.util is defined %}{{ "%.0f" | format(gpu.util) }}%{% else %}&ndash;{% endif %}
+            <span class="stat__note">
+              {%- set parts = [] -%}
+              {%- if vram is defined and vram is not none %}{% set _ = parts.append((vram | filesize) ~ ((" of " ~ (gpu.mem_total_bytes | filesize)) if gpu.mem_total_bytes is defined else "")) %}{% endif -%}
+              {%- if gpu.temp_c is defined %}{% set _ = parts.append("%.0f °C" | format(gpu.temp_c)) %}{% endif -%}
+              {%- if gpu.power_w is defined %}{% set _ = parts.append("%.0f W" | format(gpu.power_w)) %}{% endif -%}
+              {{ parts | join(" · ") }}
+            </span></dd>
+        </div>
+      {% endfor %}
+      {% if use.disk_total_bytes %}
+        {% set disk_full = use.disk_used_bytes * 100 >= use.disk_total_bytes * 90 %}
+        <div class="stat{% if disk_full %} stat--bad{% endif %}">
+          <dt>Disk</dt>
+          <dd>{{ use.disk_used_bytes | filesize }} <span class="stat__note">of {{ use.disk_total_bytes | filesize }}{% if disk_full %}: nearly full{% endif %}</span></dd>
+        </div>
+      {% endif %}
+      {% if use.oom_kills %}
+        <div class="stat stat--bad">
+          <dt>Killed for memory</dt>
+          <dd>{{ use.oom_kills }} <span class="stat__note">process{{ "es" if use.oom_kills != 1 else "" }} since the machine started</span></dd>
+        </div>
+      {% endif %}
+    </dl>
+    {% if use.oom_kills %}
+      <p class="muted">The kernel killed {{ "a process" if use.oom_kills == 1 else use.oom_kills ~ " processes" }} in this
+        machine's container for using more memory than it has: often what a command that "just stopped" ran into.</p>
+    {% endif %}
+    {% if machine_use.charts %}
+      <div class="metric-charts">
+        {% for chart in machine_use.charts %}
+          <figure>
+            <figcaption>{{ chart.caption }}, last {{ machine_use.hours }} hours (UTC)</figcaption>
+            {{ chart.svg | safe }}
+          </figure>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% else %}
+    <p class="muted">No figures yet. The first arrive about two minutes after the machine starts; a machine rented
+      before Krater measured them doesn't send any.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card" id="files">
   <h2>Files</h2>
   <p class="muted">

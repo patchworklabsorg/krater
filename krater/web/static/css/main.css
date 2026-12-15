@@ -688,6 +688,16 @@ img {
   font-size: var(--text-lg);
 }
 
+/* A stat's context under its figure ("of 16.0 GB"), in body text. */
+.stat__note {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
 .stat--accent {
   border-color: var(--border-strong);
   background: linear-gradient(180deg, var(--accent-soft), var(--surface));
@@ -2189,6 +2199,29 @@ h1 .badge {
 .chart__crosshair {
   stroke: var(--border-strong);
   stroke-width: 1;
+}
+
+/* Machine use (a job's page): small charts of CPU, memory, GPU and VRAM; a dashed line for a limit. */
+.chart__limit {
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.metric-charts {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.metric-charts figure {
+  margin: 0;
+}
+
+.metric-charts figcaption {
+  margin-bottom: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .chart-legend {
