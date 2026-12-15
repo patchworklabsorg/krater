@@ -415,6 +415,166 @@ def test_submitting_an_unfinished_application_marks_whats_missing(client: TestCl
         assert message in response.text
 
 
+def _project(db_session: Session, response) -> Project:
+    project = project_service.get_project(db_session, project_id=_revision(db_session, response).project_id)
+    db_session.refresh(project)
+    return project
+
+
+def test_save_and_submit_from_the_new_form_sends_the_proposal_at_once(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+
+    response = _create(client, form_action="submit", criteria_read="yes")
+
+    assert response.status_code == 303
+    project = _project(db_session, response)
+    assert project.status is ProjectStatus.PENDING_REVIEW
+    assert project.title == "Cave Rover"
+    assert "Project submitted for review." in client.get(response.headers["location"]).text
+
+
+def test_save_and_submit_on_the_edit_form_includes_the_unsaved_edits(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    response = _create(client)
+    project_url = response.headers["location"]
+    edit = client.get(f"{project_url}/edit").text
+
+    submitted = client.post(
+        f"{project_url}/edit",
+        data={
+            "csrf_token": get_csrf_token(edit),
+            **ANSWERS,
+            "summary": "A rover that maps flooded caves.",
+            "form_action": "submit",
+            "criteria_read": "yes",
+        },
+        follow_redirects=False,
+    )
+
+    assert submitted.status_code == 303
+    assert submitted.headers["location"] == project_url
+    project = _project(db_session, response)
+    assert project.status is ProjectStatus.PENDING_REVIEW
+    assert project.current_revision.summary == "A rover that maps flooded caves."
+    assert project.current_revision.submitted_at is not None
+
+
+def test_save_and_submit_with_missing_answers_keeps_the_edits_and_marks_whats_missing(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(client.get("/projects/new").text)
+
+    # Straight from the new form: the draft is made (and kept), and the reply is a redirect, so reloading the page
+    # can't post the form again and make a second proposal.
+    response = client.post(
+        "/projects/new",
+        data={"csrf_token": csrf, "title": "Half done", "form_action": "submit", "criteria_read": "yes"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    project_id = response.headers["location"].removeprefix("/projects/").removesuffix("/edit?check=1")
+    assert response.headers["location"] == f"/projects/{project_id}/edit?check=1"
+    project = project_service.get_project(db_session, project_id=project_id)
+    assert project.title == "Half done"
+    assert project.status is ProjectStatus.DRAFT
+
+    page = client.get(response.headers["location"]).text
+    assert "Your draft is saved, but it isn&#39;t submitted yet." in page
+    assert "Some answers are missing or too long." in page
+    assert "Describe the project in one sentence." in page
+    assert 'value="Half done"' in page
+    # The box was ticked; it's only unticked again, so it isn't flagged as one of the problems.
+    assert "Read the Ganymede Submission Criteria, then tick the box." not in page
+
+
+def test_save_and_submit_without_the_criteria_box_saves_but_does_not_submit(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    response = _create(client)
+    project_url = response.headers["location"]
+    edit = client.get(f"{project_url}/edit").text
+
+    refused = client.post(
+        f"{project_url}/edit",
+        data={"csrf_token": get_csrf_token(edit), **ANSWERS, "title": "Cave Rover II", "form_action": "submit"},
+        follow_redirects=False,
+    )
+
+    assert refused.headers["location"] == f"{project_url}/edit?check=1"
+    project = _project(db_session, response)
+    assert project.status is ProjectStatus.DRAFT
+    assert project.title == "Cave Rover II"
+    page = client.get(refused.headers["location"]).text
+    assert "Read the Ganymede Submission Criteria, then tick the box." in page
+    assert "Some answers are missing" not in page
+
+
+def test_someone_off_the_team_cannot_save_and_submit(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    response = _create(client)
+    project_url = response.headers["location"]
+
+    login_as(OTHER_MEMBER_SUB)
+    page = client.get("/projects/new").text
+    refused = client.post(
+        f"{project_url}/edit",
+        data={"csrf_token": get_csrf_token(page), **ANSWERS, "form_action": "submit", "criteria_read": "yes"},
+        follow_redirects=False,
+    )
+
+    assert refused.status_code in (403, 404)
+    assert _project(db_session, response).status is ProjectStatus.DRAFT
+
+
+def test_the_form_says_saving_isnt_submitting_and_enter_saves(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    project_url = _create(client).headers["location"]
+
+    for page in (client.get("/projects/new").text, client.get(f"{project_url}/edit").text):
+        assert "Your application goes to reviewers only once you submit it." in page
+        assert 'name="criteria_read" value="yes"' in page
+        # Enter presses a form's first submit button: past the no-JS "Estimate" buttons, "Save draft" comes before
+        # "Save and submit for review", so Enter never sends an application.
+        save = page.index('name="form_action" value="save"')
+        assert save < page.index('name="form_action" value="submit"')
+        # The edit page has no second, separate submit form that would leave unsaved edits behind.
+        assert f'action="{project_url}/submit"' not in page
+
+
+def test_a_draft_says_it_isnt_submitted_on_its_page_and_in_my_projects(
+    client: TestClient, login_as, db_session: Session
+) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    response = _create(client)
+    project_url = response.headers["location"]
+
+    detail = client.get(project_url).text
+    assert "Draft saved. It isn&#39;t sent to reviewers until you submit it." in detail
+    assert "Not submitted yet." in detail
+    assert 'href="#your-actions"' in detail
+    assert 'id="your-actions"' in detail
+    assert "Not submitted yet: it goes to reviewers once you submit it." in client.get("/").text
+
+    client.post(f"{project_url}/submit", data={"csrf_token": get_csrf_token(detail), "criteria_read": "yes"})
+    assert "Not submitted yet" not in client.get(project_url).text
+    assert "Not submitted yet" not in client.get("/").text
+
+
 def test_a_price_can_be_a_fraction_of_a_cent(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
     _seed_price(db_session)

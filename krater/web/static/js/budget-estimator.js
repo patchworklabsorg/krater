@@ -9,6 +9,11 @@
  * fields go to /pricing/estimate (krater.web.routers.pricing) as `estimator_*`, and the server computes the total,
  * never this file. The amount follows the estimate until the team types their own; then "Use the estimate" puts
  * the estimate back. Whatever is in the amount when the form is saved is what's requested: reviewers see both.
+ *
+ * With the live estimate the "Estimate" button has nothing left to do, so this file hides it and makes it a plain
+ * button. That matters for Enter too: the form's first submit button is its default, and the estimators come before
+ * "Save draft", so pressing Enter in a field used to press "Estimate" (which never saves). If Krater's prices can't
+ * be reached, the button comes back as the no-JS submit.
  */
 (function () {
   "use strict";
@@ -35,6 +40,7 @@
     var amountFollows = !amount.value; // the amount tracks the estimate until the team types their own
     var timer = null;
     var requestNumber = 0;
+    var fallback = false; // the live estimate failed: "Estimate" is the no-JS submit again
 
     function input(field) {
       return widget.querySelector('[name="' + prefix + "_" + field + '"]');
@@ -69,6 +75,9 @@
 
     function showUseButton() {
       if (useButton) useButton.hidden = !(lastEstimate && amount.value.replace(/[$,\s]/g, "") !== lastEstimate);
+      // The buttons' row takes no room (and no grid gap) while both are hidden.
+      var row = estimateButton.parentElement;
+      if (row) row.hidden = estimateButton.hidden && (!useButton || useButton.hidden);
     }
 
     function isBlank() {
@@ -123,7 +132,12 @@
           showUseButton();
         })
         .catch(function () {
-          if (mine === requestNumber) setStatus("Couldn't reach Krater's prices. Use the Estimate button instead.");
+          if (mine !== requestNumber) return;
+          setStatus("Couldn't reach Krater's prices. Use the Estimate button instead.");
+          estimateButton.type = "submit";
+          estimateButton.hidden = false;
+          fallback = true;
+          showUseButton();
         });
     }
 
@@ -152,7 +166,11 @@
       showUseButton();
     });
 
+    estimateButton.type = "button";
+    estimateButton.hidden = true;
+    showUseButton();
     estimateButton.addEventListener("click", function (event) {
+      if (fallback) return; // let it submit the form, as without JS
       event.preventDefault();
       window.clearTimeout(timer);
       estimate();

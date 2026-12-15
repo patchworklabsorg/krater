@@ -119,17 +119,19 @@
 
     {% endif %}
 
+    {% if draft.kind.value == "completion" %}
     <div class="form-actions">
       <button type="submit" name="form_action" value="save" class="button button--primary">Save draft</button>
-      {% if draft.kind.value == "completion" %}
-        <button
-          type="submit"
-          class="button"
-          formaction="/projects/{{ project.id }}/gallery-preview"
-          formtarget="_blank"
-        >Preview in the gallery</button>
-      {% endif %}
+      <button
+        type="submit"
+        class="button"
+        formaction="/projects/{{ project.id }}/gallery-preview"
+        formtarget="_blank"
+      >Preview in the gallery</button>
     </div>
+    {% else %}
+      {{ application.submit_actions(errors) }}
+    {% endif %}
   </form>
 
   {% if draft.kind.value == "completion" %}
@@ -176,31 +178,16 @@
     </div>
   {% endif %}
 
+  {% if draft.kind.value == "completion" %}
   <div class="edit-section">
   <h2>Submit for review</h2>
   <p class="muted">Saved changes stay a draft until you submit. Save first: submitting doesn't include unsaved edits.</p>
-  <form
-    method="post"
-    action="/projects/{{ project.id }}/{{ 'submit-completion' if draft.kind.value == 'completion' else 'submit' }}"
-    class="form form--inline"
-  >
+  <form method="post" action="/projects/{{ project.id }}/submit-completion" class="form form--inline">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    {% if draft.kind.value != "completion" %}
-      <div class="field">
-        <label class="choice">
-          <input type="checkbox" name="criteria_read" value="yes" required
-                 {% if errors.criteria_read %}aria-invalid="true" aria-describedby="criteria-read-error"{% endif %}>
-          <span>I've read the <a href="{{ submission_criteria_url() }}" target="_blank" rel="noopener">Ganymede Submission
-          Criteria</a>, and my project meets them.</span>
-        </label>
-        {% if errors.criteria_read %}<p class="field-error" id="criteria-read-error">{{ errors.criteria_read }}</p>{% endif %}
-      </div>
-    {% endif %}
-    <button type="submit" class="button">
-      {{ "Submit completion for review" if draft.kind.value == "completion" else "Submit for review" }}
-    </button>
+    <button type="submit" class="button button--primary">Submit completion for review</button>
   </form>
   </div>
+  {% endif %}
 </section>
 {% endblock %}
 
