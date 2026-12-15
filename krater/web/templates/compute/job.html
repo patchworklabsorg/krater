@@ -200,6 +200,14 @@
             <span class="stat__note">{{ (use.net_in_bps or 0) | int | filesize }}/s in, {{ (use.net_out_bps or 0) | int | filesize }}/s out{% if use.net_peak_bps is not none %}; peak {{ use.net_peak_bps | int | filesize }}/s{% endif %}</span></dd>
         </div>
       {% endif %}
+      {% if use.sync_total_bytes %}
+        <div class="stat">
+          <dt>Restores and saves</dt>
+          <dd>{{ use.sync_total_bytes | filesize }}
+            <span class="stat__note">moved by Krater's runner in the last {{ machine_use.hours }} hours{% if use.sync_share is not none %}, {{ "%.0f" | format(use.sync_share * 100) }}% of the network{% endif %}:
+              {% for area, moved in use.sync_bytes %}{{ area }} {{ moved | filesize }}{{ ", " if not loop.last else "" }}{% endfor %}</span></dd>
+        </div>
+      {% endif %}
       {% if use.oom_kills %}
         <div class="stat stat--bad">
           <dt>Killed for memory</dt>
@@ -216,6 +224,9 @@
         <ul class="chart-legend">
           <li><span class="chart-key chart-key--line" aria-hidden="true"></span> Each minute's mean</li>
           <li><span class="chart-key chart-key--band" aria-hidden="true"></span> Up to its peak</li>
+          {% if machine_use.synced %}
+            <li><span class="chart-key chart-key--part" aria-hidden="true"></span> Krater's restores and saves (network)</li>
+          {% endif %}
         </ul>
         {% for chart in machine_use.charts %}
           <figure>

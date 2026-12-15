@@ -386,7 +386,7 @@ func (s *Syncer) download(ctx context.Context, url, local string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, progressReader{resp.Body, p}); err != nil {
+	if _, err := io.Copy(out, progressReader{resp.Body, p, transfers.counter(s.Area, false)}); err != nil {
 		out.Close()
 		os.Remove(tmp)
 		return stallError(reqCtx, err)
@@ -449,16 +449,20 @@ type progress struct{ last atomic.Int64 }
 func (p *progress) touch() { p.last.Store(time.Now().UnixNano()) }
 
 // progressReader touches `p` on every read, and once more at the end of the body, so that the wait for storage's
-// answer after the last byte counts from then.
+// answer after the last byte counts from then. It adds the bytes to `count` (transfers.go) when there is one.
 type progressReader struct {
-	r io.Reader
-	p *progress
+	r     io.Reader
+	p     *progress
+	count *atomic.Uint64
 }
 
 func (r progressReader) Read(b []byte) (int, error) {
 	n, err := r.r.Read(b)
 	if n > 0 || err != nil {
 		r.p.touch()
+	}
+	if n > 0 && r.count != nil {
+		r.count.Add(uint64(n))
 	}
 	return n, err
 }
@@ -532,7 +536,8 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 	defer file.Close()
 	reqCtx, p, stop := watchStall(ctx)
 	defer stop()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, url, progressReader{io.NewSectionReader(file, offset, length), p})
+	sent := transfers.counter(s.Area, true)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, url, progressReader{io.NewSectionReader(file, offset, length), p, sent})
 	if err != nil {
 		return "", http.StatusBadRequest, err
 	}
@@ -540,7 +545,7 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 	// With GetBody, Go's HTTP/2 client sends the body again itself when the server refuses a stream it may retry
 	// (without it: "cannot retry err ... after Request.Body was written; define Request.GetBody").
 	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(progressReader{io.NewSectionReader(file, offset, length), p}), nil
+		return io.NopCloser(progressReader{io.NewSectionReader(file, offset, length), p, sent}), nil
 	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {

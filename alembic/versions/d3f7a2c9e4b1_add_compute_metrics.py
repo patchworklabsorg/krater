@@ -48,6 +48,7 @@ def upgrade() -> None:
         sa.Column("net_out_bps", sa.Float(), nullable=True),
         sa.Column("net_out_peak_bps", sa.Float(), nullable=True),
         sa.Column("gpus", postgresql.JSONB(astext_type=sa.Text()), server_default="[]", nullable=False),
+        sa.Column("sync", postgresql.JSONB(astext_type=sa.Text()), server_default="{}", nullable=False),
         sa.ForeignKeyConstraint(["instance_id"], ["compute_instances.id"]),
         sa.ForeignKeyConstraint(["job_id"], ["compute_jobs.id"]),
         sa.PrimaryKeyConstraint("id"),

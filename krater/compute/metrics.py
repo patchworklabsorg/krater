@@ -35,6 +35,9 @@ CPU_OVERSHOOT = 1.5
 GPU_VENDORS = ("amd", "intel", "nvidia")
 #: The fastest network a record may claim, bytes per second (800 Gbit/s).
 MAX_BPS = 1e11
+#: The storage areas a runner restores and saves (runner/transfers.go), in the order a page lists them.
+SYNC_AREAS = ("checkpoints", "workspace", "outputs", "inputs", "logs")
+_SYNC_FIGURES = ("in_bytes", "out_bytes", "in_bps", "in_peak_bps", "out_bps", "out_peak_bps")
 _BOOT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _MAX_BYTES = 1 << 50  # a petabyte: more than any machine Krater rents
 
@@ -86,6 +89,27 @@ def _gpus(raw: Any) -> list[dict[str, Any]]:
     return [gpus[key] for key in sorted(gpus)]
 
 
+def _sync(raw: Any, seconds: float) -> dict[str, dict[str, float | int]]:
+    """The runner's own transfers by area. No area can have moved more in its minute than the fastest network could."""
+    if not isinstance(raw, dict):
+        return {}
+    most = int(MAX_BPS * max(seconds, 60))
+    sync: dict[str, dict[str, float | int]] = {}
+    for area in SYNC_AREAS:
+        entry = raw.get(area)
+        if not isinstance(entry, dict):
+            continue
+        figures = {
+            "in_bytes": _whole(entry.get("in_bytes"), most),
+            "out_bytes": _whole(entry.get("out_bytes"), most),
+            **{key: _number(entry.get(key), 0, MAX_BPS) for key in _SYNC_FIGURES[2:]},
+        }
+        kept = {key: value for key, value in figures.items() if value is not None}
+        if kept.get("in_bytes") or kept.get("out_bytes"):
+            sync[area] = kept
+    return sync
+
+
 def _cores(value: Any, limit: float | None) -> float | None:
     """Cores busy: up to CPU_OVERSHOOT times the limit counts as the limit (a maxed-out container reads a little
     over it, since the runner's own reads are throttled with it); more is dropped as untrue."""
@@ -131,6 +155,7 @@ def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> di
         "net_out_bps": _number(raw.get("net_out_bps"), 0, MAX_BPS),
         "net_out_peak_bps": _number(raw.get("net_out_peak_bps"), 0, MAX_BPS),
         "gpus": _gpus(raw.get("gpus")),
+        "sync": _sync(raw.get("sync"), seconds),
     }
 
 
@@ -200,6 +225,11 @@ class Now:
     net_bps: float | None
     net_peak_bps: float | None
     gpus: list[dict[str, Any]]
+    #: The runner's own restores and saves, summed over the rows given: bytes by area (biggest first), all areas
+    #: together, and that total's share of the network's bytes in the same minutes (None without network figures).
+    sync_bytes: list[tuple[str, int]]
+    sync_total_bytes: int
+    sync_share: float | None
 
 
 def _percent(cores: float | None, limit: float | None) -> float | None:
@@ -217,11 +247,37 @@ def network_bps(row: ComputeMetric) -> tuple[float | None, float | None]:
     return _sum(row.net_in_bps, row.net_out_bps), _sum(row.net_in_peak_bps, row.net_out_peak_bps)
 
 
+def sync_bps(row: ComputeMetric) -> float:
+    """Bytes per second the runner itself moved in the minute, all areas and both directions together."""
+    return sum(area.get("in_bps", 0) + area.get("out_bps", 0) for area in (row.sync or {}).values())
+
+
+def _sync_totals(rows: list[ComputeMetric]) -> tuple[list[tuple[str, int]], int, float | None]:
+    by_area = dict.fromkeys(SYNC_AREAS, 0)
+    network = 0.0
+    counted = False
+    for row in rows:
+        for area, figures in (row.sync or {}).items():
+            if area in by_area:
+                by_area[area] += figures.get("in_bytes", 0) + figures.get("out_bytes", 0)
+        mean, _ = network_bps(row)
+        if mean is not None:
+            network += mean * row.seconds
+            counted = True
+    total = sum(by_area.values())
+    areas = sorted(((area, n) for area, n in by_area.items() if n), key=lambda item: -item[1])
+    # The runner counts bodies only, the network counter headers and TLS too: a share can't pass 100% but can lag it.
+    share = min(1.0, total / network) if counted and network > 0 else None
+    return areas, total, share
+
+
 def latest(rows: list[ComputeMetric]) -> Now | None:
+    """The newest minute's figures, and the runner's own transfers summed over all of `rows`."""
     if not rows:
         return None
     row = rows[-1]
     net, net_peak = network_bps(row)
+    sync_areas, sync_total, sync_share = _sync_totals(rows)
     return Now(
         at=row.sampled_at,
         cpu_cores=row.cpu_cores,
@@ -242,6 +298,9 @@ def latest(rows: list[ComputeMetric]) -> Now | None:
         net_bps=net,
         net_peak_bps=net_peak,
         gpus=list(row.gpus or []),
+        sync_bytes=sync_areas,
+        sync_total_bytes=sync_total,
+        sync_share=sync_share,
     )
 
 
@@ -279,7 +338,15 @@ _GPU_KEYS = (
     "power_peak_w",
     "power_limit_w",
 )
-CSV_COLUMNS = ("sampled_at", "instance_id", "seconds", *_MACHINE_COLUMNS, *(f"gpu_{key}" for key in _GPU_KEYS))
+_SYNC_COLUMNS = tuple((area, key) for area in SYNC_AREAS for key in _SYNC_FIGURES)
+CSV_COLUMNS = (
+    "sampled_at",
+    "instance_id",
+    "seconds",
+    *_MACHINE_COLUMNS,
+    *(f"sync_{area}_{key}" for area, key in _SYNC_COLUMNS),
+    *(f"gpu_{key}" for key in _GPU_KEYS),
+)
 
 
 def _cell(value: Any) -> Any:
@@ -294,6 +361,8 @@ def csv_rows(rows: list[ComputeMetric]) -> list[list[Any]]:
     for row in rows:
         base = [row.sampled_at.isoformat(), str(row.instance_id), round(row.seconds, 1)]
         base += [_cell(getattr(row, column)) for column in _MACHINE_COLUMNS]
+        sync = row.sync or {}
+        base += [_cell(sync.get(area, {}).get(key)) for area, key in _SYNC_COLUMNS]
         for gpu in row.gpus or [{}]:
             out.append(base + [_cell(gpu.get(key)) for key in _GPU_KEYS])
     return out

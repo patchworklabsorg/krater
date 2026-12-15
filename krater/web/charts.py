@@ -114,10 +114,12 @@ def metric_chart_svg(
     y_max: float,
     unit: str,
     limit: float | None = None,
+    part: list[float] | None = None,
 ) -> str:
     """One figure over [start, end]: each minute's mean as a line, with a band up to its peak (the third value, when
-    known), both broken where minutes are missing, and an optional dashed `limit` (a memory limit, say). Ticks are 0,
-    half and `y_max`, labelled with `unit`. Empty string with no points."""
+    known), both broken where minutes are missing, and an optional dashed `limit` (a memory limit, say). `part`, one
+    value per point, fills the share of each mean that one source had (the network the runner's own saves used) from
+    zero up. Ticks are 0, half and `y_max`, labelled with `unit`. Empty string with no points."""
     if not points or y_max <= 0:
         return ""
     t0, t1 = start.timestamp(), max(end.timestamp(), start.timestamp() + 1)
@@ -152,24 +154,30 @@ def metric_chart_svg(
                 f'text-anchor="middle">{tick:%H:%M}</text>'
             )
         tick += timedelta(hours=1)
-    segments: list[list[tuple[float, float, float]]] = []
+    segments: list[list[tuple[float, float, float, float]]] = []
     previous = None
-    for at, mean, peak in points:
+    for i, (at, mean, peak) in enumerate(points):
         t = at.timestamp()
         if previous is None or t - previous > METRIC_GAP_SECONDS:
             segments.append([])
-        segments[-1].append((x(t), y(mean), y(max(peak, mean)) if peak is not None else y(mean)))
+        share = min(part[i], mean) if part is not None and i < len(part) else 0.0
+        segments[-1].append((x(t), y(mean), y(max(peak, mean)) if peak is not None else y(mean), y(share)))
         previous = t
     drawn = []
+    floor = y(0)
     for segment in segments:
         if len(segment) == 1:
-            px, py, _ = segment[0]
+            px, py, _, _ = segment[0]
             drawn.append(f'<circle class="chart__end" cx="{px:.1f}" cy="{py:.1f}" r="2.5"/>')
             continue
-        top = " ".join(f"{px:.1f},{peak_y:.1f}" for px, _, peak_y in segment)
-        bottom = " ".join(f"{px:.1f},{py:.1f}" for px, py, _ in reversed(segment))
+        top = " ".join(f"{px:.1f},{peak_y:.1f}" for px, _, peak_y, _ in segment)
+        bottom = " ".join(f"{px:.1f},{py:.1f}" for px, py, _, _ in reversed(segment))
         drawn.append(f'<polygon class="chart__band" points="{top} {bottom}"/>')
-        line = " ".join(f"{px:.1f},{py:.1f}" for px, py, _ in segment)
+        if part is not None and any(part_y < floor for *_, part_y in segment):
+            area = " ".join(f"{px:.1f},{part_y:.1f}" for px, _, _, part_y in segment)
+            edges = f"{segment[-1][0]:.1f},{floor:.1f} {segment[0][0]:.1f},{floor:.1f}"
+            drawn.append(f'<polygon class="chart__part" points="{area} {edges}"/>')
+        line = " ".join(f"{px:.1f},{py:.1f}" for px, py, _, _ in segment)
         drawn.append(f'<polyline class="chart__line" points="{line}"/>')
     limit_line = ""
     if limit is not None and 0 < limit <= y_max:

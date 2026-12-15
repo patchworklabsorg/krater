@@ -2258,6 +2258,20 @@ h1 .badge {
   background: var(--accent-soft);
 }
 
+/* The share of a figure one source had: the network the runner's own restores and saves used. */
+.chart__part {
+  fill: var(--accent);
+  fill-opacity: 0.35;
+  stroke: none;
+}
+
+.chart-key--part {
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.35;
+}
+
 .chart-tooltip {
   position: absolute;
   top: 0;

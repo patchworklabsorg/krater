@@ -21,8 +21,8 @@ import (
 
 // Metrics records the machine's resource use for its team to read on the job's page in Krater: CPU (and how long the
 // container's CPU quota held it back), memory with the kernel's out-of-memory kills, the disk, the network's
-// throughput, and each GPU's use, memory, temperature and power, NVIDIA, AMD or Intel (gpus.go). A CPU-only machine
-// reports all of it but the GPUs.
+// throughput and how much of it was the runner's own restores and saves (transfers.go), and each GPU's use, memory,
+// temperature and power, NVIDIA, AMD or Intel (gpus.go). A CPU-only machine reports all of it but the GPUs.
 //
 // It samples every SampleEvery and folds a minute of samples into one record that keeps the mean and the peak of
 // every figure: for a level (memory, disk, a GPU's use) the mean and highest of the samples; for a running total
@@ -43,6 +43,7 @@ type Metrics struct {
 	DiskPath string                                 // statfs'd for the disk; blank: no disk numbers
 	GPU      func(ctx context.Context) []gpuReading // nil: no GPU numbers
 	Net      func() (uint64, uint64, bool)          // the container's network totals (netcount.go); nil: none
+	Sync     func() []areaTotal                     // the runner's own storage bytes by area (transfers.go); nil: none
 
 	SampleEvery time.Duration // 15 s
 	RecordEvery time.Duration // a minute
@@ -55,6 +56,8 @@ type Metrics struct {
 	mu sync.Mutex
 	// The running totals, across records: each record's rates start where the last one's ended.
 	cpu, throttled, netIn, netOut counter
+	syncs                         map[string]*syncState
+	lastSampleAt                  time.Time
 	acc                           accumulator
 	ring                          []metricRecord
 	seq                           int64
@@ -66,7 +69,7 @@ type Metrics struct {
 // NewMetrics returns the runner's Metrics with its production settings.
 func NewMetrics(gpu func(ctx context.Context) []gpuReading, net func() (uint64, uint64, bool)) *Metrics {
 	return &Metrics{
-		Cgroup: "/sys/fs/cgroup", MemInfo: "/proc/meminfo", DiskPath: "/", GPU: gpu, Net: net,
+		Cgroup: "/sys/fs/cgroup", MemInfo: "/proc/meminfo", DiskPath: "/", GPU: gpu, Net: net, Sync: transfers.Totals,
 		SampleEvery: 15 * time.Second, RecordEvery: time.Minute, UploadEvery: time.Minute,
 		MaxBackoff: 10 * time.Minute, OldKrater: 30 * time.Minute, MaxRecords: 24 * 60, MaxBatch: 120,
 	}
@@ -92,6 +95,7 @@ type sample struct {
 	netIn       uint64
 	netOut      uint64
 	netOK       bool
+	sync        []areaTotal
 	gpus        []gpuReading
 }
 
@@ -124,8 +128,28 @@ type metricRecord struct {
 	NetOutBps  *float64 `json:"net_out_bps,omitempty"`
 	NetOutPeak *float64 `json:"net_out_peak_bps,omitempty"`
 
+	// The runner's own restores and saves in the minute, by area (inputs, checkpoints, outputs, workspace, logs): a
+	// part of the network figures above. Areas that moved nothing are left out.
+	Sync map[string]syncRecord `json:"sync,omitempty"`
+
 	GPUs []gpuRecord `json:"gpus,omitempty"`
 	end  time.Time
+}
+
+type syncRecord struct {
+	InBytes    uint64   `json:"in_bytes"` // in the minute, not a running total
+	OutBytes   uint64   `json:"out_bytes"`
+	InBps      *float64 `json:"in_bps,omitempty"`
+	InPeakBps  *float64 `json:"in_peak_bps,omitempty"`
+	OutBps     *float64 `json:"out_bps,omitempty"`
+	OutPeakBps *float64 `json:"out_peak_bps,omitempty"`
+}
+
+// syncState is one area's count across records: the totals at the last record's end, and the rates for peaks.
+type syncState struct {
+	in, out             counter
+	lastIn, lastOut     uint64
+	closedIn, closedOut uint64
 }
 
 type gpuRecord struct {
@@ -292,6 +316,25 @@ func (m *Metrics) add(s sample) {
 		m.netOut.add(s.at, float64(s.netOut))
 		a.netIn, a.netOut, a.netOK = s.netIn, s.netOut, true
 	}
+	for _, t := range s.sync {
+		st := m.syncs[t.Area]
+		if st == nil {
+			if m.syncs == nil {
+				m.syncs = map[string]*syncState{}
+			}
+			st = &syncState{}
+			if !m.lastSampleAt.IsZero() {
+				// The area moved its first bytes since the last sample: they count from zero then.
+				st.in.add(m.lastSampleAt, 0)
+				st.out.add(m.lastSampleAt, 0)
+			}
+			m.syncs[t.Area] = st
+		}
+		st.in.add(s.at, float64(t.In))
+		st.out.add(s.at, float64(t.Out))
+		st.lastIn, st.lastOut = t.In, t.Out
+	}
+	m.lastSampleAt = s.at
 	for _, g := range s.gpus {
 		key := g.Vendor + "/" + strconv.Itoa(g.Index)
 		acc := a.gpus[key]
@@ -356,6 +399,23 @@ func (m *Metrics) closeRecord() {
 		in, out := a.netIn, a.netOut
 		r.NetIn, r.NetOut = &in, &out
 	}
+	for area, st := range m.syncs {
+		_, inPeak, _ := st.in.close()
+		_, outPeak, _ := st.out.close()
+		rec := syncRecord{InBytes: st.lastIn - st.closedIn, OutBytes: st.lastOut - st.closedOut}
+		st.closedIn, st.closedOut = st.lastIn, st.lastOut
+		if rec.InBytes == 0 && rec.OutBytes == 0 {
+			continue
+		}
+		if r.Seconds > 0 {
+			rec.InBps, rec.InPeakBps = rates(rec.InBytes, r.Seconds, inPeak)
+			rec.OutBps, rec.OutPeakBps = rates(rec.OutBytes, r.Seconds, outPeak)
+		}
+		if r.Sync == nil {
+			r.Sync = map[string]syncRecord{}
+		}
+		r.Sync[area] = rec
+	}
 	keys := make([]string, 0, len(a.gpus))
 	for key := range a.gpus {
 		keys = append(keys, key)
@@ -389,6 +449,17 @@ func (m *Metrics) closeRecord() {
 		m.dropped += over
 		m.ring = append([]metricRecord(nil), m.ring[over:]...)
 	}
+}
+
+// rates is a minute's mean rate from its bytes and seconds, and its peak: the busiest stretch between two samples,
+// never below the mean.
+func rates(bytes uint64, seconds float64, peak *float64) (*float64, *float64) {
+	mean := float64(bytes) / seconds
+	top := mean
+	if peak != nil && *peak > top {
+		top = *peak
+	}
+	return &mean, &top
 }
 
 func (m *Metrics) maxRecords() int {
@@ -502,6 +573,9 @@ func (m *Metrics) read(ctx context.Context, cg *cgroupReader) sample {
 	}
 	if m.Net != nil {
 		s.netIn, s.netOut, s.netOK = m.Net()
+	}
+	if m.Sync != nil {
+		s.sync = m.Sync()
 	}
 	if m.GPU != nil {
 		s.gpus = m.GPU(ctx)

@@ -264,3 +264,64 @@ def test_a_first_runners_gpus_count_as_nvidia_and_vendors_keep_their_own_numbers
         {"vendor": "intel", "index": 0, "util": 20.0},
         {"vendor": "nvidia", "index": 0, "util": 10.0},
     ]
+
+
+def test_the_runners_own_restores_and_saves_are_kept_by_area(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    sync = {
+        "checkpoints": {"in_bytes": 0, "out_bytes": 6_000_000, "out_bps": 100_000, "out_peak_bps": 400_000},
+        "workspace": {"in_bytes": 1_200_000, "out_bytes": 0, "in_bps": 20_000, "in_peak_bps": 1e15},
+        "secrets": {"in_bytes": 5},  # not an area the runner has
+        "logs": {"in_bytes": 0, "out_bytes": 0},  # moved nothing
+        "outputs": {"out_bytes": 10**20},  # more than any network moves in a minute
+    }
+
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, sync=sync)]}, now=datetime.now(UTC))
+
+    assert _rows(db_session)[0].sync == {
+        "checkpoints": {"in_bytes": 0, "out_bytes": 6_000_000, "out_bps": 100_000.0, "out_peak_bps": 400_000.0},
+        "workspace": {"in_bytes": 1_200_000, "out_bytes": 0, "in_bps": 20_000.0},
+    }
+
+
+def test_a_runner_without_sync_figures_stores_none(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, sync="lots")]}, now=datetime.now(UTC))
+    assert _rows(db_session)[0].sync == {}
+
+
+def test_the_summary_adds_up_each_areas_bytes_and_their_share_of_the_network(machine, db_session) -> None:  # noqa: F811
+    job, row, _ = machine
+    # Each minute: 1.2 MB/s of network for 60 s = 72 MB.
+    first = _record(1, age=90, sync={"checkpoints": {"in_bytes": 0, "out_bytes": 18_000_000}})
+    second = _record(
+        2,
+        age=30,
+        sync={
+            "checkpoints": {"in_bytes": 0, "out_bytes": 9_000_000},
+            "workspace": {"in_bytes": 36_000_000, "out_bytes": 0},
+        },
+    )
+    metrics.record(db_session, row, {"boot": "b", "records": [first, second]}, now=datetime.now(UTC))
+
+    now = metrics.latest(metrics.for_job(db_session, job))
+
+    assert now.sync_bytes == [("workspace", 36_000_000), ("checkpoints", 27_000_000)]
+    assert now.sync_total_bytes == 63_000_000
+    assert now.sync_share == pytest.approx(63 / 144)
+    lines = metrics.csv_rows(metrics.for_job(db_session, job))
+    out = metrics.CSV_COLUMNS.index("sync_checkpoints_out_bytes")
+    assert [line[out] for line in lines] == [18_000_000, 9_000_000]
+    assert lines[0][metrics.CSV_COLUMNS.index("sync_workspace_in_bytes")] == ""
+
+
+def test_a_network_chart_shades_the_runners_part() -> None:
+    start = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+    points = [(start + timedelta(minutes=m), 4.0, 6.0) for m in range(3)]
+    end = start + timedelta(hours=1)
+
+    shaded = metric_chart_svg(points, title="Net", start=start, end=end, y_max=8, unit="", part=[1.0, 9.0, 0.0])
+    plain = metric_chart_svg(points, title="Net", start=start, end=end, y_max=8, unit="", part=[0.0, 0.0, 0.0])
+
+    assert shaded.count('class="chart__part"') == 1
+    assert "chart__part" not in plain

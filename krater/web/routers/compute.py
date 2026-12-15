@@ -612,8 +612,10 @@ def _machine_use(session: Session, job: ComputeJob, *, now: datetime) -> dict | 
     rows = compute_metrics.for_job(session, job, since=start)
     charts = []
 
-    def chart(caption: str, points, *, y_max: float, unit: str, limit: float | None = None) -> None:
-        svg = metric_chart_svg(points, title=caption, start=start, end=now, y_max=y_max, unit=unit, limit=limit)
+    def chart(caption: str, points, *, y_max: float, unit: str, limit: float | None = None, part=None) -> None:
+        svg = metric_chart_svg(
+            points, title=caption, start=start, end=now, y_max=y_max, unit=unit, limit=limit, part=part
+        )
         if svg:
             charts.append({"caption": caption, "svg": svg})
 
@@ -659,17 +661,26 @@ def _machine_use(session: Session, job: ComputeJob, *, now: datetime) -> dict | 
         limit=vram_total or None,
     )
 
-    net = []
+    net, sync = [], []
     for r in rows:
         mean, peak = compute_metrics.network_bps(r)
         if mean is not None:
             net.append((r.sampled_at, mean / _MB, (peak or mean) / _MB))
-    chart("Network, MB/s received and sent", net, y_max=top(net, 0), unit="")
+            sync.append(compute_metrics.sync_bps(r) / _MB)
+    synced = any(sync)
+    chart(
+        "Network, MB/s received and sent" + ("; shaded: Krater's restores and saves" if synced else ""),
+        net,
+        y_max=top(net, 0),
+        unit="",
+        part=sync if synced else None,
+    )
     return {
         "latest": compute_metrics.latest(rows),
         "fresh": bool(rows) and now - rows[-1].sampled_at <= MACHINE_USE_FRESH,
         "charts": charts,
         "hours": MACHINE_USE_HOURS,
+        "synced": synced,
     }
 
 

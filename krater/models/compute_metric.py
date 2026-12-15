@@ -70,6 +70,10 @@ class ComputeMetric(UUIDPrimaryKeyMixin, Base):
     # mem_total_bytes, temp_c and temp_peak_c, power_w, power_peak_w, power_limit_w; a figure the GPU didn't give is
     # left out.
     gpus: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # The runner's own restores and saves in the minute, a part of the network figures, by area ("checkpoints",
+    # "workspace" ...): {"in_bytes", "out_bytes", "in_bps", "in_peak_bps", "out_bps", "out_peak_bps"}. Areas that
+    # moved nothing are left out.
+    sync: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
 
     def __repr__(self) -> str:
         return f"<ComputeMetric instance={self.instance_id} seq={self.seq} at={self.sampled_at:%Y-%m-%d %H:%M}>"

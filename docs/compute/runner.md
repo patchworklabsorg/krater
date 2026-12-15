@@ -106,6 +106,7 @@ the peak** of every figure (a GPU's power limit, the memory limit and disk size 
 | Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
 | Disk: used and total of `/` | `statfs` |
 | Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| The runner's own restores and saves: bytes in and out, and the rate, by area (`inputs`, `checkpoints`, `outputs`, `workspace`, `logs`) | `transfers.go`: every storage download and upload body, counted as it is read |
 | Each GPU: name, use, memory used and total, temperature, power and power limit | below |
 
 A rate (CPU, network) has its mean over the whole minute and its peak over the busiest 15 s; a level (memory, disk,
@@ -123,6 +124,10 @@ GPUs, by vendor; a machine has whichever it has, and a CPU-only machine reports 
 A tool that isn't installed is tried once, not every 15 s. The heartbeat's `gpu_util`, which the idle check reads,
 still comes only from `nvidia-smi`: a machine without NVIDIA GPUs sends none, so the idle check leaves it alone, as
 before.
+
+The restores and saves are a part of the network figures: what is left is the job's own traffic (datasets, pip,
+SSH). They count request bodies only, a retried part each time it went out, but not headers or TLS, so their share
+of the network reads a little low. A minute in which an area moved nothing leaves that area out.
 
 CPU and memory come only from the container's own cgroup: in a Vast container `/proc/stat` and `/proc/meminfo`
 describe the whole host, other renters included, so without a readable cgroup the runner leaves them out (the one
@@ -152,7 +157,9 @@ than `KRATER_COMPUTE_METRICS_RETENTION_DAYS` (30) are deleted daily by the worke
 A machine keeps the runner it was rented with, so only machines rented after a deploy with this send figures; the
 page says "No figures yet" for the others. The page shows each figure's latest mean with its peak, and each chart
 draws the mean as a line and a band up to the peak. The CSV has one line per minute and GPU (`gpu_vendor`, `gpu_index`
-...), every mean and peak in its own column.
+...), every mean and peak in its own column (`sync_<area>_<figure>` for the restores and saves). The
+network chart shades the part the runner's restores and saves used, and a "Restores and saves" tile adds up each
+area's bytes over the 24 hours, with their share of the network.
 
 ## When Krater is gone: the machine stops itself
 

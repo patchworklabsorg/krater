@@ -882,6 +882,32 @@ def test_the_job_page_shows_the_machines_use(client: TestClient, login_as, proje
     assert f"/projects/{project.id}/compute/{job.id}/metrics.csv" in page
 
 
+def test_the_page_says_how_much_of_the_network_was_krater_restoring_and_saving(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    sync = {"checkpoints": {"in_bytes": 0, "out_bytes": 60 << 20, "out_bps": 1 << 20, "out_peak_bps": 3 << 20}}
+    minutes = [_minute(1, 90, sync=sync), _minute(2, 30, sync={})]
+    job = _running_with_metrics(db_session, project, member, minutes)
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    # 4 MB/s for two minutes is 480 MB of network; 60 MB of it (12.5%) was saving checkpoints.
+    assert "Restores and saves" in page and "12% of the network" in page and "checkpoints 60.0 MB" in page
+    assert "Krater's restores and saves (network)" in page and 'class="chart__part"' in page
+
+
+def test_a_machine_that_saved_nothing_has_no_restores_tile(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [_minute(1, 30)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "Restores and saves" not in page and "chart__part" not in page
+
+
 def test_a_cpu_only_machine_shows_no_gpu(client: TestClient, login_as, project, db_session, store) -> None:
     member = login_as(MEMBER_SUB)
     job = _running_with_metrics(db_session, project, member, [_minute(n, age=300 - n * 60, gpus=[]) for n in (1, 2, 3)])
