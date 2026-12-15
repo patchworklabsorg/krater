@@ -120,7 +120,7 @@ def test_figures_that_cant_be_true_are_dropped_and_the_rest_kept(machine, db_ses
     now = datetime.now(UTC)
     bad = _record(
         1,
-        cpu_cores=500,  # more than its 8 cores
+        cpu_cores=500,  # far more than its 8 cores
         mem_bytes=-1,
         mem_peak_bytes=True,
         disk_used_bytes="lots",
@@ -211,3 +211,11 @@ def test_a_metric_chart_breaks_where_minutes_are_missing() -> None:
     assert svg.count("<polyline") == 2
     assert "chart__limit" in limited and "chart__limit" not in svg
     assert metric_chart_svg([], title="x", start=start, end=start, y_max=1, unit="") == ""
+
+
+def test_a_maxed_out_cpu_that_reads_a_little_over_its_limit_counts_as_the_limit(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, cpu_cores=8.2)]}, now=datetime.now(UTC))
+
+    assert _rows(db_session)[0].cpu_cores == 8

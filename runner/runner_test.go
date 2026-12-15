@@ -86,6 +86,8 @@ type fakeKrater struct {
 	saves       []map[string]any
 	saveFails   []map[string]any
 	saveReports int
+	// The metrics batches (records in each) and exit reports, in the order they came.
+	calls []string
 }
 
 func newFakeKrater(t *testing.T) *fakeKrater {
@@ -181,7 +183,12 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			f.saveFails = append(f.saveFails, body)
 		}
 		f.writeJSON(w, map[string]any{"ok": true})
+	case path == "/runner/v1/metrics":
+		records, _ := body["records"].([]any)
+		f.calls = append(f.calls, fmt.Sprintf("metrics:%d", len(records)))
+		f.writeJSON(w, map[string]any{"stored": len(records)})
 	case path == "/runner/v1/exit":
+		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
 		f.writeJSON(w, map[string]any{"state": "done"})

@@ -165,7 +165,7 @@
       {% if use.mem_bytes is not none %}
         <div class="stat">
           <dt>Memory</dt>
-          <dd>{{ use.mem_bytes | filesize }}{% if use.mem_limit_bytes %} <span class="stat__note">of {{ use.mem_limit_bytes | filesize }}</span>{% endif %}</dd>
+          <dd>{{ use.mem_bytes | filesize }} <span class="stat__note">{% if use.mem_limit_bytes %}of {{ use.mem_limit_bytes | filesize }}, {% endif %}the minute's peak</span></dd>
         </div>
       {% endif %}
       {% for gpu in use.gpus %}

@@ -372,6 +372,22 @@ func (m *Metrics) bootID() string {
 	return m.boot
 }
 
+// Final records the minute so far and sends what Krater doesn't have yet. A job calls it just before it reports its
+// exit: Krater soon refuses the token after that, and a job's last minute is when it runs out of memory. A regular
+// upload running at the same time is harmless: Krater stores a record once, however often it arrives.
+func (m *Metrics) Final(ctx context.Context, api *API) {
+	if m == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	m.add(m.read(ctx, &cgroupReader{Root: m.Cgroup, MemInfo: m.MemInfo}))
+	m.closeRecord()
+	if _, err := m.flush(ctx, api); err != nil && ctx.Err() == nil {
+		logf("could not send the last metrics: %v", err)
+	}
+}
+
 // Run samples and uploads until Krater refuses the token or ctx ends.
 func (m *Metrics) Run(ctx context.Context, api *API) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -406,8 +422,9 @@ func (m *Metrics) sampleLoop(ctx context.Context) {
 
 // read takes one sample of everything this machine can report.
 func (m *Metrics) read(ctx context.Context, cg *cgroupReader) sample {
-	s := sample{at: time.Now()}
+	var s sample
 	cg.read(&s)
+	s.at = time.Now() // after the CPU counter: CPU use is counter over time, and the two belong together
 	if m.DiskPath != "" {
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(m.DiskPath, &st); err == nil {
@@ -529,6 +546,11 @@ func (c *cgroupReader) read(s *sample) {
 }
 
 func (c *cgroupReader) readV2(s *sample) {
+	// Without a cgroup namespace of its own the container sees the host's root cgroup here, whose cpu.stat counts the
+	// whole host. The root has no memory.current, so a cgroup without it is not trusted for anything.
+	if !fileExists(filepath.Join(c.Root, "memory.current")) {
+		return
+	}
 	if usec, ok := keyedValue(filepath.Join(c.Root, "cpu.stat"), "usage_usec"); ok {
 		s.cpu, s.cpuOK = time.Duration(usec)*time.Microsecond, true
 	}

@@ -438,6 +438,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 			logf("final upload of the output log failed: %v", err)
 		}
 	}
+	cfg.Metrics.Final(ctx, api) // before the exit report, after which Krater refuses the token
 	report := func() error { return api.Exit(ctx, code) }
 	if smokeStopped.Load() {
 		report = func() error { return api.ExitSmokeStopped(ctx, code) }

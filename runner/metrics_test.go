@@ -322,3 +322,58 @@ func TestAnOlderKraterIsAskedRarely(t *testing.T) {
 		t.Fatal("the records were dropped; keep them for when Krater takes them")
 	}
 }
+
+func TestAJobSendsItsLastMinuteBeforeReportingItsExit(t *testing.T) {
+	f := newFakeKrater(t)
+	f.command = `sleep 0.2; exit 137`
+	cfg := f.cfg(t)
+	m := fastMetrics()
+	m.RecordEvery, m.UploadEvery = time.Hour, time.Hour // only Final can send anything
+	cfg.Metrics = m
+
+	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 137 {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 2 || f.calls[0] != "metrics:1" || f.calls[1] != "exit" {
+		t.Fatalf("calls = %v, want the last minute's record, then the exit", f.calls)
+	}
+}
+
+func TestTheHostsRootCgroupIsNotTheContainers(t *testing.T) {
+	root := t.TempDir()
+	writeCgroup(t, root, "cgroup.controllers", "cpu memory\n")
+	writeCgroup(t, root, "cpu.stat", "usage_usec 999999999999\n") // every renter's CPU time
+	var s sample
+	(&cgroupReader{Root: root, numCPU: func() int { return 64 }}).read(&s)
+	if s.cpuOK || s.memOK {
+		t.Fatalf("read the host's root cgroup as the container's: %+v", s)
+	}
+}
+
+// TestReadsTheRealCgroup runs only with KRATER_REAL_CGROUP=1, inside a container started with --cpus=1.5
+// --memory=700m: it checks the reader against a real kernel, not files written by a test.
+func TestReadsTheRealCgroup(t *testing.T) {
+	if os.Getenv("KRATER_REAL_CGROUP") != "1" {
+		t.Skip("set KRATER_REAL_CGROUP=1 in a container with --cpus=1.5 --memory=700m")
+	}
+	cg := &cgroupReader{Root: "/sys/fs/cgroup", MemInfo: "/proc/meminfo"}
+	var before, after sample
+	cg.read(&before)
+	start := time.Now()
+	for time.Since(start) < 2*time.Second { // keep one core busy
+	}
+	cg.read(&after)
+	busy := (after.cpu - before.cpu).Seconds()
+	t.Logf("cpu %.2f s busy in 2 s, limit %.2f cores, memory %d of %d, oom kills %d",
+		busy, after.cpuLimit, after.mem, after.memLimit, after.oom)
+	if !after.cpuOK || after.cpuLimit != 1.5 || busy < 1.5 || busy > 3.1 {
+		t.Fatalf("cpu: ok %v, limit %v, busy %.2f s", after.cpuOK, after.cpuLimit, busy)
+	}
+	if !after.memOK || after.memLimit != 700<<20 || after.mem <= 0 || !after.oomOK {
+		t.Fatalf("memory: ok %v, %d of %d, oom ok %v", after.memOK, after.mem, after.memLimit, after.oomOK)
+	}
+}

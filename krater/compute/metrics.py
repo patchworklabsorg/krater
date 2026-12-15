@@ -29,6 +29,8 @@ MAX_AGE = timedelta(hours=26)
 #: The most rows one machine may store per MAX_AGE window: two a minute, so a backlog and a restart both fit.
 MAX_ROWS_PER_WINDOW = 2 * 26 * 60
 MAX_GPUS = 16
+#: How far over its CPU limit a minute may read before the figure is dropped as untrue (more is clamped to the limit).
+CPU_OVERSHOOT = 1.5
 _BOOT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _MAX_BYTES = 1 << 50  # a petabyte: more than any machine Krater rents
 
@@ -85,6 +87,10 @@ def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> di
     if instance.created_at is not None and sampled_at < instance.created_at - timedelta(minutes=2):
         return None
     cpu_limit = _number(raw.get("cpu_limit"), 0, 1024)
+    cpu_cores = _number(raw.get("cpu_cores"), 0, cpu_limit * CPU_OVERSHOOT if cpu_limit else 1024)
+    if cpu_cores is not None and cpu_limit:
+        # A maxed-out container reads a little over its limit (the runner's own reads are throttled with it).
+        cpu_cores = min(cpu_cores, cpu_limit)
     return {
         "job_id": instance.job_id,
         "instance_id": instance.id,
@@ -92,7 +98,7 @@ def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> di
         "seq": seq,
         "sampled_at": sampled_at,
         "seconds": _number(raw.get("seconds"), 0, 3600) or 0.0,
-        "cpu_cores": _number(raw.get("cpu_cores"), 0, cpu_limit if cpu_limit else 1024),
+        "cpu_cores": cpu_cores,
         "cpu_limit": cpu_limit,
         "mem_bytes": _whole(raw.get("mem_bytes")),
         "mem_peak_bytes": _whole(raw.get("mem_peak_bytes")),
