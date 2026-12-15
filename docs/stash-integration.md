@@ -65,7 +65,8 @@ Krater archives every link of a submission, and every link of a progress update:
 | `write_up`, `summary`, `experience`, `affiliation_detail`, `compute_use`, `training_data`, `open_source_obstacles` | Each absolute `http(s)` link written in that answer, plain or Markdown | The first submission that carries it |
 | `update` | Each link in a progress update's text or a top-up's reason | When the update is posted |
 
-The fields (`repo_url`, `demo_url`, `links`) always count. Krater takes at most 25 links from the text of one
+The fields (`repo_url`, `demo_url`, `links`) always count. A link in text with a user name or password in it
+(`https://user:token@host/`) is left out, so Stash never keeps the secret. Krater takes at most 25 links from the text of one
 revision or one update (`stash_archives.MAX_TEXT_LINKS`), so a write-up full of citations can't flood Stash. A link
 is archived once per project: the first source that carries it names the row. Relative links, such as the images
 Krater hosts for a write-up, are Krater's own and get no copy.
@@ -80,7 +81,7 @@ The request body:
 ```json
 {
   "url": "https://github.com/someone/project",
-  "note": "Ganymede project 'Rover' (repo_url). Team: PWL5A1B2C3D4, PWL9F8E7D6C5.",
+  "note": "Ganymede project 'Rover' (repo_url, <Project.id>). Team: PWL5A1B2C3D4, PWL9F8E7D6C5.",
   "reference": {
     "patch": "ganymede",
     "submission": "<Project.id>/<ProjectRevision.id that carried the link>",
@@ -101,8 +102,10 @@ Stash is idempotent on the same submission and URL: a second request answers `20
 retry never makes a second copy, and a newer revision with the same link gets a new archive (see "What the team
 sees"). A link from an update has no revision: its `submission` is the `Project.id` alone and its `revision` is
 empty. The note and the reference name the project's title and its team, the lead first, then the members who
-accepted, by Patchwork ID only (`docs/weave-integration.md` "Member data"). Stash's search matches the note and the
-reference's values, so a search for a project's title, its id or a member's Patchwork ID finds every archive of it.
+accepted, by Patchwork ID only (`docs/weave-integration.md` "Member data"). The note also carries the project id
+(the title cut to 200 characters, so the team always fits). Stash's search matches the note, so a search for a
+project's title, its id or a member's Patchwork ID finds every archive of it; Stash's own `Archive.matching` also
+matches the reference's values from its commit 28d85a2 on.
 
 ## Delivery
 
@@ -235,8 +238,11 @@ python -m krater.backfill_stash_archives
 
 For each project that is not a draft and not withdrawn, it adds a pending row for every link of the latest
 submitted revision (not an open draft) and of every progress update, where the project has no row for that URL yet.
-The worker then sends them, oldest first, at most `KRATER_STASH_BATCH_SIZE` a run. It is safe to run again: a
-second run adds nothing.
+The worker then sends them, oldest first, at most `KRATER_STASH_BATCH_SIZE` a run, so a submission made just after a
+large backfill waits behind it: run it at a quiet time. It is safe to run again: a second run adds nothing.
+
+The repository link lives on the project, not on the revision. When a project has an open draft, the backfill can't
+tell which repository link was submitted, so it skips that project's repository link; its next submission adds it.
 
 ## Limits
 

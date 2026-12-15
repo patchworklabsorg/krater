@@ -124,7 +124,8 @@ def parse(
     for name in ANSWERS:
         if name not in ("title", "repo_url", "links"):
             changes[name] = values[name]
-    changes["links"] = link_lines(values["links"])
+    if "links" in form:  # a form loaded before the field existed leaves the draft's links as they are
+        changes["links"] = link_lines(values["links"])
     changes["title"] = values["title"]
     changes["repo_url"] = values["repo_url"]  # "" clears it; update_draft takes None as "unchanged"
     for name in CHECKBOXES:

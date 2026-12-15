@@ -145,7 +145,11 @@ def _clean_url(field: str, value: str | None) -> str | None:
     if value is None or not value.strip():
         return None
     value = value.strip()
-    parsed = urlparse(value)
+    try:
+        parsed = urlparse(value)
+        parsed.hostname  # noqa: B018 -- raises ValueError on a host that normalizes to a separator
+    except ValueError:
+        raise ValidationFailed({field: "Enter a full http:// or https:// URL."}) from None
     if (
         parsed.scheme not in ("http", "https")
         or not parsed.netloc

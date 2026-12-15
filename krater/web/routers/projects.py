@@ -460,7 +460,8 @@ async def update_draft(
             repo_url=values["repo_url"],  # "" clears it
             write_up=values["write_up"],
             demo_url=values["demo_url"],  # "" clears it
-            links=application_form.link_lines(values["links"]),
+            # A form loaded before the field existed leaves the draft's links as they are.
+            links=application_form.link_lines(values["links"]) if "links" in form else None,
             tags=parse_tags(values["tags"]),
         )
         db_session.commit()

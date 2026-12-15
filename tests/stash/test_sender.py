@@ -249,7 +249,7 @@ def test_the_request_names_the_project_and_its_team_by_patchwork_id(
     assert body["url"] == REPO
     # The note and the reference carry the title and the team, so a search in Stash finds them; an invitation
     # nobody accepted is not the team.
-    assert body["note"] == f"Ganymede project 'Rover' (repo_url). Team: {lead}, {mate}."
+    assert body["note"] == f"Ganymede project 'Rover' (repo_url, {project.id}). Team: {lead}, {mate}."
     assert body["reference"] == {
         "patch": "ganymede",
         "submission": f"{project.id}/{project.current_revision_id}",

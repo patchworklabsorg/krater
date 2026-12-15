@@ -96,14 +96,17 @@ def archive_request(row: StashArchive, *, base_url: str) -> dict:
     that makes the request idempotent. `submission` is the Krater `Project.id` and the revision that carries
     the URL, so a resubmission after a failed archive gets a new archive, not the failed one again
     (`stash_archives.sync_project`). The note and the reference name the project and its team, the lead first, by
-    Patchwork ID only (docs/weave-integration.md "Member data"), so a search in Stash for a project's title or a
-    member's Patchwork ID finds every archive of it."""
+    Patchwork ID only (docs/weave-integration.md "Member data"), so a search in Stash for a project's title, its id or
+    a member's Patchwork ID finds every archive of it."""
     project = row.project
     submission = f"{project.id}/{row.revision_id}" if row.revision_id is not None else str(project.id)
     team = _team_subs(project)
     return {
         "url": row.url,
-        "note": f"Ganymede project {project.title!r} ({row.source}). Team: {', '.join(team)}."[:2000],
+        # The title is cut so a long one never pushes the team out of the note's 2000 characters.
+        "note": f"Ganymede project {project.title[:200]!r} ({row.source}, {project.id}). Team: {', '.join(team)}."[
+            :2000
+        ],
         "reference": {
             "patch": PATCH,
             "submission": submission,

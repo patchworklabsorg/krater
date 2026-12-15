@@ -750,6 +750,23 @@ def test_the_completion_form_saves_other_links_and_refuses_a_bad_one(
     assert "slides.pdf isn&#39;t a full http:// or https:// URL." in refused.text
 
 
+def test_a_completion_form_without_the_links_box_keeps_the_links(
+    client: TestClient, login_as, approved_project, db_session: Session
+) -> None:
+    """A page loaded before the field existed posts no `links`: saving it must not clear them."""
+    project = _completion_draft(db_session, login_as, approved_project)
+    project_service.update_draft(
+        db_session, actor_for(login_as(MEMBER_SUB)), project=project, links=["https://slides.example.org/talk"]
+    )
+    csrf = get_csrf_token(client.get(f"/projects/{project.id}/edit").text)
+
+    saved = client.post(f"/projects/{project.id}/edit", data=_preview_form(csrf), follow_redirects=False)
+
+    assert saved.status_code == 303
+    db_session.refresh(project)
+    assert project.current_revision.links == ["https://slides.example.org/talk"]
+
+
 def test_only_the_team_saves_a_completions_links(
     client: TestClient, login_as, approved_project, db_session: Session
 ) -> None:

@@ -450,9 +450,82 @@ def test_backfill_adds_the_links_of_projects_submitted_before_and_only_once(
     projects.withdraw(db_session, member, project=withdrawn)
     db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == withdrawn.id))
 
-    assert stash_archives.backfill(db_session) == 3
+    # The repository link is left out: the open draft may have changed it (see the next test).
+    assert stash_archives.backfill(db_session) == 2
 
-    assert _links(db_session, old) == [("repo_url", REPO), ("write_up", SLIDES), ("update", PAPER)]
+    assert _links(db_session, old) == [("write_up", SLIDES), ("update", PAPER)]
     assert _rows(db_session, draft) == []
     assert _rows(db_session, withdrawn) == []
     assert stash_archives.backfill(db_session) == 0
+
+
+def test_urls_in_text_stops_at_pasted_quotes_braces_and_full_width_punctuation() -> None:
+    text = (
+        "“https://x.org/paper” \\url{https://x.org/tex} 见 https://example.com：8080 和 https://zh.wikipedia.org/wiki/火星。"
+        " https://user:token@private.example.org/ https://a／b.example.org"
+    )
+
+    assert stash_archives.urls_in_text(text) == [
+        "https://x.org/paper",
+        "https://x.org/tex",
+        "https://example.com",
+        "https://zh.wikipedia.org/wiki/火星",
+    ]
+
+
+def test_odd_text_never_fails_a_submission_or_an_update(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    odd = "参见 https://example.com？ and https://a／b.example.org"
+    project = _project(db_session, member)
+    projects.update_draft(db_session, member, project=project, write_up=odd)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+
+    project_updates.post(db_session, member, project=project, body=odd)
+
+    assert _links(db_session, project) == [("write_up", "https://example.com")]
+    other = _project(db_session, member)
+    with pytest.raises(ValidationFailed):
+        projects.update_draft(db_session, member, project=other, links=["https://a／b.example.org"])
+
+
+def test_backfill_leaves_out_a_repo_link_an_open_draft_may_have_changed(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member, repo_url=REPO)
+    projects.update_draft(db_session, member, project=project, links=[SLIDES])
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == project.id))
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, repo_url="https://github.com/someone/unsent")
+
+    stash_archives.backfill(db_session)
+
+    assert _links(db_session, project) == [("links", SLIDES)]
+
+
+def test_a_submission_asks_again_for_an_update_link_the_team_fixed(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
+    [row] = _rows(db_session, project)
+    row.state = StashArchiveState.ARCHIVED
+    row.archive_id, row.archive_status, row.problem_code = "arc_1", "failed", "not_public"
+    row.archive_completed_at = row.created_at
+    db_session.flush()
+
+    projects.start_completion(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, links=[SLIDES])
+    projects.submit_completion(db_session, member, project=project)
+
+    [row] = _rows(db_session, project)
+    assert (row.state, row.revision_id, row.problem_code) == (
+        StashArchiveState.PENDING,
+        project.current_revision_id,
+        None,
+    )

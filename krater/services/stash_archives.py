@@ -69,9 +69,12 @@ SOURCE_LABELS = {
 MAX_TEXT_LINKS = 25
 MAX_URL_LENGTH = 2048
 
-# An http(s) URL in free text or Markdown. It stops at whitespace, quotes, angle brackets and square brackets, so
-# `[slides](https://...)` and `<https://...>` both give the bare URL; `_trim` drops what ends a sentence.
-_URL_IN_TEXT = re.compile(r"""https?://[^\s<>"'`\[\]]+""", re.IGNORECASE)
+# An http(s) URL in free text or Markdown. It stops at whitespace, quotes (straight and curly, as Word and Google
+# Docs paste them), angle, square and curly brackets, and the full-width punctuation CJK keyboards type, so
+# `[slides](https://...)`, `<https://...>`, `“https://...”` and `\url{https://...}` all give the bare URL; `_trim`
+# drops what ends a sentence.
+_STOP = "\\s<>\"'`\\[\\]{}|\\\\^“”‘’«»‹›「」『』【】（）《》〈〉，。、；：！？…"
+_URL_IN_TEXT = re.compile(f"https?://[^{_STOP}]+", re.IGNORECASE)
 _TRAILING = ".,;:!?*_~"
 
 Link = tuple[str, str, ProjectRevision | None]
@@ -89,8 +92,20 @@ def _trim(url: str) -> str:
 
 
 def _archivable(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc) and len(url) <= MAX_URL_LENGTH
+    """An absolute http(s) URL Stash can take. A link with a user name or password in it is left out: Stash would
+    keep the secret in its note and its copy."""
+    try:
+        parsed = urlparse(url)
+        # urlparse refuses a host whose characters normalize to a separator (a full-width colon, say): not a link.
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(hostname)
+        and "@" not in parsed.netloc
+        and len(url) <= MAX_URL_LENGTH
+    )
 
 
 def urls_in_text(text: str) -> list[str]:
@@ -105,11 +120,16 @@ def urls_in_text(text: str) -> list[str]:
 
 
 def _text_links(sources: Iterable[tuple[str, str]], revision: ProjectRevision | None) -> list[Link]:
+    """The links in `sources`, each URL once (the first source that has it), at most `MAX_TEXT_LINKS`."""
     links: list[Link] = []
+    seen: set[str] = set()
     for source, text in sources:
         for url in urls_in_text(text):
+            if url in seen:
+                continue
             if len(links) >= MAX_TEXT_LINKS:
                 return links
+            seen.add(url)
             links.append((source, url, revision))
     return links
 
@@ -129,7 +149,9 @@ def submission_urls(project: Project, revision: ProjectRevision | None = None) -
     if revision is None or revision.submitted_at is None:
         return []
     links: list[Link] = []
-    if project.repo_url:
+    # The repository link lives on the project, so an open draft may already have changed it: only the current
+    # revision, when it is submitted, is sure to carry `project.repo_url`.
+    if project.repo_url and revision is project.current_revision:
         links.append((SOURCE_REPO, project.repo_url, revision))
     if revision.kind is RevisionKind.COMPLETION and revision.demo_url:
         links.append((SOURCE_DEMO, revision.demo_url, revision))
@@ -179,7 +201,8 @@ def sync_project(session: Session, project: Project, revision: ProjectRevision |
         return changed
     for row in for_project(session, project):
         revision = revisions.get(row.url)
-        if revision is None or row.revision_id is None or row.revision_id == revision.id or not _asks_again(row):
+        # A row from an update has no revision: a submission that carries its URL may ask again too.
+        if revision is None or row.revision_id == revision.id or not _asks_again(row):
             continue
         _reset_for_new_request(row, revision)
         changed += 1
