@@ -12,9 +12,10 @@ here decide what a funder sees.
   whether every member is a verified US resident, a project's OSPool usage when an OSPool grant funds it (as OSG's
   public accounting reports it, in hours), and the reviewers' notes for OSPool when a project has them
   (`krater.services.reviewer_notes`; never the internal notes). The application's other answers (write-up, experience,
-  contest or professor, open source, repo, finished-project compute) go only when ticked. Names follow the public
-  gallery's rule for members under 18 (`krater.services.people.public_names`). Never emails, Patchwork IDs,
-  demographics, secrets, logs or anything else: a field is shared only when it is added to `FIELDS`.
+  contest or professor, open source, repo, finished-project compute) go only when ticked. Members under 18 are named as
+  the admin picks for the export (`parse_minor_names`; full names unless they choose otherwise), not by the gallery's
+  setting. Never emails, Patchwork IDs, demographics, secrets, logs or anything else: a field is shared only when it is
+  added to `FIELDS`.
 - **Fresh or not.** The export reads names and residency fresh from Weave and fails closed when Weave can't be
   reached (`FunderPacketUnavailable`). The admin's page view may use the directory cache, and still lists every
   project when Weave is down.
@@ -31,8 +32,8 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, ProjectStatus
-from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency, site_settings
+from krater.models import GalleryMinorNames, Project, ProjectRevision, ProjectStatus
+from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency
 from krater.services.actor import Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
 from krater.services.guardian import team_users
@@ -196,6 +197,20 @@ class Packet:
     rows: list[PacketRow]
     #: The ticked fields, in `FIELDS` order (the title always goes).
     fields: tuple[str, ...] = DEFAULT_FIELDS
+    #: How it names team members under 18 (`parse_minor_names`).
+    minor_names: GalleryMinorNames = GalleryMinorNames.FULL
+
+
+def parse_minor_names(value: str | None) -> GalleryMinorNames:
+    """The admin's choice of how the packet names team members under 18; full names when they made none. Its own
+    choice, not the public gallery's: OSPool reviews the team, the gallery is public (maintainer decision, Dec 15,
+    2026). Raises `ValidationFailed` for anything else."""
+    if not value:
+        return GalleryMinorNames.FULL
+    try:
+        return GalleryMinorNames(value)
+    except ValueError:
+        raise ValidationFailed({"minor_names": "Unknown choice for members under 18."}) from None
 
 
 def _require_admin(actor: Actor) -> None:
@@ -237,11 +252,12 @@ def build(
     *,
     project_ids: Collection[uuid.UUID],
     fields: Collection[str] = DEFAULT_FIELDS,
+    minor_names: GalleryMinorNames = GalleryMinorNames.FULL,
     now: datetime | None = None,
 ) -> Packet:
     """The OSPool packet of the projects the admin chose (`project_ids`; ids Krater doesn't know are ignored), with
-    the `fields` they ticked (`parse_fields`). Admin only. Reads names and residency fresh from Weave, only when
-    those fields are ticked.
+    the `fields` they ticked (`parse_fields`), naming members under 18 as `minor_names` says. Admin only. Reads names
+    and residency fresh from Weave, only when those fields are ticked.
 
     Raises `FunderPacketUnavailable` when Weave can't be reached."""
     _require_admin(actor)
@@ -249,15 +265,13 @@ def build(
     chosen = list(
         session.scalars(sa.select(Project).where(Project.id.in_(list(project_ids))).order_by(Project.created_at.desc()))
     )
-    minors = site_settings.current(session).gallery_minor_names
-
     rows: list[PacketRow] = []
     try:
         for project in chosen:
             team = team_users(session, project)
             names, unnamed, residents = [], 0, False
             if "team" in fields:
-                names, unnamed = people.public_names(weave_client, team, minors=minors)
+                names, unnamed = people.public_names(weave_client, team, minors=minor_names)
             if "residency" in fields:
                 residents = bool(team) and not residency.non_residents(session, weave_client, project, fresh=True)
             rows.append(
@@ -265,7 +279,9 @@ def build(
             )
     except WeaveUnavailableError as exc:
         raise FunderPacketUnavailable() from exc
-    return Packet(funder=FUNDER_OSPOOL, generated_at=now or datetime.now(UTC), rows=rows, fields=fields)
+    return Packet(
+        funder=FUNDER_OSPOOL, generated_at=now or datetime.now(UTC), rows=rows, fields=fields, minor_names=minor_names
+    )
 
 
 def _row(
@@ -348,6 +364,7 @@ def record_export(session: Session, actor: Actor, packet: Packet) -> None:
             "format": FORMAT_PDF,
             "project_ids": [str(row.project_id) for row in packet.rows],
             "fields": list(packet.fields),
+            "minor_names": packet.minor_names.value,
         },
     )
 
@@ -356,6 +373,7 @@ __all__ = [
     "AUDIT_EXPORT",
     "DEFAULT_FIELDS",
     "FIELDS",
+    "parse_minor_names",
     "FIELD_KEYS",
     "Field",
     "parse_fields",

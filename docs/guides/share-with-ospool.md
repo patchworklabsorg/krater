@@ -39,7 +39,9 @@ either. The project page says "partners", as reviewers never see OSPool named.
 Unticked until you tick them, since they're the team's own answers: the write-up, the experience answer, the contest
 or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-project compute.
 
-Team members under 18 are named as the gallery setting on the admin page says (full name, first name, or not named).
+Team members under 18 are named in full unless you choose otherwise under **Team members under 18** (first name
+only, or not named). That choice is for the file only: the public gallery keeps its own setting. Someone Weave doesn't
+return (a closed account, say) is counted but not named.
 
 Never in it, whatever you tick: emails, Patchwork IDs, demographics answers (Weave keeps those sealed), project secrets
 or compute logs. Weave doesn't give Krater a member's country, so the PDF says

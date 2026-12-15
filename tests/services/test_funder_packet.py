@@ -197,7 +197,7 @@ def test_an_approved_project_shows_what_was_approved_not_a_pending_amendment(
         (GalleryMinorNames.HIDDEN, ["Ada Lead"], 1),
     ],
 )
-def test_minors_are_named_as_the_gallery_setting_says(
+def test_minors_are_named_as_the_admin_picks_for_the_export(
     db_session: Session,
     weave,
     admin: Actor,
@@ -211,11 +211,36 @@ def test_minors_are_named_as_the_gallery_setting_says(
     weave.set_minor(builder.user.weave_sub, True)
     weave.set_guardian_verified(builder.user.weave_sub, True)
     project = _approved(db_session, weave, reviewer, lead, builder)
-    site_settings.set_gallery_minor_names(db_session, admin, value=setting.value, reason="Test")
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id], minor_names=setting).rows
+
+    assert (row.team_names, row.unnamed) == (names, unnamed)
+
+
+def test_minors_are_named_in_full_by_default_whatever_the_gallery_says(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, lead: Actor, builder: Actor
+) -> None:
+    weave.set_minor(builder.user.weave_sub, True)
+    weave.set_guardian_verified(builder.user.weave_sub, True)
+    project = _approved(db_session, weave, reviewer, lead, builder)
+    site_settings.set_gallery_minor_names(db_session, admin, value=GalleryMinorNames.HIDDEN.value, reason="Test")
 
     [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
 
-    assert (row.team_names, row.unnamed) == (names, unnamed)
+    assert (row.team_names, row.unnamed) == (["Ada Lead", "Bea Builder"], 0)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("", GalleryMinorNames.FULL), (None, GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
+)
+def test_the_names_choice_is_parsed(value: str | None, expected: GalleryMinorNames) -> None:
+    assert funder_packet.parse_minor_names(value) is expected
+
+
+def test_an_unknown_names_choice_is_refused() -> None:
+    with pytest.raises(ValidationFailed):
+        funder_packet.parse_minor_names("nickname")
 
 
 def test_only_an_admin_may_list_or_build(db_session: Session, weave, reviewer: Actor) -> None:
@@ -247,6 +272,7 @@ def test_an_export_is_audited_with_its_projects(
         "format": "pdf",
         "project_ids": [str(project.id)],
         "fields": list(funder_packet.DEFAULT_FIELDS),
+        "minor_names": "full",
     }
 
 

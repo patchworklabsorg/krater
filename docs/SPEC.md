@@ -144,8 +144,10 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   admin ticks them: the write-up, the experience answer, the contest or professor,
   the open-source answer, the repo link and the finished-project compute (hardware and hours). Compute asks go as
   hardware and hours, never dollars: the packet holds no amount requested or granted. Maintainer decision (Dec 15,
-  2026). Names follow the gallery's setting for
-  members under 18 (`gallery_minor_names`); a member Weave doesn't return is counted, not named. Nothing else, whatever
+  2026). The admin picks, for each export, how members
+  under 18 are named: full name (the default), first name only, or not named. It is its own choice, not the public
+  gallery's setting, since OSPool reviews the team (maintainer decision, Dec 15, 2026), and the audit records it. A
+  member Weave doesn't return is counted, not named. Nothing else, whatever
   is ticked: no emails, Patchwork IDs, demographics, secrets or compute logs. Weave never sends a member's country, so
   the packet gives US residency only. Maintainer decision (Nov 7, 2026): the admin picks the fields.
 - **Fresh.** The page may use the directory cache, and still lists every project when Weave is down. The export reads

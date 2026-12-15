@@ -15,8 +15,7 @@
 
 <p class="notice">
   OSPool takes only teams whose every member is a verified US resident; each project says whether its team is. The
-  PDF holds each ticked project's title and the fields you tick below. {% if names_full %}Members under 18 are named in full, as the gallery setting
-  says.{% else %}Members under 18 are named as the gallery setting on the admin page says.{% endif %} Never emails,
+  PDF holds each ticked project's title and the fields you tick below, with members under 18 named as you choose. Never emails,
   Patchwork IDs, demographics or secrets. Each download asks Weave again, and is recorded in the audit log.
 </p>
 
@@ -75,6 +74,19 @@
         </fieldset>
         <p class="field-hint">The title always goes. Write-up, experience, contest or professor, open source, repo and
           the finished-project compute start unticked: they're the team's own answers, sent only when you choose.</p>
+      </div>
+      <div class="field">
+        <fieldset class="choice-list">
+          <legend class="field-label">Team members under 18</legend>
+          {% for value, label in minor_name_choices %}
+            <label class="choice">
+              <input type="radio" name="minor_names" value="{{ value.value }}"{% if value == minor_names_default %} checked{% endif %}>
+              {{ label }}
+            </label>
+          {% endfor %}
+        </fieldset>
+        <p class="field-hint">For this file only. The public gallery keeps its own setting. Someone Weave doesn't return
+          is counted, not named.</p>
       </div>
     </section>
     <div class="form-actions">
