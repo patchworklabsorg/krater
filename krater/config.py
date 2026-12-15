@@ -88,6 +88,8 @@ class Settings(BaseSettings):
     compute_pin_image_digest: bool = False
     # The runner binary the portal serves and the worker checksums (built by the Dockerfile's runner stage).
     compute_runner_binary_path: str = "/app/runner/dist/krater-runner-linux-amd64"
+    # How long Krater keeps the minute-by-minute resource use runners report (krater.compute.metrics), in days.
+    compute_metrics_retention_days: int = Field(default=30, ge=1)
     # How big Krater's object store is, in GB (infra sets it from SeaweedFS's volume limit), for the admin overview
     # and the "storage nearly full" alert. 0 = unknown: no alert.
     compute_store_capacity_gb: int = 0

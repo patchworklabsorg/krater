@@ -171,6 +171,12 @@ func (a *API) WorkspaceSaveFailed(ctx context.Context, why string) error {
 	return a.post(ctx, "/workspace/save-failed", map[string]any{"error": truncate(why, 500)}, nil)
 }
 
+// Metrics sends minutes of the machine's resource use (metrics.go). `boot` tells this run of the runner from an
+// earlier one on the same machine, so Krater can tell a resent record from a new one by (boot, seq).
+func (a *API) Metrics(ctx context.Context, boot string, records []metricRecord) error {
+	return a.post(ctx, "/metrics", map[string]any{"boot": boot, "records": records}, nil)
+}
+
 // Exit reports the command's exit code.
 func (a *API) Exit(ctx context.Context, code int) error {
 	return a.post(ctx, "/exit", map[string]any{"exit_code": code}, nil)

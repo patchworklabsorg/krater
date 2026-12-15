@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import runner_api
+from krater.compute import metrics, runner_api
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
@@ -93,6 +93,22 @@ def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_sessi
     if reply.ssh_keys is not None:
         answer["ssh_keys"] = list(reply.ssh_keys)
     return answer
+
+
+@router.post("/metrics")
+def report_metrics(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    """Minutes of the machine's resource use (`krater.compute.metrics`). A resent record is stored once, so the runner
+    may send a batch again whenever it isn't sure Krater got it."""
+    try:
+        stored = metrics.record(db_session, _instance(request, db_session), body, now=_now())
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return JSONResponse({"error": exc.message, "fields": exc.errors}, status_code=422)
+    db_session.commit()
+    return {"stored": stored}
 
 
 @router.post("/synced")

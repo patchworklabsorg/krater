@@ -796,3 +796,170 @@ def test_the_job_page_shows_the_hosts_transfer_prices_and_charges(
     assert "$3.91/TB in, $39.06/TB out" in page.text
     assert "$1.24 charged by Vast so far" in page.text
     assert "estimated 40 GB in, 0 GB out" in page.text
+
+
+def _running_with_metrics(db_session, project, member, records: list[dict]) -> ComputeJob:
+    from krater.compute import metrics
+
+    job = _job(db_session, project, member)
+    job.state = ComputeJobState.RUNNING
+    row = ComputeInstance(
+        job_id=job.id,
+        attempt=1,
+        label="krater-job-m-1",
+        provider_instance_id=456,
+        state=ComputeInstanceState.RUNNING,
+        provider_offer_id="1",
+        gpu_name="RTX 3060",
+        interruptible=True,
+        gpu_microusd=55_000,
+        disk_microusd=8_767,
+        created_at=datetime.now(UTC) - timedelta(days=1),  # Krater drops minutes from before a machine was rented
+    )
+    db_session.add(row)
+    db_session.flush()
+    if records:
+        metrics.record(db_session, row, {"boot": "b", "records": records}, now=datetime.now(UTC))
+    return job
+
+
+def _minute(seq: int, age: float, **figures) -> dict:
+    return {
+        "seq": seq,
+        "age_seconds": age,
+        "seconds": 60,
+        "cpu_cores": 2.0,
+        "cpu_peak_cores": 6.0,
+        "cpu_limit": 8,
+        "cpu_throttled_seconds": 3.0,
+        "mem_bytes": 3 << 30,
+        "mem_peak_bytes": 4 << 30,
+        "mem_limit_bytes": 16 << 30,
+        "disk_used_bytes": 29 << 30,
+        "disk_peak_bytes": 30 << 30,
+        "disk_total_bytes": 32 << 30,
+        "net_in_bps": 3 << 20,
+        "net_in_peak_bps": 8 << 20,
+        "net_out_bps": 1 << 20,
+        "net_out_peak_bps": 2 << 20,
+        "gpus": [
+            {
+                "vendor": "nvidia",
+                "index": 0,
+                "name": "NVIDIA RTX 3060",
+                "util": 88,
+                "util_peak": 99,
+                "mem_bytes": 9 << 30,
+                "mem_peak_bytes": 10 << 30,
+                "mem_total_bytes": 12 << 30,
+                "temp_c": 70,
+                "temp_peak_c": 74,
+                "power_w": 150,
+                "power_peak_w": 170,
+            }
+        ],
+        **figures,
+    }
+
+
+def test_the_job_page_shows_the_machines_use(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    minutes = [_minute(n, age=600 - n * 60) for n in range(1, 10)] + [_minute(10, 30, oom_kills=2)]
+    job = _running_with_metrics(db_session, project, member, minutes)
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert 'id="machine-use"' in page
+    assert "25%" in page and "2.0 of 8 cores, peak 75%; held back by its CPU limit for 3 s" in page
+    assert "3.0 GB" in page and "peak 4.0 GB of 16.0 GB" in page
+    assert "GPU 0</dt>" in page and "88%" in page and "NVIDIA RTX 3060" in page and "peak 99%" in page
+    assert "9.0 GB of 12.0 GB, peak 10.0 GB" in page and "70 &deg;C (peak 74), 150 W (peak 170)" in page
+    assert "peak 30.0 GB of 32.0 GB: nearly full" in page
+    assert "4.0 MB/s" in page and "3.0 MB/s in, 1.0 MB/s out; peak 10.0 MB/s" in page
+    assert "Killed for memory" in page and "processes since the machine started" in page
+    assert page.count('class="chart chart--metric"') == 5  # CPU, memory, GPU use, GPU memory, network
+    assert page.count('class="chart__band"') == 5
+    assert f"/projects/{project.id}/compute/{job.id}/metrics.csv" in page
+
+
+def test_the_page_says_how_much_of_the_network_was_krater_restoring_and_saving(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    sync = {"checkpoints": {"in_bytes": 0, "out_bytes": 60 << 20, "out_bps": 1 << 20, "out_peak_bps": 3 << 20}}
+    minutes = [_minute(1, 90, sync=sync), _minute(2, 30, sync={})]
+    job = _running_with_metrics(db_session, project, member, minutes)
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    # 4 MB/s for two minutes is 480 MB of network; 60 MB of it (12.5%) was saving checkpoints.
+    assert "Restores and saves" in page and "12% of the network" in page and "checkpoints 60.0 MB" in page
+    assert "Krater's restores and saves (network)" in page and 'class="chart__part"' in page
+
+
+def test_a_machine_that_saved_nothing_has_no_restores_tile(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [_minute(1, 30)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "Restores and saves" not in page and "chart__part" not in page
+
+
+def test_a_cpu_only_machine_shows_no_gpu(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [_minute(n, age=300 - n * 60, gpus=[]) for n in (1, 2, 3)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "25%" in page and "Memory" in page
+    assert "GPU 0" not in page and "GPU use" not in page
+    assert page.count('class="chart chart--metric"') == 3  # CPU, memory, network
+
+
+def test_an_amd_gpu_is_named_as_such(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    amd = [{"vendor": "amd", "index": 0, "name": "AMD Instinct MI300X", "util": 61, "mem_total_bytes": 192 << 30}]
+    job = _running_with_metrics(db_session, project, member, [_minute(1, 30, gpus=amd)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "GPU 0 (AMD)" in page and "AMD Instinct MI300X" in page and "61%" in page
+
+
+def test_a_machine_without_figures_says_so(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert 'id="machine-use"' in page
+    assert "No figures yet" in page
+    assert "metrics.csv" not in page
+
+
+def test_the_team_and_admins_download_the_machines_use_and_reviewers_dont(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [_minute(1, 90), _minute(2, 30)])
+    url = f"/projects/{project.id}/compute/{job.id}/metrics.csv"
+
+    team = client.get(url)
+    login_as(ADMIN_SUB)
+    admin = client.get(url)
+    login_as(REVIEWER_SUB)
+    reviewer = client.get(url)
+    reviewer_page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    login_as(OTHER_MEMBER_SUB)
+    outsider = client.get(url)
+
+    assert team.status_code == 200 and team.headers["content-type"].startswith("text/csv")
+    assert team.text.splitlines()[0].startswith("sampled_at,instance_id,")
+    assert len(team.text.splitlines()) == 3
+    assert admin.status_code == 200
+    assert reviewer.status_code == 403
+    assert 'id="machine-use"' not in reviewer_page
+    assert outsider.status_code == 404

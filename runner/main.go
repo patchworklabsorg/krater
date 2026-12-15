@@ -6,7 +6,9 @@
 //  2. restores the job's checkpoints into $KRATER_CHECKPOINT_DIR;
 //  3. runs the member's command with `sh -c`;
 //  4. sends a heartbeat every minute with the GPU use it samples from nvidia-smi and the container's network use
-//     (netcount.go), and stops the command when Krater says so;
+//     (netcount.go), and stops the command when Krater says so; beside it, uploads a record a minute of the
+//     machine's CPU, memory, disk, network and NVIDIA, AMD or Intel GPUs, mean and peak (metrics.go, gpus.go),
+//     holding them while Krater is unreachable;
 //  5. uploads changed checkpoints on a timer, and checkpoints and outputs when the command exits; the command's
 //     output (and the runner's own lines) go to the job's log, uploaded every minute, which its team reads in Krater;
 //  6. reports the exit code. Krater then destroys the machine.
@@ -64,6 +66,8 @@ type Config struct {
 	StateDir string
 	// The dead-man switch main runs beside the job (selfstop.go); nil in tests that don't need it.
 	SelfStop *SelfStop
+	// The machine's resource use, uploaded beside the job (metrics.go); nil in tests that don't need it.
+	Metrics *Metrics
 }
 
 func configFromEnv() (Config, error) {
@@ -139,6 +143,8 @@ func main() {
 		net.Load()
 	}
 	netSample = net.Sample
+	gpus := NewGPUs()
+	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
 	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), nvidiaSMI)
 	if err != nil {
 		logf("%v", err)
@@ -206,6 +212,10 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 	}
 	logf("job %s, attempt %d, resumed=%v", info.JobID, info.Attempt, info.Resumed)
 	cfg.SelfStop.Configure(info)
+	if cfg.Metrics != nil {
+		// Until Krater refuses the token: after the job ends too, while the machine waits to be destroyed.
+		go cfg.Metrics.Run(ctx, api)
+	}
 
 	for _, dir := range []*string{&cfg.CheckpointDir, &cfg.OutputDir} {
 		usable, err := usableDir(*dir, os.TempDir())
@@ -430,6 +440,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 			logf("final upload of the output log failed: %v", err)
 		}
 	}
+	cfg.Metrics.Final(ctx, api) // before the exit report, after which Krater refuses the token
 	report := func() error { return api.Exit(ctx, code) }
 	if smokeStopped.Load() {
 		report = func() error { return api.ExitSmokeStopped(ctx, code) }

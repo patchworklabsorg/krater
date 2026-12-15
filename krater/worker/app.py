@@ -15,6 +15,7 @@ import procrastinate
 from krater import net_errors, providers
 from krater.compute import checkpoint_watch
 from krater.compute import launch as compute_launch
+from krater.compute import metrics as compute_metrics
 from krater.compute import reconcile as compute_reconciler
 from krater.compute import scheduler as compute_scheduler
 from krater.compute import search_quota as compute_search_quota
@@ -388,6 +389,26 @@ def compute_storage_cleanup(timestamp: int) -> None:
         logger.exception("krater.compute_storage_cleanup failed")
         session.rollback()
         _report_failure("compute_storage_cleanup", _failure(exc))
+    finally:
+        session.close()
+
+
+@app.periodic(cron="23 4 * * *")
+@app.task(name="compute_metrics_cleanup")
+def compute_metrics_cleanup(timestamp: int) -> None:
+    """Daily: delete the machines' resource use older than `compute_metrics_retention_days`
+    (`krater.compute.metrics`). Runs with compute off too, so rows from when it was on still go."""
+    now = datetime.fromtimestamp(timestamp, tz=UTC)
+    session = get_sessionmaker()()
+    try:
+        deleted = compute_metrics.delete_old(session, now=now, days=get_settings().compute_metrics_retention_days)
+        session.commit()
+        if deleted:
+            logger.info("krater compute_metrics_cleanup: deleted %d old rows", deleted)
+    except Exception as exc:
+        logger.exception("krater.compute_metrics_cleanup failed")
+        session.rollback()
+        _report_failure("compute_metrics_cleanup", _failure(exc))
     finally:
         session.close()
 

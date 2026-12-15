@@ -178,3 +178,18 @@ def test_compute_reconcile_skips_a_provider_that_reports_no_charges(monkeypatch)
     ):
         compute_reconcile.func(timestamp=1_791_700_000)
         mock_reconciler.run.assert_not_called()
+
+
+def test_compute_metrics_cleanup_is_daily_and_keeps_the_retention_setting(monkeypatch) -> None:
+    from krater.worker.app import compute_metrics_cleanup
+
+    assert app.periodic_registry.periodic_tasks[("compute_metrics_cleanup", "")].cron == "23 4 * * *"
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")  # rows from when compute was on still go
+    monkeypatch.setattr(get_settings(), "compute_metrics_retention_days", 9)
+    with (
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app.compute_metrics") as mock_metrics,
+    ):
+        mock_metrics.delete_old.return_value = 0
+        compute_metrics_cleanup.func(timestamp=1_791_700_000)
+        assert mock_metrics.delete_old.call_args.kwargs["days"] == 9

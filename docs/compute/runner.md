@@ -90,6 +90,77 @@ Krater keeps a report only if it raises the count, and by no more than the host'
 report ([scheduler.md](scheduler.md#data-transfer)): the member's code runs as root beside the runner and could send
 anything.
 
+## Machine use (metrics)
+
+Beside the heartbeat, every runner (jobs and boxes, Dec 2026 on) records what the machine is using and uploads it to
+`POST /runner/v1/metrics` (`runner/metrics.go`, `krater/compute/metrics.py`). Its team and admins read it on the
+job's page ("Machine use": the newest figures and charts of the last 24 hours) and download every minute as CSV.
+
+**What it measures.** Every 15 s it samples the machine; each minute becomes one record that keeps the **mean and
+the peak** of every figure (a GPU's power limit, the memory limit and disk size are kept as they are):
+
+| Figure | From |
+|---|---|
+| CPU: cores busy, of the cores the container may use, and seconds held back by the CPU limit | the cgroup's `cpu.stat` `usage_usec` and `throttled_usec` (v1: `cpuacct.usage`, `cpu.stat` `throttled_time`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset |
+| Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` |
+| Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
+| Disk: used and total of `/` | `statfs` |
+| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| The runner's own restores and saves: bytes in and out, and the rate, by area (`inputs`, `checkpoints`, `outputs`, `workspace`, `logs`) | `transfers.go`: every storage download and upload body, counted as it is read |
+| Each GPU: name, use, memory used and total, temperature, power and power limit | below |
+
+A rate (CPU, network) has its mean over the whole minute and its peak over the busiest 15 s; a level (memory, disk,
+GPU figures) has the mean and the highest of its samples.
+
+GPUs, by vendor; a machine has whichever it has, and a CPU-only machine reports everything but GPUs:
+
+- **NVIDIA**: one `nvidia-smi --query-gpu` call (10 s timeout).
+- **AMD**: the `amdgpu` driver's sysfs files (`/sys/class/drm/cardN/device/gpu_busy_percent`, `mem_info_vram_*`,
+  `hwmon` temperature and power). Sysfs shows every card in the host, so the runner counts only a card whose render
+  node (`/dev/dri/renderD*`) is in the container.
+- **Intel**: `xpu-smi dump` (Data Center GPUs), read by its column headers. Without `xpu-smi` an Intel GPU reports
+  nothing, and the runner says so once in its log.
+
+A tool that isn't installed is tried once, not every 15 s. The heartbeat's `gpu_util`, which the idle check reads,
+still comes only from `nvidia-smi`: a machine without NVIDIA GPUs sends none, so the idle check leaves it alone, as
+before.
+
+The restores and saves are a part of the network figures: what is left is the job's own traffic (datasets, pip,
+SSH). They count request bodies only, a retried part each time it went out, but not headers or TLS, so their share
+of the network reads a little low. A minute in which an area moved nothing leaves that area out.
+
+CPU and memory come only from the container's own cgroup: in a Vast container `/proc/stat` and `/proc/meminfo`
+describe the whole host, other renters included, so without a readable cgroup the runner leaves them out (the one
+exception is `MemTotal` as the memory limit when the cgroup sets none: then the machine's memory is the ceiling).
+When the container sees only the host's root cgroup, nothing from it counts.
+
+When a job's command exits, the runner records the last part-minute and sends what it has (25 s at most) before it
+reports the exit, so a short job keeps its figures.
+
+**When Krater is down.** A minute's samples become one record, numbered (`seq`) within the runner's run (`boot`, a
+random id). Records wait in memory, up to a day of them (then the oldest go, with one log line). Every minute the
+runner sends the backlog oldest first, up to 120 records a request, and drops records only after Krater answers 2xx.
+A failure (a refused connection, a proxy's 502 page while Krater restarts, a timeout) keeps everything and waits
+longer each time, 1, 2, 4 ... up to 10 minutes, give or take a fifth so machines don't all come back at once, with one
+log line when it starts failing and one when it works again. A 404 (a Krater older than this endpoint) waits 30
+minutes. A 403 (the job ended, the machine is being destroyed) ends the uploads. None of this touches the heartbeat,
+which decides stops, saves and SSH keys. A runner restart loses the minutes it hadn't sent (at most the outage).
+
+**What Krater keeps.** Each record carries its age, not the machine's clock: Krater dates it `now - age_seconds`.
+`(instance_id, boot, seq)` is unique, so a batch the runner resends after a lost answer is stored once. The runner
+runs the member's code as root, so every figure is a claim: Krater drops a figure out of range (a percentage over
+100, more cores than the limit, a negative size), skips records without a usable `seq` or age, older than 26 hours or
+from before the machine was rented, and stores at most two rows a minute per machine over 26 hours. Metrics are for
+people only: nothing bills, caps or stops on them (the idle check still reads the heartbeat's `gpu_util`). Rows older
+than `KRATER_COMPUTE_METRICS_RETENTION_DAYS` (30) are deleted daily by the worker's `compute_metrics_cleanup`.
+
+A machine keeps the runner it was rented with, so only machines rented after a deploy with this send figures; the
+page says "No figures yet" for the others. The page shows each figure's latest mean with its peak, and each chart
+draws the mean as a line and a band up to the peak. The CSV has one line per minute and GPU (`gpu_vendor`, `gpu_index`
+...), every mean and peak in its own column (`sync_<area>_<figure>` for the restores and saves). The
+network chart shades the part the runner's restores and saves used, and a "Restores and saves" tile adds up each
+area's bytes over the 24 hours, with their share of the network.
+
 ## When Krater is gone: the machine stops itself
 
 Krater ends machines only while it is up. On staging (2026-10-14) Krater went down with a box running, and the box
