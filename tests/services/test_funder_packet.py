@@ -287,6 +287,7 @@ def test_the_usual_fields_are_ticked_and_the_teams_other_answers_are_not() -> No
         "team",
         "residency",
         "ospool_usage",
+        "ospool_notes",
     )
     unticked = set(funder_packet.FIELD_KEYS) - set(funder_packet.DEFAULT_FIELDS)
     assert unticked == {"write_up", "experience", "affiliation", "open_source", "repo_url", "full_estimate"}
@@ -367,3 +368,18 @@ def test_a_cpu_only_estimate_reads_as_cores_not_a_card() -> None:
     )
 
     assert gpu is not None and gpu.text == "CPU only, 16 cores × 40h, on-demand"
+
+
+def test_the_packet_carries_the_notes_for_ospool_and_never_the_internal_ones(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, lead: Actor
+) -> None:
+    project = _approved(db_session, weave, reviewer, lead)
+    project.reviewer_notes = "Internal: watch the budget."
+    project.ospool_notes = "A strong, careful team."
+    db_session.flush()
+
+    packet = funder_packet.build(db_session, weave, admin, project_ids=[project.id])
+
+    [row] = packet.rows
+    assert row.ospool_notes == "A strong, careful team."
+    assert "watch the budget" not in repr(row)

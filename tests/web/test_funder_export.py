@@ -198,3 +198,13 @@ def test_footnotes_and_list_items_keep_their_text() -> None:
     )
 
     assert markup == ["quoted item", "plain", "See the note.[1]", "[1] The note."]
+
+
+def test_the_reviewers_notes_for_ospool_print_only_when_a_project_has_them() -> None:
+    with_notes = _row(ospool_notes="A careful team.")
+    without = _row(title="Second")
+    packet = _packet(with_notes, without)
+
+    assert funder_export.row_fields(packet, with_notes)[-1] == ("Notes from Patchwork reviewers", "A careful team.")
+    assert "Notes from Patchwork reviewers" not in [label for label, _ in funder_export.row_fields(packet, without)]
+    assert funder_export.to_pdf(packet).startswith(b"%PDF-")

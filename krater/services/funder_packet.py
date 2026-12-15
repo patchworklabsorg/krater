@@ -9,11 +9,12 @@ here decide what a funder sees.
   admin chooses.
 - **Which fields.** The admin ticks them too, from `FIELDS`; the title always goes. Ticked at first: summary, compute
   use, training data, status, the amount requested and granted, the compute estimate, the team's names, whether every
-  member is a verified US resident, and a project's OSPool usage when an OSPool grant funds it (as OSG's public
-  accounting reports it, valued by Krater). The application's other answers (write-up, experience, contest or
-  professor, open source, repo, finished-product estimate) go only when ticked. Names follow the public gallery's
-  rule for members under 18 (`krater.services.people.public_names`). Never emails, Patchwork IDs, demographics,
-  secrets, logs or anything else: a field is shared only when it is added to `FIELDS`.
+  member is a verified US resident, a project's OSPool usage when an OSPool grant funds it (as OSG's public accounting
+  reports it, valued by Krater), and the reviewers' notes for OSPool when a project has them
+  (`krater.services.reviewer_notes`; never the internal notes). The application's other answers (write-up, experience,
+  contest or professor, open source, repo, finished-product estimate) go only when ticked. Names follow the public
+  gallery's rule for members under 18 (`krater.services.people.public_names`). Never emails, Patchwork IDs,
+  demographics, secrets, logs or anything else: a field is shared only when it is added to `FIELDS`.
 - **Fresh or not.** The export reads names and residency fresh from Weave and fails closed when Weave can't be
   reached (`FunderPacketUnavailable`). The admin's page view may use the directory cache, and still lists every
   project when Weave is down.
@@ -85,6 +86,9 @@ FIELDS = (
     Field("residency", "US residency", True),
     # Only on a project with an OSPool grant (`krater.services.ospool_grants`); left out of the others' entries.
     Field("ospool_usage", "OSPool usage", True),
+    # Reviewers' notes for OSPool (`krater.services.reviewer_notes`); left out of a project's entry when it has none.
+    # Never the internal notes.
+    Field("ospool_notes", "Notes from Patchwork reviewers", True),
 )
 FIELD_KEYS = tuple(field.key for field in FIELDS)
 DEFAULT_FIELDS = tuple(field.key for field in FIELDS if field.default)
@@ -172,6 +176,8 @@ class PacketRow:
     hold_label: str = ""
     #: Its OSPool grant's usage to date (`ospool_grants.usage_text`); empty without one.
     ospool_usage: str = ""
+    #: Reviewers' notes for OSPool (`krater.services.reviewer_notes`); empty without any.
+    ospool_notes: str = ""
 
     @property
     def status_label(self) -> str:
@@ -293,6 +299,7 @@ def _row(
         )
         or "",
         ospool_usage=ospool_grants.usage_text(ospool_grant) if ospool_grant is not None else "",
+        ospool_notes=project.ospool_notes,
     )
 
 

@@ -139,7 +139,8 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   (with the funding hold, if any), the amount requested (the approved revision's, not an amendment in review; for a
   project never approved, its newest revision's), the amount granted (the ledger ceiling), the compute estimate (card or CPU-only cores,
   count, hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
-  US resident, and the OSPool usage of a project with an OSPool grant (see "OSPool grants"). Unticked until the
+  US resident, the OSPool usage of a project with an OSPool grant (see "OSPool grants"), and the reviewers' notes for
+  OSPool of a project that has them (see "Reviewer notes"; never the internal notes). Unticked until the
   admin ticks them: the write-up, the experience answer, the contest or professor,
   the open-source answer, the repo link and the finished-product estimate. Names follow the gallery's setting for
   members under 18 (`gallery_minor_names`); a member Weave doesn't return is counted, not named. Nothing else, whatever
@@ -149,6 +150,13 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   names and residency fresh, and makes no file when Weave can't be reached.
 - **Audit.** Each export writes a `funder_packet_export` `AuditEvent`: the admin, the funder, the format (`pdf`), and
   the projects and the fields in the file. Admins may export packets that include their own projects: sharing grants nothing.
+
+**Reviewer notes.** Each project has two notes that reviewers and admins write on its page
+(`krater.services.reviewer_notes`): internal notes, which never leave Krater, and notes for OSPool, which go in the
+funder packet when the admin ticks them. Reviewers and admins read and edit both, except on a project they lead, are
+on or are invited to; the team never sees either. Each note is at most 10,000 characters, and each save that changes
+one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
+notes, not a comment thread.
 
 **Demographics gate.** Funders need demographic answers from the members they fund. Weave keeps the answers sealed
 and never sends them to Krater. Weave's directory record says `demographics_answered: true` once the member saved an

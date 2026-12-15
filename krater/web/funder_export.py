@@ -102,9 +102,10 @@ _VALUES = {
     "team": team_text,
     "residency": residency_text,
     "ospool_usage": lambda row: row.ospool_usage,
+    "ospool_notes": lambda row: row.ospool_notes,
 }
 #: Fields left out of a project's entry when it has nothing for them, rather than printed blank.
-_ONLY_WHEN_SET = frozenset({"ospool_usage"})
+_ONLY_WHEN_SET = frozenset({"ospool_usage", "ospool_notes"})
 #: Fields Krater writes, a line or two long, printed in the facts table. The rest are members' answers.
 _FACTS = frozenset(
     {"repo_url", "status", "requested", "granted", "gpu", "full_estimate", "team", "residency", "ospool_usage"}
