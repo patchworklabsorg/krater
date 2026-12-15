@@ -122,4 +122,5 @@ def delete_input(store: ObjectStore, actor: Actor, *, project: Project, name: st
         raise ValidationFailed({"name": f"No input named {name}."})
     for each in gone:
         store.delete(prefix + each)
+    runner_api.forget_stored(store, project.id, [prefix + each for each in gone])
     return len(gone)

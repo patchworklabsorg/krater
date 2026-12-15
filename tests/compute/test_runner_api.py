@@ -401,6 +401,62 @@ def test_an_expired_reservation_frees_its_space(http, machine, store, db_session
     assert http.post("/runner/v1/files/outputs/upload", headers=_auth(token), json=body).status_code == 200
 
 
+def test_the_quota_check_reuses_a_projects_listing(http, machine, store, monkeypatch) -> None:
+    """Listing a project with 41,980 files took 16.6 s, and every upload listed it (production, 2026-12-14)."""
+    from krater.web.routers import runner as runner_routes
+
+    _, _, token = machine
+    listed: list[str] = []
+    real_list = store.list_prefix
+    monkeypatch.setattr(store, "list_prefix", lambda prefix: listed.append(prefix) or real_list(prefix))
+    start = runner_routes._now()
+
+    def upload_at(seconds: int, name: str) -> None:
+        monkeypatch.setattr(runner_routes, "_now", lambda: start + timedelta(seconds=seconds))
+        body = {"name": name, "size": 10}
+        assert http.post("/runner/v1/files/logs/upload", headers=_auth(token), json=body).status_code == 200
+
+    upload_at(0, "a.log")
+    upload_at(60, "b.log")
+    upload_at(runner_api.USAGE_CACHE_SECONDS - 1, "c.log")
+    assert len(listed) == 1
+    upload_at(runner_api.USAGE_CACHE_SECONDS, "d.log")
+    assert len(listed) == 2
+
+
+def test_an_upload_landing_after_the_listing_still_counts_once_its_urls_expire(
+    http, machine, store, db_session, admin, monkeypatch
+) -> None:  # noqa: F811
+    from krater.services import compute_settings
+    from krater.web.routers import runner as runner_routes
+
+    job, row, token = machine
+    compute_settings.set_project_overrides(
+        db_session, admin, project=job.project, overrides={"storage_quota_gb": 1}, reason="small"
+    )
+    db_session.commit()
+    gb = 1024**3
+    start = runner_routes._now()
+
+    def begin_at(seconds: int, name: str, size: int):
+        monkeypatch.setattr(runner_routes, "_now", lambda: start + timedelta(seconds=seconds))
+        body = {"name": name, "size": size}
+        return http.post("/runner/v1/files/outputs/upload", headers=_auth(token), json=body)
+
+    assert begin_at(0, "x.bin", gb // 2).status_code == 200
+    # Listed before x.bin lands: only its reservation counts it.
+    listed_at = runner_api.URL_EXPIRES_SECONDS - 100
+    assert begin_at(listed_at, "small.txt", 1).status_code == 200
+    prefix = f"projects/{job.project_id}/jobs/{job.id}/outputs/"
+    store.put(prefix + "x.bin", content_type="application/octet-stream", size_bytes=gb // 2)
+    # x.bin's URLs have expired, but the listing in use is older than its upload.
+    late = begin_at(runner_api.URL_EXPIRES_SECONDS + 100, "y.bin", gb // 2)
+    assert late.status_code == 422 and "quota" in late.json()["error"]
+    # Once listed again, x.bin counts as stored.
+    again = begin_at(listed_at + runner_api.USAGE_CACHE_SECONDS, "y.bin", gb // 2)
+    assert again.status_code == 422 and "quota" in again.json()["error"]
+
+
 def test_unfinished_uploads_are_aborted_only_once_their_job_has_ended(http, machine, store, db_session, member) -> None:  # noqa: F811
     from krater.compute import storage_cleanup
     from krater.services import compute_jobs

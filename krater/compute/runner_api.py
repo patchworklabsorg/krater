@@ -29,6 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, list_sizes
 from krater.config import Settings
 from krater.models import (
     ComputeEvent,
@@ -464,12 +465,7 @@ def list_files(store: ObjectStore, instance: ComputeInstance, area: str) -> list
 
 def project_usage_bytes(store: ObjectStore, instance: ComputeInstance) -> dict[str, int]:
     """Bytes stored per key under the instance's project."""
-    return _usage(store, instance.job.project_id)
-
-
-def _usage(store: ObjectStore, project_id: uuid.UUID) -> dict[str, int]:
-    prefix = f"projects/{project_id}/"
-    return {item.key: item.size_bytes for item in store.list_prefix(prefix)}
+    return list_sizes(store, instance.job.project_id)
 
 
 def _no_inputs(area: str) -> None:
@@ -502,8 +498,9 @@ def begin_upload(
     the difference).
 
     Storage lists a file only once its upload finishes, so the size is reserved (`StorageReservation`) until the URLs
-    expire, and the quota counts each file at the larger of what's stored and what's reserved for it. The project's
-    row lock makes two uploads check the quota one after the other. The caller commits."""
+    expire, and the quota counts each file at the larger of what's stored and what's reserved for it. What's stored
+    comes from a listing up to USAGE_CACHE_SECONDS old (`stored_usage.cached_usage`). The project's row lock makes two
+    uploads check the quota one after the other. The caller commits."""
     _writable(instance, area)
     return reserve_upload(
         session,
@@ -556,12 +553,15 @@ class _QuotaUsage:
     @classmethod
     def take(cls, session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> _QuotaUsage:
         session.execute(sa.select(Project.id).where(Project.id == project_id).with_for_update())
+        # A reservation that expired before a listing was taken is in that listing if its upload landed, and gone if
+        # it didn't. Listings are reused for up to USAGE_CACHE_SECONDS, so one is kept that long past its expiry.
         session.execute(
             sa.delete(StorageReservation).where(
-                StorageReservation.project_id == project_id, StorageReservation.expires_at <= now
+                StorageReservation.project_id == project_id,
+                StorageReservation.expires_at <= now - timedelta(seconds=USAGE_CACHE_SECONDS),
             )
         )
-        usage = _usage(store, project_id)
+        listed_at, usage = cached_usage(store, project_id, now=now)
         # Loaded once, so a batch of uploads doesn't look each one up (a key holds its project's id: no other
         # project's reservation can have it).
         reservations = {
@@ -569,7 +569,9 @@ class _QuotaUsage:
             for r in session.scalars(sa.select(StorageReservation).where(StorageReservation.project_id == project_id))
         }
         for reserved_key, reservation in reservations.items():
-            usage[reserved_key] = max(usage.get(reserved_key, 0), reservation.size_bytes)
+            # Its upload could land after the listing began until its URLs expire, so until then it counts.
+            if reservation.expires_at > listed_at:
+                usage[reserved_key] = max(usage.get(reserved_key, 0), reservation.size_bytes)
         return cls(session, store, project_id, usage, reservations, now)
 
     def reserve(self, key: str, name: str, size: int, *, quota_bytes: int) -> dict[str, Any]:
@@ -677,6 +679,7 @@ def delete_files(store: ObjectStore, instance: ComputeInstance, area: str, names
     keys = [_key(instance, area, name) for name in names]
     for key in keys:
         store.delete(key)
+    forget_stored(store, instance.job.project_id, keys)
     return len(keys)
 
 
