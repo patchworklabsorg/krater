@@ -65,7 +65,8 @@ class Field:
     default: bool
 
 
-#: What a packet may hold about each project, in the PDF's order. The title always goes.
+#: What a packet may hold about each project, in order. The PDF prints the short facts (`funder_export`) in a table
+#: under the title, then the answers. The title always goes.
 FIELDS = (
     Field("summary", "Summary", True),
     Field("write_up", "Write-up", False),

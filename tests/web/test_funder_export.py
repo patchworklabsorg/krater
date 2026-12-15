@@ -98,3 +98,91 @@ def test_a_title_only_pdf_still_builds() -> None:
     packet = dataclasses.replace(_packet(_row(), _row(title="Second")), fields=())
 
     assert funder_export.to_pdf(packet).startswith(b"%PDF-")
+
+
+def _markup(flowables) -> list[str]:
+    return [flowable.text for flowable in flowables if hasattr(flowable, "text")]
+
+
+def test_an_answer_longer_than_a_page_runs_onto_the_next_pages() -> None:
+    # A table cell can't split across pages, so this used to stop the whole export.
+    long = "We tried several baselines and wrote down what we learned. " * 400
+    row = _row(summary=long, write_up=long, compute_use="Short.\n" * 200)
+    packet = dataclasses.replace(_packet(row, _row(title="Second")), fields=("summary", "write_up", "compute_use"))
+
+    pdf = funder_export.to_pdf(packet)
+
+    assert pdf.startswith(b"%PDF-")
+    assert pdf.count(b"/Type /Page\n") > 4
+
+
+def test_windows_line_breaks_print_as_line_breaks_not_question_marks() -> None:
+    # A browser sends a textarea's line breaks as CRLF, and the PDF font has no glyph for CR.
+    assert funder_export._printable("First\r\nSecond\rThird") == "First<br/>Second<br/>Third"
+
+
+def test_a_plain_answer_keeps_its_paragraphs_and_line_breaks() -> None:
+    funder_export._register_fonts()
+
+    paragraphs = funder_export._plain_flowables("One\r\nline two\r\n\r\n  \r\nNext <b>&", funder_export._Styles())
+
+    assert _markup(paragraphs) == ["One<br/>line two", "Next &lt;b&gt;&amp;"]
+
+
+def test_emoji_are_left_out_and_accents_the_font_lacks_are_dropped() -> None:
+    funder_export._register_fonts()
+
+    assert funder_export._clean("Rocket \U0001f680️ done ✓ ő") == "Rocket  done  o"
+    assert funder_export._clean("Caves 洞") == "Caves ?"
+
+
+def test_the_write_up_is_formatted_from_markdown_not_printed_raw() -> None:
+    funder_export._register_fonts()
+    write_up = (
+        "## Plan\r\n\r\nWe use **lidar** and `ROS`.\r\n\r\n- map caves\r\n- [docs](https://example.org/docs)\r\n\r\n"
+        "1. Build\r\n2. Test\r\n\r\n> Quoted\r\n\r\n![A cave map](/gallery-images/x.png) <script>x</script>"
+    )
+
+    markup = _markup(funder_export._markdown_flowables(write_up, funder_export._Styles()))
+
+    assert markup[:2] == ["Plan", 'We use <b>lidar</b> and <font face="Courier">ROS</font>.']
+    assert "map caves" in markup
+    assert '<a href="https://example.org/docs" color="#6c3ec1"><u>docs</u></a> (https://example.org/docs)' in markup
+    assert "Quoted" in markup
+    assert "[Image: A cave map] &lt;script&gt;x&lt;/script&gt;" in markup
+    joined = " ".join(markup)
+    for raw in ("##", "**", "`", "](", "\r", "<img", "<script"):
+        assert raw not in joined
+
+
+def test_only_web_and_mail_links_become_links() -> None:
+    funder_export._register_fonts()
+
+    markup = _markup(
+        funder_export._markdown_flowables(
+            '[a](ftp://x.org/f) [b](mailto:a@example.org) [c](https://x.org/"q)', funder_export._Styles()
+        )
+    )
+
+    assert markup == [
+        'a <a href="mailto:a@example.org" color="#6c3ec1"><u>b</u></a> (mailto:a@example.org) '
+        '<a href="https://x.org/%22q" color="#6c3ec1"><u>c</u></a> (https://x.org/%22q)'
+    ]
+
+
+def test_code_uses_only_characters_the_code_font_has() -> None:
+    funder_export._register_fonts()
+
+    assert funder_export._mono("if a ≤ b: x → łé") == "if a <= b: x -> ?é"
+
+
+def test_footnotes_and_list_items_keep_their_text() -> None:
+    funder_export._register_fonts()
+
+    markup = _markup(
+        funder_export._markdown_flowables(
+            "- > quoted item\n- plain\n\nSee the note.[^1]\n\n[^1]: The note.", funder_export._Styles()
+        )
+    )
+
+    assert markup == ["quoted item", "plain", "See the note.[1]", "[1] The note."]
