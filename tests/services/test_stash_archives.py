@@ -529,3 +529,38 @@ def test_a_submission_asks_again_for_an_update_link_the_team_fixed(
         project.current_revision_id,
         None,
     )
+
+
+def test_a_link_with_a_user_name_or_password_is_refused_in_every_field(db_session: Session, member: Actor) -> None:
+    secret = "https://user:ghp_token@github.com/org/private"
+    project = _project(db_session, member)
+
+    for fields in ({"repo_url": secret}, {"demo_url": secret}, {"links": [secret]}):
+        with pytest.raises(ValidationFailed) as refused:
+            projects.update_draft(db_session, member, project=project, **fields)
+        assert "user name and password" in next(iter(refused.value.errors.values()))
+
+
+def test_a_pipe_in_a_query_stays_in_the_link() -> None:
+    url = "https://fonts.googleapis.com/css?family=Roboto|Open+Sans"
+
+    assert stash_archives.urls_in_text(f"Fonts: {url}.") == [url]
+
+
+def test_an_update_link_asked_again_for_a_submission_takes_its_source(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
+    [row] = _rows(db_session, project)
+    row.state = StashArchiveState.ARCHIVED
+    row.archive_id, row.archive_status, row.problem_code = "arc_1", "failed", "not_found"
+    db_session.flush()
+
+    projects.start_completion(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, write_up=f"Slides at {SLIDES}")
+    projects.submit_completion(db_session, member, project=project)
+
+    assert _links(db_session, project) == [("write_up", SLIDES)]

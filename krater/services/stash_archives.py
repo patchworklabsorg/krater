@@ -72,8 +72,9 @@ MAX_URL_LENGTH = 2048
 # An http(s) URL in free text or Markdown. It stops at whitespace, quotes (straight and curly, as Word and Google
 # Docs paste them), angle, square and curly brackets, and the full-width punctuation CJK keyboards type, so
 # `[slides](https://...)`, `<https://...>`, `“https://...”` and `\url{https://...}` all give the bare URL; `_trim`
-# drops what ends a sentence.
-_STOP = "\\s<>\"'`\\[\\]{}|\\\\^“”‘’«»‹›「」『』【】（）《》〈〉，。、；：！？…"
+# drops what ends a sentence. A URL with full-width brackets in it (some CJK Wikipedia titles) is cut there: a
+# trade-off for prose written with a CJK keyboard.
+_STOP = "\\s<>\"'`\\[\\]{}\\\\“”‘’«»‹›「」『』【】（）《》〈〉，。、；：！？…"
 _URL_IN_TEXT = re.compile(f"https?://[^{_STOP}]+", re.IGNORECASE)
 _TRAILING = ".,;:!?*_~"
 
@@ -196,15 +197,16 @@ def sync_project(session: Session, project: Project, revision: ProjectRevision |
     `revision` is for `backfill`: a submitted revision other than the current one."""
     links = submission_urls(project, revision)
     changed = _insert(session, project, links)
-    revisions = {url: revision for _, url, revision in links if revision is not None}
+    revisions = {url: (source, revision) for source, url, revision in links if revision is not None}
     if not revisions:
         return changed
     for row in for_project(session, project):
-        revision = revisions.get(row.url)
+        source, revision = revisions.get(row.url, (None, None))
         # A row from an update has no revision: a submission that carries its URL may ask again too.
         if revision is None or row.revision_id == revision.id or not _asks_again(row):
             continue
         _reset_for_new_request(row, revision)
+        row.source = source  # a link first posted in an update is now the submission's
         changed += 1
     return changed
 

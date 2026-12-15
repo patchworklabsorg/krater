@@ -317,7 +317,7 @@ def test_a_bad_other_link_saves_nothing(client: TestClient, login_as, db_session
     response = _create(client, links="https://ok.example.org\njavascript:alert(1)")
 
     assert response.status_code == 422
-    assert "javascript:alert(1) isn&#39;t a full http:// or https:// URL." in response.text
+    assert "javascript:alert(1): not a full http:// or https:// URL." in response.text
     assert db_session.scalar(sa.select(sa.func.count()).select_from(Project)) == before
 
 

@@ -103,8 +103,8 @@ def archive_request(row: StashArchive, *, base_url: str) -> dict:
     team = _team_subs(project)
     return {
         "url": row.url,
-        # The title is cut so a long one never pushes the team out of the note's 2000 characters.
-        "note": f"Ganymede project {project.title[:200]!r} ({row.source}, {project.id}). Team: {', '.join(team)}."[
+        # The title is cut, after escaping, so a long one never pushes the team out of the note's 2000 characters.
+        "note": f"Ganymede project {repr(project.title)[:200]} ({row.source}, {project.id}). Team: {', '.join(team)}."[
             :2000
         ],
         "reference": {

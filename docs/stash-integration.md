@@ -65,8 +65,8 @@ Krater archives every link of a submission, and every link of a progress update:
 | `write_up`, `summary`, `experience`, `affiliation_detail`, `compute_use`, `training_data`, `open_source_obstacles` | Each absolute `http(s)` link written in that answer, plain or Markdown | The first submission that carries it |
 | `update` | Each link in a progress update's text or a top-up's reason | When the update is posted |
 
-The fields (`repo_url`, `demo_url`, `links`) always count. A link in text with a user name or password in it
-(`https://user:token@host/`) is left out, so Stash never keeps the secret. Krater takes at most 25 links from the text of one
+The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user name or password in it
+(`https://user:token@host/`) is refused in a field and left out of text, so Stash never keeps the secret. Krater takes at most 25 links from the text of one
 revision or one update (`stash_archives.MAX_TEXT_LINKS`), so a write-up full of citations can't flood Stash. A link
 is archived once per project: the first source that carries it names the row. Relative links, such as the images
 Krater hosts for a write-up, are Krater's own and get no copy.

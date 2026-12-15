@@ -445,6 +445,8 @@ async def update_draft(
 
     if draft.kind is RevisionKind.COMPLETION:
         values = {key: str(form.get(key, "")) for key in _COMPLETION_FIELDS}
+        if "links" not in form:  # a form loaded before the field existed: show and keep the draft's links
+            values["links"] = "\n".join(draft.links)
         errors = project_service.link_errors(repo_url=values["repo_url"], demo_url=values["demo_url"])
         errors |= application_form.links_errors(values["links"])
         if errors:
@@ -472,6 +474,8 @@ async def update_draft(
     posted = application_form.parse(
         db_session, form, get_settings(), fill=fill, base_cents=_amendment_base(db_session, project, draft)
     )
+    if "links" not in form:  # a form loaded before the field existed: show the draft's links if it comes back
+        posted.values["links"] = "\n".join(draft.links)
 
     def _again(status_code: int):
         context = _edit_context(

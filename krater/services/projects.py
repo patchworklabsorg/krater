@@ -147,16 +147,19 @@ def _clean_url(field: str, value: str | None) -> str | None:
     value = value.strip()
     try:
         parsed = urlparse(value)
-        parsed.hostname  # noqa: B018 -- raises ValueError on a host that normalizes to a separator
-    except ValueError:
+        hostname = parsed.hostname
+    except ValueError:  # a host whose characters normalize to a separator, or an unclosed IPv6 bracket
         raise ValidationFailed({field: "Enter a full http:// or https:// URL."}) from None
     if (
         parsed.scheme not in ("http", "https")
-        or not parsed.netloc
+        or not hostname
         or len(value) > MAX_URL_LENGTH
         or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
     ):
         raise ValidationFailed({field: "Enter a full http:// or https:// URL."})
+    if "@" in parsed.netloc:
+        # A user name or password in the link would reach the gallery's links and Stash's copy.
+        raise ValidationFailed({field: "Leave the user name and password out of the link."})
     return value
 
 
@@ -171,8 +174,11 @@ def clean_links(values: list[str]) -> list[str]:
     for value in values:
         try:
             url = _clean_url("links", value)
-        except ValidationFailed:
-            raise ValidationFailed({"links": f"{value.strip()[:100]} isn't a full http:// or https:// URL."}) from None
+        except ValidationFailed as exc:
+            message = exc.errors["links"]
+            if message.startswith("Enter a full"):
+                message = "not a full http:// or https:// URL."
+            raise ValidationFailed({"links": f"{value.strip()[:100]}: {message}"}) from None
         if url is not None and url not in links:
             links.append(url)
     if len(links) > MAX_LINKS:

@@ -747,7 +747,7 @@ def test_the_completion_form_saves_other_links_and_refuses_a_bad_one(
     assert project.current_revision.links == ["https://slides.example.org/talk"]
     refused = client.post(f"/projects/{project.id}/edit", data={**form, "links": "slides.pdf"})
     assert refused.status_code == 422
-    assert "slides.pdf isn&#39;t a full http:// or https:// URL." in refused.text
+    assert "slides.pdf: not a full http:// or https:// URL." in refused.text
 
 
 def test_a_completion_form_without_the_links_box_keeps_the_links(
