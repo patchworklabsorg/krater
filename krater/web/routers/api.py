@@ -370,6 +370,11 @@ async def _body(request: Request) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
+# The JSON body (None unless an object), read on the event loop, for plain `def` handlers: FastAPI runs those in its
+# threadpool, so a slow quota check (it lists the project's stored files) doesn't freeze every other request.
+ApiBody = Annotated[dict | None, Depends(_body)]
+
+
 @router.get("/cli-config")
 def cli_config():
     """What the CLI needs to sign in: Weave's issuer and the CLI's app. Public: nothing here is secret."""
@@ -562,11 +567,10 @@ def list_inputs(project_id: uuid.UUID, actor: Me, db_session: Db):
 
 
 @router.post("/projects/{project_id}/inputs/upload")
-async def begin_input_upload(project_id: uuid.UUID, request: Request, actor: Me, db_session: Db):
+def begin_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     """Where to upload input `name` of `size` bytes: one presigned PUT `url`, or `parts` for a multipart upload
     finished with `/inputs/complete`. Within the project's storage quota."""
     project = _project(db_session, actor, project_id)
-    body = await _body(request)
     size = (body or {}).get("size")
     if body is None or not isinstance(size, int) or isinstance(size, bool):
         return _error(400, "Send a JSON object with name and size.")
@@ -594,9 +598,9 @@ async def begin_input_upload(project_id: uuid.UUID, request: Request, actor: Me,
 
 
 @router.post("/projects/{project_id}/inputs/complete")
-async def complete_input_upload(project_id: uuid.UUID, request: Request, actor: Me, db_session: Db):
+def complete_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
-    body = await _body(request) or {}
+    body = body or {}
     etags = body.get("etags") if isinstance(body.get("etags"), list) else []
     try:
         compute_inputs.complete_upload(

@@ -48,6 +48,12 @@ async def _body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The JSON body, read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
+# their database and storage calls block, and one upload's quota check listed a 41,980-file project for 16.6 s
+# (production, 2026-12-14). Run on the event loop, that froze every request to the web process, /healthz included.
+JsonBody = Annotated[dict[str, Any], Depends(_body)]
+
+
 def _instance(request: Request, db_session: Session) -> ComputeInstance:
     return runner_api.authenticate(db_session, _token(request))
 
@@ -76,8 +82,7 @@ def start(
 
 
 @router.post("/heartbeat")
-async def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     try:
         reply = runner_api.heartbeat(db_session, _instance(request, db_session), body, now=_now())
     except NotAllowed as exc:
@@ -102,8 +107,7 @@ def synced(request: Request, db_session: Annotated[Session, Depends(get_session)
 
 
 @router.post("/workspace/saved")
-async def workspace_saved(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def workspace_saved(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     try:
         runner_api.workspace_saved(db_session, _instance(request, db_session), body, now=_now())
     except NotAllowed as exc:
@@ -114,8 +118,7 @@ async def workspace_saved(request: Request, db_session: Annotated[Session, Depen
 
 
 @router.post("/workspace/save-failed")
-async def workspace_save_failed(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def workspace_save_failed(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     try:
         runner_api.workspace_save_failed(db_session, _instance(request, db_session), body, now=_now())
     except NotAllowed as exc:
@@ -126,8 +129,7 @@ async def workspace_save_failed(request: Request, db_session: Annotated[Session,
 
 
 @router.post("/exit")
-async def report_exit(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def report_exit(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     code = body.get("exit_code")
     if not isinstance(code, int) or isinstance(code, bool):
         return JSONResponse({"error": "exit_code must be an integer"}, status_code=422)
@@ -154,8 +156,7 @@ def list_files(area: str, request: Request, db_session: Annotated[Session, Depen
 
 
 @router.post("/files/{area}/upload")
-async def begin_upload(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def begin_upload(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     size = body.get("size")
     if not isinstance(size, int) or isinstance(size, bool):
         return JSONResponse({"error": "size must be an integer"}, status_code=422)
@@ -178,8 +179,7 @@ async def begin_upload(area: str, request: Request, db_session: Annotated[Sessio
 
 
 @router.post("/files/{area}/upload-batch")
-async def begin_uploads(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def begin_uploads(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
 
     def _begin(instance: ComputeInstance) -> dict:
         uploads = runner_api.begin_uploads(
@@ -198,8 +198,7 @@ async def begin_uploads(area: str, request: Request, db_session: Annotated[Sessi
 
 
 @router.post("/files/{area}/complete")
-async def complete_upload(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def complete_upload(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     etags = body.get("etags") if isinstance(body.get("etags"), list) else []
 
     def _complete(instance: ComputeInstance) -> dict:
@@ -212,8 +211,7 @@ async def complete_upload(area: str, request: Request, db_session: Annotated[Ses
 
 
 @router.post("/files/{area}/delete")
-async def delete_files(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    body = await _body(request)
+def delete_files(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     return _files(
         request,
         db_session,
