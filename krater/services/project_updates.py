@@ -29,7 +29,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
-from krater.services import budget, projects, teams
+from krater.services import budget, projects, stash_archives, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 
@@ -94,6 +94,7 @@ def post(session: Session, actor: Actor, *, project: Project, body: str) -> Proj
         raise ValidationFailed(errors)
     update = _new_update(session, actor, project, body=body)
     session.flush()
+    stash_archives.sync_update(session, update)
     return update
 
 
@@ -155,6 +156,7 @@ def request_topup(
         session, actor, project, body=body, topup_cents=amount_cents, topup_reason=reason, revision=draft
     )
     session.flush()
+    stash_archives.sync_update(session, update)
     return update
 
 

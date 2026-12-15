@@ -79,6 +79,7 @@ _ANSWER_FIELDS = (
     "budget_estimate",
     "full_budget_cents",
     "full_budget_estimate",
+    "links",
 )
 
 
@@ -88,7 +89,9 @@ def word_count(text: str) -> int:
 
 
 def _answers_of(revision: ProjectRevision) -> dict:
-    return {field: getattr(revision, field) for field in _ANSWER_FIELDS}
+    answers = {field: getattr(revision, field) for field in _ANSWER_FIELDS}
+    answers["links"] = list(answers["links"])  # its own list, so editing the draft never touches the revision
+    return answers
 
 
 _TERMINAL_STATUSES = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
@@ -151,6 +154,26 @@ def _clean_url(field: str, value: str | None) -> str | None:
     ):
         raise ValidationFailed({field: "Enter a full http:// or https:// URL."})
     return value
+
+
+#: The most "other links" (slides, a paper, a video) one revision carries.
+MAX_LINKS = 10
+
+
+def clean_links(values: list[str]) -> list[str]:
+    """The revision's other links: each one checked like `_clean_url`, blanks and repeats dropped, in order, at most
+    `MAX_LINKS`. `ValidationFailed` keyed `links` names the first bad one."""
+    links: list[str] = []
+    for value in values:
+        try:
+            url = _clean_url("links", value)
+        except ValidationFailed:
+            raise ValidationFailed({"links": f"{value.strip()[:100]} isn't a full http:// or https:// URL."}) from None
+        if url is not None and url not in links:
+            links.append(url)
+    if len(links) > MAX_LINKS:
+        raise ValidationFailed({"links": f"Give {MAX_LINKS} links at most."})
+    return links
 
 
 def link_errors(**links: str | None) -> dict[str, str]:
@@ -230,6 +253,7 @@ def update_draft(
     full_budget_cents: int | None | EllipsisType = ...,
     full_budget_estimate: dict | None | EllipsisType = ...,
     demo_url: str | None = None,
+    links: list[str] | None = None,
     screenshot_keys: list[str] | None = None,
     tags: list[str] | None = None,
 ) -> Project:
@@ -290,6 +314,8 @@ def update_draft(
             setattr(draft, field, value)
     if demo_url is not None:
         draft.demo_url = _clean_url("demo_url", demo_url)
+    if links is not None:
+        draft.links = clean_links(links)
     if screenshot_keys is not None:
         draft.screenshot_keys = list(screenshot_keys)
     if tags is not None:

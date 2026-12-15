@@ -232,6 +232,7 @@ def _form_context(
         "applicant": {"name": actor.display_name, "email": actor.email, "sub": actor.user.weave_sub},
         "word_limits": project_service.WORD_LIMITS,
         "summary_max": project_service.SUMMARY_MAX_CHARS,
+        "max_links": project_service.MAX_LINKS,
         "other_gpu": estimator_form.OTHER_GPU,
         "cpu_only": {"key": estimator_form.CPU_ONLY, "core_price": estimator_form.cpu_core_price_text(db_session)},
         "team": team,
@@ -350,6 +351,7 @@ def _completion_values(project: Project, draft: ProjectRevision) -> dict:
         "repo_url": project.repo_url or "",
         "write_up": draft.write_up,
         "demo_url": draft.demo_url or "",
+        "links": "\n".join(draft.links),
         "tags": ", ".join(draft.tags),
     }
 
@@ -378,6 +380,7 @@ def _edit_context(
             "inline_images": [_image_entry(store, project, key) for key in draft.image_keys],
             "max_inline_images": screenshot_service.MAX_INLINE_IMAGES,
             "max_screenshot_bytes": screenshot_service.MAX_SCREENSHOT_BYTES,
+            "max_links": project_service.MAX_LINKS,
         }
     return {
         "project": project,
@@ -441,8 +444,9 @@ async def update_draft(
     form = await request.form()
 
     if draft.kind is RevisionKind.COMPLETION:
-        values = {key: str(form.get(key, "")) for key in ("title", "repo_url", "write_up", "demo_url", "tags")}
+        values = {key: str(form.get(key, "")) for key in _COMPLETION_FIELDS}
         errors = project_service.link_errors(repo_url=values["repo_url"], demo_url=values["demo_url"])
+        errors |= application_form.links_errors(values["links"])
         if errors:
             context = _edit_context(
                 db_session, weave_client, store, actor, project, draft, values=values, errors=errors
@@ -456,6 +460,7 @@ async def update_draft(
             repo_url=values["repo_url"],  # "" clears it
             write_up=values["write_up"],
             demo_url=values["demo_url"],  # "" clears it
+            links=application_form.link_lines(values["links"]),
             tags=parse_tags(values["tags"]),
         )
         db_session.commit()
@@ -1596,7 +1601,7 @@ def admin_set_hourly_cap(
     return _success_redirect(db_session, request, project.id, f"Hourly cap set to {described}.", after_commit=_notify)
 
 
-_COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "tags")
+_COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "links", "tags")
 
 
 def _gallery_preview(
