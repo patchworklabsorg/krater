@@ -120,8 +120,9 @@ GPUs, by vendor; a machine has whichever it has, and a CPU-only machine reports 
 - **Intel**: `xpu-smi dump` (Data Center GPUs), read by its column headers. Without `xpu-smi` an Intel GPU reports
   nothing, and the runner says so once in its log.
 
-A tool that isn't installed is tried once, not every 15 s. The heartbeat's `gpu_util` (which the idle check reads)
-still comes from `nvidia-smi`; on a machine without it, it is the mean use of the AMD or Intel GPUs.
+A tool that isn't installed is tried once, not every 15 s. The heartbeat's `gpu_util`, which the idle check reads,
+still comes only from `nvidia-smi`: a machine without NVIDIA GPUs sends none, so the idle check leaves it alone, as
+before.
 
 CPU and memory come only from the container's own cgroup: in a Vast container `/proc/stat` and `/proc/meminfo`
 describe the whole host, other renters included, so without a readable cgroup the runner leaves them out (the one

@@ -73,23 +73,6 @@ func (g *GPUs) Read(ctx context.Context) []gpuReading {
 	return append(gpus, g.intel(ctx)...)
 }
 
-// MeanUtil is the mean use of the container's AMD and Intel GPUs, for the heartbeat on a machine where nvidia-smi
-// gives nothing (nvidiaSMI is still what an NVIDIA machine's heartbeat reports, exactly as before).
-func (g *GPUs) MeanUtil(ctx context.Context) (float64, bool) {
-	var sum float64
-	n := 0
-	for _, gpu := range append(g.amd(), g.intel(ctx)...) {
-		if gpu.Util != nil {
-			sum += *gpu.Util
-			n++
-		}
-	}
-	if n == 0 {
-		return 0, false
-	}
-	return sum / float64(n), true
-}
-
 func (g *GPUs) tool(ctx context.Context, run func(context.Context) ([]byte, error), missing *bool) ([]byte, bool) {
 	g.mu.Lock()
 	skip := run == nil || *missing

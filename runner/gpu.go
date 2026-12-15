@@ -85,14 +85,3 @@ func (g *gpuSampler) average() (float64, bool) {
 	g.sum, g.n = 0, 0
 	return avg, true
 }
-
-// heartbeatGPU is what heartbeats report as gpu_util: nvidia-smi's mean, exactly as before, and on a machine without
-// NVIDIA GPUs the mean of its AMD or Intel GPUs (gpus.go), so the idle check sees those machines working too.
-func heartbeatGPU(gpus *GPUs) func() (float64, bool) {
-	return func() (float64, bool) {
-		if v, ok := nvidiaSMI(); ok {
-			return v, true
-		}
-		return gpus.MeanUtil(context.Background())
-	}
-}

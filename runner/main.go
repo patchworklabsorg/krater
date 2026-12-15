@@ -145,7 +145,7 @@ func main() {
 	netSample = net.Sample
 	gpus := NewGPUs()
 	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
-	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), heartbeatGPU(gpus))
+	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), nvidiaSMI)
 	if err != nil {
 		logf("%v", err)
 	}

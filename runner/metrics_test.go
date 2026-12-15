@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -256,9 +257,6 @@ func TestReadsTheContainersAMDGPUsFromSysfsAndNotTheHostsOthers(t *testing.T) {
 		*gpu.MemUsed != 60<<30 || *gpu.MemTotal != 192<<30 || *gpu.TempC != 54 || *gpu.PowerW != 512 || *gpu.PowerCap != 750 {
 		t.Fatalf("gpu %+v", gpu)
 	}
-	if util, ok := g.MeanUtil(context.Background()); !ok || util != 87 {
-		t.Fatalf("heartbeat util %v %v", util, ok)
-	}
 }
 
 func TestParsesXPUSMIDumpByItsHeaders(t *testing.T) {
@@ -290,6 +288,29 @@ func TestAMachineWithoutGPUToolsHasNoGPUsAndStopsAsking(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("tools run %d times, want once each", calls)
+	}
+}
+
+func TestGPUsCanBeReadFromSeveralGoroutines(t *testing.T) {
+	var calls atomic.Int32
+	missing := func(context.Context) ([]byte, error) {
+		calls.Add(1)
+		return nil, &exec.Error{Name: "xpu-smi", Err: exec.ErrNotFound}
+	}
+	g := &GPUs{DRM: t.TempDir(), Dev: t.TempDir(), NvidiaSMI: missing, XPUSMI: missing}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				g.Read(context.Background())
+			}
+		}()
+	}
+	wg.Wait()
+	if n := calls.Load(); n < 2 || n > 16 {
+		t.Fatalf("tools run %d times", n)
 	}
 }
 
