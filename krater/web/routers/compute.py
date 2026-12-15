@@ -600,16 +600,16 @@ MACHINE_USE_HOURS = 24
 #: The newest figures count as "now" for this long; older ones say when they're from.
 MACHINE_USE_FRESH = timedelta(minutes=5)
 _GB = 1024**3
+_MB = 1024**2
 
 
 def _machine_use(session: Session, job: ComputeJob, *, now: datetime) -> dict | None:
     """What a job's page shows of its machines' resource use (`krater.compute.metrics`): the newest figures and
-    charts of the last MACHINE_USE_HOURS. None for a job that never had a machine."""
+    charts of the last MACHINE_USE_HOURS, each minute's mean with its peak. None for a job that never had a machine."""
     if not job.instances:
         return None
     start = now - timedelta(hours=MACHINE_USE_HOURS)
     rows = compute_metrics.for_job(session, job, since=start)
-    latest = compute_metrics.latest(rows)
     charts = []
 
     def chart(caption: str, points, *, y_max: float, unit: str, limit: float | None = None) -> None:
@@ -617,45 +617,57 @@ def _machine_use(session: Session, job: ComputeJob, *, now: datetime) -> dict | 
         if svg:
             charts.append({"caption": caption, "svg": svg})
 
-    cpu = [(r.sampled_at, r.cpu_cores / r.cpu_limit * 100) for r in rows if r.cpu_cores is not None and r.cpu_limit]
-    chart("CPU, % of the cores it may use", cpu, y_max=100, unit="%")
-    mem = [(r.sampled_at, (r.mem_peak_bytes or r.mem_bytes or 0) / _GB) for r in rows if r.mem_bytes is not None]
-    mem_limit = max((r.mem_limit_bytes or 0 for r in rows), default=0) / _GB
-    if mem:
-        peak = max(v for _, v in mem)
-        chart(
-            "Memory, GB (peak each minute)", mem, y_max=max(mem_limit, peak, 1) * 1.05, unit="", limit=mem_limit or None
-        )
-    with_gpus = [r for r in rows if r.gpus]
-    util = [
-        (r.sampled_at, sum(g["util"] for g in r.gpus if "util" in g) / len([g for g in r.gpus if "util" in g]))
-        for r in with_gpus
-        if any("util" in g for g in r.gpus)
+    def top(points, floor: float) -> float:
+        """A y-axis top that fits every peak (and `floor`, a limit), with a little room."""
+        return max([floor, 1e-9, *(p if p is not None else m for _, m, p in points)]) * 1.05
+
+    cpu = [
+        (r.sampled_at, r.cpu_cores / r.cpu_limit * 100, (r.cpu_peak_cores or r.cpu_cores) / r.cpu_limit * 100)
+        for r in rows
+        if r.cpu_cores is not None and r.cpu_limit
     ]
-    chart(
-        "GPU use, % (mean of its GPUs)" if any(len(r.gpus) > 1 for r in with_gpus) else "GPU use, %",
-        util,
-        y_max=100,
-        unit="%",
-    )
+    chart("CPU, % of the cores it may use", cpu, y_max=100, unit="%")
+    mem = [(r.sampled_at, r.mem_bytes / _GB, (r.mem_peak_bytes or r.mem_bytes) / _GB) for r in rows if r.mem_bytes]
+    mem_limit = max((r.mem_limit_bytes or 0 for r in rows), default=0) / _GB
+    chart("Memory, GB", mem, y_max=top(mem, mem_limit), unit="", limit=mem_limit or None)
+
+    with_gpus = [r for r in rows if r.gpus]
+    util = []
+    for r in with_gpus:
+        known = [g for g in r.gpus if "util" in g]
+        if known:
+            mean = sum(g["util"] for g in known) / len(known)
+            util.append((r.sampled_at, mean, max(g.get("util_peak", g["util"]) for g in known)))
+    several = any(len(r.gpus) > 1 for r in with_gpus)
+    caption = "GPU use, % (mean of its GPUs; the band reaches the busiest GPU's peak)" if several else "GPU use, %"
+    chart(caption, util, y_max=100, unit="%")
     vram = [
-        (r.sampled_at, sum(g.get("mem_peak_bytes", g.get("mem_bytes", 0)) for g in r.gpus) / _GB)
+        (
+            r.sampled_at,
+            sum(g.get("mem_bytes", g.get("mem_peak_bytes", 0)) for g in r.gpus) / _GB,
+            sum(g.get("mem_peak_bytes", g.get("mem_bytes", 0)) for g in r.gpus) / _GB,
+        )
         for r in with_gpus
         if any("mem_peak_bytes" in g or "mem_bytes" in g for g in r.gpus)
     ]
     vram_total = max((sum(g.get("mem_total_bytes", 0) for g in r.gpus) for r in with_gpus), default=0) / _GB
-    if vram:
-        peak = max(v for _, v in vram)
-        chart(
-            "GPU memory, GB (peak each minute)",
-            vram,
-            y_max=max(vram_total, peak, 1) * 1.05,
-            unit="",
-            limit=vram_total or None,
-        )
+    chart(
+        "GPU memory, GB" + (" (all its GPUs)" if several else ""),
+        vram,
+        y_max=top(vram, vram_total),
+        unit="",
+        limit=vram_total or None,
+    )
+
+    net = []
+    for r in rows:
+        mean, peak = compute_metrics.network_bps(r)
+        if mean is not None:
+            net.append((r.sampled_at, mean / _MB, (peak or mean) / _MB))
+    chart("Network, MB/s received and sent", net, y_max=top(net, 0), unit="")
     return {
-        "latest": latest,
-        "fresh": latest is not None and now - latest.at <= MACHINE_USE_FRESH,
+        "latest": compute_metrics.latest(rows),
+        "fresh": bool(rows) and now - rows[-1].sampled_at <= MACHINE_USE_FRESH,
         "charts": charts,
         "hours": MACHINE_USE_HOURS,
     }

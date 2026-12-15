@@ -13,7 +13,7 @@ import (
 // Vast's own gpu_util lags 50-105 s and flickers, so the runner's sample is Krater's main idle signal.
 func nvidiaSMI() (float64, bool) {
 	// The first sample is taken before the first heartbeat: a wedged driver must not hold that up.
-	ctx, cancel := context.WithTimeout(context.Background(), nvidiaSMITimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), gpuToolTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits").Output()
 	if err != nil {
@@ -84,4 +84,15 @@ func (g *gpuSampler) average() (float64, bool) {
 	avg := g.sum / float64(g.n)
 	g.sum, g.n = 0, 0
 	return avg, true
+}
+
+// heartbeatGPU is what heartbeats report as gpu_util: nvidia-smi's mean, exactly as before, and on a machine without
+// NVIDIA GPUs the mean of its AMD or Intel GPUs (gpus.go), so the idle check sees those machines working too.
+func heartbeatGPU(gpus *GPUs) func() (float64, bool) {
+	return func() (float64, bool) {
+		if v, ok := nvidiaSMI(); ok {
+			return v, true
+		}
+		return gpus.MeanUtil(context.Background())
+	}
 }

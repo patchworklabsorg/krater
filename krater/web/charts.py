@@ -106,7 +106,7 @@ METRIC_GAP_SECONDS = 5 * 60
 
 
 def metric_chart_svg(
-    points: list[tuple[datetime, float]],
+    points: list[tuple[datetime, float, float | None]],
     *,
     title: str,
     start: datetime,
@@ -115,8 +115,9 @@ def metric_chart_svg(
     unit: str,
     limit: float | None = None,
 ) -> str:
-    """One figure over [start, end] as a line, broken where minutes are missing, with an optional dashed `limit`
-    (a memory limit, say). Ticks are 0, half and `y_max`, labelled with `unit`. Empty string with no points."""
+    """One figure over [start, end]: each minute's mean as a line, with a band up to its peak (the third value, when
+    known), both broken where minutes are missing, and an optional dashed `limit` (a memory limit, say). Ticks are 0,
+    half and `y_max`, labelled with `unit`. Empty string with no points."""
     if not points or y_max <= 0:
         return ""
     t0, t1 = start.timestamp(), max(end.timestamp(), start.timestamp() + 1)
@@ -151,22 +152,25 @@ def metric_chart_svg(
                 f'text-anchor="middle">{tick:%H:%M}</text>'
             )
         tick += timedelta(hours=1)
-    lines, segment, previous = [], [], None
-    for at, value in points:
+    segments: list[list[tuple[float, float, float]]] = []
+    previous = None
+    for at, mean, peak in points:
         t = at.timestamp()
-        if previous is not None and t - previous > METRIC_GAP_SECONDS and segment:
-            lines.append(segment)
-            segment = []
-        segment.append(f"{x(t):.1f},{y(value):.1f}")
+        if previous is None or t - previous > METRIC_GAP_SECONDS:
+            segments.append([])
+        segments[-1].append((x(t), y(mean), y(max(peak, mean)) if peak is not None else y(mean)))
         previous = t
-    lines.append(segment)
-    drawn = "".join(
-        f'<polyline class="chart__line" points="{" ".join(s)}"/>'
-        if len(s) > 1
-        else f'<circle class="chart__end" cx="{s[0].split(",")[0]}" cy="{s[0].split(",")[1]}" r="2.5"/>'
-        for s in lines
-        if s
-    )
+    drawn = []
+    for segment in segments:
+        if len(segment) == 1:
+            px, py, _ = segment[0]
+            drawn.append(f'<circle class="chart__end" cx="{px:.1f}" cy="{py:.1f}" r="2.5"/>')
+            continue
+        top = " ".join(f"{px:.1f},{peak_y:.1f}" for px, _, peak_y in segment)
+        bottom = " ".join(f"{px:.1f},{py:.1f}" for px, py, _ in reversed(segment))
+        drawn.append(f'<polygon class="chart__band" points="{top} {bottom}"/>')
+        line = " ".join(f"{px:.1f},{py:.1f}" for px, py, _ in segment)
+        drawn.append(f'<polyline class="chart__line" points="{line}"/>')
     limit_line = ""
     if limit is not None and 0 < limit <= y_max:
         ly = y(limit)
@@ -180,6 +184,6 @@ def metric_chart_svg(
         + "".join(grid)
         + "".join(ticks)
         + limit_line
-        + drawn
+        + "".join(drawn)
         + "</svg>"
     )

@@ -21,24 +21,36 @@ def _record(seq: int, age: float = 30.0, **figures) -> dict:
         "seconds": 60,
         "samples": 4,
         "cpu_cores": 1.5,
+        "cpu_peak_cores": 6.0,
         "cpu_limit": 8,
+        "cpu_throttled_seconds": 2.5,
         "mem_bytes": 2 << 30,
         "mem_peak_bytes": 3 << 30,
         "mem_limit_bytes": 16 << 30,
         "oom_kills": 0,
         "disk_used_bytes": 10 << 30,
+        "disk_peak_bytes": 11 << 30,
         "disk_total_bytes": 32 << 30,
         "net_in_bytes": 1000,
         "net_out_bytes": 2000,
+        "net_in_bps": 1e6,
+        "net_in_peak_bps": 5e6,
+        "net_out_bps": 2e5,
+        "net_out_peak_bps": 1e6,
         "gpus": [
             {
+                "vendor": "nvidia",
                 "index": 0,
+                "name": "NVIDIA H100 80GB HBM3",
                 "util": 97.5,
+                "util_peak": 100,
                 "mem_bytes": 30 << 30,
                 "mem_peak_bytes": 31 << 30,
                 "mem_total_bytes": 80 << 30,
                 "temp_c": 71,
+                "temp_peak_c": 74,
                 "power_w": 312.4,
+                "power_peak_w": 398,
                 "power_limit_w": 400,
             }
         ],
@@ -66,16 +78,24 @@ def test_the_runner_reports_minutes_and_krater_dates_them_by_its_own_clock(http,
     assert first.job_id == job.id and first.instance_id == row.id
     assert before - timedelta(seconds=125) <= first.sampled_at <= datetime.now(UTC) - timedelta(seconds=115)
     assert first.sampled_at < second.sampled_at
-    assert first.cpu_cores == 1.5 and first.mem_peak_bytes == 3 << 30 and first.disk_total_bytes == 32 << 30
+    assert (first.cpu_cores, first.cpu_peak_cores, first.cpu_throttled_seconds) == (1.5, 6.0, 2.5)
+    assert (first.mem_bytes, first.mem_peak_bytes) == (2 << 30, 3 << 30)
+    assert (first.disk_used_bytes, first.disk_peak_bytes, first.disk_total_bytes) == (10 << 30, 11 << 30, 32 << 30)
+    assert (first.net_in_bps, first.net_in_peak_bps, first.net_out_bps, first.net_out_peak_bps) == (1e6, 5e6, 2e5, 1e6)
     assert first.gpus == [
         {
+            "vendor": "nvidia",
             "index": 0,
+            "name": "NVIDIA H100 80GB HBM3",
             "util": 97.5,
+            "util_peak": 100.0,
             "mem_bytes": 30 << 30,
             "mem_peak_bytes": 31 << 30,
             "mem_total_bytes": 80 << 30,
             "temp_c": 71.0,
+            "temp_peak_c": 74.0,
             "power_w": 312.4,
+            "power_peak_w": 398.0,
             "power_limit_w": 400.0,
         }
     ]
@@ -124,7 +144,14 @@ def test_figures_that_cant_be_true_are_dropped_and_the_rest_kept(machine, db_ses
         mem_bytes=-1,
         mem_peak_bytes=True,
         disk_used_bytes="lots",
-        gpus=[{"index": 0, "util": 150, "temp_c": 900, "mem_bytes": 1}, {"index": 0, "util": 5}, "x", {"util": 1}],
+        net_in_peak_bps=1e15,  # faster than any network
+        gpus=[
+            {"vendor": "amd", "index": 0, "util": 150, "temp_c": 900, "mem_bytes": 1},
+            {"vendor": "amd", "index": 0, "util": 5},  # the same GPU twice
+            {"vendor": "acme", "index": 1, "util": 5},
+            "x",
+            {"util": 1},
+        ],
     )
 
     stored = metrics.record(db_session, row, {"boot": "b", "records": [bad]}, now=now)
@@ -134,7 +161,8 @@ def test_figures_that_cant_be_true_are_dropped_and_the_rest_kept(machine, db_ses
     assert kept.cpu_cores is None and kept.cpu_limit == 8
     assert kept.mem_bytes is None and kept.mem_peak_bytes is None and kept.disk_used_bytes is None
     assert kept.mem_limit_bytes == 16 << 30
-    assert kept.gpus == [{"index": 0, "mem_bytes": 1}]
+    assert kept.net_in_peak_bps is None and kept.net_in_bps == 1e6
+    assert kept.gpus == [{"vendor": "amd", "index": 0, "mem_bytes": 1}]
 
 
 def test_records_without_a_seq_or_too_old_are_skipped(machine, db_session) -> None:  # noqa: F811
@@ -188,7 +216,7 @@ def test_old_rows_are_deleted(machine, db_session) -> None:  # noqa: F811
 def test_the_csv_has_a_line_per_minute_and_gpu(machine, db_session) -> None:  # noqa: F811
     job, row, _ = machine
     now = datetime.now(UTC)
-    two_gpus = _record(2, gpus=[{"index": 0, "util": 10}, {"index": 1, "util": 90}])
+    two_gpus = _record(2, gpus=[{"vendor": "amd", "index": 0, "util": 10}, {"vendor": "amd", "index": 1, "util": 90}])
     no_gpus = _record(3, gpus=[], age=10)
     metrics.record(db_session, row, {"boot": "b", "records": [_record(1, age=90), two_gpus, no_gpus]}, now=now)
 
@@ -198,17 +226,21 @@ def test_the_csv_has_a_line_per_minute_and_gpu(machine, db_session) -> None:  # 
     assert all(len(line) == len(metrics.CSV_COLUMNS) for line in lines)
     gpu_index = metrics.CSV_COLUMNS.index("gpu_index")
     assert [line[gpu_index] for line in lines] == [0, 0, 1, ""]
+    vendor = metrics.CSV_COLUMNS.index("gpu_vendor")
+    assert [line[vendor] for line in lines] == ["nvidia", "amd", "amd", ""]
+    assert "cpu_peak_cores" in metrics.CSV_COLUMNS and "gpu_util_peak" in metrics.CSV_COLUMNS
 
 
 def test_a_metric_chart_breaks_where_minutes_are_missing() -> None:
     start = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
-    points = [(start + timedelta(minutes=m), 50.0) for m in (0, 1, 2, 30, 31)]
+    points = [(start + timedelta(minutes=m), 50.0, 80.0) for m in (0, 1, 2, 30, 31)]
 
     end = start + timedelta(hours=1)
     svg = metric_chart_svg(points, title="CPU", start=start, end=end, y_max=100, unit="%")
     limited = metric_chart_svg(points, title="Mem", start=start, end=end, y_max=10, unit="", limit=8)
 
     assert svg.count("<polyline") == 2
+    assert svg.count('class="chart__band"') == 2  # the peaks
     assert "chart__limit" in limited and "chart__limit" not in svg
     assert metric_chart_svg([], title="x", start=start, end=start, y_max=1, unit="") == ""
 
@@ -219,3 +251,16 @@ def test_a_maxed_out_cpu_that_reads_a_little_over_its_limit_counts_as_the_limit(
     metrics.record(db_session, row, {"boot": "b", "records": [_record(1, cpu_cores=8.2)]}, now=datetime.now(UTC))
 
     assert _rows(db_session)[0].cpu_cores == 8
+
+
+def test_a_first_runners_gpus_count_as_nvidia_and_vendors_keep_their_own_numbers(machine, db_session) -> None:  # noqa: F811
+    _, row, _ = machine
+    gpus = [{"index": 0, "util": 10}, {"vendor": "intel", "index": 0, "util": 20}, {"vendor": "amd", "index": 0}]
+
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, gpus=gpus)]}, now=datetime.now(UTC))
+
+    assert _rows(db_session)[0].gpus == [
+        {"vendor": "amd", "index": 0},
+        {"vendor": "intel", "index": 0, "util": 20.0},
+        {"vendor": "nvidia", "index": 0, "util": 10.0},
+    ]

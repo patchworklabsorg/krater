@@ -9,7 +9,6 @@ import (
 	"math"
 	mrand "math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -20,15 +19,18 @@ import (
 	"time"
 )
 
-// Metrics records the machine's resource use for its team to read on the job's page in Krater: CPU and memory (with
-// the kernel's out-of-memory kills), each GPU's use, memory, temperature and power, the disk, and the network totals.
+// Metrics records the machine's resource use for its team to read on the job's page in Krater: CPU (and how long the
+// container's CPU quota held it back), memory with the kernel's out-of-memory kills, the disk, the network's
+// throughput, and each GPU's use, memory, temperature and power, NVIDIA, AMD or Intel (gpus.go). A CPU-only machine
+// reports all of it but the GPUs.
 //
-// It samples every SampleEvery and folds a minute of samples into one record: means, and peaks where a peak is what
-// ends a job (memory and VRAM). Records wait in a ring until Krater has them. The uploader sends the backlog every
-// minute, oldest first, and drops records only after Krater answered 2xx. While Krater is unreachable it keeps them
-// (MaxRecords: a day of them; past that the oldest go) and tries again after longer and longer pauses, with jitter so
-// that a Krater coming back isn't hit by every machine at once. It logs once when uploads start failing and once when
-// they work again, not on every try.
+// It samples every SampleEvery and folds a minute of samples into one record that keeps the mean and the peak of
+// every figure: for a level (memory, disk, a GPU's use) the mean and highest of the samples; for a running total
+// (CPU time, bytes sent) the mean rate over the minute and the highest rate between two samples. Records wait in a
+// ring until Krater has them. The uploader sends the backlog every minute, oldest first, and drops records only after
+// Krater answered 2xx. While Krater is unreachable it keeps them (MaxRecords: a day of them; past that the oldest
+// go) and tries again after longer and longer pauses, with jitter so that a Krater coming back isn't hit by every
+// machine at once. It logs once when uploads start failing and once when they work again, not on every try.
 //
 // Nothing here touches the heartbeat, which decides stops, saves and SSH keys (box.go): a backlog must never delay
 // it. Metrics are for people to read; Krater bills and stops nothing on them.
@@ -50,14 +52,15 @@ type Metrics struct {
 	MaxRecords  int           // the most records kept for Krater (a day of them)
 	MaxBatch    int           // the most records in one upload
 
-	mu       sync.Mutex
-	acc      accumulator
-	prevCPU  *cpuMark // the last CPU reading of the record before, so each record's CPU covers its whole minute
-	ring     []metricRecord
-	seq      int64
-	dropped  int // records dropped from a full ring since the last upload that worked
-	bootOnce sync.Once
-	boot     string
+	mu sync.Mutex
+	// The running totals, across records: each record's rates start where the last one's ended.
+	cpu, throttled, netIn, netOut counter
+	acc                           accumulator
+	ring                          []metricRecord
+	seq                           int64
+	dropped                       int // records dropped from a full ring since the last upload that worked
+	bootOnce                      sync.Once
+	boot                          string
 }
 
 // NewMetrics returns the runner's Metrics with its production settings.
@@ -69,104 +72,188 @@ func NewMetrics(gpu func(ctx context.Context) []gpuReading, net func() (uint64, 
 	}
 }
 
-// gpuReading is one GPU in one nvidia-smi sample; a nil field is one nvidia-smi didn't give ("[N/A]").
-type gpuReading struct {
-	Index    int
-	Util     *float64
-	MemUsed  *int64 // bytes
-	MemTotal *int64 // bytes
-	TempC    *float64
-	PowerW   *float64
-	PowerCap *float64
-}
-
-// sample is one reading of everything. CPU time is the cgroup's running total.
+// sample is one reading of everything. CPU and throttled time are the cgroup's running totals.
 type sample struct {
-	at        time.Time
-	cpu       time.Duration
-	cpuOK     bool
-	cpuLimit  float64 // cores this container may use
-	mem       int64   // the working set: usage less inactive file cache, as `docker stats` counts it
-	memOK     bool
-	memLimit  int64
-	limitOK   bool
-	oom       int64 // out-of-memory kills in the container so far
-	oomOK     bool
-	diskUsed  int64
-	diskTotal int64
-	diskOK    bool
-	netIn     uint64
-	netOut    uint64
-	netOK     bool
-	gpus      []gpuReading
-}
-
-type cpuMark struct {
-	at    time.Time
-	usage time.Duration
+	at          time.Time
+	cpu         time.Duration
+	cpuOK       bool
+	cpuLimit    float64 // cores this container may use
+	throttled   time.Duration
+	throttledOK bool
+	mem         int64 // the working set: usage less inactive file cache, as `docker stats` counts it
+	memOK       bool
+	memLimit    int64
+	limitOK     bool
+	oom         int64 // out-of-memory kills in the container so far
+	oomOK       bool
+	diskUsed    int64
+	diskTotal   int64
+	diskOK      bool
+	netIn       uint64
+	netOut      uint64
+	netOK       bool
+	gpus        []gpuReading
 }
 
 // metricRecord is one minute, as sent to Krater. `AgeSeconds` is filled in as it is sent: how long ago the minute
 // ended, so that Krater dates it by its own clock and a machine's wrong clock doesn't matter.
 type metricRecord struct {
-	Seq        int64       `json:"seq"`
-	AgeSeconds float64     `json:"age_seconds"`
-	Seconds    float64     `json:"seconds"`
-	Samples    int         `json:"samples"`
-	CPUCores   *float64    `json:"cpu_cores,omitempty"` // cores busy, on average
-	CPULimit   *float64    `json:"cpu_limit,omitempty"` // cores the container may use
-	MemBytes   *int64      `json:"mem_bytes,omitempty"` // mean working set
-	MemPeak    *int64      `json:"mem_peak_bytes,omitempty"`
-	MemLimit   *int64      `json:"mem_limit_bytes,omitempty"`
-	OOMKills   *int64      `json:"oom_kills,omitempty"`
-	DiskUsed   *int64      `json:"disk_used_bytes,omitempty"`
-	DiskTotal  *int64      `json:"disk_total_bytes,omitempty"`
-	NetIn      *uint64     `json:"net_in_bytes,omitempty"`
-	NetOut     *uint64     `json:"net_out_bytes,omitempty"`
-	GPUs       []gpuRecord `json:"gpus,omitempty"`
-	end        time.Time
+	Seq        int64   `json:"seq"`
+	AgeSeconds float64 `json:"age_seconds"`
+	Seconds    float64 `json:"seconds"`
+	Samples    int     `json:"samples"`
+
+	CPUCores      *float64 `json:"cpu_cores,omitempty"`      // cores busy, mean over the minute
+	CPUPeakCores  *float64 `json:"cpu_peak_cores,omitempty"` // the busiest stretch between two samples
+	CPULimit      *float64 `json:"cpu_limit,omitempty"`      // cores the container may use
+	CPUThrottledS *float64 `json:"cpu_throttled_seconds,omitempty"`
+
+	MemBytes *int64 `json:"mem_bytes,omitempty"`
+	MemPeak  *int64 `json:"mem_peak_bytes,omitempty"`
+	MemLimit *int64 `json:"mem_limit_bytes,omitempty"`
+	OOMKills *int64 `json:"oom_kills,omitempty"`
+
+	DiskUsed  *int64 `json:"disk_used_bytes,omitempty"`
+	DiskPeak  *int64 `json:"disk_peak_bytes,omitempty"`
+	DiskTotal *int64 `json:"disk_total_bytes,omitempty"`
+
+	NetIn      *uint64  `json:"net_in_bytes,omitempty"` // the totals at the minute's end
+	NetOut     *uint64  `json:"net_out_bytes,omitempty"`
+	NetInBps   *float64 `json:"net_in_bps,omitempty"` // bytes per second
+	NetInPeak  *float64 `json:"net_in_peak_bps,omitempty"`
+	NetOutBps  *float64 `json:"net_out_bps,omitempty"`
+	NetOutPeak *float64 `json:"net_out_peak_bps,omitempty"`
+
+	GPUs []gpuRecord `json:"gpus,omitempty"`
+	end  time.Time
 }
 
 type gpuRecord struct {
+	Vendor      string   `json:"vendor"`
 	Index       int      `json:"index"`
-	Util        *float64 `json:"util,omitempty"` // mean
+	Name        string   `json:"name,omitempty"`
+	Util        *float64 `json:"util,omitempty"`
+	UtilPeak    *float64 `json:"util_peak,omitempty"`
 	MemBytes    *int64   `json:"mem_bytes,omitempty"`
 	MemPeak     *int64   `json:"mem_peak_bytes,omitempty"`
 	MemTotal    *int64   `json:"mem_total_bytes,omitempty"`
-	TempC       *float64 `json:"temp_c,omitempty"`  // highest
-	PowerW      *float64 `json:"power_w,omitempty"` // mean
+	TempC       *float64 `json:"temp_c,omitempty"`
+	TempPeakC   *float64 `json:"temp_peak_c,omitempty"`
+	PowerW      *float64 `json:"power_w,omitempty"`
+	PowerPeakW  *float64 `json:"power_peak_w,omitempty"`
 	PowerLimitW *float64 `json:"power_limit_w,omitempty"`
 }
 
-// accumulator gathers the samples of the record being built.
+// gauge is a level sampled over a record: its mean and peak.
+type gauge struct {
+	sum  float64
+	n    int
+	peak float64
+}
+
+func (g *gauge) add(v float64) {
+	if g.n == 0 || v > g.peak {
+		g.peak = v
+	}
+	g.sum += v
+	g.n++
+}
+
+func (g *gauge) addPtr(v *float64) {
+	if v != nil {
+		g.add(*v)
+	}
+}
+
+func (g *gauge) addInt(v *int64) {
+	if v != nil {
+		g.add(float64(*v))
+	}
+}
+
+// floats returns the mean and peak, nil when nothing was sampled.
+func (g *gauge) floats() (*float64, *float64) {
+	if g.n == 0 {
+		return nil, nil
+	}
+	mean, peak := g.sum/float64(g.n), g.peak
+	return &mean, &peak
+}
+
+func (g *gauge) ints() (*int64, *int64) {
+	if g.n == 0 {
+		return nil, nil
+	}
+	mean, peak := int64(g.sum/float64(g.n)), int64(g.peak)
+	return &mean, &peak
+}
+
+// counter turns a running total (CPU seconds, bytes) into a rate: the mean over a record and the highest between two
+// samples. It lives across records, so each record's mean starts at the last reading of the one before.
+type counter struct {
+	baseAt, lastAt time.Time
+	base, last     float64
+	seen           bool
+	peak           float64
+	peakOK         bool
+}
+
+func (c *counter) add(at time.Time, v float64) {
+	switch {
+	case !c.seen:
+		c.base, c.baseAt = v, at
+	case v < c.last:
+		// It went down: a new cgroup or network namespace (the container restarted). Count again from here.
+		c.base, c.baseAt = v, at
+	case at.After(c.lastAt):
+		if rate := (v - c.last) / at.Sub(c.lastAt).Seconds(); !c.peakOK || rate > c.peak {
+			c.peak, c.peakOK = rate, true
+		}
+	}
+	c.last, c.lastAt, c.seen = v, at, true
+}
+
+// close returns the record's mean and peak rate (nil without two readings) and starts the next record from here.
+func (c *counter) close() (*float64, *float64, float64) {
+	defer func() { c.base, c.baseAt, c.peak, c.peakOK = c.last, c.lastAt, 0, false }()
+	wall := c.lastAt.Sub(c.baseAt).Seconds()
+	if !c.seen || wall <= 0 {
+		return nil, nil, 0
+	}
+	mean := (c.last - c.base) / wall
+	peak := mean
+	if c.peakOK {
+		peak = max(c.peak, mean)
+	}
+	return &mean, &peak, wall
+}
+
+// accumulator gathers the levels of the record being built.
 type accumulator struct {
-	start, last         time.Time
-	n                   int
-	lastCPU             *cpuMark
-	cpuLimit            float64
-	memSum              float64
-	memN                int
-	memPeak             int64
-	memLimit            int64
-	limitOK             bool
-	oom                 int64
-	oomOK               bool
-	diskUsed, diskTotal int64
-	diskOK              bool
-	netIn, netOut       uint64
-	netOK               bool
-	gpus                map[int]*gpuAcc
+	start, last time.Time
+	n           int
+	cpuLimit    float64
+	cpuLimitOK  bool
+	mem, disk   gauge
+	memLimit    int64
+	limitOK     bool
+	oom         int64
+	oomOK       bool
+	diskTotal   int64
+	netIn       uint64
+	netOut      uint64
+	netOK       bool
+	gpus        map[string]*gpuAcc
 }
 
 type gpuAcc struct {
-	utilSum, powerSum  float64
-	utilN, powerN      int
-	memSum             float64
-	memN               int
-	memPeak, memTotal  int64
-	memTotalOK         bool
-	temp, powerCap     float64
-	tempOK, powerCapOK bool
+	vendor, name           string
+	index                  int
+	util, mem, temp, power gauge
+	memTotal               int64
+	memTotalOK             bool
+	powerCap               float64
+	powerCapOK             bool
 }
 
 // add folds one sample into the record being built.
@@ -176,21 +263,19 @@ func (m *Metrics) add(s sample) {
 	a := &m.acc
 	if a.n == 0 {
 		a.start = s.at
-		a.gpus = map[int]*gpuAcc{}
+		a.gpus = map[string]*gpuAcc{}
 	}
 	a.n++
 	a.last = s.at
 	if s.cpuOK {
-		a.lastCPU = &cpuMark{at: s.at, usage: s.cpu}
-		a.cpuLimit = s.cpuLimit
-		if m.prevCPU == nil {
-			m.prevCPU = &cpuMark{at: s.at, usage: s.cpu} // the very first reading: the start of the first record
-		}
+		m.cpu.add(s.at, s.cpu.Seconds())
+		a.cpuLimit, a.cpuLimitOK = s.cpuLimit, true
+	}
+	if s.throttledOK {
+		m.throttled.add(s.at, s.throttled.Seconds())
 	}
 	if s.memOK {
-		a.memSum += float64(s.mem)
-		a.memN++
-		a.memPeak = max(a.memPeak, s.mem)
+		a.mem.add(float64(s.mem))
 	}
 	if s.limitOK {
 		a.memLimit, a.limitOK = s.memLimit, true
@@ -199,35 +284,30 @@ func (m *Metrics) add(s sample) {
 		a.oom, a.oomOK = s.oom, true
 	}
 	if s.diskOK {
-		a.diskUsed, a.diskTotal, a.diskOK = s.diskUsed, s.diskTotal, true
+		a.disk.add(float64(s.diskUsed))
+		a.diskTotal = s.diskTotal
 	}
 	if s.netOK {
+		m.netIn.add(s.at, float64(s.netIn))
+		m.netOut.add(s.at, float64(s.netOut))
 		a.netIn, a.netOut, a.netOK = s.netIn, s.netOut, true
 	}
 	for _, g := range s.gpus {
-		acc := a.gpus[g.Index]
+		key := g.Vendor + "/" + strconv.Itoa(g.Index)
+		acc := a.gpus[key]
 		if acc == nil {
-			acc = &gpuAcc{}
-			a.gpus[g.Index] = acc
+			acc = &gpuAcc{vendor: g.Vendor, index: g.Index}
+			a.gpus[key] = acc
 		}
-		if g.Util != nil {
-			acc.utilSum += *g.Util
-			acc.utilN++
+		if g.Name != "" {
+			acc.name = g.Name
 		}
-		if g.MemUsed != nil {
-			acc.memSum += float64(*g.MemUsed)
-			acc.memN++
-			acc.memPeak = max(acc.memPeak, *g.MemUsed)
-		}
+		acc.util.addPtr(g.Util)
+		acc.mem.addInt(g.MemUsed)
+		acc.temp.addPtr(g.TempC)
+		acc.power.addPtr(g.PowerW)
 		if g.MemTotal != nil {
 			acc.memTotal, acc.memTotalOK = *g.MemTotal, true
-		}
-		if g.TempC != nil && (!acc.tempOK || *g.TempC > acc.temp) {
-			acc.temp, acc.tempOK = *g.TempC, true
-		}
-		if g.PowerW != nil {
-			acc.powerSum += *g.PowerW
-			acc.powerN++
 		}
 		if g.PowerCap != nil {
 			acc.powerCap, acc.powerCapOK = *g.PowerCap, true
@@ -245,26 +325,19 @@ func (m *Metrics) closeRecord() {
 	}
 	m.acc = accumulator{}
 	m.seq++
-	r := metricRecord{Seq: m.seq, Samples: a.n, end: a.last}
-	r.Seconds = a.last.Sub(a.start).Seconds()
-	if a.lastCPU != nil && m.prevCPU != nil {
-		wall := a.lastCPU.at.Sub(m.prevCPU.at).Seconds()
-		used := a.lastCPU.usage - m.prevCPU.usage
-		// A counter that went down is a new cgroup (the container restarted): this minute has no CPU figure.
-		if wall > 0 && used >= 0 {
-			cores := used.Seconds() / wall
-			r.CPUCores = &cores
-			r.Seconds = max(r.Seconds, wall)
-		}
+	r := metricRecord{Seq: m.seq, Samples: a.n, end: a.last, Seconds: a.last.Sub(a.start).Seconds()}
+	var wall float64
+	r.CPUCores, r.CPUPeakCores, wall = m.cpu.close()
+	r.Seconds = max(r.Seconds, wall)
+	if a.cpuLimitOK {
 		limit := a.cpuLimit
 		r.CPULimit = &limit
-		m.prevCPU = a.lastCPU
 	}
-	if a.memN > 0 {
-		mean := int64(a.memSum / float64(a.memN))
-		peak := a.memPeak
-		r.MemBytes, r.MemPeak = &mean, &peak
+	if mean, _, wall := m.throttled.close(); mean != nil {
+		seconds := *mean * wall // the throttled time in the minute, not a rate
+		r.CPUThrottledS = &seconds
 	}
+	r.MemBytes, r.MemPeak = a.mem.ints()
 	if a.limitOK {
 		limit := a.memLimit
 		r.MemLimit = &limit
@@ -273,41 +346,34 @@ func (m *Metrics) closeRecord() {
 		oom := a.oom
 		r.OOMKills = &oom
 	}
-	if a.diskOK {
-		used, total := a.diskUsed, a.diskTotal
-		r.DiskUsed, r.DiskTotal = &used, &total
+	if r.DiskUsed, r.DiskPeak = a.disk.ints(); r.DiskUsed != nil {
+		total := a.diskTotal
+		r.DiskTotal = &total
 	}
+	r.NetInBps, r.NetInPeak, _ = m.netIn.close()
+	r.NetOutBps, r.NetOutPeak, _ = m.netOut.close()
 	if a.netOK {
 		in, out := a.netIn, a.netOut
 		r.NetIn, r.NetOut = &in, &out
 	}
-	indexes := make([]int, 0, len(a.gpus))
-	for i := range a.gpus {
-		indexes = append(indexes, i)
+	keys := make([]string, 0, len(a.gpus))
+	for key := range a.gpus {
+		keys = append(keys, key)
 	}
-	sort.Ints(indexes)
-	for _, i := range indexes {
-		g := a.gpus[i]
-		rec := gpuRecord{Index: i}
-		if g.utilN > 0 {
-			util := g.utilSum / float64(g.utilN)
-			rec.Util = &util
-		}
-		if g.memN > 0 {
-			mean, peak := int64(g.memSum/float64(g.memN)), g.memPeak
-			rec.MemBytes, rec.MemPeak = &mean, &peak
-		}
+	sort.Slice(keys, func(i, j int) bool {
+		gi, gj := a.gpus[keys[i]], a.gpus[keys[j]]
+		return gi.vendor < gj.vendor || (gi.vendor == gj.vendor && gi.index < gj.index)
+	})
+	for _, key := range keys {
+		g := a.gpus[key]
+		rec := gpuRecord{Vendor: g.vendor, Index: g.index, Name: g.name}
+		rec.Util, rec.UtilPeak = g.util.floats()
+		rec.MemBytes, rec.MemPeak = g.mem.ints()
+		rec.TempC, rec.TempPeakC = g.temp.floats()
+		rec.PowerW, rec.PowerPeakW = g.power.floats()
 		if g.memTotalOK {
 			total := g.memTotal
 			rec.MemTotal = &total
-		}
-		if g.tempOK {
-			temp := g.temp
-			rec.TempC = &temp
-		}
-		if g.powerN > 0 {
-			power := g.powerSum / float64(g.powerN)
-			rec.PowerW = &power
 		}
 		if g.powerCapOK {
 			limit := g.powerCap
@@ -554,6 +620,9 @@ func (c *cgroupReader) readV2(s *sample) {
 	if usec, ok := keyedValue(filepath.Join(c.Root, "cpu.stat"), "usage_usec"); ok {
 		s.cpu, s.cpuOK = time.Duration(usec)*time.Microsecond, true
 	}
+	if usec, ok := keyedValue(filepath.Join(c.Root, "cpu.stat"), "throttled_usec"); ok {
+		s.throttled, s.throttledOK = time.Duration(usec)*time.Microsecond, true
+	}
 	if fields := strings.Fields(readTrim(filepath.Join(c.Root, "cpu.max"))); len(fields) == 2 && fields[0] != "max" {
 		quota, err1 := strconv.ParseFloat(fields[0], 64)
 		period, err2 := strconv.ParseFloat(fields[1], 64)
@@ -586,6 +655,9 @@ func (c *cgroupReader) readV1(s *sample) {
 		if ok1 && ok2 {
 			if quota > 0 && period > 0 {
 				s.cpuLimit = math.Min(s.cpuLimit, float64(quota)/float64(period))
+			}
+			if ns, ok := keyedValue(filepath.Join(c.Root, dir, "cpu.stat"), "throttled_time"); ok {
+				s.throttled, s.throttledOK = time.Duration(ns), true
 			}
 			break
 		}
@@ -639,55 +711,4 @@ func keyedValue(path, key string) (int64, bool) {
 		}
 	}
 	return 0, false
-}
-
-// nvidiaSMITimeout bounds an nvidia-smi call: it hangs when the driver is wedged, and nothing must wait on it forever.
-const nvidiaSMITimeout = 10 * time.Second
-
-const gpuQuery = "index,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit"
-
-// nvidiaGPUs reads every GPU's numbers with one nvidia-smi call; none when nvidia-smi isn't usable.
-func nvidiaGPUs(ctx context.Context) []gpuReading {
-	ctx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu="+gpuQuery, "--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return nil
-	}
-	return parseGPUs(string(out))
-}
-
-func parseGPUs(s string) []gpuReading {
-	var gpus []gpuReading
-	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
-		fields := strings.Split(line, ",")
-		if len(fields) != 7 {
-			continue
-		}
-		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil {
-			continue
-		}
-		mib := func(f string) *int64 {
-			if v := number(f); v != nil {
-				b := int64(*v * 1024 * 1024)
-				return &b
-			}
-			return nil
-		}
-		gpus = append(gpus, gpuReading{
-			Index: index, Util: number(fields[1]), MemUsed: mib(fields[2]), MemTotal: mib(fields[3]),
-			TempC: number(fields[4]), PowerW: number(fields[5]), PowerCap: number(fields[6]),
-		})
-	}
-	return gpus
-}
-
-// number parses one nvidia-smi field; "[N/A]", "[Not Supported]" and the like are nil.
-func number(field string) *float64 {
-	v, err := strconv.ParseFloat(strings.TrimSpace(field), 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return nil
-	}
-	return &v
 }

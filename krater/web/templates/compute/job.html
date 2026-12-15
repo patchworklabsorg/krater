@@ -150,43 +150,54 @@
   </div>
   {% if use %}
     <p class="muted">
-      {% if machine_use.fresh %}Now{% else %}Last reported at {{ use.at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %},
-      as the machine's runner measures it every minute. A machine that loses Krater for a while keeps its figures and
-      sends them when it's back.
+      {% if machine_use.fresh %}The last minute{% else %}The minute to {{ use.at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}:
+      its mean, and its peak. The machine's runner measures every 15 seconds; a machine that loses Krater for a while
+      keeps its figures and sends them when it's back.
     </p>
     <dl class="stats stats--compact">
       {% if use.cpu_cores is not none %}
         <div class="stat">
           <dt>CPU</dt>
           <dd>{% if use.cpu_percent is not none %}{{ "%.0f" | format(use.cpu_percent) }}%{% else %}{{ "%.1f" | format(use.cpu_cores) }} cores{% endif %}
-            <span class="stat__note">{{ "%.1f" | format(use.cpu_cores) }} of {{ "%g" | format(use.cpu_limit) }} cores</span></dd>
+            <span class="stat__note">{{ "%.1f" | format(use.cpu_cores) }} of {{ "%g" | format(use.cpu_limit) }} cores{% if use.cpu_peak_percent is not none %}, peak {{ "%.0f" | format(use.cpu_peak_percent) }}%{% endif %}{% if use.cpu_throttled_seconds and use.cpu_throttled_seconds >= 0.5 %}; held back by its CPU limit for {{ "%.0f" | format(use.cpu_throttled_seconds) }} s{% endif %}</span></dd>
         </div>
       {% endif %}
       {% if use.mem_bytes is not none %}
         <div class="stat">
           <dt>Memory</dt>
-          <dd>{{ use.mem_bytes | filesize }} <span class="stat__note">{% if use.mem_limit_bytes %}of {{ use.mem_limit_bytes | filesize }}, {% endif %}the minute's peak</span></dd>
+          <dd>{{ use.mem_bytes | filesize }}
+            <span class="stat__note">{% if use.mem_peak_bytes is not none %}peak {{ use.mem_peak_bytes | filesize }}{% endif %}{% if use.mem_limit_bytes %} of {{ use.mem_limit_bytes | filesize }}{% endif %}</span></dd>
         </div>
       {% endif %}
       {% for gpu in use.gpus %}
-        {% set vram = gpu.mem_peak_bytes if gpu.mem_peak_bytes is defined else gpu.mem_bytes %}
+        {% set vram = gpu.mem_bytes if gpu.mem_bytes is defined else gpu.mem_peak_bytes %}
         <div class="stat">
-          <dt>GPU {{ gpu.index }}</dt>
+          <dt>GPU {{ gpu.index }}{% if gpu.vendor != "nvidia" %} ({{ "AMD" if gpu.vendor == "amd" else "Intel" }}){% endif %}</dt>
           <dd>{% if gpu.util is defined %}{{ "%.0f" | format(gpu.util) }}%{% else %}&ndash;{% endif %}
             <span class="stat__note">
-              {%- set parts = [] -%}
-              {%- if vram is defined and vram is not none %}{% set _ = parts.append((vram | filesize) ~ ((" of " ~ (gpu.mem_total_bytes | filesize)) if gpu.mem_total_bytes is defined else "")) %}{% endif -%}
-              {%- if gpu.temp_c is defined %}{% set _ = parts.append("%.0f °C" | format(gpu.temp_c)) %}{% endif -%}
-              {%- if gpu.power_w is defined %}{% set _ = parts.append("%.0f W" | format(gpu.power_w)) %}{% endif -%}
-              {{ parts | join(" · ") }}
+              {%- if gpu.name is defined %}{{ gpu.name }}<br>{% endif -%}
+              {%- if gpu.util_peak is defined %}peak {{ "%.0f" | format(gpu.util_peak) }}%<br>{% endif -%}
+              {%- if vram is defined and vram is not none -%}
+                {{ vram | filesize }}{% if gpu.mem_total_bytes is defined %} of {{ gpu.mem_total_bytes | filesize }}{% endif %}{% if gpu.mem_peak_bytes is defined %}, peak {{ gpu.mem_peak_bytes | filesize }}{% endif %}<br>
+              {%- endif -%}
+              {%- if gpu.temp_c is defined %}{{ "%.0f" | format(gpu.temp_c) }} &deg;C{% if gpu.temp_peak_c is defined %} (peak {{ "%.0f" | format(gpu.temp_peak_c) }}){% endif %}{% endif -%}
+              {%- if gpu.temp_c is defined and gpu.power_w is defined %}, {% endif -%}
+              {%- if gpu.power_w is defined %}{{ "%.0f" | format(gpu.power_w) }} W{% if gpu.power_peak_w is defined %} (peak {{ "%.0f" | format(gpu.power_peak_w) }}){% endif %}{% endif -%}
             </span></dd>
         </div>
       {% endfor %}
       {% if use.disk_total_bytes %}
-        {% set disk_full = use.disk_used_bytes * 100 >= use.disk_total_bytes * 90 %}
+        {% set disk_full = (use.disk_peak_bytes or use.disk_used_bytes) * 100 >= use.disk_total_bytes * 90 %}
         <div class="stat{% if disk_full %} stat--bad{% endif %}">
           <dt>Disk</dt>
-          <dd>{{ use.disk_used_bytes | filesize }} <span class="stat__note">of {{ use.disk_total_bytes | filesize }}{% if disk_full %}: nearly full{% endif %}</span></dd>
+          <dd>{{ use.disk_used_bytes | filesize }} <span class="stat__note">{% if use.disk_peak_bytes is not none %}peak {{ use.disk_peak_bytes | filesize }} {% endif %}of {{ use.disk_total_bytes | filesize }}{% if disk_full %}: nearly full{% endif %}</span></dd>
+        </div>
+      {% endif %}
+      {% if use.net_bps is not none %}
+        <div class="stat">
+          <dt>Network</dt>
+          <dd>{{ use.net_bps | int | filesize }}/s
+            <span class="stat__note">{{ (use.net_in_bps or 0) | int | filesize }}/s in, {{ (use.net_out_bps or 0) | int | filesize }}/s out{% if use.net_peak_bps is not none %}; peak {{ use.net_peak_bps | int | filesize }}/s{% endif %}</span></dd>
         </div>
       {% endif %}
       {% if use.oom_kills %}
@@ -202,6 +213,10 @@
     {% endif %}
     {% if machine_use.charts %}
       <div class="metric-charts">
+        <ul class="chart-legend">
+          <li><span class="chart-key chart-key--line" aria-hidden="true"></span> Each minute's mean</li>
+          <li><span class="chart-key chart-key--band" aria-hidden="true"></span> Up to its peak</li>
+        </ul>
         {% for chart in machine_use.charts %}
           <figure>
             <figcaption>{{ chart.caption }}, last {{ machine_use.hours }} hours (UTC)</figcaption>

@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,16 +18,25 @@ import (
 func f64(v float64) *float64 { return &v }
 func i64(v int64) *int64     { return &v }
 
-func TestAMinuteOfSamplesBecomesOneRecord(t *testing.T) {
+func TestAMinuteKeepsTheMeanAndPeakOfEveryFigure(t *testing.T) {
 	m := &Metrics{}
 	t0 := time.Now()
-	gpu := func(util float64, mem int64, temp float64) []gpuReading {
-		return []gpuReading{{Index: 0, Util: f64(util), MemUsed: i64(mem), MemTotal: i64(80 << 30), TempC: f64(temp), PowerW: f64(200), PowerCap: f64(300)}}
+	gpu := func(util float64, mem int64, temp, power float64) []gpuReading {
+		return []gpuReading{{Vendor: "amd", Index: 0, Name: "AMD Instinct MI300X", Util: f64(util), MemUsed: i64(mem),
+			MemTotal: i64(192 << 30), TempC: f64(temp), PowerW: f64(power), PowerCap: f64(750)}}
 	}
-	m.add(sample{at: t0, cpu: 0, cpuOK: true, cpuLimit: 8, mem: 1 << 30, memOK: true, memLimit: 16 << 30, limitOK: true, gpus: gpu(20, 10<<30, 60)})
-	m.add(sample{at: t0.Add(30 * time.Second), cpu: 60 * time.Second, cpuOK: true, cpuLimit: 8, mem: 3 << 30, memOK: true, memLimit: 16 << 30, limitOK: true, gpus: gpu(80, 30<<30, 70)})
-	m.add(sample{at: t0.Add(60 * time.Second), cpu: 120 * time.Second, cpuOK: true, cpuLimit: 8, mem: 2 << 30, memOK: true, memLimit: 16 << 30, limitOK: true,
-		oom: 1, oomOK: true, diskUsed: 5, diskTotal: 10, diskOK: true, netIn: 7, netOut: 9, netOK: true, gpus: gpu(50, 20<<30, 65)})
+	base := sample{cpuOK: true, cpuLimit: 8, throttledOK: true, memOK: true, memLimit: 16 << 30, limitOK: true,
+		diskOK: true, diskTotal: 100, netOK: true}
+	at := func(sec int, cpu, throttled time.Duration, mem, disk int64, in, out uint64, gpus []gpuReading) sample {
+		s := base
+		s.at, s.cpu, s.throttled, s.mem, s.diskUsed, s.netIn, s.netOut, s.gpus = t0.Add(time.Duration(sec)*time.Second), cpu, throttled, mem, disk, in, out, gpus
+		return s
+	}
+	m.add(at(0, 0, 0, 1<<30, 4, 0, 0, gpu(20, 10<<30, 60, 200)))
+	m.add(at(30, 90*time.Second, 6*time.Second, 3<<30, 5, 3000, 300, gpu(80, 30<<30, 70, 300)))
+	last := at(60, 120*time.Second, 6*time.Second, 2<<30, 6, 3600, 1200, gpu(50, 20<<30, 65, 250))
+	last.oom, last.oomOK = 1, true
+	m.add(last)
 	m.closeRecord()
 
 	got := m.pending(10)
@@ -35,18 +47,41 @@ func TestAMinuteOfSamplesBecomesOneRecord(t *testing.T) {
 	if r.Seq != 1 || r.Samples != 3 || r.Seconds != 60 {
 		t.Fatalf("seq %d samples %d seconds %v", r.Seq, r.Samples, r.Seconds)
 	}
-	if *r.CPUCores != 2 || *r.CPULimit != 8 {
-		t.Fatalf("cpu %v of %v, want 2 of 8", *r.CPUCores, *r.CPULimit)
+	// CPU: 90 s in the first 30 s (3 cores), 30 s in the next 30 s (1 core).
+	if *r.CPUCores != 2 || *r.CPUPeakCores != 3 || *r.CPULimit != 8 || *r.CPUThrottledS != 6 {
+		t.Fatalf("cpu mean %v peak %v of %v, throttled %v s", *r.CPUCores, *r.CPUPeakCores, *r.CPULimit, *r.CPUThrottledS)
 	}
-	if *r.MemBytes != 2<<30 || *r.MemPeak != 3<<30 || *r.MemLimit != 16<<30 {
-		t.Fatalf("memory mean %d peak %d limit %d", *r.MemBytes, *r.MemPeak, *r.MemLimit)
+	if *r.MemBytes != 2<<30 || *r.MemPeak != 3<<30 || *r.MemLimit != 16<<30 || *r.OOMKills != 1 {
+		t.Fatalf("memory mean %d peak %d limit %d oom %d", *r.MemBytes, *r.MemPeak, *r.MemLimit, *r.OOMKills)
 	}
-	if *r.OOMKills != 1 || *r.DiskUsed != 5 || *r.DiskTotal != 10 || *r.NetIn != 7 || *r.NetOut != 9 {
-		t.Fatalf("oom/disk/net: %+v", r)
+	if *r.DiskUsed != 5 || *r.DiskPeak != 6 || *r.DiskTotal != 100 {
+		t.Fatalf("disk mean %d peak %d of %d", *r.DiskUsed, *r.DiskPeak, *r.DiskTotal)
+	}
+	// In: 3000 B in 30 s (100 B/s), then 600 in 30 s; out: 300, then 900 (30 B/s).
+	if *r.NetIn != 3600 || *r.NetInBps != 60 || *r.NetInPeak != 100 || *r.NetOutBps != 20 || *r.NetOutPeak != 30 {
+		t.Fatalf("net total %d, in %v/s peak %v, out %v/s peak %v", *r.NetIn, *r.NetInBps, *r.NetInPeak, *r.NetOutBps, *r.NetOutPeak)
 	}
 	g := r.GPUs[0]
-	if *g.Util != 50 || *g.MemBytes != 20<<30 || *g.MemPeak != 30<<30 || *g.MemTotal != 80<<30 || *g.TempC != 70 || *g.PowerW != 200 || *g.PowerLimitW != 300 {
-		t.Fatalf("gpu: util %v mem %d peak %d total %d temp %v power %v/%v", *g.Util, *g.MemBytes, *g.MemPeak, *g.MemTotal, *g.TempC, *g.PowerW, *g.PowerLimitW)
+	if g.Vendor != "amd" || g.Name != "AMD Instinct MI300X" || *g.Util != 50 || *g.UtilPeak != 80 ||
+		*g.MemBytes != 20<<30 || *g.MemPeak != 30<<30 || *g.MemTotal != 192<<30 ||
+		*g.TempC != 65 || *g.TempPeakC != 70 || *g.PowerW != 250 || *g.PowerPeakW != 300 || *g.PowerLimitW != 750 {
+		t.Fatalf("gpu: %+v", g)
+	}
+}
+
+func TestACPUOnlyMachineReportsEverythingButGPUs(t *testing.T) {
+	m := &Metrics{}
+	t0 := time.Now()
+	m.add(sample{at: t0, cpu: 0, cpuOK: true, cpuLimit: 4, mem: 5, memOK: true})
+	m.add(sample{at: t0.Add(time.Minute), cpu: 4 * time.Minute, cpuOK: true, cpuLimit: 4, mem: 7, memOK: true})
+	m.closeRecord()
+	r := m.pending(1)[0]
+	if r.GPUs != nil || *r.CPUCores != 4 || *r.MemPeak != 7 {
+		t.Fatalf("record %+v", r)
+	}
+	data, _ := json.Marshal(r)
+	if strings.Contains(string(data), "gpus") {
+		t.Fatalf("a CPU-only record mentions GPUs: %s", data)
 	}
 }
 
@@ -166,15 +201,95 @@ func TestWithoutACgroupThereAreNoHostWideNumbers(t *testing.T) {
 }
 
 func TestParsesNvidiaSMIForEachGPU(t *testing.T) {
-	gpus := parseGPUs("0, 97, 40000, 81920, 71, 312.45, 400.00\n1, 0, 1, 81920, 35, [N/A], [Not Supported]\nbad line\n")
+	gpus := parseNvidia("0, 97, 40000, 81920, 71, 312.45, 400.00, NVIDIA H100 80GB HBM3\n" +
+		"1, 0, 1, 81920, 35, [N/A], [Not Supported], NVIDIA H100, with a comma\nbad line\n")
 	if len(gpus) != 2 {
 		t.Fatalf("gpus = %d", len(gpus))
 	}
-	if *gpus[0].Util != 97 || *gpus[0].MemUsed != 40000<<20 || *gpus[0].MemTotal != 81920<<20 || *gpus[0].PowerW != 312.45 {
+	if gpus[0].Vendor != "nvidia" || gpus[0].Name != "NVIDIA H100 80GB HBM3" || *gpus[0].Util != 97 ||
+		*gpus[0].MemUsed != 40000<<20 || *gpus[0].MemTotal != 81920<<20 || *gpus[0].PowerW != 312.45 {
 		t.Fatalf("gpu 0: %+v", gpus[0])
 	}
-	if gpus[1].Index != 1 || gpus[1].PowerW != nil || gpus[1].PowerCap != nil || *gpus[1].TempC != 35 {
+	if gpus[1].Index != 1 || gpus[1].PowerW != nil || gpus[1].PowerCap != nil || *gpus[1].TempC != 35 ||
+		gpus[1].Name != "NVIDIA H100, with a comma" {
 		t.Fatalf("gpu 1: %+v", gpus[1])
+	}
+}
+
+// amdCard writes card<n> as the amdgpu driver shows it in sysfs, with render node renderD<128+n>.
+func amdCard(t *testing.T, drm string, n int) {
+	t.Helper()
+	device := filepath.Join(drm, "card"+strconv.Itoa(n), "device")
+	files := map[string]string{
+		"gpu_busy_percent": "87\n", "mem_info_vram_used": strconv.Itoa(60<<30) + "\n",
+		"mem_info_vram_total": strconv.Itoa(192<<30) + "\n", "product_name": "AMD Instinct MI300X\n",
+		"hwmon/hwmon3/temp1_input": "54000\n", "hwmon/hwmon3/power1_average": "512000000\n",
+		"hwmon/hwmon3/power1_cap": "750000000\n", "drm/renderD" + strconv.Itoa(128+n) + "/dev": "226:128\n",
+	}
+	for name, content := range files {
+		writeCgroup(t, device, name, content)
+	}
+	if err := os.MkdirAll(filepath.Join(drm, "drivers", "amdgpu"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(drm, "drivers", "amdgpu"), filepath.Join(device, "driver")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadsTheContainersAMDGPUsFromSysfsAndNotTheHostsOthers(t *testing.T) {
+	root := t.TempDir()
+	drm, dev := filepath.Join(root, "drm"), filepath.Join(root, "dri")
+	amdCard(t, drm, 0) // another renter's: its render node isn't in this container
+	amdCard(t, drm, 1)
+	writeCgroup(t, drm, "card1-DP-1/status", "disconnected\n")
+	writeCgroup(t, dev, "renderD129", "")
+	g := &GPUs{DRM: drm, Dev: dev}
+
+	gpus := g.Read(context.Background())
+
+	if len(gpus) != 1 {
+		t.Fatalf("gpus = %+v, want only card1", gpus)
+	}
+	gpu := gpus[0]
+	if gpu.Vendor != "amd" || gpu.Index != 0 || gpu.Name != "AMD Instinct MI300X" || *gpu.Util != 87 ||
+		*gpu.MemUsed != 60<<30 || *gpu.MemTotal != 192<<30 || *gpu.TempC != 54 || *gpu.PowerW != 512 || *gpu.PowerCap != 750 {
+		t.Fatalf("gpu %+v", gpu)
+	}
+	if util, ok := g.MeanUtil(context.Background()); !ok || util != 87 {
+		t.Fatalf("heartbeat util %v %v", util, ok)
+	}
+}
+
+func TestParsesXPUSMIDumpByItsHeaders(t *testing.T) {
+	gpus := parseXPUDump("Timestamp, DeviceId, GPU Utilization (%), GPU Power (W), GPU Core Temperature (Celsius Degree), GPU Memory Used (MiB)\n" +
+		"06:14:46.000,    0, 93.50, 410.20, 61.00, 40960.00\n" +
+		"06:14:46.000,    1, N/A, 98.00, 40.00, 512.00\n")
+	if len(gpus) != 2 {
+		t.Fatalf("gpus = %+v", gpus)
+	}
+	if gpus[0].Vendor != "intel" || *gpus[0].Util != 93.5 || *gpus[0].PowerW != 410.2 || *gpus[0].TempC != 61 || *gpus[0].MemUsed != 40960<<20 {
+		t.Fatalf("gpu 0 %+v", gpus[0])
+	}
+	if gpus[1].Index != 1 || gpus[1].Util != nil {
+		t.Fatalf("gpu 1 %+v", gpus[1])
+	}
+}
+
+func TestAMachineWithoutGPUToolsHasNoGPUsAndStopsAsking(t *testing.T) {
+	calls := 0
+	missing := func(context.Context) ([]byte, error) {
+		calls++
+		return nil, &exec.Error{Name: "nvidia-smi", Err: exec.ErrNotFound}
+	}
+	g := &GPUs{DRM: t.TempDir(), Dev: t.TempDir(), NvidiaSMI: missing, XPUSMI: missing}
+	for i := 0; i < 3; i++ {
+		if gpus := g.Read(context.Background()); gpus != nil {
+			t.Fatalf("gpus = %+v", gpus)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("tools run %d times, want once each", calls)
 	}
 }
 
@@ -239,7 +354,7 @@ func (k *metricsKrater) handle(w http.ResponseWriter, r *http.Request) {
 func fastMetrics() *Metrics {
 	return &Metrics{
 		GPU: func(context.Context) []gpuReading {
-			return []gpuReading{{Index: 0, Util: f64(50)}}
+			return []gpuReading{{Vendor: "nvidia", Index: 0, Util: f64(50)}}
 		},
 		SampleEvery: 2 * time.Millisecond, RecordEvery: 10 * time.Millisecond, UploadEvery: 15 * time.Millisecond,
 		MaxBackoff: 40 * time.Millisecond, OldKrater: time.Hour, MaxRecords: 1000, MaxBatch: 4,

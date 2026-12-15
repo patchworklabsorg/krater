@@ -31,6 +31,10 @@ MAX_ROWS_PER_WINDOW = 2 * 26 * 60
 MAX_GPUS = 16
 #: How far over its CPU limit a minute may read before the figure is dropped as untrue (more is clamped to the limit).
 CPU_OVERSHOOT = 1.5
+#: The GPU makers a runner reads (runner/gpus.go).
+GPU_VENDORS = ("amd", "intel", "nvidia")
+#: The fastest network a record may claim, bytes per second (800 Gbit/s).
+MAX_BPS = 1e11
 _BOOT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _MAX_BYTES = 1 << 50  # a petabyte: more than any machine Krater rents
 
@@ -53,26 +57,40 @@ def _whole(value: Any, high: int = _MAX_BYTES) -> int | None:
 def _gpus(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
-    gpus: dict[int, dict[str, Any]] = {}
+    gpus: dict[tuple[str, int], dict[str, Any]] = {}
     for entry in raw[:MAX_GPUS]:
         if not isinstance(entry, dict):
             continue
         index = _whole(entry.get("index"), 63)
-        if index is None or index in gpus:
+        vendor = entry.get("vendor", "nvidia")  # the first runners named no vendor, and read only nvidia-smi
+        if index is None or vendor not in GPU_VENDORS or (vendor, index) in gpus:
             continue
-        gpu: dict[str, Any] = {"index": index}
+        gpu: dict[str, Any] = {"vendor": vendor, "index": index}
+        name = entry.get("name")
+        if isinstance(name, str) and name.strip():
+            gpu["name"] = name.strip()[:80]
         figures = {
             "util": _number(entry.get("util"), 0, 100),
+            "util_peak": _number(entry.get("util_peak"), 0, 100),
             "mem_bytes": _whole(entry.get("mem_bytes")),
             "mem_peak_bytes": _whole(entry.get("mem_peak_bytes")),
             "mem_total_bytes": _whole(entry.get("mem_total_bytes")),
             "temp_c": _number(entry.get("temp_c"), -50, 150),
+            "temp_peak_c": _number(entry.get("temp_peak_c"), -50, 150),
             "power_w": _number(entry.get("power_w"), 0, 5000),
+            "power_peak_w": _number(entry.get("power_peak_w"), 0, 5000),
             "power_limit_w": _number(entry.get("power_limit_w"), 0, 5000),
         }
         gpu.update({key: value for key, value in figures.items() if value is not None})
-        gpus[index] = gpu
-    return [gpus[i] for i in sorted(gpus)]
+        gpus[(vendor, index)] = gpu
+    return [gpus[key] for key in sorted(gpus)]
+
+
+def _cores(value: Any, limit: float | None) -> float | None:
+    """Cores busy: up to CPU_OVERSHOOT times the limit counts as the limit (a maxed-out container reads a little
+    over it, since the runner's own reads are throttled with it); more is dropped as untrue."""
+    cores = _number(value, 0, limit * CPU_OVERSHOOT if limit else 1024)
+    return min(cores, limit) if cores is not None and limit else cores
 
 
 def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> dict[str, Any] | None:
@@ -86,28 +104,32 @@ def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> di
     # Not before the machine was rented: nothing ran on it then.
     if instance.created_at is not None and sampled_at < instance.created_at - timedelta(minutes=2):
         return None
+    seconds = _number(raw.get("seconds"), 0, 3600) or 0.0
     cpu_limit = _number(raw.get("cpu_limit"), 0, 1024)
-    cpu_cores = _number(raw.get("cpu_cores"), 0, cpu_limit * CPU_OVERSHOOT if cpu_limit else 1024)
-    if cpu_cores is not None and cpu_limit:
-        # A maxed-out container reads a little over its limit (the runner's own reads are throttled with it).
-        cpu_cores = min(cpu_cores, cpu_limit)
     return {
         "job_id": instance.job_id,
         "instance_id": instance.id,
         "boot": boot,
         "seq": seq,
         "sampled_at": sampled_at,
-        "seconds": _number(raw.get("seconds"), 0, 3600) or 0.0,
-        "cpu_cores": cpu_cores,
+        "seconds": seconds,
+        "cpu_cores": _cores(raw.get("cpu_cores"), cpu_limit),
+        "cpu_peak_cores": _cores(raw.get("cpu_peak_cores"), cpu_limit),
         "cpu_limit": cpu_limit,
+        "cpu_throttled_seconds": _number(raw.get("cpu_throttled_seconds"), 0, max(seconds, 60) * 1024),
         "mem_bytes": _whole(raw.get("mem_bytes")),
         "mem_peak_bytes": _whole(raw.get("mem_peak_bytes")),
         "mem_limit_bytes": _whole(raw.get("mem_limit_bytes")),
         "oom_kills": _whole(raw.get("oom_kills"), 1 << 40),
         "disk_used_bytes": _whole(raw.get("disk_used_bytes")),
+        "disk_peak_bytes": _whole(raw.get("disk_peak_bytes")),
         "disk_total_bytes": _whole(raw.get("disk_total_bytes")),
         "net_in_bytes": _whole(raw.get("net_in_bytes")),
         "net_out_bytes": _whole(raw.get("net_out_bytes")),
+        "net_in_bps": _number(raw.get("net_in_bps"), 0, MAX_BPS),
+        "net_in_peak_bps": _number(raw.get("net_in_peak_bps"), 0, MAX_BPS),
+        "net_out_bps": _number(raw.get("net_out_bps"), 0, MAX_BPS),
+        "net_out_peak_bps": _number(raw.get("net_out_peak_bps"), 0, MAX_BPS),
         "gpus": _gpus(raw.get("gpus")),
     }
 
@@ -156,91 +178,122 @@ def for_job(session: Session, job: ComputeJob, *, since: datetime | None = None)
 
 @dataclass(frozen=True)
 class Now:
-    """The newest minute, for a job page's "now" figures. Percentages are of what the container may use."""
+    """The newest minute, for a job page's "now" figures: each a mean and a peak. Percentages are of what the
+    container may use."""
 
     at: datetime
     cpu_cores: float | None
+    cpu_peak_cores: float | None
     cpu_limit: float | None
     cpu_percent: float | None
+    cpu_peak_percent: float | None
+    cpu_throttled_seconds: float | None
     mem_bytes: int | None
+    mem_peak_bytes: int | None
     mem_limit_bytes: int | None
     oom_kills: int | None
     disk_used_bytes: int | None
+    disk_peak_bytes: int | None
     disk_total_bytes: int | None
+    net_in_bps: float | None
+    net_out_bps: float | None
+    net_bps: float | None
+    net_peak_bps: float | None
     gpus: list[dict[str, Any]]
+
+
+def _percent(cores: float | None, limit: float | None) -> float | None:
+    return min(100.0, cores / limit * 100) if cores is not None and limit else None
+
+
+def _sum(*values: float | None) -> float | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
+
+
+def network_bps(row: ComputeMetric) -> tuple[float | None, float | None]:
+    """Bytes per second received and sent together: the minute's mean, and at most its peak (the two directions'
+    peaks added, which may have come at different moments)."""
+    return _sum(row.net_in_bps, row.net_out_bps), _sum(row.net_in_peak_bps, row.net_out_peak_bps)
 
 
 def latest(rows: list[ComputeMetric]) -> Now | None:
     if not rows:
         return None
     row = rows[-1]
-    percent = None
-    if row.cpu_cores is not None and row.cpu_limit:
-        percent = min(100.0, row.cpu_cores / row.cpu_limit * 100)
+    net, net_peak = network_bps(row)
     return Now(
         at=row.sampled_at,
         cpu_cores=row.cpu_cores,
+        cpu_peak_cores=row.cpu_peak_cores,
         cpu_limit=row.cpu_limit,
-        cpu_percent=percent,
-        mem_bytes=row.mem_peak_bytes if row.mem_peak_bytes is not None else row.mem_bytes,
+        cpu_percent=_percent(row.cpu_cores, row.cpu_limit),
+        cpu_peak_percent=_percent(row.cpu_peak_cores, row.cpu_limit),
+        cpu_throttled_seconds=row.cpu_throttled_seconds,
+        mem_bytes=row.mem_bytes,
+        mem_peak_bytes=row.mem_peak_bytes,
         mem_limit_bytes=row.mem_limit_bytes,
         oom_kills=row.oom_kills,
         disk_used_bytes=row.disk_used_bytes,
+        disk_peak_bytes=row.disk_peak_bytes,
         disk_total_bytes=row.disk_total_bytes,
+        net_in_bps=row.net_in_bps,
+        net_out_bps=row.net_out_bps,
+        net_bps=net,
+        net_peak_bps=net_peak,
         gpus=list(row.gpus or []),
     )
 
 
-CSV_COLUMNS = (
-    "sampled_at",
-    "instance_id",
-    "seconds",
+_MACHINE_COLUMNS = (
     "cpu_cores",
+    "cpu_peak_cores",
     "cpu_limit",
+    "cpu_throttled_seconds",
     "mem_bytes",
     "mem_peak_bytes",
     "mem_limit_bytes",
     "oom_kills",
     "disk_used_bytes",
+    "disk_peak_bytes",
     "disk_total_bytes",
     "net_in_bytes",
     "net_out_bytes",
-    "gpu_index",
-    "gpu_util",
-    "gpu_mem_bytes",
-    "gpu_mem_peak_bytes",
-    "gpu_mem_total_bytes",
-    "gpu_temp_c",
-    "gpu_power_w",
-    "gpu_power_limit_w",
+    "net_in_bps",
+    "net_in_peak_bps",
+    "net_out_bps",
+    "net_out_peak_bps",
 )
+_GPU_KEYS = (
+    "vendor",
+    "index",
+    "name",
+    "util",
+    "util_peak",
+    "mem_bytes",
+    "mem_peak_bytes",
+    "mem_total_bytes",
+    "temp_c",
+    "temp_peak_c",
+    "power_w",
+    "power_peak_w",
+    "power_limit_w",
+)
+CSV_COLUMNS = ("sampled_at", "instance_id", "seconds", *_MACHINE_COLUMNS, *(f"gpu_{key}" for key in _GPU_KEYS))
+
+
+def _cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    return round(value, 3) if isinstance(value, float) else value
 
 
 def csv_rows(rows: list[ComputeMetric]) -> list[list[Any]]:
     """One line per minute and GPU (one line, with the GPU columns blank, for a minute without GPUs)."""
     out: list[list[Any]] = []
     for row in rows:
-        base = [
-            row.sampled_at.isoformat(),
-            str(row.instance_id),
-            round(row.seconds, 1),
-            *(
-                "" if v is None else (round(v, 3) if isinstance(v, float) else v)
-                for v in (
-                    row.cpu_cores,
-                    row.cpu_limit,
-                    row.mem_bytes,
-                    row.mem_peak_bytes,
-                    row.mem_limit_bytes,
-                    row.oom_kills,
-                    row.disk_used_bytes,
-                    row.disk_total_bytes,
-                    row.net_in_bytes,
-                    row.net_out_bytes,
-                )
-            ),
-        ]
-        keys = ("index", "util", "mem_bytes", "mem_peak_bytes", "mem_total_bytes", "temp_c", "power_w", "power_limit_w")
+        base = [row.sampled_at.isoformat(), str(row.instance_id), round(row.seconds, 1)]
+        base += [_cell(getattr(row, column)) for column in _MACHINE_COLUMNS]
         for gpu in row.gpus or [{}]:
-            out.append(base + [gpu.get(key, "") for key in keys])
+            out.append(base + [_cell(gpu.get(key)) for key in _GPU_KEYS])
     return out

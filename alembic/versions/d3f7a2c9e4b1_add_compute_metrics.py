@@ -1,4 +1,4 @@
-"""add compute_metrics: a minute a row of each rented machine's CPU, memory, GPU, disk and network use
+"""add compute_metrics: a minute a row of each rented machine's CPU, memory, disk, network and GPU use, mean and peak
 
 Revision ID: d3f7a2c9e4b1
 Revises: b4d8f1a6c2e9
@@ -31,15 +31,22 @@ def upgrade() -> None:
         sa.Column("sampled_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("seconds", sa.Float(), nullable=False),
         sa.Column("cpu_cores", sa.Float(), nullable=True),
+        sa.Column("cpu_peak_cores", sa.Float(), nullable=True),
         sa.Column("cpu_limit", sa.Float(), nullable=True),
+        sa.Column("cpu_throttled_seconds", sa.Float(), nullable=True),
         sa.Column("mem_bytes", sa.BigInteger(), nullable=True),
         sa.Column("mem_peak_bytes", sa.BigInteger(), nullable=True),
         sa.Column("mem_limit_bytes", sa.BigInteger(), nullable=True),
         sa.Column("oom_kills", sa.BigInteger(), nullable=True),
         sa.Column("disk_used_bytes", sa.BigInteger(), nullable=True),
+        sa.Column("disk_peak_bytes", sa.BigInteger(), nullable=True),
         sa.Column("disk_total_bytes", sa.BigInteger(), nullable=True),
         sa.Column("net_in_bytes", sa.BigInteger(), nullable=True),
         sa.Column("net_out_bytes", sa.BigInteger(), nullable=True),
+        sa.Column("net_in_bps", sa.Float(), nullable=True),
+        sa.Column("net_in_peak_bps", sa.Float(), nullable=True),
+        sa.Column("net_out_bps", sa.Float(), nullable=True),
+        sa.Column("net_out_peak_bps", sa.Float(), nullable=True),
         sa.Column("gpus", postgresql.JSONB(astext_type=sa.Text()), server_default="[]", nullable=False),
         sa.ForeignKeyConstraint(["instance_id"], ["compute_instances.id"]),
         sa.ForeignKeyConstraint(["job_id"], ["compute_jobs.id"]),

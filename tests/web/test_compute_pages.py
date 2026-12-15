@@ -829,13 +829,35 @@ def _minute(seq: int, age: float, **figures) -> dict:
         "age_seconds": age,
         "seconds": 60,
         "cpu_cores": 2.0,
+        "cpu_peak_cores": 6.0,
         "cpu_limit": 8,
+        "cpu_throttled_seconds": 3.0,
         "mem_bytes": 3 << 30,
         "mem_peak_bytes": 4 << 30,
         "mem_limit_bytes": 16 << 30,
-        "disk_used_bytes": 30 << 30,
+        "disk_used_bytes": 29 << 30,
+        "disk_peak_bytes": 30 << 30,
         "disk_total_bytes": 32 << 30,
-        "gpus": [{"index": 0, "util": 88, "mem_peak_bytes": 10 << 30, "mem_total_bytes": 12 << 30, "temp_c": 70}],
+        "net_in_bps": 3 << 20,
+        "net_in_peak_bps": 8 << 20,
+        "net_out_bps": 1 << 20,
+        "net_out_peak_bps": 2 << 20,
+        "gpus": [
+            {
+                "vendor": "nvidia",
+                "index": 0,
+                "name": "NVIDIA RTX 3060",
+                "util": 88,
+                "util_peak": 99,
+                "mem_bytes": 9 << 30,
+                "mem_peak_bytes": 10 << 30,
+                "mem_total_bytes": 12 << 30,
+                "temp_c": 70,
+                "temp_peak_c": 74,
+                "power_w": 150,
+                "power_peak_w": 170,
+            }
+        ],
         **figures,
     }
 
@@ -848,13 +870,37 @@ def test_the_job_page_shows_the_machines_use(client: TestClient, login_as, proje
     page = client.get(f"/projects/{project.id}/compute/{job.id}").text
 
     assert 'id="machine-use"' in page
-    assert "25%" in page and "2.0 of 8 cores" in page
-    assert "4.0 GB" in page and "of 16.0 GB" in page
-    assert "GPU 0" in page and "88%" in page and "10.0 GB of 12.0 GB · 70 °C" in page
-    assert "30.0 GB" in page and "of 32.0 GB: nearly full" in page
+    assert "25%" in page and "2.0 of 8 cores, peak 75%; held back by its CPU limit for 3 s" in page
+    assert "3.0 GB" in page and "peak 4.0 GB of 16.0 GB" in page
+    assert "GPU 0</dt>" in page and "88%" in page and "NVIDIA RTX 3060" in page and "peak 99%" in page
+    assert "9.0 GB of 12.0 GB, peak 10.0 GB" in page and "70 &deg;C (peak 74), 150 W (peak 170)" in page
+    assert "peak 30.0 GB of 32.0 GB: nearly full" in page
+    assert "4.0 MB/s" in page and "3.0 MB/s in, 1.0 MB/s out; peak 10.0 MB/s" in page
     assert "Killed for memory" in page and "processes since the machine started" in page
-    assert page.count('class="chart chart--metric"') == 4
+    assert page.count('class="chart chart--metric"') == 5  # CPU, memory, GPU use, GPU memory, network
+    assert page.count('class="chart__band"') == 5
     assert f"/projects/{project.id}/compute/{job.id}/metrics.csv" in page
+
+
+def test_a_cpu_only_machine_shows_no_gpu(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _running_with_metrics(db_session, project, member, [_minute(n, age=300 - n * 60, gpus=[]) for n in (1, 2, 3)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "25%" in page and "Memory" in page
+    assert "GPU 0" not in page and "GPU use" not in page
+    assert page.count('class="chart chart--metric"') == 3  # CPU, memory, network
+
+
+def test_an_amd_gpu_is_named_as_such(client: TestClient, login_as, project, db_session, store) -> None:
+    member = login_as(MEMBER_SUB)
+    amd = [{"vendor": "amd", "index": 0, "name": "AMD Instinct MI300X", "util": 61, "mem_total_bytes": 192 << 30}]
+    job = _running_with_metrics(db_session, project, member, [_minute(1, 30, gpus=amd)])
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+    assert "GPU 0 (AMD)" in page and "AMD Instinct MI300X" in page and "61%" in page
 
 
 def test_a_machine_without_figures_says_so(client: TestClient, login_as, project, db_session, store) -> None:

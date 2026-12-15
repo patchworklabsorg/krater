@@ -1,4 +1,5 @@
-"""ComputeMetric: one minute of a rented machine's resource use, as its runner measured it (runner/metrics.go).
+"""ComputeMetric: one minute of a rented machine's resource use, mean and peak, as its runner measured it
+(runner/metrics.go).
 
 The runner folds a minute of samples into one record and keeps records while Krater is unreachable, so a record can
 arrive long after its minute; `sampled_at` is when its minute ended, by Krater's clock (the runner sends the record's
@@ -41,22 +42,33 @@ class ComputeMetric(UUIDPrimaryKeyMixin, Base):
     # How long the record covers, seconds (about a minute).
     seconds: Mapped[float] = mapped_column(sa.Float, nullable=False)
 
-    # Cores busy on average, and the cores the container may use.
+    # Each figure is the minute's mean and its peak: for a level the highest sample, for a rate the busiest stretch
+    # between two samples (15 s apart).
+    # Cores busy, and the cores the container may use; seconds its CPU quota held it back in the minute.
     cpu_cores: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_peak_cores: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
     cpu_limit: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
-    # The container's memory working set (use less inactive file cache): mean and peak over the minute, and its limit.
+    cpu_throttled_seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    # The container's memory working set (use less inactive file cache), and its limit.
     mem_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     mem_peak_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     mem_limit_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     # Processes the kernel killed for memory in this container so far (a running total).
     oom_kills: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     disk_used_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    disk_peak_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     disk_total_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
-    # The container's network totals since its job's first start on the machine (runner/netcount.go).
+    # The container's network totals since its job's first start on the machine (runner/netcount.go), and its
+    # throughput in bytes per second.
     net_in_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     net_out_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
-    # One entry per GPU: index, util (mean %), mem_bytes (mean), mem_peak_bytes, mem_total_bytes, temp_c (highest),
-    # power_w (mean), power_limit_w; a figure the GPU didn't give is left out.
+    net_in_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_in_peak_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_out_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_out_peak_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    # One entry per GPU: vendor (nvidia, amd, intel), index, name, util and util_peak (%), mem_bytes, mem_peak_bytes,
+    # mem_total_bytes, temp_c and temp_peak_c, power_w, power_peak_w, power_limit_w; a figure the GPU didn't give is
+    # left out.
     gpus: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
 
     def __repr__(self) -> str:

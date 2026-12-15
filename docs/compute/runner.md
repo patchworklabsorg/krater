@@ -96,20 +96,40 @@ Beside the heartbeat, every runner (jobs and boxes, Dec 2026 on) records what th
 `POST /runner/v1/metrics` (`runner/metrics.go`, `krater/compute/metrics.py`). Its team and admins read it on the
 job's page ("Machine use": the newest figures and charts of the last 24 hours) and download every minute as CSV.
 
-**What it measures.** Every 15 s:
+**What it measures.** Every 15 s it samples the machine; each minute becomes one record that keeps the **mean and
+the peak** of every figure (a GPU's power limit, the memory limit and disk size are kept as they are):
 
-| Figure | From | Kept per minute as |
-|---|---|---|
-| CPU: cores busy, of the cores the container may use | the cgroup's `cpu.stat` `usage_usec` (v1: `cpuacct.usage`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset | mean |
-| Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` | mean, peak; limit |
-| Out-of-memory kills in the container | `memory.events` `oom_kill` (v1: `memory.oom_control`) | running total |
-| Each GPU: use, memory used and total, temperature, power and power limit | one `nvidia-smi --query-gpu` call (10 s timeout) | mean use and power, peak memory, highest temperature |
-| Disk: used and total of `/` | `statfs` | last |
-| Network totals | `netcount.go`, as the heartbeat reports them | last |
+| Figure | From |
+|---|---|
+| CPU: cores busy, of the cores the container may use, and seconds held back by the CPU limit | the cgroup's `cpu.stat` `usage_usec` and `throttled_usec` (v1: `cpuacct.usage`, `cpu.stat` `throttled_time`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset |
+| Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` |
+| Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
+| Disk: used and total of `/` | `statfs` |
+| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| Each GPU: name, use, memory used and total, temperature, power and power limit | below |
+
+A rate (CPU, network) has its mean over the whole minute and its peak over the busiest 15 s; a level (memory, disk,
+GPU figures) has the mean and the highest of its samples.
+
+GPUs, by vendor; a machine has whichever it has, and a CPU-only machine reports everything but GPUs:
+
+- **NVIDIA**: one `nvidia-smi --query-gpu` call (10 s timeout).
+- **AMD**: the `amdgpu` driver's sysfs files (`/sys/class/drm/cardN/device/gpu_busy_percent`, `mem_info_vram_*`,
+  `hwmon` temperature and power). Sysfs shows every card in the host, so the runner counts only a card whose render
+  node (`/dev/dri/renderD*`) is in the container.
+- **Intel**: `xpu-smi dump` (Data Center GPUs), read by its column headers. Without `xpu-smi` an Intel GPU reports
+  nothing, and the runner says so once in its log.
+
+A tool that isn't installed is tried once, not every 15 s. The heartbeat's `gpu_util` (which the idle check reads)
+still comes from `nvidia-smi`; on a machine without it, it is the mean use of the AMD or Intel GPUs.
 
 CPU and memory come only from the container's own cgroup: in a Vast container `/proc/stat` and `/proc/meminfo`
 describe the whole host, other renters included, so without a readable cgroup the runner leaves them out (the one
 exception is `MemTotal` as the memory limit when the cgroup sets none: then the machine's memory is the ceiling).
+When the container sees only the host's root cgroup, nothing from it counts.
+
+When a job's command exits, the runner records the last part-minute and sends what it has (25 s at most) before it
+reports the exit, so a short job keeps its figures.
 
 **When Krater is down.** A minute's samples become one record, numbered (`seq`) within the runner's run (`boot`, a
 random id). Records wait in memory, up to a day of them (then the oldest go, with one log line). Every minute the
@@ -129,7 +149,9 @@ people only: nothing bills, caps or stops on them (the idle check still reads th
 than `KRATER_COMPUTE_METRICS_RETENTION_DAYS` (30) are deleted daily by the worker's `compute_metrics_cleanup`.
 
 A machine keeps the runner it was rented with, so only machines rented after a deploy with this send figures; the
-page says "No figures yet" for the others.
+page says "No figures yet" for the others. The page shows each figure's latest mean with its peak, and each chart
+draws the mean as a line and a band up to the peak. The CSV has one line per minute and GPU (`gpu_vendor`, `gpu_index`
+...), every mean and peak in its own column.
 
 ## When Krater is gone: the machine stops itself
 
