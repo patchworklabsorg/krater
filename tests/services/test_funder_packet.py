@@ -131,8 +131,9 @@ def test_the_packet_holds_exactly_the_chosen_projects(
     assert row.project_id == project.id
     assert (row.title, row.summary, row.compute_use) == ("Rover", "Maps caves.", "Training a mapping model.")
     assert row.status is ProjectStatus.APPROVED
-    assert (row.requested_cents, row.granted_cents) == (1_000, 1_000)
-    assert row.gpu.text == "1× RTX4090 × 12h, interruptible"
+    assert row.gpu.text == "1× RTX4090 for 12 hours (12 GPU-hours), interruptible"
+    # Compute asks go as hardware and hours: the packet holds no dollar amounts.
+    assert not any("cents" in field.name for field in dataclasses.fields(row))
     assert row.team_names == ["Ada Lead", "Bea Builder"]
     assert (row.unnamed, row.team_size) == (0, 2)
     assert row.all_us_residents
@@ -180,12 +181,12 @@ def test_an_approved_project_shows_what_was_approved_not_a_pending_amendment(
 ) -> None:
     project = _approved(db_session, weave, reviewer, lead)
     amendment = projects.start_amendment(db_session, lead, project=project)
-    projects.update_draft(db_session, lead, project=project, budget_requested_cents=5_000)
-    assert amendment.budget_requested_cents == 5_000
+    projects.update_draft(db_session, lead, project=project, budget_estimate=estimate(5_000, name="A100", hours=50.0))
+    assert amendment.budget_estimate["accelerator_name"] == "A100"
 
     [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
 
-    assert row.requested_cents == 1_000
+    assert row.gpu is not None and row.gpu.name == "RTX4090"
 
 
 @pytest.mark.parametrize(
@@ -281,8 +282,6 @@ def test_the_usual_fields_are_ticked_and_the_teams_other_answers_are_not() -> No
         "compute_use",
         "training_data",
         "status",
-        "requested",
-        "granted",
         "gpu",
         "team",
         "residency",
@@ -345,7 +344,6 @@ def test_the_opt_in_answers_come_from_the_application(
     assert row.affiliation == "A contest: Example Robotics Cup"
     assert row.open_source == "Something might stop it: The cup keeps entries private."
     assert row.repo_url == "https://github.com/ada/rover"
-    assert row.full_budget_cents == 10_000
     assert row.full_gpu is not None
 
 
@@ -367,7 +365,13 @@ def test_a_cpu_only_estimate_reads_as_cores_not_a_card() -> None:
         {"accelerator_name": "CPU only", "accelerator_count": 1, "cpu_cores": 16, "hours": 40, "basis": "on_demand"}
     )
 
-    assert gpu is not None and gpu.text == "CPU only, 16 cores × 40h, on-demand"
+    assert gpu is not None and gpu.text == "CPU only, 16 cores for 40 hours (640 core-hours), on-demand"
+
+
+def test_several_gpus_give_the_total_gpu_hours() -> None:
+    gpu = funder_packet.GpuEstimate(count=2, name="A100", hours=1.0, interruptible=False)
+
+    assert gpu.text == "2× A100 for 1 hour (2 GPU-hours), on-demand"
 
 
 def test_the_packet_carries_the_notes_for_ospool_and_never_the_internal_ones(

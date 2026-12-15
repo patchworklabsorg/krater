@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime
 
 from krater.models import ProjectStatus
-from krater.services.funder_packet import GpuEstimate, Packet, PacketRow
+from krater.services.funder_packet import FIELD_KEYS, GpuEstimate, Packet, PacketRow
 from krater.web import funder_export
 
 
@@ -20,8 +20,6 @@ def _row(**fields) -> PacketRow:
         "compute_use": "Training a mapping model.",
         "training_data": "A public cave survey.",
         "status": ProjectStatus.APPROVED,
-        "requested_cents": 12_345,
-        "granted_cents": 10_000,
         "gpu": GpuEstimate(count=2, name="A100", hours=40.0, interruptible=False),
         "team_names": ["Ada Lead", "Bea"],
         "unnamed": 0,
@@ -65,13 +63,13 @@ def test_the_file_name_says_who_and_when() -> None:
 
 
 def test_the_pdf_prints_only_the_packets_fields_in_order() -> None:
-    row = _row(write_up="It maps caves with lidar.", full_budget_cents=50_000)
-    packet = dataclasses.replace(_packet(row), fields=("write_up", "requested", "full_estimate"))
+    row = _row(write_up="It maps caves with lidar.", full_gpu=GpuEstimate(4, "A100", 120.0, False))
+    packet = dataclasses.replace(_packet(row), fields=("write_up", "gpu", "full_estimate"))
 
     assert funder_export.row_fields(packet, row) == [
         ("Write-up", "It maps caves with lidar."),
-        ("Requested", "$123.45"),
-        ("Finished-product estimate", "$500.00, roughly"),
+        ("Compute requested", "2× A100 for 40 hours (80 GPU-hours), on-demand"),
+        ("Finished-product compute", "4× A100 for 120 hours (480 GPU-hours), on-demand"),
     ]
     assert funder_export.to_pdf(packet).startswith(b"%PDF-")
 
@@ -86,9 +84,7 @@ def test_the_usual_fields_are_the_ones_sent_before() -> None:
         "Compute use",
         "Training data",
         "Status",
-        "Requested",
-        "Granted",
-        "Compute estimate",
+        "Compute requested",
         "Team",
         "US residency",
     ]
@@ -208,3 +204,30 @@ def test_the_reviewers_notes_for_ospool_print_only_when_a_project_has_them() -> 
     assert funder_export.row_fields(packet, with_notes)[-1] == ("Notes from Patchwork reviewers", "A careful team.")
     assert "Notes from Patchwork reviewers" not in [label for label, _ in funder_export.row_fields(packet, without)]
     assert funder_export.to_pdf(packet).startswith(b"%PDF-")
+
+
+def test_an_image_on_another_site_is_a_link_not_fetched() -> None:
+    funder_export._register_fonts()
+
+    markup = _markup(
+        funder_export._markdown_flowables(
+            "![Loss curve](https://example.org/loss.png) ![](http://x.org/a.png) ![Local](/projects/x/images/y.png)",
+            funder_export._Styles(),
+        )
+    )
+
+    assert markup == [
+        '[<a href="https://example.org/loss.png" color="#6c3ec1"><u>Image: Loss curve</u></a>] '
+        "(https://example.org/loss.png) "
+        '[<a href="http://x.org/a.png" color="#6c3ec1"><u>Image</u></a>] (http://x.org/a.png) [Image: Local]'
+    ]
+
+
+def test_the_pdf_shows_no_dollar_amounts_for_the_compute_asked_for() -> None:
+    row = _row(full_gpu=GpuEstimate(4, "A100", 120.0, False))
+    # Everything but OSPool usage, which is what the grant's hours are worth, not an ask.
+    packet = dataclasses.replace(_packet(row), fields=tuple(key for key in FIELD_KEYS if key != "ospool_usage"))
+
+    texts = [text for _label, text in funder_export.row_fields(packet, row)]
+
+    assert not any("$" in text for text in texts)

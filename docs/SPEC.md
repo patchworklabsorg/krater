@@ -136,13 +136,15 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   (Oct 31, 2026): a manual selection replaced the automatic list of approved, all-resident teams.
 - **Which fields.** The admin ticks them on the page too (`funder_packet.FIELDS`); the title always goes. Ticked when
   the page opens: summary (the one sentence), how the compute is used, where the training data comes from, status
-  (with the funding hold, if any), the amount requested (the approved revision's, not an amendment in review; for a
-  project never approved, its newest revision's), the amount granted (the ledger ceiling), the compute estimate (card or CPU-only cores,
-  count, hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
+  (with the funding hold, if any), the compute requested (the approved revision's estimate, not an amendment in
+  review; for a project never approved, its newest revision's: card or CPU-only cores, count, hours with the total
+  GPU-hours or core-hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
   US resident, the OSPool usage of a project with an OSPool grant (see "OSPool grants"), and the reviewers' notes for
   OSPool of a project that has them (see "Reviewer notes"; never the internal notes). Unticked until the
   admin ticks them: the write-up, the experience answer, the contest or professor,
-  the open-source answer, the repo link and the finished-product estimate. Names follow the gallery's setting for
+  the open-source answer, the repo link and the finished-product compute (hardware and hours). Compute asks go as
+  hardware and hours, never dollars: the packet holds no amount requested or granted. Maintainer decision (Dec 15,
+  2026). Names follow the gallery's setting for
   members under 18 (`gallery_minor_names`); a member Weave doesn't return is counted, not named. Nothing else, whatever
   is ticked: no emails, Patchwork IDs, demographics, secrets or compute logs. Weave never sends a member's country, so
   the packet gives US residency only. Maintainer decision (Nov 7, 2026): the admin picks the fields.

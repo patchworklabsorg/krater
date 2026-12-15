@@ -39,7 +39,6 @@ from reportlab.platypus import (
 )
 
 from krater.services.funder_packet import FIELDS, Packet, PacketRow
-from krater.web.money import format_cents
 
 FUNDER_NAMES = {"ospool": "OSPool"}
 
@@ -76,12 +75,7 @@ def team_text(row: PacketRow) -> str:
 
 
 def full_estimate_text(row: PacketRow) -> str:
-    parts = []
-    if row.full_budget_cents:
-        parts.append(f"{format_cents(row.full_budget_cents)}, roughly")
-    if row.full_gpu:
-        parts.append(row.full_gpu.text)
-    return "; ".join(parts) or "None given"
+    return row.full_gpu.text if row.full_gpu else "None given"
 
 
 #: Each field's text in the PDF, by `funder_packet.FIELDS` key.
@@ -95,8 +89,6 @@ _VALUES = {
     "compute_use": lambda row: row.compute_use,
     "training_data": lambda row: row.training_data or "Not answered",
     "status": lambda row: row.status_label,
-    "requested": lambda row: format_cents(row.requested_cents),
-    "granted": lambda row: format_cents(row.granted_cents),
     "gpu": lambda row: row.gpu.text if row.gpu else "None given",
     "full_estimate": full_estimate_text,
     "team": team_text,
@@ -107,9 +99,7 @@ _VALUES = {
 #: Fields left out of a project's entry when it has nothing for them, rather than printed blank.
 _ONLY_WHEN_SET = frozenset({"ospool_usage", "ospool_notes"})
 #: Fields Krater writes, a line or two long, printed in the facts table. The rest are members' answers.
-_FACTS = frozenset(
-    {"repo_url", "status", "requested", "granted", "gpu", "full_estimate", "team", "residency", "ospool_usage"}
-)
+_FACTS = frozenset({"repo_url", "status", "gpu", "full_estimate", "team", "residency", "ospool_usage"})
 
 
 def _entries(packet: Packet, row: PacketRow) -> list[tuple[str, str, str]]:
@@ -269,8 +259,14 @@ def _inline(node: SyntaxTreeNode) -> str:
     if kind == "footnote_anchor":  # the web page's link back to the reference
         return ""
     if kind == "image":
+        # A proposal can't hold images Krater hosts (only a final write-up can), so an image is one on another site.
+        # Krater doesn't fetch it, as the team picks the address: the PDF links to it instead.
         alt = _inline_text(node).strip()
-        return f"[Image: {_printable(alt)}]" if alt else "[Image]"
+        label = f"Image: {_printable(alt)}" if alt else "Image"
+        src = str(node.attrs.get("src", ""))
+        if not src.lower().startswith(("http://", "https://")):
+            return f"[{label}]"
+        return f'[<a href="{_attr(src)}" color="{_GRAPE_HEX}"><u>{label}</u></a>] ({_printable(src)})'
     if kind == "link":
         href = str(node.attrs.get("href", ""))
         if not href.lower().startswith(_LINK_SCHEMES):
@@ -397,7 +393,7 @@ def to_pdf(packet: Packet) -> bytes:
             _printable(
                 f"Prepared by Patchwork Labs on {packet.generated_at:%B} {packet.generated_at.day}, "
                 f"{packet.generated_at:%Y}. {len(packet.rows)} project{'s' if len(packet.rows) != 1 else ''}. "
-                "US residency is as Weave reported it when this file was made. Amounts are in US dollars."
+                "US residency is as Weave reported it when this file was made."
             ),
             styles.note,
         ),
