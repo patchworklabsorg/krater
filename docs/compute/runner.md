@@ -346,7 +346,9 @@ stores its sha256). Storage is reached through presigned URLs for this job's own
 (`projects/<project>/jobs/<job>/checkpoints|outputs|logs/`, and its workspace's prefix), single PUTs up to 64 MB and multipart parts above that, so no
 request body passes Cloudflare's cap in front of the storage host. Each URL is signed for its exact size, so a
 machine can't upload more than it asked for, and Krater refuses URLs past the project's storage quota (an admin
-setting, 50 GB by default; replacing a file counts only the difference). Checked against SeaweedFS 4.47 on
+setting, 50 GB by default; replacing a file counts only the difference). The check reuses its listing of the
+project's files for up to 10 minutes (`krater/compute/stored_usage.py`): uploads since are counted by their
+reservations, so a project can't go over, and files deleted elsewhere stay counted until the next listing. Checked against SeaweedFS 4.47 on
 2026-10-11: a body of the signed size gets 200, a bigger or smaller one 403, for single PUTs and parts alike.
 Unfinished multipart uploads are aborted hourly once their job has ended (SeaweedFS lists no start time, so age
 alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, never

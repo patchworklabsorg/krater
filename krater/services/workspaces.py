@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute import stored_usage
 from krater.models import ComputeEvent, ComputeJob, ComputeJobKind, ComputeJobState, ComputeWorkspace, Project
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit, teams
@@ -262,6 +263,7 @@ def delete(session: Session, store: ObjectStore, actor: Actor, *, workspace: Com
     objects = store.list_prefix(workspace.prefix)
     for item in objects:
         store.delete(item.key)
+    stored_usage.forget_stored(store, workspace.project_id, [item.key for item in objects])
     workspace.deleted_at = now
     workspace.deleted_by_id = actor.user.id
     audit.record(
