@@ -153,7 +153,8 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
 
 **Reviewer notes.** Each project has two notes that reviewers and admins write on its page
 (`krater.services.reviewer_notes`): internal notes, which never leave Krater, and notes for OSPool, which go in the
-funder packet when the admin ticks them. Reviewers and admins read and edit both, except on a project they lead, are
+funder packet when the admin ticks them (the project page labels them *Notes for partners*: see "Not named outside
+admin pages"). Reviewers and admins read and edit both, except on a project they lead, are
 on or are invited to; the team never sees either. Each note is at most 10,000 characters, and each save that changes
 one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
 notes, not a comment thread.

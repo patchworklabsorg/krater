@@ -28,11 +28,12 @@ For each ticked project, its title and the fields you tick. Ticked when the page
 how the team will use the compute, where its training data comes from, its status (with *awaiting funding* or
 *awaiting 3rd party review* when it's held), the amount requested and granted, the compute estimate from the application,
 the team's names and size, whether every team member is a verified US resident, and, for a project with an OSPool
-grant, its OSPool usage to date (see [ospool-grants.md](ospool-grants.md)), and the reviewers' **Notes for OSPool**
+grant, its OSPool usage to date (see [ospool-grants.md](ospool-grants.md)), and the reviewers' **Notes for partners**
 when a project has them.
 
 Reviewers and admins write those notes in the **Reviewer notes** box on the project's page. It holds two notes:
-**Internal notes**, which never leave Krater, and **Notes for OSPool**, which go in the PDF. The team never sees either.
+**Internal notes**, which never leave Krater, and **Notes for partners**, which go in the PDF. The team never sees
+either. The project page says "partners", as reviewers never see OSPool named.
 
 Unticked until you tick them, since they're the team's own answers: the write-up, the experience answer, the contest
 or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-product estimate.

@@ -75,8 +75,8 @@ The **Reviewer notes** box on a project's page holds two notes that any reviewer
 never sees:
 
 - **Internal notes:** anything reviewers should know. They never leave Krater.
-- **Notes for OSPool:** what you'd tell OSPool about the project. An admin can include them in the OSPool PDF (see
-  [share-with-ospool.md](share-with-ospool.md)).
+- **Notes for partners:** what you'd tell a funding partner about the project. An admin can include them when
+  sharing the project with a partner.
 
 Each save is recorded in the activity log, with the new text. As with reviewing, you can't see or edit the notes of a
 project you lead, are on the team of, or are invited to.
