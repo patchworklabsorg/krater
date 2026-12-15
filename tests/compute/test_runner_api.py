@@ -424,6 +424,43 @@ def test_the_quota_check_reuses_a_projects_listing(http, machine, store, monkeyp
     assert len(listed) == 2
 
 
+def test_a_slow_quota_check_doesnt_hold_up_other_requests(http, machine, store, monkeypatch) -> None:
+    """The runner's routes ran their blocking work on the event loop: a 16.6 s listing froze every page (2026-12-14)."""
+    import threading
+
+    _, _, token = machine
+    listing, release = threading.Event(), threading.Event()
+    real_list = store.list_prefix
+
+    def slow_list(prefix: str):
+        listing.set()
+        release.wait(timeout=10)
+        return real_list(prefix)
+
+    monkeypatch.setattr(store, "list_prefix", slow_list)
+    results: dict[str, int] = {}
+
+    def upload() -> None:
+        body = {"name": "a.log", "size": 10}
+        results["upload"] = http.post("/runner/v1/files/logs/upload", headers=_auth(token), json=body).status_code
+
+    def page() -> None:
+        results["page"] = http.get("/static/icon.svg").status_code
+
+    uploading = threading.Thread(target=upload)
+    uploading.start()
+    try:
+        assert listing.wait(timeout=5)
+        other = threading.Thread(target=page)
+        other.start()
+        other.join(timeout=3)
+        assert results.get("page") == 200  # answered while the upload is still listing
+    finally:
+        release.set()
+        uploading.join(timeout=10)
+    assert results["upload"] == 200
+
+
 def test_an_upload_landing_after_the_listing_still_counts_once_its_urls_expire(
     http, machine, store, db_session, admin, monkeypatch
 ) -> None:  # noqa: F811
