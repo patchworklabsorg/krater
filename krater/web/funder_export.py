@@ -3,8 +3,9 @@ of the text, so the PDF escapes reportlab's markup and leaves out characters its
 
 Each project is its title, then its fields in the packet's order: short facts (status, amounts, team ...) in a small
 table, and the answers members wrote as paragraphs that flow across pages. An answer is never put in a table cell:
-reportlab can't split a cell across pages, so one long answer would stop the whole export. The write-up is Markdown
-(the portal renders it so); the other answers are plain text with line breaks, as the portal shows them."""
+reportlab can't split a cell across pages, so one long answer would stop the whole export. Every answer is read as
+Markdown: the write-up is Markdown in the portal, and members write it in their other answers too, which would
+otherwise reach a funder as raw `##` and `**`. Plain text reads the same either way, line breaks included."""
 
 from __future__ import annotations
 
@@ -108,8 +109,6 @@ _ONLY_WHEN_SET = frozenset({"ospool_usage"})
 _FACTS = frozenset(
     {"repo_url", "status", "requested", "granted", "gpu", "full_estimate", "team", "residency", "ospool_usage"}
 )
-#: Answers written in Markdown.
-_MARKDOWN = frozenset({"write_up"})
 
 
 def _entries(packet: Packet, row: PacketRow) -> list[tuple[str, str, str]]:
@@ -224,17 +223,9 @@ class _Styles:
         return ParagraphStyle(f"{style.name}_{indent:g}", parent=style, leftIndent=style.leftIndent + indent, **changes)
 
 
-_BLANK_LINE = re.compile(r"\n\s*\n")
-
-
-def _plain_flowables(text: str, styles: _Styles) -> list[Flowable]:
-    """A plain-text answer: one paragraph per blank-line-separated block, its single line breaks kept."""
-    blocks = [block.strip() for block in _BLANK_LINE.split(_clean(text).strip())]
-    return [Paragraph(escape(block).replace("\n", "<br/>"), styles.body) for block in blocks if block.strip()]
-
-
-# The write-up as the portal parses it (`krater.web.textfmt`): CommonMark plus GitHub's tables, strikethrough and
-# bare links, footnotes, raw HTML off, a single line break kept. Task lists stay as the "[ ]" the member typed.
+# Answers parsed as the portal parses the write-up (`krater.web.textfmt`): CommonMark plus GitHub's tables,
+# strikethrough and bare links, footnotes, raw HTML off, a single line break kept. Task lists stay as the "[ ]" the
+# member typed.
 _markdown = (
     MarkdownIt("commonmark", {"html": False, "breaks": True, "linkify": True})
     .enable(["table", "strikethrough", "linkify"])
@@ -387,7 +378,7 @@ def _project(packet: Packet, row: PacketRow, styles: _Styles) -> list[Flowable]:
         if key in _FACTS:
             continue
         out.append(Paragraph(_printable(label), styles.answer_label))
-        answer = _markdown_flowables(text, styles) if key in _MARKDOWN else _plain_flowables(text, styles)
+        answer = _markdown_flowables(text, styles)
         out.extend(answer or [Paragraph("None given", styles.body)])
     out.append(Spacer(1, 0.15 * inch))
     out.append(HRFlowable(width="100%", thickness=0.75, color=_HAIRLINE, spaceBefore=0, spaceAfter=0.2 * inch))

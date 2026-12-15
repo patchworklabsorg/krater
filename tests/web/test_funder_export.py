@@ -124,9 +124,21 @@ def test_windows_line_breaks_print_as_line_breaks_not_question_marks() -> None:
 def test_a_plain_answer_keeps_its_paragraphs_and_line_breaks() -> None:
     funder_export._register_fonts()
 
-    paragraphs = funder_export._plain_flowables("One\r\nline two\r\n\r\n  \r\nNext <b>&", funder_export._Styles())
+    paragraphs = funder_export._markdown_flowables("One\r\nline two\r\n\r\n  \r\nNext <b>&", funder_export._Styles())
 
     assert _markup(paragraphs) == ["One<br/>line two", "Next &lt;b&gt;&amp;"]
+
+
+def test_markdown_in_any_answer_is_formatted_not_printed_raw() -> None:
+    # Members write Markdown in the summary and compute use too, not only in the write-up.
+    row = _row(summary="## Goal\n\nWe map **caves**.\n\n- lidar\n- ROS")
+    packet = dataclasses.replace(_packet(row), fields=("summary",))
+
+    pdf = funder_export.to_pdf(packet)
+
+    assert pdf.startswith(b"%PDF-")
+    markup = _markup(funder_export._markdown_flowables(row.summary, funder_export._Styles()))
+    assert markup == ["Goal", "We map <b>caves</b>.", "lidar", "ROS"]
 
 
 def test_emoji_are_left_out_and_accents_the_font_lacks_are_dropped() -> None:

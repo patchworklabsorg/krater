@@ -15,7 +15,7 @@ whole team is verified US residents in Weave. The rules are in [SPEC.md](../SPEC
 6. Send the file to OSPool yourself. Krater doesn't send it, and OSPool needs no Krater account.
 
 In the PDF, each project starts with its title and a table of the short facts you ticked (status, amounts, estimates,
-team, residency, repo), followed by the team's answers in full. The write-up keeps its headings, lists and links.
+team, residency, repo), followed by the team's answers in full, with their headings, lists and links formatted.
 Images show as their description, and emoji are left out.
 
 Each download asks Weave again for the teams' names and residency (when those fields are ticked). If Weave can't be
