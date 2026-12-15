@@ -26,6 +26,7 @@ from krater.stash.sender import Outcome, archive_request, backoff, classify, del
 from krater.weave import StubWeaveClient, WeaveUnavailableError
 from krater.weave.stub import STUB_STASH_TOKEN
 from tests.factories import new_project
+from tests.services.conftest import add_to_team
 
 STASH_URL = "https://stash.test"
 BASE_URL = "https://krater.test"
@@ -231,21 +232,33 @@ def test_the_client_reads_one_archive(stash: FakeStash, client: StashClient) -> 
 # --------------------------------------------------------------------------------------------------
 
 
-def test_the_request_names_the_project_and_the_submitter_by_patchwork_id(db_session: Session, add_row, member) -> None:
+def test_the_request_names_the_project_and_its_team_by_patchwork_id(
+    db_session: Session, add_row, member, make_actor
+) -> None:
     row = add_row()
     project = db_session.get(Project, row.project_id)
     assert project is not None
+    teammate = make_actor(groups=frozenset({"ganymede:member"}))
+    invited = make_actor(groups=frozenset({"ganymede:member"}))
+    add_to_team(db_session, project, teammate)
+    add_to_team(db_session, project, invited, accepted=False)
+    lead, mate = member.user.weave_sub, teammate.user.weave_sub
 
     body = archive_request(row, base_url=BASE_URL)
 
     assert body["url"] == REPO
-    assert body["note"] == f"Ganymede submission 'Rover' (repo_url), by {member.user.weave_sub}."
+    # The note and the reference carry the title and the team, so a search in Stash finds them; an invitation
+    # nobody accepted is not the team.
+    assert body["note"] == f"Ganymede project 'Rover' (repo_url, {project.id}). Team: {lead}, {mate}."
     assert body["reference"] == {
         "patch": "ganymede",
         "submission": f"{project.id}/{project.current_revision_id}",
         "project": str(project.id),
+        "project_title": "Rover",
         "revision": str(project.current_revision_id),
         "source": "repo_url",
+        "submitter": lead,
+        "team": f"{lead} {mate}",
         "project_url": f"{BASE_URL}/projects/{project.id}",
     }
     assert all(isinstance(value, str) for value in body["reference"].values())

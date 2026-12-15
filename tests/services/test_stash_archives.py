@@ -1,17 +1,20 @@
 """`krater.services.stash_archives`: which submitted links get a `stash_archives` row, and when.
 
-The hook in `projects.submit` and `projects.submit_completion`, the same-transaction guarantee, one row per
-project and URL, and what the project page says about each row.
+The hooks in `projects.submit`, `projects.submit_completion` and `project_updates`, the same-transaction guarantee,
+one row per project and URL, the links found in the answers, the backfill, and what the project page says about each
+row.
 """
 
 from __future__ import annotations
 
+import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ReviewDecision, ReviewSource, StashArchive, StashArchiveState
-from krater.services import projects, stash_archives
+from krater.services import project_updates, projects, stash_archives
 from krater.services.actor import Actor
+from krater.services.errors import ValidationFailed
 from tests.factories import new_project
 
 REPO = "https://github.com/someone/rover"
@@ -21,9 +24,7 @@ DEMO = "https://rover.example.com/"
 def _rows(session: Session, project: Project) -> list[StashArchive]:
     session.flush()
     return list(
-        session.scalars(
-            sa.select(StashArchive).where(StashArchive.project_id == project.id).order_by(StashArchive.created_at)
-        )
+        session.scalars(sa.select(StashArchive).where(StashArchive.project_id == project.id).order_by(StashArchive.seq))
     )
 
 
@@ -328,3 +329,238 @@ def test_a_resubmission_leaves_an_archive_alone_when_the_problem_is_not_the_memb
 
     [row] = _rows(db_session, project)
     assert (row.state, row.archive_id, row.problem_code) == (StashArchiveState.ARCHIVED, "arc_1", "blocked")
+
+
+# --------------------------------------------------------------------------------------------------
+# Other links, links in the answers, links in updates, and the backfill
+# --------------------------------------------------------------------------------------------------
+
+SLIDES = "https://docs.google.com/presentation/d/abc/edit"
+PAPER = "https://arxiv.org/abs/2401.00001"
+
+
+def test_urls_in_text_reads_plain_and_markdown_links() -> None:
+    text = (
+        f"Our [slides]({SLIDES}). See <{PAPER}>, and https://en.wikipedia.org/wiki/Rover_(robot).\n"
+        f"(Also https://example.com/a), {SLIDES} again, ![chart](/projects/x/images/1.png) and ftp://old.example."
+    )
+
+    assert stash_archives.urls_in_text(text) == [
+        SLIDES,
+        PAPER,
+        "https://en.wikipedia.org/wiki/Rover_(robot)",
+        "https://example.com/a",
+    ]
+
+
+def test_a_submission_archives_its_other_links_and_the_links_in_its_answers(db_session: Session, member: Actor) -> None:
+    project = _project(db_session, member, repo_url=REPO)
+    projects.update_draft(
+        db_session,
+        member,
+        project=project,
+        links=[SLIDES, f"  {PAPER} ", SLIDES],
+        write_up=f"A rover. Code at {REPO} and the paper at {PAPER}; data from https://data.example.org/set.",
+        training_data="See https://huggingface.co/datasets/rover.",
+    )
+    assert project.current_revision.links == [SLIDES, PAPER]
+
+    projects.submit(db_session, member, project=project)
+
+    # The fields first, then the answers in the form's order; a URL already archived isn't asked for twice.
+    assert _links(db_session, project) == [
+        ("repo_url", REPO),
+        ("links", SLIDES),
+        ("links", PAPER),
+        ("write_up", "https://data.example.org/set"),
+        ("training_data", "https://huggingface.co/datasets/rover"),
+    ]
+
+
+def test_links_in_the_answers_stop_at_the_cap(db_session: Session, member: Actor) -> None:
+    many = " ".join(f"https://cite.example.org/{n}" for n in range(stash_archives.MAX_TEXT_LINKS + 5))
+    project = _project(db_session, member)
+    projects.update_draft(db_session, member, project=project, write_up=many, links=[SLIDES])
+
+    projects.submit(db_session, member, project=project)
+
+    rows = _rows(db_session, project)
+    assert rows[0].url == SLIDES  # the team's own links always count
+    assert len(rows) == 1 + stash_archives.MAX_TEXT_LINKS
+
+
+def test_other_links_are_checked_like_the_repo_link(db_session: Session, member: Actor) -> None:
+    project = _project(db_session, member)
+
+    with pytest.raises(ValidationFailed) as bad:
+        projects.update_draft(db_session, member, project=project, links=[SLIDES, "javascript:alert(1)"])
+    assert set(bad.value.errors) == {"links"}
+
+    too_many = [f"https://slides.example.org/{n}" for n in range(projects.MAX_LINKS + 1)]
+    with pytest.raises(ValidationFailed):
+        projects.update_draft(db_session, member, project=project, links=too_many)
+
+
+def test_a_completion_starts_with_the_approved_links_and_archives_new_ones(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member)
+    projects.update_draft(db_session, member, project=project, links=[SLIDES])
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+
+    draft = projects.start_completion(db_session, member, project=project)
+    assert draft.links == [SLIDES]
+    projects.update_draft(db_session, member, project=project, links=[SLIDES, PAPER])
+    assert project.approved_revision.links == [SLIDES]  # the approved revision keeps its own list
+    projects.submit_completion(db_session, member, project=project)
+
+    assert _links(db_session, project) == [("links", SLIDES), ("links", PAPER)]
+
+
+def test_an_update_archives_its_links(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
+    project = _project(db_session, member, repo_url=REPO)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+
+    project_updates.post(db_session, member, project=project, body=f"Talk slides: {SLIDES}. Repo: {REPO}.")
+
+    assert _links(db_session, project) == [("repo_url", REPO), ("update", SLIDES)]
+    update_row = _rows(db_session, project)[1]
+    assert update_row.revision_id is None
+    assert stash_archives.display(update_row).source == "Update"
+
+
+def test_backfill_adds_the_links_of_projects_submitted_before_and_only_once(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    old = _project(db_session, member, repo_url=REPO)
+    projects.update_draft(db_session, member, project=old, write_up=f"Slides: {SLIDES}")
+    projects.submit(db_session, member, project=old)
+    old = _approve(db_session, reviewer, old, weave)
+    project_updates.post(db_session, member, project=old, body=f"Paper: {PAPER}")
+    # As if both had happened before Krater archived these links.
+    db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == old.id))
+    # An open amendment draft: the backfill reads the approved revision, not the draft.
+    projects.start_amendment(db_session, member, project=old)
+    projects.update_draft(db_session, member, project=old, write_up="https://draft.example.org/")
+    draft = _project(db_session, member, repo_url="https://github.com/someone/draft")
+    withdrawn = _project(db_session, member, repo_url="https://github.com/someone/gone")
+    projects.submit(db_session, member, project=withdrawn)
+    projects.withdraw(db_session, member, project=withdrawn)
+    db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == withdrawn.id))
+
+    # The repository link is left out: the open draft may have changed it (see the next test).
+    assert stash_archives.backfill(db_session) == 2
+
+    assert _links(db_session, old) == [("write_up", SLIDES), ("update", PAPER)]
+    assert _rows(db_session, draft) == []
+    assert _rows(db_session, withdrawn) == []
+    assert stash_archives.backfill(db_session) == 0
+
+
+def test_urls_in_text_stops_at_pasted_quotes_braces_and_full_width_punctuation() -> None:
+    text = (
+        "“https://x.org/paper” \\url{https://x.org/tex} 见 https://example.com：8080 和 https://zh.wikipedia.org/wiki/火星。"
+        " https://user:token@private.example.org/ https://a／b.example.org"
+    )
+
+    assert stash_archives.urls_in_text(text) == [
+        "https://x.org/paper",
+        "https://x.org/tex",
+        "https://example.com",
+        "https://zh.wikipedia.org/wiki/火星",
+    ]
+
+
+def test_odd_text_never_fails_a_submission_or_an_update(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    odd = "参见 https://example.com？ and https://a／b.example.org"
+    project = _project(db_session, member)
+    projects.update_draft(db_session, member, project=project, write_up=odd)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+
+    project_updates.post(db_session, member, project=project, body=odd)
+
+    assert _links(db_session, project) == [("write_up", "https://example.com")]
+    other = _project(db_session, member)
+    with pytest.raises(ValidationFailed):
+        projects.update_draft(db_session, member, project=other, links=["https://a／b.example.org"])
+
+
+def test_backfill_leaves_out_a_repo_link_an_open_draft_may_have_changed(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member, repo_url=REPO)
+    projects.update_draft(db_session, member, project=project, links=[SLIDES])
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == project.id))
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, repo_url="https://github.com/someone/unsent")
+
+    stash_archives.backfill(db_session)
+
+    assert _links(db_session, project) == [("links", SLIDES)]
+
+
+def test_a_submission_asks_again_for_an_update_link_the_team_fixed(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
+    [row] = _rows(db_session, project)
+    row.state = StashArchiveState.ARCHIVED
+    row.archive_id, row.archive_status, row.problem_code = "arc_1", "failed", "not_public"
+    row.archive_completed_at = row.created_at
+    db_session.flush()
+
+    projects.start_completion(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, links=[SLIDES])
+    projects.submit_completion(db_session, member, project=project)
+
+    [row] = _rows(db_session, project)
+    assert (row.state, row.revision_id, row.problem_code) == (
+        StashArchiveState.PENDING,
+        project.current_revision_id,
+        None,
+    )
+
+
+def test_a_link_with_a_user_name_or_password_is_refused_in_every_field(db_session: Session, member: Actor) -> None:
+    secret = "https://user:ghp_token@github.com/org/private"
+    project = _project(db_session, member)
+
+    for fields in ({"repo_url": secret}, {"demo_url": secret}, {"links": [secret]}):
+        with pytest.raises(ValidationFailed) as refused:
+            projects.update_draft(db_session, member, project=project, **fields)
+        assert "user name and password" in next(iter(refused.value.errors.values()))
+
+
+def test_a_pipe_in_a_query_stays_in_the_link() -> None:
+    url = "https://fonts.googleapis.com/css?family=Roboto|Open+Sans"
+
+    assert stash_archives.urls_in_text(f"Fonts: {url}.") == [url]
+
+
+def test_an_update_link_asked_again_for_a_submission_takes_its_source(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _project(db_session, member)
+    projects.submit(db_session, member, project=project)
+    project = _approve(db_session, reviewer, project, weave)
+    project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
+    [row] = _rows(db_session, project)
+    row.state = StashArchiveState.ARCHIVED
+    row.archive_id, row.archive_status, row.problem_code = "arc_1", "failed", "not_found"
+    db_session.flush()
+
+    projects.start_completion(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, write_up=f"Slides at {SLIDES}")
+    projects.submit_completion(db_session, member, project=project)
+
+    assert _links(db_session, project) == [("write_up", SLIDES)]

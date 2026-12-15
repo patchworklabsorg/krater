@@ -1,78 +1,248 @@
 """Which URLs of a submission Krater asks Stash to archive, and what the project page says about each.
 
-A submission carries up to two links: the project's repository (`Project.repo_url`) and, on a completion
-revision, the demo (`ProjectRevision.demo_url`). `sync_project` writes one `stash_archives` row per project and
-URL, in the caller's transaction, so a row exists exactly when the submission that carries the URL commits. The
+Krater archives every link a team gives it: the project's repository (`Project.repo_url`), the demo of a completion
+(`ProjectRevision.demo_url`), the revision's other links (`ProjectRevision.links`: slides, a paper, a video), each
+http(s) link written in the revision's answers (the write-up and the rest of `TEXT_SOURCES`), and each link in a
+progress update. `sync_project` and `sync_update` write one `stash_archives` row per project and URL, in the
+caller's transaction, so a row exists exactly when the submission or update that carries the URL commits. The
 worker asks Stash later (`krater.stash.sender`); a member's request never waits on Stash, and a submission never
 fails because Stash is down. See `docs/stash-integration.md`.
 
-Because it only adds rows for URLs the project hasn't got yet, calling it again changes nothing, and a
-resubmission with the same link adds nothing (Stash is idempotent on the same submission and URL anyway).
+Because they only add rows for URLs the project hasn't got yet, calling them again changes nothing, and a
+resubmission with the same link adds nothing (Stash is idempotent on the same submission and URL anyway). That
+also makes `backfill` safe to run more than once.
 """
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, RevisionKind, StashArchive, StashArchiveState
+from krater.models import (
+    Project,
+    ProjectRevision,
+    ProjectStatus,
+    ProjectUpdate,
+    RevisionKind,
+    StashArchive,
+    StashArchiveState,
+)
 
 SOURCE_REPO = "repo_url"
 SOURCE_DEMO = "demo_url"
+SOURCE_LINKS = "links"
+SOURCE_UPDATE = "update"
+#: The revision's written answers whose links are archived too, in the order the form asks them.
+TEXT_SOURCES = (
+    "summary",
+    "experience",
+    "write_up",
+    "affiliation_detail",
+    "compute_use",
+    "training_data",
+    "open_source_obstacles",
+)
+
+#: What the project page calls each source, for reviewers.
+SOURCE_LABELS = {
+    SOURCE_REPO: "Repo",
+    SOURCE_DEMO: "Demo",
+    SOURCE_LINKS: "Other link",
+    SOURCE_UPDATE: "Update",
+    "summary": "Summary",
+    "experience": "Experience",
+    "write_up": "Write-up",
+    "affiliation_detail": "Contest or professor",
+    "compute_use": "Compute use",
+    "training_data": "Training data",
+    "open_source_obstacles": "Open-source obstacles",
+}
+
+#: The most links Krater takes from the text of one revision or update, so a write-up full of citations can't flood
+#: Stash. The fields (repo, demo, other links) are always archived.
+MAX_TEXT_LINKS = 25
+MAX_URL_LENGTH = 2048
+
+# An http(s) URL in free text or Markdown. It stops at whitespace, quotes (straight and curly, as Word and Google
+# Docs paste them), angle, square and curly brackets, and the full-width punctuation CJK keyboards type, so
+# `[slides](https://...)`, `<https://...>`, `“https://...”` and `\url{https://...}` all give the bare URL; `_trim`
+# drops what ends a sentence. A URL with full-width brackets in it (some CJK Wikipedia titles) is cut there: a
+# trade-off for prose written with a CJK keyboard.
+_STOP = "\\s<>\"'`\\[\\]{}\\\\“”‘’«»‹›「」『』【】（）《》〈〉，。、；：！？…"
+_URL_IN_TEXT = re.compile(f"https?://[^{_STOP}]+", re.IGNORECASE)
+_TRAILING = ".,;:!?*_~"
+
+Link = tuple[str, str, ProjectRevision | None]
 
 
-def submission_urls(project: Project) -> list[tuple[str, str, ProjectRevision | None]]:
-    """The `(source, url, revision)` links of the project's submitted state: the repository link, and the demo
-    link of the current revision when that revision is a submitted completion. A draft's links wait until it is
-    submitted, so a reviewer sees archives of what was actually sent in."""
-    revision = project.current_revision
-    submitted = revision is not None and revision.submitted_at is not None
-    if not submitted:
-        return []
-    links: list[tuple[str, str, ProjectRevision | None]] = []
-    if project.repo_url:
-        links.append((SOURCE_REPO, project.repo_url, revision))
-    if revision is not None and revision.kind is RevisionKind.COMPLETION and revision.demo_url:
-        links.append((SOURCE_DEMO, revision.demo_url, revision))
+def _trim(url: str) -> str:
+    """Drop the punctuation that ends a sentence or a Markdown link, and a closing parenthesis the URL didn't open
+    (`(see https://x.org/a)`), but keep one it did (`https://en.wikipedia.org/wiki/Rover_(robot)`)."""
+    while url:
+        if url[-1] in _TRAILING or url[-1] == ")" and url.count(")") > url.count("("):
+            url = url[:-1]
+        else:
+            break
+    return url
+
+
+def _archivable(url: str) -> bool:
+    """An absolute http(s) URL Stash can take. A link with a user name or password in it is left out: Stash would
+    keep the secret in its note and its copy."""
+    try:
+        parsed = urlparse(url)
+        # urlparse refuses a host whose characters normalize to a separator (a full-width colon, say): not a link.
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(hostname)
+        and "@" not in parsed.netloc
+        and len(url) <= MAX_URL_LENGTH
+    )
+
+
+def urls_in_text(text: str) -> list[str]:
+    """The absolute http(s) links in `text` (plain or Markdown), in order, without repeats. Relative links, such as
+    the images Krater hosts for a write-up, are Krater's own and need no copy."""
+    found: list[str] = []
+    for match in _URL_IN_TEXT.finditer(text or ""):
+        url = _trim(match.group(0))
+        if _archivable(url) and url not in found:
+            found.append(url)
+    return found
+
+
+def _text_links(sources: Iterable[tuple[str, str]], revision: ProjectRevision | None) -> list[Link]:
+    """The links in `sources`, each URL once (the first source that has it), at most `MAX_TEXT_LINKS`."""
+    links: list[Link] = []
+    seen: set[str] = set()
+    for source, text in sources:
+        for url in urls_in_text(text):
+            if url in seen:
+                continue
+            if len(links) >= MAX_TEXT_LINKS:
+                return links
+            seen.add(url)
+            links.append((source, url, revision))
     return links
 
 
-def sync_project(session: Session, project: Project) -> int:
-    """Add a pending `stash_archives` row for each submitted URL the project hasn't got a row for, and ask again
-    for a URL whose archive failed because of the link (`StashArchive.submitter_can_fix`) when a newer revision
-    carries the same URL: the team was told to fix the link and resubmit, so the resubmission is the signal.
-    Returns how many rows were added or asked again. Call it in the transaction that submits the revision."""
-    links = submission_urls(project)
+def latest_submitted_revision(project: Project) -> ProjectRevision | None:
+    """The newest revision the team has submitted, whatever came after it (an open draft, say)."""
+    submitted = [revision for revision in project.revisions if revision.submitted_at is not None]
+    return max(submitted, key=lambda revision: revision.number, default=None)
+
+
+def submission_urls(project: Project, revision: ProjectRevision | None = None) -> list[Link]:
+    """The `(source, url, revision)` links of a submitted revision, the current one unless `revision` is given: the
+    repository link, the demo link of a completion, the other links, then the links written in its answers. A
+    draft's links wait until it is submitted, so a reviewer sees archives of what was actually sent in."""
+    if revision is None:
+        revision = project.current_revision
+    if revision is None or revision.submitted_at is None:
+        return []
+    links: list[Link] = []
+    # The repository link lives on the project, so an open draft may already have changed it: only the current
+    # revision, when it is submitted, is sure to carry `project.repo_url`.
+    if project.repo_url and revision is project.current_revision:
+        links.append((SOURCE_REPO, project.repo_url, revision))
+    if revision.kind is RevisionKind.COMPLETION and revision.demo_url:
+        links.append((SOURCE_DEMO, revision.demo_url, revision))
+    links.extend((SOURCE_LINKS, url, revision) for url in revision.links or [])
+    links.extend(_text_links(((field, getattr(revision, field)) for field in TEXT_SOURCES), revision))
+    return links
+
+
+def _insert(session: Session, project: Project, links: list[Link]) -> int:
+    """Add a pending row for each link the project has no row for yet; the first source of a URL wins."""
     if not links:
         return 0
-    values = [
-        {
-            "project_id": project.id,
-            "revision_id": revision.id if revision is not None else None,
-            "url": url,
-            "source": source,
-            "state": StashArchiveState.PENDING,
-        }
-        for source, url, revision in links
-    ]
+    values = []
+    seen: set[str] = set()
+    for source, url, revision in links:
+        if url in seen:
+            continue
+        seen.add(url)
+        values.append(
+            {
+                "project_id": project.id,
+                "revision_id": revision.id if revision is not None else None,
+                "url": url,
+                "source": source,
+                "state": StashArchiveState.PENDING,
+            }
+        )
     stmt = (
         insert(StashArchive)
         .values(values)
         .on_conflict_do_nothing(constraint="uq_stash_archives_project_id_url")
         .returning(StashArchive.id)
     )
-    changed = len(session.execute(stmt).all())
-    revisions = {url: revision for _, url, revision in links if revision is not None}
+    return len(session.execute(stmt).all())
+
+
+def sync_project(session: Session, project: Project, revision: ProjectRevision | None = None) -> int:
+    """Add a pending `stash_archives` row for each submitted URL the project hasn't got a row for, and ask again
+    for a URL whose archive failed because of the link (`StashArchive.submitter_can_fix`) when a newer revision
+    carries the same URL: the team was told to fix the link and resubmit, so the resubmission is the signal.
+    Returns how many rows were added or asked again. Call it in the transaction that submits the revision.
+    `revision` is for `backfill`: a submitted revision other than the current one."""
+    links = submission_urls(project, revision)
+    changed = _insert(session, project, links)
+    revisions = {url: (source, revision) for source, url, revision in links if revision is not None}
+    if not revisions:
+        return changed
     for row in for_project(session, project):
-        revision = revisions.get(row.url)
+        source, revision = revisions.get(row.url, (None, None))
+        # A row from an update has no revision: a submission that carries its URL may ask again too.
         if revision is None or row.revision_id == revision.id or not _asks_again(row):
             continue
         _reset_for_new_request(row, revision)
+        row.source = source  # a link first posted in an update is now the submission's
         changed += 1
     return changed
+
+
+def sync_update(session: Session, update: ProjectUpdate) -> int:
+    """Add a pending row for each link in a progress update (its body and a top-up's reason) that the project has
+    no row for yet. Returns how many were added. Call it in the transaction that posts the update."""
+    project = session.get(Project, update.project_id)
+    if project is None:
+        return 0
+    texts = ((SOURCE_UPDATE, update.body), (SOURCE_UPDATE, update.topup_reason or ""))
+    return _insert(session, project, _text_links(texts, None))
+
+
+#: Projects with nothing submitted to archive, or nobody left to review them.
+_NOT_BACKFILLED = (ProjectStatus.DRAFT, ProjectStatus.WITHDRAWN)
+
+
+def backfill(session: Session) -> int:
+    """Add rows for every link of every submitted project and of its updates, for projects submitted before Krater
+    archived these links. Safe to run again: it adds only what is missing. Returns how many rows it added. The
+    caller commits; the worker sends the rows, oldest first."""
+    added = 0
+    projects = session.scalars(
+        sa.select(Project).where(Project.status.not_in(_NOT_BACKFILLED)).order_by(Project.created_at)
+    )
+    for project in projects:
+        revision = latest_submitted_revision(project)
+        if revision is not None:
+            added += _insert(session, project, submission_urls(project, revision))
+        updates = session.scalars(
+            sa.select(ProjectUpdate).where(ProjectUpdate.project_id == project.id).order_by(ProjectUpdate.created_at)
+        )
+        for update in updates:
+            added += sync_update(session, update)
+    return added
 
 
 def _asks_again(row: StashArchive) -> bool:
@@ -167,7 +337,7 @@ def display(row: StashArchive) -> ArchiveDisplay:
         label, tone = _STATUS_LABELS.get(row.archive_status, ("Archiving", "info"))
     return ArchiveDisplay(
         url=row.url,
-        source=row.source,
+        source=SOURCE_LABELS.get(row.source, row.source),
         page_url=row.page_url,
         label=label,
         tone=tone,
@@ -200,12 +370,21 @@ def problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay
 
 
 __all__ = [
+    "MAX_TEXT_LINKS",
     "SOURCE_DEMO",
+    "SOURCE_LABELS",
+    "SOURCE_LINKS",
     "SOURCE_REPO",
+    "SOURCE_UPDATE",
+    "TEXT_SOURCES",
     "ArchiveDisplay",
+    "backfill",
     "cancel_pending",
     "display",
     "for_project",
+    "latest_submitted_revision",
     "submission_urls",
     "sync_project",
+    "sync_update",
+    "urls_in_text",
 ]

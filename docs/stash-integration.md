@@ -2,8 +2,8 @@
 
 Stash ([patchworklabsorg/stash](https://github.com/patchworklabsorg/stash)) is the Patchwork Labs archive. It takes a
 URL and keeps a durable copy of what was at that URL: a web page, a repository, a document, a video. Krater asks Stash
-to archive each link of a submission, so a reviewer can see what was submitted after the member changes or deletes
-it.
+to archive every link a team gives it (the repository, the demo, slides and other links, the links in the answers and
+in progress updates), so a reviewer can see what was submitted after the member changes or deletes it.
 
 The contract is Stash's `docs/api.md`. The `stash` scope is a Weave `client_credentials` scope on the Krater app.
 
@@ -30,7 +30,8 @@ sequenceDiagram
 ```
 
 1. A member submits a proposal, an amendment or a completion. In the same transaction, `projects.submit` and
-   `projects.submit_completion` call `krater.services.stash_archives.sync_project`.
+   `projects.submit_completion` call `krater.services.stash_archives.sync_project`. A progress update or a top-up
+   request calls `stash_archives.sync_update` in the transaction that posts it.
 2. `sync_project` adds a pending `stash_archives` row for each submitted link the project has no row for yet. If the
    transaction rolls back, the rows go too. The member's request never waits on Stash, and a submission never fails
    because Stash is down.
@@ -45,7 +46,8 @@ Code map:
 | Code | Job |
 | --- | --- |
 | `krater.models.StashArchive` | The `stash_archives` table: one row per project and URL, in `seq` order |
-| `krater.services.stash_archives` | Which links of a submission get a row, and what the page says about each |
+| `krater.services.stash_archives` | Which links of a submission or an update get a row, the backfill, and what the page says about each |
+| `krater.backfill_stash_archives` | The one-off command that runs the backfill |
 | `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives` and `GET .../archives/{id}`. The only code that knows Stash's URLs |
 | `krater.stash.sender` | Order, locks, retries, backoff and the status refresh |
 | `krater.weave` (`WeaveClient.stash_token`) | The client_credentials token with the `stash` scope |
@@ -53,15 +55,24 @@ Code map:
 
 ## What Krater sends
 
-A submission carries up to two links. Krater archives both:
+Krater archives every link of a submission, and every link of a progress update:
 
-| Link | Column | When |
+| Source | Where the link is | When |
 | --- | --- | --- |
-| The repository | `projects.repo_url` | The first submission that carries it: a proposal, a resubmission after changes, an amendment, a completion |
-| The demo | `project_revisions.demo_url` of a completion revision | When the completion is submitted |
+| `repo_url` | `projects.repo_url` | The first submission that carries it: a proposal, a resubmission after changes, an amendment, a completion |
+| `demo_url` | `project_revisions.demo_url` of a completion revision | When the completion is submitted |
+| `links` | `project_revisions.links`: the form's "Other links" (slides, a paper, a video), one per line, 10 at most | The first submission that carries it. They carry to the next draft, as the other answers do |
+| `write_up`, `summary`, `experience`, `affiliation_detail`, `compute_use`, `training_data`, `open_source_obstacles` | Each absolute `http(s)` link written in that answer, plain or Markdown | The first submission that carries it |
+| `update` | Each link in a progress update's text or a top-up's reason | When the update is posted |
+
+The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user name or password in it
+(`https://user:token@host/`) is refused in a field and left out of text, so Stash never keeps the secret. Krater takes at most 25 links from the text of one
+revision or one update (`stash_archives.MAX_TEXT_LINKS`), so a write-up full of citations can't flood Stash. A link
+is archived once per project: the first source that carries it names the row. Relative links, such as the images
+Krater hosts for a write-up, are Krater's own and get no copy.
 
 A draft's links wait until the draft is submitted, so a reviewer sees archives of what was actually sent in. A
-resubmission with a new repository link adds a row; the old row and its archive stay. When a project is withdrawn,
+resubmission with a new link adds a row; the old row and its archive stay. When a project is withdrawn,
 its rows that Stash hasn't been asked about yet become `skipped`: nobody reviews a withdrawn project, so its links
 need no copy. Archives Stash already has stay.
 
@@ -70,13 +81,16 @@ The request body:
 ```json
 {
   "url": "https://github.com/someone/project",
-  "note": "Ganymede submission 'Rover' (repo_url), by PWL5A1B2C3D4.",
+  "note": "Ganymede project 'Rover' (repo_url, <Project.id>). Team: PWL5A1B2C3D4, PWL9F8E7D6C5.",
   "reference": {
     "patch": "ganymede",
     "submission": "<Project.id>/<ProjectRevision.id that carried the link>",
     "project": "<the Krater Project.id>",
+    "project_title": "Rover",
     "revision": "<the ProjectRevision.id that carried the link>",
     "source": "repo_url",
+    "submitter": "PWL5A1B2C3D4",
+    "team": "PWL5A1B2C3D4 PWL9F8E7D6C5",
     "project_url": "{KRATER_BASE_URL}/projects/<Project.id>"
   }
 }
@@ -86,8 +100,12 @@ The request body:
 the `Project.id` alone, the same id Quilt knows the submission by (`external_id` in `docs/quilt-integration.md`).
 Stash is idempotent on the same submission and URL: a second request answers `200` with the first archive, so a
 retry never makes a second copy, and a newer revision with the same link gets a new archive (see "What the team
-sees"). The note names the submitter by Patchwork ID only
-(`docs/weave-integration.md` "Member data").
+sees"). A link from an update has no revision: its `submission` is the `Project.id` alone and its `revision` is
+empty. The note and the reference name the project's title and its team, the lead first, then the members who
+accepted, by Patchwork ID only (`docs/weave-integration.md` "Member data"). The note also carries the project id
+(the title cut to 200 characters, so the team always fits). Stash's search matches the note, so a search for a
+project's title, its id or a member's Patchwork ID finds every archive of it; Stash's own `Archive.matching` also
+matches the reference's values from its commit 28d85a2 on.
 
 ## Delivery
 
@@ -126,7 +144,7 @@ means an admin deleted the archive in Stash: the row's status becomes `missing`,
 ## What reviewers see
 
 The project page lists the archives under the application, for reviewers and admins only. Each line shows the
-link as it was submitted, a link to its Stash page (`page_url`) once Stash has answered, and a status:
+link as it was submitted, where it came from (Repo, Demo, Other link, Write-up, Update ...), a link to its Stash page (`page_url`) once Stash has answered, and a status:
 
 | Row | Status on the page |
 | --- | --- |
@@ -209,9 +227,26 @@ status), counts towards the admin alert "Archiving submission links in Stash kee
 requests to Stash are backing up" (`stash_backlog`). A `422` from Stash is not an error: the page shows the link as
 not archivable, and the worker logs a warning. A `429` is not an error either.
 
+## Backfill
+
+Projects submitted before Krater archived a kind of link have no rows for it. Run the backfill once where the portal
+runs, after the release that adds a kind of link:
+
+```sh
+python -m krater.backfill_stash_archives
+```
+
+For each project that is not a draft and not withdrawn, it adds a pending row for every link of the latest
+submitted revision (not an open draft) and of every progress update, where the project has no row for that URL yet.
+The worker then sends them, oldest first, at most `KRATER_STASH_BATCH_SIZE` a run, so a submission made just after a
+large backfill waits behind it: run it at a quiet time. It is safe to run again: a second run adds nothing.
+
+The repository link lives on the project, not on the revision. When a project has an open draft, the backfill can't
+tell which repository link was submitted, so it skips that project's repository link; its next submission adds it.
+
 ## Limits
 
-- Projects submitted before this feature have no rows. Their links are archived at their next submission (an
-  amendment or the completion), not before.
-- Krater archives the repository and demo links only. Links inside the write-up are not archived.
+- Krater archives links only. A file the team uploads (the primary image, the write-up's images) stays in Krater's
+  own storage.
+- Links in reviews, Slack and the team's compute jobs are not archived.
 - There is no admin Retry for a `failed` row: Stash refused the URL itself, so the member has to submit another link.

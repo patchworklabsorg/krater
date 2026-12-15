@@ -224,7 +224,8 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   group?*: teammates invited by Patchwork ID (see "Project teams"; more can be added later).
 - **The project.** A name; *What is your project, in a sentence normal people would understand?* (one sentence, 300
   characters); *What is it, what does it build on or depart from, and why does it matter?* (the write-up, 500 words at
-  most); an optional repo link; *Are you doing this as part of a contest or with the help of a professor?* (neither, a
+  most); an optional repo link; optional other links (slides, a paper, a video: one per line, 10 at most, carried
+  to the next draft); *Are you doing this as part of a contest or with the help of a professor?* (neither, a
   contest, a professor or both, and which); *Is there anything that would stop you from open-sourcing the project?*
   (a checkbox that starts at no; ticking it asks what would, which submitting then needs. The gallery shows
   open-source work only, so reviewers see this early).
@@ -375,7 +376,7 @@ declines and removals are written to the audit log. The gallery credits the team
 ## Completion flow & public gallery
 
 The submitter fills in the completion fields (final write-up, primary image, demo link, repo link,
-tags) and submits them as a `completion` revision. The project moves to `pending_completion_review`. Review happens in
+other links, tags) and submits them as a `completion` revision. The project moves to `pending_completion_review`. Review happens in
 the same channel, under the `completion` stage policy.
 
 **The final write-up is Markdown**: CommonMark plus what GitHub adds (tables, strikethrough, task lists, bare

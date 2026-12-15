@@ -296,6 +296,31 @@ def test_a_teammate_email_asks_for_the_patchwork_id(client: TestClient, login_as
     assert db_session.scalar(sa.select(sa.func.count()).select_from(Project)) == 0
 
 
+def test_other_links_are_saved_one_per_line_and_shown_again(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(MEMBER_SUB)
+    _seed_price(db_session)
+    slides, paper = "https://docs.google.com/presentation/d/abc", "https://arxiv.org/abs/2401.00001"
+
+    response = _create(client, links=f"{slides}\n\n  {paper}  \n")
+
+    assert response.status_code == 303
+    assert _revision(db_session, response).links == [slides, paper]
+    edit = client.get(f"{response.headers['location']}/edit").text
+    assert f"{slides}\n{paper}</textarea>" in edit
+    assert f'<a href="{paper}">{paper}</a>' in client.get(response.headers["location"]).text
+
+
+def test_a_bad_other_link_saves_nothing(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(MEMBER_SUB)
+    before = db_session.scalar(sa.select(sa.func.count()).select_from(Project))
+
+    response = _create(client, links="https://ok.example.org\njavascript:alert(1)")
+
+    assert response.status_code == 422
+    assert "javascript:alert(1): not a full http:// or https:// URL." in response.text
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(Project)) == before
+
+
 def test_a_saved_application_reloads_into_the_form_and_submits(
     client: TestClient, login_as, db_session: Session
 ) -> None:

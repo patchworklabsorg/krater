@@ -44,6 +44,9 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # starts at no; `open_source_obstacles` is asked, and kept, only while it's yes.
     open_source_blocked: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default="false")
     open_source_obstacles: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
+    # Other links the team wants reviewers to see and Krater to archive: slides, a paper, a video. Absolute http(s)
+    # URLs only (`krater.services.projects.clean_links`), at most `projects.MAX_LINKS`. Carried to the next draft.
+    links: Mapped[list[str]] = mapped_column(ARRAY(sa.String), nullable=False, default=list, server_default="{}")
     # Where the training data comes from: the Submission Criteria ask applicants to name their data sources.
     training_data: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
     # When the applicant ticked "I've read the Ganymede Submission Criteria" on this revision. Not carried to the

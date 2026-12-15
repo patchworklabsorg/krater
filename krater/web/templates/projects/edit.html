@@ -102,6 +102,16 @@
       </div>
 
       <div class="field">
+        <label for="links">Other links (optional)</label>
+        <textarea id="links" name="links" rows="3"{% if errors.links %} aria-invalid="true"{% endif %}>{{ values.links }}</textarea>
+        <p class="field-hint">
+          Slides, a paper, a video, a dataset: one full https:// link per line, {{ max_links }} at most. Make them
+          public: Krater keeps a copy of each for the reviewers, and of every link in your write-up.
+        </p>
+        {% if errors.links %}<p class="field-error">{{ errors.links }}</p>{% endif %}
+      </div>
+
+      <div class="field">
         <label for="tags">Tags</label>
         <input type="text" id="tags" name="tags" value="{{ values.tags }}" placeholder="robotics, ganymede">
         <p class="field-hint">Comma-separated.</p>

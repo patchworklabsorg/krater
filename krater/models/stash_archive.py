@@ -48,7 +48,8 @@ class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), sa.ForeignKey("project_revisions.id"), nullable=True
     )
     url: Mapped[str] = mapped_column(sa.String(2048), nullable=False)
-    # Which field of the submission the URL came from: `repo_url` or `demo_url`.
+    # Where the URL came from: a field of the submission (`repo_url`, `demo_url`, `links`), a link inside one of its
+    # answers (`write_up`, `experience` ...), or a progress update (`update`). See `stash_archives`.
     source: Mapped[str] = mapped_column(sa.String(32), nullable=False)
     state: Mapped[StashArchiveState] = mapped_column(
         pg_enum(StashArchiveState, name="stash_archive_state"),

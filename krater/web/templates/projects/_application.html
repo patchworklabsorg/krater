@@ -185,6 +185,8 @@
     {{ text_field("write_up", "Now explain it properly. What is it, what does it build on or depart from, and why does it matter?",
                   values, errors, rows=10, limit=word_limits.write_up) }}
     {{ text_field("repo_url", "Repo link (optional)", values, errors, placeholder="https://github.com/...") }}
+    {{ text_field("links", "Other links (optional)", values, errors, rows=3,
+                  hint="Slides, a paper, a video, a dataset: one full https:// link per line, " ~ max_links ~ " at most. Make them public: Krater keeps a copy of each for the reviewers, and of every link in your answers.") }}
 
     <div class="field">
       <fieldset class="choice-list">

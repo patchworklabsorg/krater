@@ -26,6 +26,7 @@ from krater.web.money import InvalidDollarAmount, cents_to_input, parse_dollars
 ANSWERS = (
     "title",
     "repo_url",
+    "links",
     "summary",
     "experience",
     "write_up",
@@ -73,6 +74,7 @@ def values_from_draft(project: Project, draft: ProjectRevision, settings: Settin
     values |= {
         "title": project.title,
         "repo_url": project.repo_url or "",
+        "links": "\n".join(draft.links),
         "summary": draft.summary,
         "experience": draft.experience,
         "write_up": draft.write_up,
@@ -120,8 +122,10 @@ def parse(
     changes = posted.changes
 
     for name in ANSWERS:
-        if name not in ("title", "repo_url"):
+        if name not in ("title", "repo_url", "links"):
             changes[name] = values[name]
+    if "links" in form:  # a form loaded before the field existed leaves the draft's links as they are
+        changes["links"] = link_lines(values["links"])
     changes["title"] = values["title"]
     changes["repo_url"] = values["repo_url"]  # "" clears it; update_draft takes None as "unchanged"
     for name in CHECKBOXES:
@@ -131,6 +135,7 @@ def parse(
     if len(values["summary"]) > project_service.SUMMARY_MAX_CHARS:
         posted.errors["summary"] = f"Keep it to one sentence: {project_service.SUMMARY_MAX_CHARS} characters at most."
     posted.errors |= project_service.link_errors(repo_url=values["repo_url"])
+    posted.errors |= links_errors(values["links"])
 
     for prefix, (estimate_field, amount_field) in SECTIONS.items():
         estimate = None
@@ -156,6 +161,20 @@ def parse(
     return posted
 
 
+def link_lines(raw: str) -> list[str]:
+    """The "Other links" box: one link per line, blank lines dropped."""
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def links_errors(raw: str) -> dict[str, str]:
+    """What `projects.update_draft` would refuse in the "Other links" box, keyed `links`."""
+    try:
+        project_service.clean_links(link_lines(raw))
+    except ValidationFailed as exc:
+        return exc.errors
+    return {}
+
+
 def teammate_entries(raw: str) -> list[str]:
     """The Patchwork IDs or emails typed into "Invite teammates", one per comma or line."""
     return [entry.strip() for entry in raw.replace("\n", ",").split(",") if entry.strip()]
@@ -167,6 +186,8 @@ __all__ = [
     "SECTIONS",
     "Posted",
     "blank_values",
+    "link_lines",
+    "links_errors",
     "parse",
     "summaries_from_draft",
     "teammate_entries",

@@ -95,22 +95,39 @@ def archive_request(row: StashArchive, *, base_url: str) -> dict:
     """The JSON body for `POST /api/v1/archives`: the URL, a note for the archive page, and the reference
     that makes the request idempotent. `submission` is the Krater `Project.id` and the revision that carries
     the URL, so a resubmission after a failed archive gets a new archive, not the failed one again
-    (`stash_archives.sync_project`). The note names the submitter by Patchwork ID only
-    (docs/weave-integration.md "Member data")."""
+    (`stash_archives.sync_project`). The note and the reference name the project and its team, the lead first, by
+    Patchwork ID only (docs/weave-integration.md "Member data"), so a search in Stash for a project's title, its id or
+    a member's Patchwork ID finds every archive of it."""
     project = row.project
     submission = f"{project.id}/{row.revision_id}" if row.revision_id is not None else str(project.id)
+    team = _team_subs(project)
     return {
         "url": row.url,
-        "note": f"Ganymede submission {project.title!r} ({row.source}), by {project.submitter.weave_sub}."[:2000],
+        # The title is cut, after escaping, so a long one never pushes the team out of the note's 2000 characters.
+        "note": f"Ganymede project {repr(project.title)[:200]} ({row.source}, {project.id}). Team: {', '.join(team)}."[
+            :2000
+        ],
         "reference": {
             "patch": PATCH,
             "submission": submission,
             "project": str(project.id),
+            "project_title": project.title,
             "revision": str(row.revision_id) if row.revision_id is not None else "",
             "source": row.source,
+            "submitter": project.submitter.weave_sub,
+            "team": " ".join(team),
             "project_url": f"{base_url.rstrip('/')}/projects/{project.id}",
         },
     }
+
+
+def _team_subs(project) -> list[str]:
+    """The team's Patchwork IDs: the lead, then the members who accepted, as `teams.team_user_ids` orders them."""
+    subs = [project.submitter.weave_sub]
+    for member in project.members:
+        if member.accepted and member.user.weave_sub not in subs:
+            subs.append(member.user.weave_sub)
+    return subs
 
 
 def next_row(session: Session, now: datetime) -> StashArchive | None:

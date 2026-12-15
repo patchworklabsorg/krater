@@ -157,6 +157,10 @@
     <h2>{{ "Final write-up (draft)" if not current.submitted_at else "Final write-up" }}</h2>
     <div class="write-up prose">{{ current.write_up | markdown }}</div>
     {% if current.demo_url %}<p><a href="{{ current.demo_url }}">Demo</a></p>{% endif %}
+    {% if current.links and current.links != (rev.links if rev else []) %}
+      <h3>Other links</h3>
+      <ul class="link-list">{% for link in current.links %}<li><a href="{{ link }}">{{ link }}</a></li>{% endfor %}</ul>
+    {% endif %}
   {% endif %}
   {% if current and current.topup and current.submitted_at and current.outcome.value == "pending" %}
     {# A top-up request (krater.services.project_updates): what reviewers decide, above the unchanged application. #}
@@ -211,6 +215,12 @@
           <h3>Where their training data comes from</h3>
           <p class="write-up">{{ rev.training_data | nl2br if rev.training_data else "Not answered yet." }}</p>
         </div>
+        {% if rev.links %}
+          <div>
+            <h3>Other links</h3>
+            <ul class="link-list">{% for link in rev.links %}<li><a href="{{ link }}">{{ link }}</a></li>{% endfor %}</ul>
+          </div>
+        {% endif %}
         <div>
           <h3>{{ "What they need now" if rev.kind.value == "amendment" else "Proof of concept (what approval funds)" }}</h3>
           <p>
@@ -262,6 +272,7 @@
       {% for archive in stash_archives %}
         <li>
           <span class="badge badge--{{ archive.tone }}">{{ archive.label }}</span>
+          <span class="archives__source">{{ archive.source }}</span>
           {% if archive.page_url %}
             <a href="{{ archive.page_url }}">{{ archive.url }}</a>
           {% else %}
