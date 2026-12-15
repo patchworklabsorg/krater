@@ -344,7 +344,7 @@ def _facts_table(facts: list[tuple[str, str]], styles: _Styles) -> Table:
             [Paragraph(_printable(name), styles.label), Paragraph(_printable(value), styles.body)]
             for name, value in facts
         ],
-        colWidths=[1.75 * inch, 5.25 * inch],
+        colWidths=[2.15 * inch, 4.85 * inch],
         hAlign="LEFT",
     )
     table.setStyle(

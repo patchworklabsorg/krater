@@ -8,11 +8,11 @@ here decide what a funder sees.
   project's status and whether its whole team is verified US residents (OSPool takes only US residents), and the
   admin chooses.
 - **Which fields.** The admin ticks them too, from `FIELDS`; the title always goes. Ticked at first: summary, compute
-  use, training data, status, the compute requested (hardware and hours, never dollars), the team's names, whether every
-  member is a verified US resident, a project's OSPool usage when an OSPool grant funds it (as OSG's public accounting
-  reports it, valued by Krater), and the reviewers' notes for OSPool when a project has them
+  use, training data, status, the proof-of-concept compute (hardware and hours, never dollars), the team's names,
+  whether every member is a verified US resident, a project's OSPool usage when an OSPool grant funds it (as OSG's
+  public accounting reports it, in hours), and the reviewers' notes for OSPool when a project has them
   (`krater.services.reviewer_notes`; never the internal notes). The application's other answers (write-up, experience,
-  contest or professor, open source, repo, finished-product compute) go only when ticked. Names follow the public
+  contest or professor, open source, repo, finished-project compute) go only when ticked. Names follow the public
   gallery's rule for members under 18 (`krater.services.people.public_names`). Never emails, Patchwork IDs,
   demographics, secrets, logs or anything else: a field is shared only when it is added to `FIELDS`.
 - **Fresh or not.** The export reads names and residency fresh from Weave and fails closed when Weave can't be
@@ -79,8 +79,8 @@ FIELDS = (
     Field("training_data", "Training data", True),
     Field("status", "Status", True),
     # Compute asks go as hardware and hours, never dollars (maintainer decision, Dec 15, 2026).
-    Field("gpu", "Compute requested", True),
-    Field("full_estimate", "Finished-product compute", False),
+    Field("gpu", "Proof-of-concept compute", True),
+    Field("full_estimate", "Finished-project compute", False),
     Field("team", "Team", True),
     Field("residency", "US residency", True),
     # Only on a project with an OSPool grant (`krater.services.ospool_grants`); left out of the others' entries.

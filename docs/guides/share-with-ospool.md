@@ -14,7 +14,7 @@ whole team is verified US residents in Weave. The rules are in [SPEC.md](../SPEC
 5. Choose **Download PDF**.
 6. Send the file to OSPool yourself. Krater doesn't send it, and OSPool needs no Krater account.
 
-In the PDF, each project starts with its title and a table of the short facts you ticked (status, compute requested,
+In the PDF, each project starts with its title and a table of the short facts you ticked (status, proof-of-concept compute,
 team, residency, repo), followed by the team's answers in full, with their headings, lists and links formatted.
 Proposals can't hold images, so an image a team linked from another site shows as a link to it.
 Emoji are left out.
@@ -27,7 +27,7 @@ Patchwork ID, the projects and the fields in it.
 
 For each ticked project, its title and the fields you tick. Ticked when the page opens: the one-sentence summary,
 how the team will use the compute, where its training data comes from, its status (with *awaiting funding* or
-*awaiting 3rd party review* when it's held), the compute requested as hardware and hours (no dollar amounts),
+*awaiting 3rd party review* when it's held), the proof-of-concept compute as hardware and hours (no dollar amounts),
 the team's names and size, whether every team member is a verified US resident, and, for a project with an OSPool
 grant, its OSPool usage to date (see [ospool-grants.md](ospool-grants.md)), and the reviewers' **Notes for partners**
 when a project has them.
@@ -37,7 +37,7 @@ Reviewers and admins write those notes in the **Reviewer notes** box on the proj
 either. The project page says "partners", as reviewers never see OSPool named.
 
 Unticked until you tick them, since they're the team's own answers: the write-up, the experience answer, the contest
-or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-product compute.
+or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-project compute.
 
 Team members under 18 are named as the gallery setting on the admin page says (full name, first name, or not named).
 

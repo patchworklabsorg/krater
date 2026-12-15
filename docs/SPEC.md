@@ -136,13 +136,13 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   (Oct 31, 2026): a manual selection replaced the automatic list of approved, all-resident teams.
 - **Which fields.** The admin ticks them on the page too (`funder_packet.FIELDS`); the title always goes. Ticked when
   the page opens: summary (the one sentence), how the compute is used, where the training data comes from, status
-  (with the funding hold, if any), the compute requested (the approved revision's estimate, not an amendment in
+  (with the funding hold, if any), the proof-of-concept compute (the approved revision's estimate, not an amendment in
   review; for a project never approved, its newest revision's: card or CPU-only cores, count, hours with the total
   GPU-hours or core-hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
   US resident, the OSPool usage of a project with an OSPool grant (see "OSPool grants"), and the reviewers' notes for
   OSPool of a project that has them (see "Reviewer notes"; never the internal notes). Unticked until the
   admin ticks them: the write-up, the experience answer, the contest or professor,
-  the open-source answer, the repo link and the finished-product compute (hardware and hours). Compute asks go as
+  the open-source answer, the repo link and the finished-project compute (hardware and hours). Compute asks go as
   hardware and hours, never dollars: the packet holds no amount requested or granted. Maintainer decision (Dec 15,
   2026). Names follow the gallery's setting for
   members under 18 (`gallery_minor_names`); a member Weave doesn't return is counted, not named. Nothing else, whatever
@@ -573,7 +573,7 @@ values the usage at what renting the GPU would have cost.
 - **Not named outside admin pages.** What members and reviewers see (the badge, the card, the project's Slack
   channel, the residency line, the review queue and the public Help guides) says "partner" and never OSPool or OSG. Admin pages, the audit log, the funder packet and the two OSPool guides on Help
   (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
-  packet's *OSPool usage* field (ticked at first) adds the totals and worth for a project with a grant.
+  packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
 
 ## Admin overrides
 

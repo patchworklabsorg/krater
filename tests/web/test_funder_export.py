@@ -68,8 +68,8 @@ def test_the_pdf_prints_only_the_packets_fields_in_order() -> None:
 
     assert funder_export.row_fields(packet, row) == [
         ("Write-up", "It maps caves with lidar."),
-        ("Compute requested", "2× A100 for 40 hours (80 GPU-hours), on-demand"),
-        ("Finished-product compute", "4× A100 for 120 hours (480 GPU-hours), on-demand"),
+        ("Proof-of-concept compute", "2× A100 for 40 hours (80 GPU-hours), on-demand"),
+        ("Finished-project compute", "4× A100 for 120 hours (480 GPU-hours), on-demand"),
     ]
     assert funder_export.to_pdf(packet).startswith(b"%PDF-")
 
@@ -84,7 +84,7 @@ def test_the_usual_fields_are_the_ones_sent_before() -> None:
         "Compute use",
         "Training data",
         "Status",
-        "Compute requested",
+        "Proof-of-concept compute",
         "Team",
         "US residency",
     ]
@@ -225,8 +225,7 @@ def test_an_image_on_another_site_is_a_link_not_fetched() -> None:
 
 def test_the_pdf_shows_no_dollar_amounts_for_the_compute_asked_for() -> None:
     row = _row(full_gpu=GpuEstimate(4, "A100", 120.0, False))
-    # Everything but OSPool usage, which is what the grant's hours are worth, not an ask.
-    packet = dataclasses.replace(_packet(row), fields=tuple(key for key in FIELD_KEYS if key != "ospool_usage"))
+    packet = dataclasses.replace(_packet(row), fields=FIELD_KEYS)
 
     texts = [text for _label, text in funder_export.row_fields(packet, row)]
 
