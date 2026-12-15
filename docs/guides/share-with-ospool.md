@@ -14,6 +14,11 @@ whole team is verified US residents in Weave. The rules are in [SPEC.md](../SPEC
 5. Choose **Download PDF**.
 6. Send the file to OSPool yourself. Krater doesn't send it, and OSPool needs no Krater account.
 
+In the PDF, each project starts with its title and a table of the short facts you ticked (status, proof-of-concept compute,
+team, residency, repo), followed by the team's answers in full, with their headings, lists and links formatted.
+Proposals can't hold images, so an image a team linked from another site shows as a link to it.
+Emoji are left out.
+
 Each download asks Weave again for the teams' names and residency (when those fields are ticked). If Weave can't be
 reached, Krater makes no file and says so; try again in a minute. Each download is recorded in the audit log with your
 Patchwork ID, the projects and the fields in it.
@@ -22,14 +27,21 @@ Patchwork ID, the projects and the fields in it.
 
 For each ticked project, its title and the fields you tick. Ticked when the page opens: the one-sentence summary,
 how the team will use the compute, where its training data comes from, its status (with *awaiting funding* or
-*awaiting 3rd party review* when it's held), the amount requested and granted, the compute estimate from the application,
+*awaiting 3rd party review* when it's held), the proof-of-concept compute as hardware and hours (no dollar amounts),
 the team's names and size, whether every team member is a verified US resident, and, for a project with an OSPool
-grant, its OSPool usage to date (see [ospool-grants.md](ospool-grants.md)).
+grant, its OSPool usage to date (see [ospool-grants.md](ospool-grants.md)), and the reviewers' **Notes for partners**
+when a project has them.
+
+Reviewers and admins write those notes in the **Reviewer notes** box on the project's page. It holds two notes:
+**Internal notes**, which never leave Krater, and **Notes for partners**, which go in the PDF. The team never sees
+either. The project page says "partners", as reviewers never see OSPool named.
 
 Unticked until you tick them, since they're the team's own answers: the write-up, the experience answer, the contest
-or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-product estimate.
+or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-project compute.
 
-Team members under 18 are named as the gallery setting on the admin page says (full name, first name, or not named).
+Team members under 18 are named in full unless you choose otherwise under **Team members under 18** (first name
+only, or not named). That choice is for the file only: the public gallery keeps its own setting. Someone Weave doesn't
+return (a closed account, say) is counted but not named.
 
 Never in it, whatever you tick: emails, Patchwork IDs, demographics answers (Weave keeps those sealed), project secrets
 or compute logs. Weave doesn't give Krater a member's country, so the PDF says

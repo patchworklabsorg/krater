@@ -546,6 +546,31 @@
 </section>
 {% endif %}
 
+{% if can_edit_notes %}
+<section class="card" id="reviewer-notes">
+  <h2>Reviewer notes</h2>
+  <p class="muted">Reviewers and admins see these. The team never does.</p>
+  <form method="post" action="/projects/{{ project.id }}/reviewer-notes" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="reviewer-notes-internal">Internal notes</label>
+      <textarea id="reviewer-notes-internal" name="reviewer_notes" rows="4" maxlength="{{ notes_max_chars }}"
+        aria-describedby="reviewer-notes-internal-hint">{{ posted.reviewer_notes if error_form == "reviewer_notes" else project.reviewer_notes }}</textarea>
+      <p class="field-hint" id="reviewer-notes-internal-hint">For reviewers and admins only. They never leave Krater.</p>
+      {% if error_form == "reviewer_notes" and errors.reviewer_notes %}<p class="field-error">{{ errors.reviewer_notes }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="reviewer-notes-ospool">Notes for partners</label>
+      <textarea id="reviewer-notes-ospool" name="ospool_notes" rows="4" maxlength="{{ notes_max_chars }}"
+        aria-describedby="reviewer-notes-ospool-hint">{{ posted.ospool_notes if error_form == "reviewer_notes" else project.ospool_notes }}</textarea>
+      <p class="field-hint" id="reviewer-notes-ospool-hint">Shared with funding partners when an admin includes them. Markdown works.</p>
+      {% if error_form == "reviewer_notes" and errors.ospool_notes %}<p class="field-error">{{ errors.ospool_notes }}</p>{% endif %}
+    </div>
+    <button type="submit" class="button">Save notes</button>
+  </form>
+</section>
+{% endif %}
+
 {% if is_admin %}
 <section class="card">
   <div class="card-head">

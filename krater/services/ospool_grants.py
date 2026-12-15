@@ -411,31 +411,23 @@ def summary(grant: OspoolGrant) -> Summary:
     )
 
 
-def _dollars(cents: int) -> str:
-    whole, remainder = divmod(cents, 100)
-    return f"${whole:,}.{remainder:02d}"
-
-
 def _hours(hours: Decimal) -> str:
     return f"{hours.quantize(Decimal('0.1'), rounding=ROUND_HALF_UP):,}"
 
 
 def usage_text(grant: OspoolGrant) -> str:
-    """One line on the grant's usage to date, for the funder packet. Only what OSG's public accounting already shows,
-    plus Krater's valuation."""
+    """One line on the grant's usage to date, for the funder packet: only what OSG's public accounting already shows.
+    Hours, never Krater's dollar valuation (maintainer decision, Dec 15, 2026: the packet carries no dollars)."""
     totals = summary(grant)
     since = grant.counted_from.isoformat()
     if totals.last_day is None:
         return f"{grant.ospool_project_name}: no usage reported since {since}."
     text = (
         f"{grant.ospool_project_name}: {_hours(totals.gpu_hours)} GPU-hours, {_hours(totals.core_hours)} core-hours "
-        f"and {totals.jobs:,} jobs from {since} to {totals.last_day.isoformat()}. "
-        f"Worth {_dollars(totals.value_cents)} at {rate_text(grant)}"
+        f"and {totals.jobs:,} jobs from {since} to {totals.last_day.isoformat()}"
     )
     if totals.cpu_core_hours:
-        text += f", and {_hours(totals.cpu_core_hours)} core-hours of CPU-only jobs at Krater's CPU price"
-    if totals.unvalued_days:
-        text += f", leaving out {totals.unvalued_days} day{'s' if totals.unvalued_days != 1 else ''} with no price"
+        text += f" ({_hours(totals.cpu_core_hours)} of the core-hours from CPU-only jobs)"
     return text + "."
 
 

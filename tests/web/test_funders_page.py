@@ -206,3 +206,45 @@ def test_an_unknown_field_goes_back_with_a_message(
     assert response.status_code == 200  # followed back to the page
     assert "Unknown fields: email." in response.text
     assert _exports(db_session) == []
+
+
+def test_the_page_offers_full_names_for_minors_by_default(client: TestClient, login_as, approved_project) -> None:
+    _approved(login_as, approved_project)
+    login_as(ADMIN_SUB)
+
+    page = client.get(PAGE).text
+
+    assert 'name="minor_names" value="full" checked' in page
+    assert 'name="minor_names" value="first">' in page
+
+
+def test_the_export_records_the_names_choice(
+    client: TestClient, login_as, approved_project, db_session: Session
+) -> None:
+    chosen = _approved(login_as, approved_project)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get(PAGE).text)
+
+    response = client.post(
+        f"{PAGE}/export", data={"csrf_token": token, "project_id": [str(chosen.id)], "minor_names": "hidden"}
+    )
+
+    assert response.status_code == 200
+    [event] = _exports(db_session)
+    assert event.payload["minor_names"] == "hidden"
+
+
+def test_an_unknown_names_choice_goes_back_with_a_message(
+    client: TestClient, login_as, approved_project, db_session: Session
+) -> None:
+    chosen = _approved(login_as, approved_project)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get(PAGE).text)
+
+    response = client.post(
+        f"{PAGE}/export", data={"csrf_token": token, "project_id": [str(chosen.id)], "minor_names": "nickname"}
+    )
+
+    assert response.status_code == 200  # followed back to the page
+    assert "Unknown choice for members under 18." in response.text
+    assert _exports(db_session) == []

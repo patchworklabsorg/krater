@@ -43,6 +43,7 @@ from krater.services import (
     pricing,
     project_updates,
     residency,
+    reviewer_notes,
     slack_membership,
     stash_archives,
     teams,
@@ -717,6 +718,8 @@ def _build_detail_context(
         else cents_to_input(project.max_hourly_cost_cents),
         "default_hourly_cap_cents": get_settings().compute_max_hourly_cost_cents,
         "can_admin_set_hourly_cap": actor.is_admin and project.status not in _TERMINAL_STATUSES,
+        "can_edit_notes": reviewer_notes.can_use(actor, project),
+        "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
         "ospool_summary": ospool_grants.summary(ospool_grant) if ospool_grant is not None else None,
         "ospool_rate_text": ospool_grants.rate_text(ospool_grant) if ospool_grant is not None else "",
@@ -1542,6 +1545,38 @@ def admin_reclaim_budget(
         )
 
     return _success_redirect(db_session, request, project.id, "Budget reclaimed.", after_commit=_notify)
+
+
+@router.post("/projects/{project_id}/reviewer-notes", dependencies=[Depends(verify_csrf_token)])
+def save_reviewer_notes(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    reviewer_notes_text: Annotated[str, Form(alias="reviewer_notes")] = "",
+    ospool_notes_text: Annotated[str, Form(alias="ospool_notes")] = "",
+):
+    project = _get_visible_project(db_session, actor, project_id)
+    try:
+        changed = reviewer_notes.update(
+            db_session, actor, project, internal=reviewer_notes_text, ospool=ospool_notes_text
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        context = _build_detail_context(
+            db_session,
+            weave_client,
+            project,
+            actor,
+            errors=exc.errors,
+            error_form="reviewer_notes",
+            posted={"reviewer_notes": reviewer_notes_text, "ospool_notes": ospool_notes_text},
+        )
+        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
+    return _success_redirect(
+        db_session, request, project.id, "Reviewer notes saved." if changed else "Nothing changed in the notes."
+    )
 
 
 @router.post("/projects/{project_id}/admin-hourly-cap", dependencies=[Depends(verify_csrf_token)])

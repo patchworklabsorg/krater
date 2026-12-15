@@ -362,7 +362,9 @@ def test_cpu_only_core_hours_are_valued_at_krater_s_cpu_price(db_session, held_p
     assert (cpu_day.cpu_core_hours, cpu_day.value_cents, cpu_day.core_value_cents) == (Decimal("1000"), 0, 600)
     totals = ospool_grants.summary(grant)
     assert (totals.cpu_core_hours, totals.value_cents, totals.unvalued_days) == (Decimal("1020"), 1_212, 0)
-    assert "and 1,020.0 core-hours of CPU-only jobs at Krater's CPU price" in ospool_grants.usage_text(grant)
+    text = ospool_grants.usage_text(grant)
+    assert "(1,020.0 of the core-hours from CPU-only jobs)" in text
+    assert "$" not in text  # the funder packet carries hours, never dollars
 
     # A new CPU price values later days only.
     _set_cpu_price(db_session, 10_000)
@@ -492,7 +494,4 @@ def test_the_funder_packet_carries_the_usage(db_session, held_project, admin, we
 
     row = packet.rows[0]
     assert row.status_label == "Approved, funded by an OSPool grant"
-    assert row.ospool_usage == (
-        f"{NAME}: 10.0 GPU-hours, 80.0 core-hours and 4 jobs from 2026-11-01 to 2026-11-03. "
-        "Worth $6.00 at Krater's on-demand price for RTX4090."
-    )
+    assert row.ospool_usage == f"{NAME}: 10.0 GPU-hours, 80.0 core-hours and 4 jobs from 2026-11-01 to 2026-11-03."

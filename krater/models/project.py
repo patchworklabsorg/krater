@@ -79,6 +79,10 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Approved, but its budget waits on Patchwork (funding, or a third party's review) until an admin clears this:
     # every grant is held and no compute starts meanwhile (`krater.services.funding_holds`).
     funding_hold: Mapped[FundingHold | None] = mapped_column(pg_enum(FundingHold, name="funding_hold"), nullable=True)
+    # Reviewers' and admins' notes (`krater.services.reviewer_notes`); the team never sees either. The internal ones
+    # stay in Krater; the ones for OSPool can go in the funder packet (`krater.services.funder_packet`).
+    reviewer_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
+    ospool_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
 
     submitter: Mapped[User] = relationship(foreign_keys=[submitter_id], back_populates="projects")
     current_revision: Mapped[ProjectRevision | None] = relationship(

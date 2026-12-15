@@ -197,8 +197,6 @@ def test_the_pdf_leaves_ospool_usage_out_of_a_project_without_a_grant() -> None:
             compute_use="",
             training_data="",
             status=ProjectStatus.APPROVED,
-            requested_cents=0,
-            granted_cents=0,
             gpu=None,
             team_names=[],
             unnamed=0,

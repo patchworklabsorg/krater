@@ -69,6 +69,18 @@ Judge it on the progress and the reason: what the first money bought, and what t
 the spend and the jobs and boxes run since the previous update, so the history is there when a top-up arrives. A
 project has one amendment or top-up in review at a time.
 
+### Reviewer notes
+
+The **Reviewer notes** box on a project's page holds two notes that any reviewer or admin can edit, and that the team
+never sees:
+
+- **Internal notes:** anything reviewers should know. They never leave Krater.
+- **Notes for partners:** what you'd tell a funding partner about the project. An admin can include them when
+  sharing the project with a partner.
+
+Each save is recorded in the activity log, with the new text. As with reviewing, you can't see or edit the notes of a
+project you lead, are on the team of, or are invited to.
+
 ### Rules
 
 - **No self-review.** You can't review a project you lead, are on the team of, or are invited to. An approval from a

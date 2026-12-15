@@ -42,8 +42,9 @@ def ospool_page(
         {
             "candidates": candidates,
             "weave_down": any(row.residency is None for row in candidates),
-            "names_full": site_settings.current(db_session).gallery_minor_names is GalleryMinorNames.FULL,
             "fields": funder_packet.FIELDS,
+            "minor_name_choices": list(site_settings.GALLERY_MINOR_NAMES_LABELS.items()),
+            "minor_names_default": GalleryMinorNames.FULL,
         },
     )
 
@@ -56,9 +57,17 @@ def ospool_export(
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     project_id: Annotated[list[uuid.UUID] | None, Form()] = None,
     field: Annotated[list[str] | None, Form()] = None,
+    minor_names: Annotated[str, Form()] = "",
 ):
     try:
-        packet = funder_packet.build(db_session, weave_client, actor, project_ids=project_id or [], fields=field or [])
+        packet = funder_packet.build(
+            db_session,
+            weave_client,
+            actor,
+            project_ids=project_id or [],
+            fields=field or [],
+            minor_names=funder_packet.parse_minor_names(minor_names),
+        )
         funder_packet.record_export(db_session, actor, packet)
     except FunderPacketUnavailable as exc:
         db_session.rollback()

@@ -136,19 +136,32 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
   (Oct 31, 2026): a manual selection replaced the automatic list of approved, all-resident teams.
 - **Which fields.** The admin ticks them on the page too (`funder_packet.FIELDS`); the title always goes. Ticked when
   the page opens: summary (the one sentence), how the compute is used, where the training data comes from, status
-  (with the funding hold, if any), the amount requested (the approved revision's, not an amendment in review; for a
-  project never approved, its newest revision's), the amount granted (the ledger ceiling), the compute estimate (card or CPU-only cores,
-  count, hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
-  US resident, and the OSPool usage of a project with an OSPool grant (see "OSPool grants"). Unticked until the
+  (with the funding hold, if any), the proof-of-concept compute (the approved revision's estimate, not an amendment in
+  review; for a project never approved, its newest revision's: card or CPU-only cores, count, hours with the total
+  GPU-hours or core-hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
+  US resident, the OSPool usage of a project with an OSPool grant (see "OSPool grants"), and the reviewers' notes for
+  OSPool of a project that has them (see "Reviewer notes"; never the internal notes). Unticked until the
   admin ticks them: the write-up, the experience answer, the contest or professor,
-  the open-source answer, the repo link and the finished-product estimate. Names follow the gallery's setting for
-  members under 18 (`gallery_minor_names`); a member Weave doesn't return is counted, not named. Nothing else, whatever
+  the open-source answer, the repo link and the finished-project compute (hardware and hours). Compute asks go as
+  hardware and hours, never dollars: the packet holds no amount requested or granted. Maintainer decision (Dec 15,
+  2026). The admin picks, for each export, how members
+  under 18 are named: full name (the default), first name only, or not named. It is its own choice, not the public
+  gallery's setting, since OSPool reviews the team (maintainer decision, Dec 15, 2026), and the audit records it. A
+  member Weave doesn't return is counted, not named. Nothing else, whatever
   is ticked: no emails, Patchwork IDs, demographics, secrets or compute logs. Weave never sends a member's country, so
   the packet gives US residency only. Maintainer decision (Nov 7, 2026): the admin picks the fields.
 - **Fresh.** The page may use the directory cache, and still lists every project when Weave is down. The export reads
   names and residency fresh, and makes no file when Weave can't be reached.
 - **Audit.** Each export writes a `funder_packet_export` `AuditEvent`: the admin, the funder, the format (`pdf`), and
   the projects and the fields in the file. Admins may export packets that include their own projects: sharing grants nothing.
+
+**Reviewer notes.** Each project has two notes that reviewers and admins write on its page
+(`krater.services.reviewer_notes`): internal notes, which never leave Krater, and notes for OSPool, which go in the
+funder packet when the admin ticks them (the project page labels them *Notes for partners*: see "Not named outside
+admin pages"). Reviewers and admins read and edit both, except on a project they lead, are
+on or are invited to; the team never sees either. Each note is at most 10,000 characters, and each save that changes
+one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
+notes, not a comment thread.
 
 **Demographics gate.** Funders need demographic answers from the members they fund. Weave keeps the answers sealed
 and never sends them to Krater. Weave's directory record says `demographics_answered: true` once the member saved an
@@ -562,7 +575,7 @@ values the usage at what renting the GPU would have cost.
 - **Not named outside admin pages.** What members and reviewers see (the badge, the card, the project's Slack
   channel, the residency line, the review queue and the public Help guides) says "partner" and never OSPool or OSG. Admin pages, the audit log, the funder packet and the two OSPool guides on Help
   (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
-  packet's *OSPool usage* field (ticked at first) adds the totals and worth for a project with a grant.
+  packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
 
 ## Admin overrides
 

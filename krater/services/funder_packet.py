@@ -8,12 +8,14 @@ here decide what a funder sees.
   project's status and whether its whole team is verified US residents (OSPool takes only US residents), and the
   admin chooses.
 - **Which fields.** The admin ticks them too, from `FIELDS`; the title always goes. Ticked at first: summary, compute
-  use, training data, status, the amount requested and granted, the compute estimate, the team's names, whether every
-  member is a verified US resident, and a project's OSPool usage when an OSPool grant funds it (as OSG's public
-  accounting reports it, valued by Krater). The application's other answers (write-up, experience, contest or
-  professor, open source, repo, finished-product estimate) go only when ticked. Names follow the public gallery's
-  rule for members under 18 (`krater.services.people.public_names`). Never emails, Patchwork IDs, demographics,
-  secrets, logs or anything else: a field is shared only when it is added to `FIELDS`.
+  use, training data, status, the proof-of-concept compute (hardware and hours, never dollars), the team's names,
+  whether every member is a verified US resident, a project's OSPool usage when an OSPool grant funds it (as OSG's
+  public accounting reports it, in hours), and the reviewers' notes for OSPool when a project has them
+  (`krater.services.reviewer_notes`; never the internal notes). The application's other answers (write-up, experience,
+  contest or professor, open source, repo, finished-project compute) go only when ticked. Members under 18 are named as
+  the admin picks for the export (`parse_minor_names`; full names unless they choose otherwise), not by the gallery's
+  setting. Never emails, Patchwork IDs, demographics, secrets, logs or anything else: a field is shared only when it is
+  added to `FIELDS`.
 - **Fresh or not.** The export reads names and residency fresh from Weave and fails closed when Weave can't be
   reached (`FunderPacketUnavailable`). The admin's page view may use the directory cache, and still lists every
   project when Weave is down.
@@ -30,8 +32,8 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, ProjectStatus
-from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency, site_settings
+from krater.models import GalleryMinorNames, Project, ProjectRevision, ProjectStatus
+from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency
 from krater.services.actor import Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
 from krater.services.guardian import team_users
@@ -65,7 +67,8 @@ class Field:
     default: bool
 
 
-#: What a packet may hold about each project, in the PDF's order. The title always goes.
+#: What a packet may hold about each project, in order. The PDF prints the short facts (`funder_export`) in a table
+#: under the title, then the answers. The title always goes.
 FIELDS = (
     Field("summary", "Summary", True),
     Field("write_up", "Write-up", False),
@@ -76,14 +79,16 @@ FIELDS = (
     Field("compute_use", "Compute use", True),
     Field("training_data", "Training data", True),
     Field("status", "Status", True),
-    Field("requested", "Requested", True),
-    Field("granted", "Granted", True),
-    Field("gpu", "Compute estimate", True),
-    Field("full_estimate", "Finished-product estimate", False),
+    # Compute asks go as hardware and hours, never dollars (maintainer decision, Dec 15, 2026).
+    Field("gpu", "Proof-of-concept compute", True),
+    Field("full_estimate", "Finished-project compute", False),
     Field("team", "Team", True),
     Field("residency", "US residency", True),
     # Only on a project with an OSPool grant (`krater.services.ospool_grants`); left out of the others' entries.
     Field("ospool_usage", "OSPool usage", True),
+    # Reviewers' notes for OSPool (`krater.services.reviewer_notes`); left out of a project's entry when it has none.
+    # Never the internal notes.
+    Field("ospool_notes", "Notes from Patchwork reviewers", True),
 )
 FIELD_KEYS = tuple(field.key for field in FIELDS)
 DEFAULT_FIELDS = tuple(field.key for field in FIELDS if field.default)
@@ -113,11 +118,17 @@ class GpuEstimate:
 
     @property
     def text(self) -> str:
-        """`"1× RTX3060 × 10h, interruptible"`, or `"CPU only, 16 cores × 10h, on-demand"`."""
+        """`"2× RTX3060 for 10 hours (20 GPU-hours), interruptible"`, or
+        `"CPU only, 16 cores for 10 hours (160 core-hours), on-demand"`."""
         kind = "interruptible" if self.interruptible else "on-demand"
         if self.cpu_cores:
-            return f"CPU only, {self.cpu_cores} cores × {self.hours:g}h, {kind}"
-        return f"{self.count}× {self.name} × {self.hours:g}h, {kind}"
+            total = self.cpu_cores * self.hours
+            return f"CPU only, {self.cpu_cores} cores for {_hours(self.hours)} ({total:g} core-hours), {kind}"
+        return f"{self.count}× {self.name} for {_hours(self.hours)} ({self.count * self.hours:g} GPU-hours), {kind}"
+
+
+def _hours(hours: float) -> str:
+    return f"{hours:g} hour{'' if hours == 1 else 's'}"
 
 
 @dataclass(frozen=True)
@@ -148,8 +159,6 @@ class PacketRow:
     compute_use: str
     training_data: str
     status: ProjectStatus
-    requested_cents: int
-    granted_cents: int
     gpu: GpuEstimate | None
     team_names: list[str]
     #: Team members the packet doesn't name (Weave didn't return them, or the gallery rule hides minors' names).
@@ -165,12 +174,13 @@ class PacketRow:
     open_source: str = ""
     repo_url: str = ""
     full_gpu: GpuEstimate | None = None
-    full_budget_cents: int | None = None
     #: What an approved project waits on: funding, a 3rd party review or verification, or "OSPool" when an OSPool
     #: grant funds it (`funding_holds.approval_label`).
     hold_label: str = ""
     #: Its OSPool grant's usage to date (`ospool_grants.usage_text`); empty without one.
     ospool_usage: str = ""
+    #: Reviewers' notes for OSPool (`krater.services.reviewer_notes`); empty without any.
+    ospool_notes: str = ""
 
     @property
     def status_label(self) -> str:
@@ -187,6 +197,20 @@ class Packet:
     rows: list[PacketRow]
     #: The ticked fields, in `FIELDS` order (the title always goes).
     fields: tuple[str, ...] = DEFAULT_FIELDS
+    #: How it names team members under 18 (`parse_minor_names`).
+    minor_names: GalleryMinorNames = GalleryMinorNames.FULL
+
+
+def parse_minor_names(value: str | None) -> GalleryMinorNames:
+    """The admin's choice of how the packet names team members under 18; full names when they made none. Its own
+    choice, not the public gallery's: OSPool reviews the team, the gallery is public (maintainer decision, Dec 15,
+    2026). Raises `ValidationFailed` for anything else."""
+    if not value:
+        return GalleryMinorNames.FULL
+    try:
+        return GalleryMinorNames(value)
+    except ValueError:
+        raise ValidationFailed({"minor_names": "Unknown choice for members under 18."}) from None
 
 
 def _require_admin(actor: Actor) -> None:
@@ -228,11 +252,12 @@ def build(
     *,
     project_ids: Collection[uuid.UUID],
     fields: Collection[str] = DEFAULT_FIELDS,
+    minor_names: GalleryMinorNames = GalleryMinorNames.FULL,
     now: datetime | None = None,
 ) -> Packet:
     """The OSPool packet of the projects the admin chose (`project_ids`; ids Krater doesn't know are ignored), with
-    the `fields` they ticked (`parse_fields`). Admin only. Reads names and residency fresh from Weave, only when
-    those fields are ticked.
+    the `fields` they ticked (`parse_fields`), naming members under 18 as `minor_names` says. Admin only. Reads names
+    and residency fresh from Weave, only when those fields are ticked.
 
     Raises `FunderPacketUnavailable` when Weave can't be reached."""
     _require_admin(actor)
@@ -240,15 +265,13 @@ def build(
     chosen = list(
         session.scalars(sa.select(Project).where(Project.id.in_(list(project_ids))).order_by(Project.created_at.desc()))
     )
-    minors = site_settings.current(session).gallery_minor_names
-
     rows: list[PacketRow] = []
     try:
         for project in chosen:
             team = team_users(session, project)
             names, unnamed, residents = [], 0, False
             if "team" in fields:
-                names, unnamed = people.public_names(weave_client, team, minors=minors)
+                names, unnamed = people.public_names(weave_client, team, minors=minor_names)
             if "residency" in fields:
                 residents = bool(team) and not residency.non_residents(session, weave_client, project, fresh=True)
             rows.append(
@@ -256,7 +279,9 @@ def build(
             )
     except WeaveUnavailableError as exc:
         raise FunderPacketUnavailable() from exc
-    return Packet(funder=FUNDER_OSPOOL, generated_at=now or datetime.now(UTC), rows=rows, fields=fields)
+    return Packet(
+        funder=FUNDER_OSPOOL, generated_at=now or datetime.now(UTC), rows=rows, fields=fields, minor_names=minor_names
+    )
 
 
 def _row(
@@ -271,8 +296,6 @@ def _row(
         compute_use=revision.compute_use if revision else "",
         training_data=revision.training_data if revision else "",
         status=project.status,
-        requested_cents=revision.budget_requested_cents if revision else 0,
-        granted_cents=budget.ceiling_cents(session, project),
         gpu=_gpu(revision.budget_estimate if revision else None),
         team_names=team_names,
         unnamed=unnamed,
@@ -284,7 +307,6 @@ def _row(
         open_source=_open_source(revision),
         repo_url=project.repo_url or "",
         full_gpu=_gpu(revision.full_budget_estimate if revision else None),
-        full_budget_cents=revision.full_budget_cents if revision else None,
         hold_label=funding_holds.approval_label(
             project,
             verification_held=grants.pending(session, project) is not None,
@@ -292,6 +314,7 @@ def _row(
         )
         or "",
         ospool_usage=ospool_grants.usage_text(ospool_grant) if ospool_grant is not None else "",
+        ospool_notes=project.ospool_notes,
     )
 
 
@@ -341,6 +364,7 @@ def record_export(session: Session, actor: Actor, packet: Packet) -> None:
             "format": FORMAT_PDF,
             "project_ids": [str(row.project_id) for row in packet.rows],
             "fields": list(packet.fields),
+            "minor_names": packet.minor_names.value,
         },
     )
 
@@ -349,6 +373,7 @@ __all__ = [
     "AUDIT_EXPORT",
     "DEFAULT_FIELDS",
     "FIELDS",
+    "parse_minor_names",
     "FIELD_KEYS",
     "Field",
     "parse_fields",
