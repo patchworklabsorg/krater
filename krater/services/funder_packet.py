@@ -107,7 +107,8 @@ def parse_fields(keys: Collection[str]) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class GpuEstimate:
-    """The proposal's compute estimate, as the team made it on the application form."""
+    """The proposal's compute estimate, as the team made it on the application form, with any hours an admin changed
+    (`krater.services.compute_requests`)."""
 
     count: int
     name: str
@@ -296,7 +297,7 @@ def _row(
         compute_use=revision.compute_use if revision else "",
         training_data=revision.training_data if revision else "",
         status=project.status,
-        gpu=_gpu(revision.budget_estimate if revision else None),
+        gpu=_gpu(revision.budget_estimate, revision.poc_hours) if revision else None,
         team_names=team_names,
         unnamed=unnamed,
         team_size=team_size,
@@ -306,7 +307,7 @@ def _row(
         affiliation=_affiliation(revision),
         open_source=_open_source(revision),
         repo_url=project.repo_url or "",
-        full_gpu=_gpu(revision.full_budget_estimate if revision else None),
+        full_gpu=_gpu(revision.full_budget_estimate, revision.full_hours) if revision else None,
         hold_label=funding_holds.approval_label(
             project,
             verification_held=grants.pending(session, project) is not None,
@@ -337,13 +338,15 @@ def _open_source(revision: ProjectRevision | None) -> str:
     return f"Something might stop it: {obstacles}" if obstacles else "Something might stop it."
 
 
-def _gpu(estimate: dict | None) -> GpuEstimate | None:
+def _gpu(estimate: dict | None, hours: float | None = None) -> GpuEstimate | None:
+    # `hours` is the revision's own (`ProjectRevision.poc_hours`), as an admin may have changed the team's; without
+    # it, the estimate's.
     if not estimate or not estimate.get("accelerator_name"):
         return None
     return GpuEstimate(
         count=int(estimate.get("accelerator_count") or 1),
         name=str(estimate["accelerator_name"]),
-        hours=float(estimate.get("hours") or 0),
+        hours=hours if hours is not None else float(estimate.get("hours") or 0),
         interruptible=estimate.get("basis") == "spot",
         cpu_cores=int(estimate["cpu_cores"]) if estimate.get("cpu_cores") else None,
     )

@@ -35,6 +35,7 @@ from krater.models import (
 from krater.services import budget as budget_service
 from krater.services import (
     clearance,
+    compute_requests,
     demographics,
     funding_holds,
     grants,
@@ -634,6 +635,8 @@ def _build_detail_context(
     )
     can_value_ospool = actor.is_admin and not conflicted and ospool_grant is not None
     estimated = project.approved_revision or current
+    hours_revision = compute_requests.revision_for(project)
+    can_adjust_hours = compute_requests.can_adjust(actor, project)
     ospool_estimate = (estimated.budget_estimate if estimated is not None else None) or {}
 
     # For each revision with an estimate, whether the amount it asks for has drifted far enough from that estimate to
@@ -746,6 +749,11 @@ def _build_detail_context(
         else cents_to_input(project.max_hourly_cost_cents),
         "default_hourly_cap_cents": get_settings().compute_max_hourly_cost_cents,
         "can_admin_set_hourly_cap": actor.is_admin and project.status not in _TERMINAL_STATUSES,
+        # An admin may change the hours a team asked for, for a partner (`krater.services.compute_requests`).
+        "can_admin_adjust_hours": can_adjust_hours,
+        "hours_revision": hours_revision,
+        "hours_input": _hours_text(hours_revision.poc_hours) if can_adjust_hours else "",
+        "full_hours_input": _hours_text(hours_revision.full_hours) if can_adjust_hours else "",
         "can_edit_notes": reviewer_notes.can_use(actor, project),
         "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
@@ -1708,6 +1716,79 @@ def admin_set_hourly_cap(
         )
 
     return _success_redirect(db_session, request, project.id, f"Hourly cap set to {described}.", after_commit=_notify)
+
+
+def _hours_text(hours: float | None) -> str:
+    return "" if hours is None else f"{hours:g}"
+
+
+def _parse_hours(text: str) -> float | None:
+    """Hours from the form: blank is `None` (the team's own). Raises `ValueError` for anything not a finite number."""
+    if not text.strip():
+        return None
+    value = Decimal(text.strip())
+    if not value.is_finite():
+        raise ValueError(text)
+    return float(value)
+
+
+@router.post("/projects/{project_id}/admin-hours", dependencies=[Depends(verify_csrf_token)])
+def admin_adjust_hours(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    hours: Annotated[str, Form()] = "",
+    full_hours: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    project = _get_visible_project(db_session, actor, project_id)
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may change the hours a team asked for.")
+    posted = {"hours": hours, "full_hours": full_hours, "reason": reason}
+    errors: dict[str, str] = {}
+    parsed: dict[str, float | None] = {}
+    for field, text in (("hours", hours), ("full_hours", full_hours)):
+        try:
+            parsed[field] = _parse_hours(text)
+        except (ArithmeticError, ValueError):
+            errors[field] = "Enter a number of hours, such as 40 or 12.5."
+    try:
+        if errors:
+            raise ValidationFailed(errors)
+        changed = compute_requests.adjust_hours(
+            db_session, actor, project, hours=parsed["hours"], full_hours=parsed["full_hours"], reason=reason
+        )
+    except (ValidationFailed, NotAllowed) as exc:
+        db_session.rollback()
+        errors = exc.errors if isinstance(exc, ValidationFailed) else {"hours": exc.message}
+        context = _build_detail_context(
+            db_session, weave_client, project, actor, errors=errors, error_form="admin_hours", posted=posted
+        )
+        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    if not changed:
+        return _success_redirect(db_session, request, project.id, "Nothing changed in the hours.")
+
+    revision = compute_requests.revision_for(project)
+    described = "; ".join(
+        f"{label}: {_hours_text(value)} hours"
+        for label, value in (("Proof of concept", revision.poc_hours), ("Finished product", revision.full_hours))
+        if value is not None
+    )
+
+    def _notify() -> None:
+        slack_post_admin_override.defer(
+            project_id=str(project.id),
+            action="admin_adjust_hours",
+            actor_sub=actor.user.weave_sub,
+            reason=reason,
+            extra=f"Hours requested now: {described}",
+        )
+
+    return _success_redirect(db_session, request, project.id, f"Hours changed. {described}.", after_commit=_notify)
 
 
 _COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "links", "tags")

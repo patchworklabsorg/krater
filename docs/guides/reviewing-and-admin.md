@@ -172,6 +172,7 @@ project's Slack channel so reviewers see it.
 | **Reclaim budget** | Take back unspent budget, such as from a stalled project |
 | **Funding hold** | Set, change or clear the project's hold |
 | **Hourly cap** | The most any one machine of the project may cost per hour, or back to the default ($5) |
+| **Hours requested** | Change the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks for other hours and the team agrees. Partners see the new hours. The team's estimate and the budget don't change |
 | **Withdraw project (admin)** | Close it: unspent budget reclaimed, machines destroyed, channels archived a week later |
 | **Record a partner grant** | For a project a partner funds instead of Krater's budget. Admins: see the grant guide on Help |
 

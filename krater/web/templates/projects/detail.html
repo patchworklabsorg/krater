@@ -242,6 +242,7 @@
             {%- else %} requested.{% endif %}
             {% if rev.granted_other_amount %}<br><strong>Approved for {{ rev.budget_approved_cents | dollars }}</strong>{% if rev.kind.value == "amendment" %} in total{% endif %}.{% endif %}
             {% if rev.budget_estimate %}<br><span class="muted">Estimate: {{ rev.budget_estimate | estimate_summary }}</span>{% endif %}
+            {% if rev.hours_adjusted is not none %}<br><strong>An admin changed the hours to {{ "%g" | format(rev.hours_adjusted) }}</strong> (the team asked for {{ "%g" | format(rev.budget_estimate.hours) }}).{% endif %}
           </p>
           {% if estimate_mismatch_by_revision.get(rev.id) %}
             <p class="field-error">The requested amount differs a lot from the estimate.</p>
@@ -252,6 +253,7 @@
           <p>
             {% if rev.full_budget_cents %}<strong>{{ rev.full_budget_cents | dollars }}</strong>, roughly.{% else %}Not answered yet.{% endif %}
             {% if rev.full_budget_estimate %}<br><span class="muted">Estimate: {{ rev.full_budget_estimate | estimate_summary }}</span>{% endif %}
+            {% if rev.full_hours_adjusted is not none %}<br><strong>An admin changed the hours to {{ "%g" | format(rev.full_hours_adjusted) }}</strong> (the team asked for {{ "%g" | format(rev.full_budget_estimate.hours) }}).{% endif %}
           </p>
         </div>
       </div>
@@ -369,6 +371,7 @@
       {% if revision.budget_estimate %}
         <p class="muted">
           Estimate: {{ revision.budget_estimate | estimate_summary }}
+          {%- if revision.hours_adjusted is not none %} &mdash; an admin changed the hours to {{ "%g" | format(revision.hours_adjusted) }}{% endif %}
           {%- if estimate_mismatch_by_revision.get(revision.id) %}
             &mdash; <strong class="field-error">requested budget differs a lot from this estimate</strong>
           {%- endif %}
@@ -737,6 +740,45 @@
         {% if error_form == "admin_hourly_cap" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
       </div>
       <button type="submit" class="button">Set hourly cap</button>
+    </form>
+    </div>
+  {% endif %}
+
+  {% if can_admin_adjust_hours %}
+    <div class="admin-action">
+    <h3>Hours requested</h3>
+    <p class="muted">
+      Change the hours the team asked for, such as when a partner asks for other hours and the team agrees. The
+      change is to revision {{ hours_revision.number }}{% if hours_revision is sameas project.approved_revision %}, the approved one{% endif %}.
+      Partners see the new hours. The team's estimate and the budget don't change. Blank, or the team's own number,
+      gives back the team's hours. The team's channel gets your reason: leave partners' names out of it.
+    </p>
+    <form method="post" action="/projects/{{ project.id }}/admin-hours" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if hours_revision.budget_estimate %}
+        <div class="field">
+          <label for="admin-hours-poc">Proof of concept (hours)</label>
+          <input type="text" id="admin-hours-poc" name="hours" inputmode="decimal"
+            placeholder="The team's {{ '%g' | format(hours_revision.budget_estimate.hours) }}"
+            value="{{ posted.hours if error_form == 'admin_hours' else hours_input }}">
+          {% if error_form == "admin_hours" and errors.hours %}<p class="field-error">{{ errors.hours }}</p>{% endif %}
+        </div>
+      {% endif %}
+      {% if hours_revision.full_budget_estimate %}
+        <div class="field">
+          <label for="admin-hours-full">Finished product (hours)</label>
+          <input type="text" id="admin-hours-full" name="full_hours" inputmode="decimal"
+            placeholder="The team's {{ '%g' | format(hours_revision.full_budget_estimate.hours) }}"
+            value="{{ posted.full_hours if error_form == 'admin_hours' else full_hours_input }}">
+          {% if error_form == "admin_hours" and errors.full_hours %}<p class="field-error">{{ errors.full_hours }}</p>{% endif %}
+        </div>
+      {% endif %}
+      <div class="field">
+        <label for="admin-hours-reason">Reason (required)</label>
+        <textarea id="admin-hours-reason" name="reason" rows="2">{{ posted.reason if error_form == "admin_hours" else "" }}</textarea>
+        {% if error_form == "admin_hours" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
+      </div>
+      <button type="submit" class="button">Save hours</button>
     </form>
     </div>
   {% endif %}

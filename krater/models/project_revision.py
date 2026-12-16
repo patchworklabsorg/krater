@@ -70,6 +70,12 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # approval never funds it (that takes an amendment later), so it never feeds the budget ledger.
     full_budget_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     full_budget_estimate: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # An admin's change to the hours in `budget_estimate` and `full_budget_estimate`, made with a reason in the audit
+    # log (`krater.services.compute_requests`), such as when a partner asks for other hours and the team agrees. Null
+    # keeps the team's own hours. The estimates stay as the team made them, so their dollar totals don't change. Read
+    # them through `poc_hours` and `full_hours`.
+    hours_adjusted: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    full_hours_adjusted: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
 
     # Completion-only fields; left empty/null for `proposal` and `amendment` revisions.
     demo_url: Mapped[str | None] = mapped_column(sa.String(2048), nullable=True)
@@ -115,6 +121,16 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         return self.budget_requested_cents
 
     @property
+    def poc_hours(self) -> float | None:
+        """The proof of concept's hours: an admin's change, else the team's estimate; `None` without an estimate."""
+        return _hours(self.budget_estimate, self.hours_adjusted)
+
+    @property
+    def full_hours(self) -> float | None:
+        """The finished product's hours: an admin's change, else the team's estimate; `None` without an estimate."""
+        return _hours(self.full_budget_estimate, self.full_hours_adjusted)
+
+    @property
     def granted_less(self) -> bool:
         """Whether the approvers granted less than this revision asked for."""
         return self.budget_approved_cents is not None and self.budget_approved_cents < self.budget_requested_cents
@@ -131,3 +147,11 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ProjectRevision project_id={self.project_id} number={self.number} kind={self.kind.value}>"
+
+
+def _hours(estimate: dict | None, adjusted: float | None) -> float | None:
+    if not estimate:
+        return None
+    if adjusted is not None:
+        return adjusted
+    return float(estimate.get("hours") or 0)

@@ -47,6 +47,12 @@ Never in it, whatever you tick: emails, Patchwork IDs, demographics answers (Wea
 or compute logs. Weave doesn't give Krater a member's country, so the PDF says
 only whether every member is a verified US resident.
 
+## OSPool asks for other hours
+
+When OSPool asks a team for other hours and the team agrees, change them yourself: the team needn't resubmit. In the
+project page's **Admin** card, **Hours requested** takes the proof-of-concept and finished-product hours and a reason.
+The PDF then sends the new hours. The team's channel gets your reason, so leave OSPool's name out of it.
+
 ## A team isn't OSPool-ready
 
 The project page tells reviewers and admins who on the team isn't a verified US resident (the "Not all US residents"

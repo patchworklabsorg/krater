@@ -583,6 +583,7 @@ At any point an admin can:
 - approve or reject at either review stage, bypassing `ApprovalPolicy`;
 - adjust an approved project's budget up or down, or reclaim unspent funds;
 - set a project's own hourly cap per rented machine, or put it back to the default;
+- change the hours a team asked for, in its proof-of-concept and finished-product estimates (see below);
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
@@ -592,6 +593,13 @@ The exception is the admin's own project (they lead it, are on its team or are i
 can't decide it, add to its budget or raise its hourly cap, so an admin can never fund their own work without someone
 else signing off. Another
 admin, or the normal review, has to do it. Cutting or reclaiming its budget and withdrawing it are still allowed.
+
+**Changing a team's hours.** A partner such as OSPool can ask a team for other hours. Once the team agrees, an admin
+changes them on the project page (`krater.services.compute_requests`), so the team needn't resubmit. The change is to
+the revision the funder packet sends: the approved one, else the newest submitted one. Only the hours change: the
+team's estimate keeps its card, its hours and its dollar totals, and the budget doesn't change (that is Adjust budget).
+The project page shows the new hours beside the team's, and the funder packet sends the new hours. Blank, or the team's
+own number, gives back the team's hours. Not on the admin's own project, and never without a reason.
 
 No override clears a team member (see "Verification before funding"): the budget an admin approval or increase
 grants is held, and the compute waits, until Weave clears the team.
