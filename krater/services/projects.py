@@ -484,9 +484,10 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
     if amendment_in_review(project):
         # A second would supersede the one reviewers are reading (a top-up request is one too).
         raise InvalidState("This project already has an amendment or top-up in review: wait for its decision first.")
-    if project.funding_hold is None:
+    if project.funding_hold is None or not grants.replaceable(grants.pending(session, project)):
         # A grant held for the team's verification is released by Weave clearing the team, soon; a funding hold can
-        # last as long as a funder takes, so the team can amend meanwhile (`grants.replace_pending` on approval).
+        # last as long as a funder takes, so the team can amend meanwhile (`grants.replace_pending` on approval). An
+        # admin increase held is the admin's decision, not the approval's, so it isn't replaced: it waits.
         grants.require_none_pending(session, project)
 
     approved = project.approved_revision
@@ -892,9 +893,9 @@ def _apply_approve(
         project.approved_revision_id = revision.id
         delta = revision.approved_budget_cents - budget.ceiling_cents(session, project)
         held = grants.pending(session, project)
-        if held is not None and project.funding_hold is None and held.kind is BudgetEntryKind.ADMIN_ADJUSTMENT:
-            # An admin increase held for the team's verification while this amendment was in review: its total was
-            # chosen without it, so not until that hold is released.
+        if held is not None and not grants.replaceable(held):
+            # An admin increase held while this amendment was in review: its total may have been chosen without it, and
+            # replacing the hold would drop the admin's increase, so not until that hold is released.
             grants.require_none_pending(session, project)
         if held is not None:
             # Approved while the approval's grant is held (a funding hold, which may have been cleared since while the

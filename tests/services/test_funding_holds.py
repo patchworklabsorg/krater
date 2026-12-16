@@ -449,3 +449,31 @@ def test_a_top_up_under_a_hold_adds_to_the_held_budget(db_session, member, revie
     project = _approve(db_session, reviewer, project, weave)
 
     assert [hold.amount_cents for hold in _pending_holds(db_session, project)] == [15_000]
+
+
+def test_a_held_admin_increase_is_never_replaced(db_session, member, reviewer, admin, weave) -> None:
+    project = _review(db_session, reviewer, _submitted(db_session, member), weave)  # funded: $100 in the ledger
+    funding_holds.set_hold(
+        db_session, admin, project=project, hold=FUNDING, reason="Paused.", weave_client=weave, now=NOW
+    )
+    project = _amend(db_session, member, project, total_cents=10_000, write_up="The same rover, explained.")
+    projects.admin_adjust_budget(
+        db_session, admin, project=project, amount_cents=5_000, reason="More.", weave_client=weave
+    )
+    assert grants.pending(db_session, project).kind is BudgetEntryKind.ADMIN_ADJUSTMENT
+
+    with pytest.raises(InvalidState, match="admin clears its funding hold"):
+        _approve(db_session, reviewer, project, weave)
+
+
+def test_an_amendment_cant_start_while_an_admin_increase_is_held(db_session, member, reviewer, admin, weave) -> None:
+    project = _review(db_session, reviewer, _submitted(db_session, member), weave)
+    funding_holds.set_hold(
+        db_session, admin, project=project, hold=FUNDING, reason="Paused.", weave_client=weave, now=NOW
+    )
+    projects.admin_adjust_budget(
+        db_session, admin, project=project, amount_cents=5_000, reason="More.", weave_client=weave
+    )
+
+    with pytest.raises(InvalidState, match="admin clears its funding hold"):
+        projects.start_amendment(db_session, member, project=project)

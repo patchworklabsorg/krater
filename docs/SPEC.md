@@ -545,8 +545,8 @@ While the hold is set:
   amendment that only changes the text keeps the amount. A held approval stays an approval in the ledger when it's
   released. The approved revision moves to the amendment, so the funder packet shows the new answers. If the hold is
   cleared while the amendment is in review and the team still waits on verification, approving it replaces that hold
-  the same way. A rejected amendment changes nothing. An admin increase held for verification while an amendment is
-  in review still blocks approving it until it's released. Maintainer decision (Dec 16, 2026).
+  the same way. A rejected amendment changes nothing. A held admin increase is never replaced: it blocks starting or
+  approving an amendment until it's released. Maintainer decision (Dec 16, 2026).
 
 An admin sets, changes or clears the hold on any approved project from its page, with a reason: an `AuditEvent`
 (`admin_set_funding_hold`, `admin_clear_funding_hold`) and a post in the project's channel. Clearing it releases the

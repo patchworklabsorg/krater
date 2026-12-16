@@ -19,7 +19,8 @@ only once Weave has cleared every team member (`krater.services.clearance`). Unt
 - **Amending a held project.** The one exception to "nothing else may change the budget": an amendment may be started
   while a funding hold is set (the team can't do anything about that hold), and approving any amendment while a grant
   is held replaces the hold (`replace_pending`): the old one is cancelled and the new one holds the amendment's total
-  less the ledger's ceiling. Amounts are then compared with `committed_cents`, the ceiling plus what's held, so an
+  less the ledger's ceiling. A held admin increase is never replaced: it still blocks amendments until released.
+  Amounts are then compared with `committed_cents`, the ceiling plus what's held, so an
   amendment that only changes the text keeps the budget the project was approved for.
 """
 
@@ -123,6 +124,12 @@ def committed_cents(session: Session, project: Project) -> int:
     return budget.ceiling_cents(session, project) + (held.amount_cents if held is not None else 0)
 
 
+def replaceable(held: HeldGrant | None) -> bool:
+    """Whether an amendment's approval may replace `held`: an approval's held grant (a proposal's or an amendment's),
+    never an admin increase, which is the admin's own decision."""
+    return held is not None and held.kind is not BudgetEntryKind.ADMIN_ADJUSTMENT
+
+
 def replace_pending(
     session: Session,
     weave_client: WeaveClient,
@@ -135,14 +142,12 @@ def replace_pending(
     """An amendment approved while a grant is held: cancel the hold and hold (or grant, if nothing holds it any more)
     `total_cents` less the ledger's ceiling instead. A total at or under the ceiling grants nothing, so it's a cut
     entry (or nothing) at once. A held approval stays an approval, so the project's first ledger row still reads as
-    one when it's released; anything else held becomes an amendment. The caller holds the project's row lock and calls
-    `quilt_events.sync_project` after."""
+    one when it's released. Only an approval's hold is replaced (`replaceable`). The caller holds the project's row
+    lock and calls `quilt_events.sync_project` after."""
     held = pending(session, project)
-    if held is None:
-        raise InvalidState("This project has no held grant to replace.")
-    kind = (
-        BudgetEntryKind.INITIAL_APPROVAL if held.kind is BudgetEntryKind.INITIAL_APPROVAL else BudgetEntryKind.AMENDMENT
-    )
+    if not replaceable(held):
+        raise InvalidState("This project has no held approval to replace.")
+    kind = held.kind  # a held approval stays an approval; a held amendment, an amendment
     cancel_pending(
         session, project, actor=actor, reason=f"Replaced by the approval of revision {revision.number} (an amendment)."
     )
@@ -326,5 +331,6 @@ __all__ = [
     "release_project",
     "release_ready",
     "replace_pending",
+    "replaceable",
     "require_none_pending",
 ]
