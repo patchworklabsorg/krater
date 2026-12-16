@@ -48,6 +48,7 @@ from krater.services import (
     approval_policy,
     audit,
     budget,
+    compute_requests,
     compute_watch,
     grants,
     quilt_events,
@@ -89,13 +90,6 @@ _ANSWER_FIELDS = (
 def word_count(text: str) -> int:
     """Words as the form's live counter counts them: runs of non-space characters."""
     return len(text.split())
-
-
-def _estimate_ask(estimate: dict | None) -> tuple | None:
-    """What the team chose in an estimate: the machine and the hours, not the prices."""
-    if not estimate:
-        return None
-    return tuple(estimate.get(key) for key in ("accelerator_name", "accelerator_count", "cpu_cores", "hours"))
 
 
 def _answers_of(revision: ProjectRevision) -> dict:
@@ -327,11 +321,13 @@ def update_draft(
             draft.criteria_read_at = datetime.now(UTC)
     # The team asking for another card or other hours replaces an admin's change to that estimate's hours. Saving the
     # form again prices it again, so only what the team chose counts.
-    if budget_estimate is not ... and _estimate_ask(budget_estimate) != _estimate_ask(draft.budget_estimate):
-        draft.hours_adjusted = None
-    if full_budget_estimate is not ... and _estimate_ask(full_budget_estimate) != _estimate_ask(
-        draft.full_budget_estimate
+    if budget_estimate is not ... and compute_requests.estimate_ask(budget_estimate) != compute_requests.estimate_ask(
+        draft.budget_estimate
     ):
+        draft.hours_adjusted = None
+    if full_budget_estimate is not ... and compute_requests.estimate_ask(
+        full_budget_estimate
+    ) != compute_requests.estimate_ask(draft.full_budget_estimate):
         draft.full_hours_adjusted = None
     for field, value in (
         ("budget_estimate", budget_estimate),

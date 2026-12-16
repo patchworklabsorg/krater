@@ -169,6 +169,30 @@ def test_an_amendment_keeps_the_finished_products_change_as_what_it_needs_now(
     assert amendment.poc_hours == 400.0
 
 
+def test_a_change_made_after_the_amendment_opened_goes_to_it_too(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = _approved(db_session, weave, reviewer, member)
+    amendment = projects.start_amendment(db_session, member, project=project)
+
+    compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=400.0, reason="Partner ask.")
+
+    assert project.approved_revision.hours_adjusted == 40.0
+    assert (amendment.hours_adjusted, amendment.full_hours_adjusted) == (400.0, 400.0)
+
+
+def test_an_amendment_whose_team_changed_the_hours_keeps_the_teams_new_ask(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = _approved(db_session, weave, reviewer, member)
+    amendment = projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, budget_estimate=estimate(5_000, hours=250.0))
+
+    compute_requests.adjust_hours(db_session, admin, project, hours=None, full_hours=400.0, reason="Partner ask.")
+
+    assert (amendment.hours_adjusted, amendment.full_hours_adjusted) == (None, 400.0)
+
+
 def test_a_rejected_revisions_change_carries_to_the_reopened_draft(
     db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
 ) -> None:
