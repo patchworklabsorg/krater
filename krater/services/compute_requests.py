@@ -1,18 +1,20 @@
 """An admin's change to the hours a team asked for (docs/SPEC.md "Admin overrides").
 
 - **What.** The hours of the proof of concept's estimate and of the finished product's, on the revision the funder
-  packet sends: the approved one, else the newest submitted one. The team's estimate stays as they made it, with its
-  card and its dollar totals; only the hours a partner sees change. The budget doesn't change either: that is what
-  Adjust budget is for.
+  packet sends (`revision_for`): the approved one, else the newest one. The team's estimate stays as they made it,
+  with its card and its dollar totals; only the hours a partner sees change. The budget doesn't change either: that
+  is what Adjust budget is for.
 - **Why.** A partner such as OSPool can ask a team for other hours. The admin makes the change once the team agrees,
   so the team needn't resubmit.
+- **Later revisions.** The change carries to the next revision as the team's answers do (`projects._answers_of`),
+  so an amendment or a reopened draft keeps it, until the team changes that estimate's card or hours: then the team's
+  new answer is its request (`projects.update_draft`).
 - **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. Each change writes an `AuditEvent`
   with the hours before and after.
 """
 
 from __future__ import annotations
 
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectRevision
@@ -26,12 +28,9 @@ MAX_HOURS = 100_000.0
 
 
 def revision_for(project: Project) -> ProjectRevision | None:
-    """The revision whose hours an admin changes, the one the funder packet sends: the approved revision, else the
-    newest one if it was submitted. `None` while the project has only a draft."""
-    if project.approved_revision is not None:
-        return project.approved_revision
-    current = project.current_revision
-    return current if current is not None and current.submitted_at is not None else None
+    """The revision whose hours an admin changes, and the one the funder packet sends: the approved revision, else
+    the newest one (a draft too, as the packet sends it). `None` for a project with no revision."""
+    return project.approved_revision or project.current_revision
 
 
 def can_adjust(actor: Actor, project: Project) -> bool:
@@ -78,12 +77,15 @@ def adjust_hours(
     if teams.has_conflict(project, actor.user.id):
         raise NotAllowed("You're on this project's team, so another admin has to change its hours.")
 
-    # Lock the row so two admins saving at once each audit what they actually replaced.
-    session.execute(sa.select(Project.id).where(Project.id == project.id).with_for_update())
+    # Lock the row and reload it, as `projects._lock_project` does: two admins saving at once each audit what they
+    # actually replaced, and an approval that commits first moves the change to the newly approved revision.
+    session.flush()
+    session.expire(project)
+    session.refresh(project, with_for_update=True)
     revision = revision_for(project)
     if revision is None:
-        raise InvalidState("The project has no submitted application, so there are no hours to change.")
-    session.refresh(revision, attribute_names=["hours_adjusted", "full_hours_adjusted"])
+        raise InvalidState("The project has no application, so there are no hours to change.")
+    session.refresh(revision)
 
     errors: dict[str, str] = {}
     _check("hours", hours, revision.budget_estimate, errors)

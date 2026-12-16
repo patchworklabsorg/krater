@@ -596,10 +596,13 @@ admin, or the normal review, has to do it. Cutting or reclaiming its budget and 
 
 **Changing a team's hours.** A partner such as OSPool can ask a team for other hours. Once the team agrees, an admin
 changes them on the project page (`krater.services.compute_requests`), so the team needn't resubmit. The change is to
-the revision the funder packet sends: the approved one, else the newest submitted one. Only the hours change: the
+the revision the funder packet sends: the approved one, else the newest one. Only the hours change: the
 team's estimate keeps its card, its hours and its dollar totals, and the budget doesn't change (that is Adjust budget).
 The project page shows the new hours beside the team's, and the funder packet sends the new hours. Blank, or the team's
-own number, gives back the team's hours. Not on the admin's own project, and never without a reason.
+own number, gives back the team's hours. The next revision (an amendment, or the draft a rejection reopens) keeps the
+change, until the team changes that estimate's card or hours: the team's new answer is then its request. A project in
+any status can be changed, as the packet can send any project. Not on the admin's own project, and never without a
+reason.
 
 No override clears a team member (see "Verification before funding"): the budget an admin approval or increase
 grants is held, and the compute waits, until Weave clears the team.

@@ -33,7 +33,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import GalleryMinorNames, Project, ProjectRevision, ProjectStatus
-from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency
+from krater.services import audit, budget, compute_requests, funding_holds, grants, ospool_grants, people, residency
 from krater.services.actor import Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
 from krater.services.guardian import team_users
@@ -220,8 +220,9 @@ def _require_admin(actor: Actor) -> None:
 
 
 def _revision(project: Project) -> ProjectRevision | None:
-    # An approved project shows what was approved, not an amendment still in review; any other shows its newest.
-    return project.approved_revision or project.current_revision
+    # An approved project shows what was approved, not an amendment still in review; any other shows its newest. The
+    # same revision an admin changes the hours of.
+    return compute_requests.revision_for(project)
 
 
 def candidates(session: Session, weave_client: WeaveClient, actor: Actor) -> list[Candidate]:

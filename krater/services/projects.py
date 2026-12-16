@@ -80,12 +80,22 @@ _ANSWER_FIELDS = (
     "full_budget_cents",
     "full_budget_estimate",
     "links",
+    # An admin's change to the hours (`krater.services.compute_requests`) stays until the team changes that estimate.
+    "hours_adjusted",
+    "full_hours_adjusted",
 )
 
 
 def word_count(text: str) -> int:
     """Words as the form's live counter counts them: runs of non-space characters."""
     return len(text.split())
+
+
+def _estimate_ask(estimate: dict | None) -> tuple | None:
+    """What the team chose in an estimate: the machine and the hours, not the prices."""
+    if not estimate:
+        return None
+    return tuple(estimate.get(key) for key in ("accelerator_name", "accelerator_count", "cpu_cores", "hours"))
 
 
 def _answers_of(revision: ProjectRevision) -> dict:
@@ -315,6 +325,14 @@ def update_draft(
             draft.criteria_read_at = None
         elif draft.criteria_read_at is None:
             draft.criteria_read_at = datetime.now(UTC)
+    # The team asking for another card or other hours replaces an admin's change to that estimate's hours. Saving the
+    # form again prices it again, so only what the team chose counts.
+    if budget_estimate is not ... and _estimate_ask(budget_estimate) != _estimate_ask(draft.budget_estimate):
+        draft.hours_adjusted = None
+    if full_budget_estimate is not ... and _estimate_ask(full_budget_estimate) != _estimate_ask(
+        draft.full_budget_estimate
+    ):
+        draft.full_hours_adjusted = None
     for field, value in (
         ("budget_estimate", budget_estimate),
         ("full_budget_cents", full_budget_cents),
@@ -494,6 +512,7 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
         # The next stage is usually the finished product: start from its estimate, on top of what's approved.
         extra = approved.full_budget_cents or approved.full_budget_estimate["total_cents"]
         answers["budget_estimate"] = approved.full_budget_estimate
+        answers["hours_adjusted"] = approved.full_hours_adjusted
         answers["budget_requested_cents"] = budget.ceiling_cents(session, project) + extra
     draft = ProjectRevision(
         project_id=project.id,

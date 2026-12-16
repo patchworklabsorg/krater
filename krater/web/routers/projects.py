@@ -752,8 +752,9 @@ def _build_detail_context(
         # An admin may change the hours a team asked for, for a partner (`krater.services.compute_requests`).
         "can_admin_adjust_hours": can_adjust_hours,
         "hours_revision": hours_revision,
-        "hours_input": _hours_text(hours_revision.poc_hours) if can_adjust_hours else "",
-        "full_hours_input": _hours_text(hours_revision.full_hours) if can_adjust_hours else "",
+        # Only an admin's change fills the field: blank is the team's own hours, which a rounded copy could alter.
+        "hours_input": _hours_text(hours_revision.hours_adjusted) if can_adjust_hours else "",
+        "full_hours_input": _hours_text(hours_revision.full_hours_adjusted) if can_adjust_hours else "",
         "can_edit_notes": reviewer_notes.can_use(actor, project),
         "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
@@ -1719,7 +1720,11 @@ def admin_set_hourly_cap(
 
 
 def _hours_text(hours: float | None) -> str:
-    return "" if hours is None else f"{hours:g}"
+    if hours is None:
+        return ""
+    # `:g` rounds to 6 digits: keep every digit when it would, so the form gives back exactly the hours it shows.
+    text = f"{hours:g}"
+    return text if float(text) == hours else repr(hours)
 
 
 def _parse_hours(text: str) -> float | None:
@@ -1760,11 +1765,10 @@ def admin_adjust_hours(
         changed = compute_requests.adjust_hours(
             db_session, actor, project, hours=parsed["hours"], full_hours=parsed["full_hours"], reason=reason
         )
-    except (ValidationFailed, NotAllowed) as exc:
+    except ValidationFailed as exc:
         db_session.rollback()
-        errors = exc.errors if isinstance(exc, ValidationFailed) else {"hours": exc.message}
         context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=errors, error_form="admin_hours", posted=posted
+            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_hours", posted=posted
         )
         return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:

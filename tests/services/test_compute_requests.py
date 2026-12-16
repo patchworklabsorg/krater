@@ -143,10 +143,79 @@ def test_an_approved_project_changes_its_approved_revision_not_a_pending_amendme
     assert amendment.hours_adjusted is None
 
 
-def test_a_draft_has_no_hours_to_change(db_session: Session, admin: Actor, member: Actor) -> None:
+def test_a_draft_is_what_the_packet_sends_so_its_hours_can_change(
+    db_session: Session, weave, admin: Actor, member: Actor
+) -> None:
     project = _draft(db_session, member)
 
-    assert compute_requests.revision_for(project) is None
+    assert compute_requests.revision_for(project) is project.current_revision
+    assert compute_requests.can_adjust(admin, project)
+    compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=None, reason="Partner ask.")
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+    assert row.gpu.hours == 40.0
+
+
+def test_an_amendment_keeps_the_finished_products_change_as_what_it_needs_now(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = _approved(db_session, weave, reviewer, member)
+    compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=400.0, reason="Partner ask.")
+
+    amendment = projects.start_amendment(db_session, member, project=project)
+
+    # The amendment's "what you need now" starts as the finished product's estimate, so its change comes with it.
+    assert (amendment.hours_adjusted, amendment.full_hours_adjusted) == (400.0, 400.0)
+    assert amendment.poc_hours == 400.0
+
+
+def test_a_rejected_revisions_change_carries_to_the_reopened_draft(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = _submitted(db_session, member)
+    rejected = project.current_revision
+    compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=None, reason="Partner ask.")
+
+    projects.record_review(
+        db_session,
+        reviewer,
+        revision=rejected,
+        decision=ReviewDecision.REJECT,
+        source=ReviewSource.WEB,
+        weave_client=weave,
+        reason="Needs a dataset.",
+    )
+    db_session.refresh(project)
+
+    draft = project.current_revision
+    assert draft is not rejected
+    assert draft.hours_adjusted == 40.0
+    assert compute_requests.revision_for(project) is draft
+
+
+def test_pricing_the_same_estimate_again_keeps_the_change_but_new_hours_from_the_team_replace_it(
+    db_session: Session, admin: Actor, member: Actor
+) -> None:
+    project = _draft(db_session, member)
+    draft = project.current_revision
+    compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=400.0, reason="Partner ask.")
+
+    # Saving the form prices the same card and hours again: a new total, the same ask.
+    projects.update_draft(db_session, member, project=project, budget_estimate=estimate(2_000, hours=TEAM_HOURS))
+    assert draft.hours_adjusted == 40.0
+
+    projects.update_draft(
+        db_session, member, project=project, full_budget_estimate=estimate(20_000, hours=TEAM_FULL_HOURS + 50)
+    )
+    assert (draft.hours_adjusted, draft.full_hours_adjusted) == (40.0, None)
+    assert draft.full_hours == TEAM_FULL_HOURS + 50
+
+
+def test_a_project_with_no_revision_has_no_hours_to_change(db_session: Session, admin: Actor, member: Actor) -> None:
+    project = _draft(db_session, member)
+    project.current_revision = None
+    db_session.flush()
+
     assert not compute_requests.can_adjust(admin, project)
     with pytest.raises(InvalidState):
         compute_requests.adjust_hours(db_session, admin, project, hours=40.0, full_hours=None, reason="Partner ask.")

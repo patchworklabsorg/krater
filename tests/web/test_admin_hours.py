@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from krater.models import AuditEvent
 from krater.services import compute_requests
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.factories import estimate
 
 
 def test_an_admin_changes_the_hours_from_the_project_page(
@@ -103,6 +104,47 @@ def test_a_non_admin_cannot_change_the_hours(client: TestClient, login_as, appro
     response = client.post(
         f"/projects/{project.id}/admin-hours",
         data={"csrf_token": get_csrf_token(page.text), "hours": "40", "full_hours": "", "reason": "x"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_the_form_leaves_the_teams_own_hours_blank_so_saving_one_field_keeps_the_other(
+    client: TestClient, login_as, approved_project, db_session: Session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    # More digits than `:g` shows: a pre-filled, rounded copy would save as a change nobody made.
+    project = approved_project(member, login_as(REVIEWER_SUB), budget_estimate=estimate(hours=12345.678))
+    login_as(ADMIN_SUB)
+    page = client.get(f"/projects/{project.id}")
+    assert (
+        'name="hours" inputmode="decimal"\n            placeholder="The team\'s 12345.7"\n            value=""'
+        in page.text
+    )
+
+    response = client.post(
+        f"/projects/{project.id}/admin-hours",
+        data={"csrf_token": get_csrf_token(page.text), "hours": "", "full_hours": "400", "reason": "Partner ask."},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    revision = project.approved_revision
+    db_session.refresh(revision)
+    assert (revision.hours_adjusted, revision.full_hours_adjusted) == (None, 400.0)
+    assert revision.poc_hours == 12345.678
+
+
+def test_an_admin_on_the_team_is_refused(client: TestClient, login_as, approved_project) -> None:
+    admin = login_as(ADMIN_SUB)
+    project = approved_project(admin, login_as(REVIEWER_SUB))
+    login_as(ADMIN_SUB)
+
+    page = client.get(f"/projects/{project.id}")
+    assert "Save hours" not in page.text
+    response = client.post(
+        f"/projects/{project.id}/admin-hours",
+        data={"csrf_token": get_csrf_token(page.text), "hours": "40", "full_hours": "", "reason": "Mine."},
     )
 
     assert response.status_code == 403
