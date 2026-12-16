@@ -47,11 +47,13 @@ Never in it, whatever you tick: emails, Patchwork IDs, demographics answers (Wea
 or compute logs. Weave doesn't give Krater a member's country, so the PDF says
 only whether every member is a verified US resident.
 
-## OSPool asks for other hours
+## OSPool asks for changes
 
-When OSPool asks a team for other hours and the team agrees, change them yourself: the team needn't resubmit. In the
-project page's **Admin** card, **Hours requested** takes the proof-of-concept and finished-product hours and a reason.
-The PDF then sends the new hours. The team's channel gets your reason, so leave OSPool's name out of it.
+When OSPool asks a team for other hours, another GPU or a clearer answer, and the team agrees, make the change
+yourself: the team needn't resubmit. In the project page's **Admin** card, **Compute requested** changes the GPU, how
+many and the hours, and **Edit the application** changes the answers. Each needs a reason. The PDF then sends the
+change. The team's channel gets your reason, and the team sees it in the **Admin changes** card, so leave OSPool's
+name out of it.
 
 ## A team isn't OSPool-ready
 

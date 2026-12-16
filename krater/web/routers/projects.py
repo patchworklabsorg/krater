@@ -32,8 +32,8 @@ from krater.models import (
     RevisionOutcome,
     User,
 )
-from krater.services import budget as budget_service
 from krater.services import (
+    application_edits,
     clearance,
     compute_requests,
     demographics,
@@ -49,6 +49,7 @@ from krater.services import (
     stash_archives,
     teams,
 )
+from krater.services import budget as budget_service
 from krater.services import projects as project_service
 from krater.services import screenshots as screenshot_service
 from krater.services import users as user_service
@@ -635,8 +636,15 @@ def _build_detail_context(
     )
     can_value_ospool = actor.is_admin and not conflicted and ospool_grant is not None
     estimated = project.approved_revision or current
-    hours_revision = compute_requests.revision_for(project)
-    can_adjust_hours = compute_requests.can_adjust(actor, project)
+    # An admin may change the team's answers and compute, for a partner (`krater.services.application_edits`,
+    # `krater.services.compute_requests`). The team, reviewers and admins see every change in the change log.
+    edited_revision = compute_requests.revision_for(project)
+    can_adjust_compute = compute_requests.can_adjust(actor, project)
+    can_edit_answers = application_edits.can_edit(actor, project)
+    change_log = (
+        application_edits.change_log(session, project) if is_team or actor.is_reviewer or actor.is_admin else []
+    )
+    change_log_names = {sub: people.lookup(weave_client, sub).label for sub in application_edits.actor_subs(change_log)}
     ospool_estimate = (estimated.budget_estimate if estimated is not None else None) or {}
 
     # For each revision with an estimate, whether the amount it asks for has drifted far enough from that estimate to
@@ -749,12 +757,20 @@ def _build_detail_context(
         else cents_to_input(project.max_hourly_cost_cents),
         "default_hourly_cap_cents": get_settings().compute_max_hourly_cost_cents,
         "can_admin_set_hourly_cap": actor.is_admin and project.status not in _TERMINAL_STATUSES,
-        # An admin may change the hours a team asked for, for a partner (`krater.services.compute_requests`).
-        "can_admin_adjust_hours": can_adjust_hours,
-        "hours_revision": hours_revision,
-        # Only an admin's change fills the field: blank is the team's own hours, which a rounded copy could alter.
-        "hours_input": _hours_text(hours_revision.hours_adjusted) if can_adjust_hours else "",
-        "full_hours_input": _hours_text(hours_revision.full_hours_adjusted) if can_adjust_hours else "",
+        "edited_revision": edited_revision,
+        "can_admin_adjust_compute": can_adjust_compute,
+        "compute_inputs": _compute_inputs(edited_revision) if can_adjust_compute else {},
+        "compute_gpu_choices": pricing.list_accelerator_names(session) if can_adjust_compute else [],
+        "can_admin_edit_answers": can_edit_answers,
+        "answer_labels": application_edits.FIELDS,
+        "affiliation_choices": [
+            ("none", "Neither"),
+            ("contest", "A contest"),
+            ("professor", "A professor"),
+            ("both", "A contest and a professor"),
+        ],
+        "change_log": change_log,
+        "change_log_names": change_log_names,
         "can_edit_notes": reviewer_notes.can_use(actor, project),
         "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
@@ -1719,80 +1735,213 @@ def admin_set_hourly_cap(
     return _success_redirect(db_session, request, project.id, f"Hourly cap set to {described}.", after_commit=_notify)
 
 
-def _hours_text(hours: float | None) -> str:
-    if hours is None:
+def _number_text(value: float | int | None) -> str:
+    if value is None:
         return ""
-    # `:g` rounds to 6 digits: keep every digit when it would, so the form gives back exactly the hours it shows.
-    text = f"{hours:g}"
-    return text if float(text) == hours else repr(hours)
+    # `:g` rounds to 6 digits: keep every digit when it would, so the form gives back exactly the number it shows.
+    text = f"{value:g}"
+    return text if float(text) == value else repr(value)
 
 
-def _parse_hours(text: str) -> float | None:
-    """Hours from the form: blank is `None` (the team's own). Raises `ValueError` for anything not a finite number."""
+def _compute_inputs(revision: ProjectRevision | None) -> dict[str, str]:
+    """The compute form's fields: only an admin's change fills one, as blank is the team's own value."""
+    inputs: dict[str, str] = {}
+    for _, adjusted, prefix in compute_requests.ESTIMATES:
+        change = (getattr(revision, adjusted) if revision is not None else None) or {}
+        inputs[f"{prefix}_gpu"] = change.get("accelerator_name") or ""
+        inputs[f"{prefix}_gpu_count"] = _number_text(change.get("accelerator_count"))
+        inputs[f"{prefix}_cpu_cores"] = _number_text(change.get("cpu_cores"))
+        inputs[f"{prefix}_hours"] = _number_text(change.get("hours"))
+    return inputs
+
+
+def _parse_number(text: str) -> Decimal | None:
+    """A number from the form: blank is `None` (the team's own). Raises `ValueError` for anything not finite."""
     if not text.strip():
         return None
     value = Decimal(text.strip())
     if not value.is_finite():
         raise ValueError(text)
-    return float(value)
+    return value
 
 
-@router.post("/projects/{project_id}/admin-hours", dependencies=[Depends(verify_csrf_token)])
-def admin_adjust_hours(
+def _parse_ask(form: dict[str, str], prefix: str, errors: dict[str, str]) -> compute_requests.AskChange:
+    values: dict = {"accelerator_name": form.get(f"{prefix}_gpu", "").strip() or None}
+    for key, field, whole in (
+        ("accelerator_count", f"{prefix}_gpu_count", True),
+        ("cpu_cores", f"{prefix}_cpu_cores", True),
+        ("hours", f"{prefix}_hours", False),
+    ):
+        try:
+            number = _parse_number(form.get(field, ""))
+        except (ArithmeticError, ValueError):
+            errors[field] = "Enter a number, such as 40 or 12.5." if not whole else "Enter a whole number."
+            continue
+        if number is not None and whole and number != number.to_integral_value():
+            errors[field] = "Enter a whole number."
+            continue
+        values[key] = None if number is None else (int(number) if whole else float(number))
+    return compute_requests.AskChange(**values)
+
+
+@router.post("/projects/{project_id}/admin-compute", dependencies=[Depends(verify_csrf_token)])
+def admin_adjust_compute(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
-    hours: Annotated[str, Form()] = "",
+    poc_gpu: Annotated[str, Form()] = "",
+    poc_gpu_count: Annotated[str, Form()] = "",
+    poc_cpu_cores: Annotated[str, Form()] = "",
+    poc_hours: Annotated[str, Form()] = "",
+    full_gpu: Annotated[str, Form()] = "",
+    full_gpu_count: Annotated[str, Form()] = "",
+    full_cpu_cores: Annotated[str, Form()] = "",
     full_hours: Annotated[str, Form()] = "",
     reason: Annotated[str, Form()] = "",
 ):
+    form = {
+        "poc_gpu": poc_gpu,
+        "poc_gpu_count": poc_gpu_count,
+        "poc_cpu_cores": poc_cpu_cores,
+        "poc_hours": poc_hours,
+        "full_gpu": full_gpu,
+        "full_gpu_count": full_gpu_count,
+        "full_cpu_cores": full_cpu_cores,
+        "full_hours": full_hours,
+        "reason": reason,
+    }
+    return _admin_adjust_compute(request, project_id, db_session, actor, weave_client, form)
+
+
+def _admin_adjust_compute(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Session,
+    actor: Actor,
+    weave_client: WeaveClient,
+    form: dict[str, str],
+):
     project = _get_visible_project(db_session, actor, project_id)
     if not actor.is_admin:
-        raise NotAllowed("Only an admin may change the hours a team asked for.")
-    posted = {"hours": hours, "full_hours": full_hours, "reason": reason}
+        raise NotAllowed("Only an admin may change the compute a team asked for.")
+    posted = form
     errors: dict[str, str] = {}
-    parsed: dict[str, float | None] = {}
-    for field, text in (("hours", hours), ("full_hours", full_hours)):
-        try:
-            parsed[field] = _parse_hours(text)
-        except (ArithmeticError, ValueError):
-            errors[field] = "Enter a number of hours, such as 40 or 12.5."
+    poc = _parse_ask(posted, "poc", errors)
+    full = _parse_ask(posted, "full", errors)
     try:
         if errors:
             raise ValidationFailed(errors)
-        changed = compute_requests.adjust_hours(
-            db_session, actor, project, hours=parsed["hours"], full_hours=parsed["full_hours"], reason=reason
+        changed = compute_requests.adjust_compute(
+            db_session, actor, project, poc=poc, full=full, reason=posted["reason"]
         )
     except ValidationFailed as exc:
         db_session.rollback()
         context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_hours", posted=posted
+            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_compute", posted=posted
         )
         return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
     if not changed:
-        return _success_redirect(db_session, request, project.id, "Nothing changed in the hours.")
+        return _success_redirect(db_session, request, project.id, "Nothing changed in the compute.")
 
     revision = compute_requests.revision_for(project)
     described = "; ".join(
-        f"{label}: {_hours_text(value)} hours"
-        for label, value in (("Proof of concept", revision.poc_hours), ("Finished product", revision.full_hours))
-        if value is not None
+        f"{label}: {compute_requests.ask_text(ask)}"
+        for label, ask in (("Proof of concept", revision.poc_ask), ("Finished product", revision.full_ask))
+        if ask is not None
     )
+    reason = posted["reason"]
 
     def _notify() -> None:
         slack_post_admin_override.defer(
             project_id=str(project.id),
-            action="admin_adjust_hours",
+            action="admin_adjust_compute",
             actor_sub=actor.user.weave_sub,
             reason=reason,
-            extra=f"Hours requested now: {described}",
+            extra=f"Compute requested now: {described}",
         )
 
-    return _success_redirect(db_session, request, project.id, f"Hours changed. {described}.", after_commit=_notify)
+    return _success_redirect(db_session, request, project.id, f"Compute changed. {described}.", after_commit=_notify)
+
+
+@router.post("/projects/{project_id}/admin-application", dependencies=[Depends(verify_csrf_token)])
+def admin_edit_application(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    summary: Annotated[str, Form()] = "",
+    experience: Annotated[str, Form()] = "",
+    write_up: Annotated[str, Form()] = "",
+    affiliation: Annotated[str, Form()] = "none",
+    affiliation_detail: Annotated[str, Form()] = "",
+    open_source_blocked: Annotated[str, Form()] = "",
+    open_source_obstacles: Annotated[str, Form()] = "",
+    compute_use: Annotated[str, Form()] = "",
+    training_data: Annotated[str, Form()] = "",
+    links: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    form = {
+        "summary": summary,
+        "experience": experience,
+        "write_up": write_up,
+        "affiliation": affiliation,
+        "affiliation_detail": affiliation_detail,
+        "open_source_blocked": open_source_blocked,
+        "open_source_obstacles": open_source_obstacles,
+        "compute_use": compute_use,
+        "training_data": training_data,
+        "links": links,
+        "reason": reason,
+    }
+    return _admin_edit_application(request, project_id, db_session, actor, weave_client, form)
+
+
+def _admin_edit_application(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Session,
+    actor: Actor,
+    weave_client: WeaveClient,
+    form: dict[str, str],
+):
+    project = _get_visible_project(db_session, actor, project_id)
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may change a team's application.")
+    answers: dict = {field: form[field] for field in application_edits.FIELDS}
+    answers["open_source_blocked"] = form["open_source_blocked"] == "yes"
+    answers["links"] = form["links"].splitlines()
+    reason = form["reason"]
+    try:
+        changed = application_edits.edit_answers(db_session, actor, project, answers=answers, reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        context = _build_detail_context(
+            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_application", posted=form
+        )
+        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    if not changed:
+        return _success_redirect(db_session, request, project.id, "Nothing changed in the application.")
+
+    labels = ", ".join(application_edits.FIELDS[field] for field in changed)
+
+    def _notify() -> None:
+        slack_post_admin_override.defer(
+            project_id=str(project.id),
+            action="admin_edit_application",
+            actor_sub=actor.user.weave_sub,
+            reason=reason,
+            extra=f"Changed: {labels}",
+        )
+
+    return _success_redirect(db_session, request, project.id, f"Application changed: {labels}.", after_commit=_notify)
 
 
 _COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "links", "tags")

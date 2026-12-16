@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from krater.models import Project
+from krater.models import Project, ProjectStatus, ReviewDecision, ReviewSource
 from krater.services import projects
 from krater.services.actor import Actor
 
@@ -45,3 +45,31 @@ APPLICATION = {
 def new_project(session: Session, actor: Actor, **fields) -> Project:
     """`projects.create_project` with a complete application; `fields` override any answer."""
     return projects.create_project(session, actor, **{**APPLICATION, **fields})
+
+
+def draft_project(session: Session, actor: Actor, **fields) -> Project:
+    """A draft that can be submitted: `new_project` with a title, a write-up and a requested budget."""
+    return new_project(
+        session, actor, **{"title": "Rover", "write_up": "A rover.", "budget_requested_cents": 1_000, **fields}
+    )
+
+
+def submitted_project(session: Session, actor: Actor, **fields) -> Project:
+    """`draft_project`, submitted for review."""
+    return projects.submit(session, actor, project=draft_project(session, actor, **fields), criteria_read=True)
+
+
+def approved_project(session: Session, weave, reviewer: Actor, actor: Actor, **fields) -> Project:
+    """`submitted_project`, approved by `reviewer`."""
+    project = submitted_project(session, actor, **fields)
+    projects.record_review(
+        session,
+        reviewer,
+        revision=project.current_revision,
+        decision=ReviewDecision.APPROVE,
+        source=ReviewSource.WEB,
+        weave_client=weave,
+    )
+    session.refresh(project)
+    assert project.status is ProjectStatus.APPROVED
+    return project

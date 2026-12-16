@@ -1,41 +1,62 @@
-"""An admin's change to the hours a team asked for (docs/SPEC.md "Admin overrides").
+"""An admin's change to the compute a team asked for (docs/SPEC.md "Admin changes to an application").
 
-- **What.** The hours of the proof of concept's estimate and of the finished product's, on the revision the funder
-  packet sends (`revision_for`): the approved one, else the newest one. The team's estimate stays as they made it,
-  with its card and its dollar totals; only the hours a partner sees change. The budget doesn't change either: that
-  is what Adjust budget is for.
-- **Why.** A partner such as OSPool can ask a team for other hours. The admin makes the change once the team agrees,
-  so the team needn't resubmit.
+- **What.** What the proof of concept's estimate and the finished product's ask for (`ASK_KEYS`: the GPU, how many,
+  the cores of a CPU-only machine, the hours), on the revision the funder packet sends (`revision_for`): the approved
+  one, else the newest one. The team's estimate stays as they made it, with its prices and dollar totals; only what a
+  partner sees changes. The budget doesn't change either: that is what Adjust budget is for. A GPU estimate can't
+  become a CPU-only one, or the other way round: the team makes a new estimate for that.
+- **Why.** A partner such as OSPool can ask a team for other hours or another GPU. The admin makes the change once
+  the team agrees, so the team needn't resubmit.
 - **Later revisions.** The change carries to the next revision as the team's answers do (`projects._answers_of`),
-  so an amendment or a reopened draft keeps it, until the team changes that estimate's card or hours: then the team's
-  new answer is its request (`projects.update_draft`). A change made after the next revision opened goes to it too
+  so an amendment or a reopened draft keeps it, until the team changes that estimate's ask: then the team's new
+  answer is its request (`projects.update_draft`). A change made after the next revision opened goes to it too
   (`_keep_newer_revision_in_step`).
 - **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. Each change writes an `AuditEvent`
-  with the hours before and after.
+  with the ask before and after (`krater.services.application_edits.change_log` shows it on the project page).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectRevision, RevisionOutcome
-from krater.services import audit, teams
+from krater.models.project_revision import ASK_KEYS, team_ask
+from krater.services import audit, pricing, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 
-AUDIT_ADJUST = "admin_adjust_hours"
+AUDIT_ADJUST = "admin_adjust_compute"
 #: A little over eleven years of one machine: well past any request, and it keeps a typo out.
 MAX_HOURS = 100_000.0
+#: The most GPUs one machine on Vast has.
+MAX_GPUS = 16
+#: The two estimates: the revision's field, its admin change, and the form's prefix for them.
+ESTIMATES = (
+    ("budget_estimate", "estimate_adjusted", "poc"),
+    ("full_budget_estimate", "full_estimate_adjusted", "full"),
+)
+
+
+@dataclass(frozen=True)
+class AskChange:
+    """What an admin asks one estimate for. `None` keeps the team's own value of that key."""
+
+    accelerator_name: str | None = None
+    accelerator_count: int | None = None
+    cpu_cores: int | None = None
+    hours: float | None = None
 
 
 def revision_for(project: Project) -> ProjectRevision | None:
-    """The revision whose hours an admin changes, and the one the funder packet sends: the approved revision, else
-    the newest one (a draft too, as the packet sends it). `None` for a project with no revision."""
+    """The revision an admin changes, and the one the funder packet sends: the approved revision, else the newest one
+    (a draft too, as the packet sends it). `None` for a project with no revision."""
     return project.approved_revision or project.current_revision
 
 
 def can_adjust(actor: Actor, project: Project) -> bool:
-    """Whether `actor` may change `project`'s hours: an admin not on its team, on a revision with an estimate."""
+    """Whether `actor` may change `project`'s compute: an admin not on its team, on a revision with an estimate."""
     revision = revision_for(project)
     return (
         actor.is_admin
@@ -45,31 +66,58 @@ def can_adjust(actor: Actor, project: Project) -> bool:
     )
 
 
-def _check(field: str, hours: float | None, estimate: dict | None, errors: dict[str, str]) -> None:
-    if hours is None:
+def estimate_ask(estimate: dict | None) -> tuple | None:
+    """What the team chose in an estimate, comparable: the machine and the hours, not the prices, which change each
+    time the form prices it again."""
+    ask = team_ask(estimate)
+    return None if ask is None else tuple(ask[key] for key in ASK_KEYS)
+
+
+def ask_text(ask: dict | None) -> str:
+    """`"2× A100 for 40 hours"`, or `"CPU only, 16 cores for 10 hours"`; `""` for no ask."""
+    if not ask:
+        return ""
+    hours = float(ask.get("hours") or 0)
+    hours_text = f"{hours:g} hour{'' if hours == 1 else 's'}"
+    if ask.get("cpu_cores"):
+        return f"{pricing.CPU_ONLY_NAME}, {ask['cpu_cores']} cores for {hours_text}"
+    return f"{ask.get('accelerator_count') or 1}× {ask.get('accelerator_name') or '?'} for {hours_text}"
+
+
+def _validate(prefix: str, change: AskChange, estimate: dict | None, errors: dict[str, str]) -> None:
+    if change == AskChange():
         return
     if not estimate:
-        errors[field] = "The team gave no estimate here, so there are no hours to change."
-    elif not 0 < hours <= MAX_HOURS:
-        errors[field] = f"Enter hours above 0 and at most {MAX_HOURS:,.0f}."
+        errors[f"{prefix}_hours"] = "The team gave no estimate here, so there is nothing to change."
+        return
+    cpu_only = bool(estimate.get("cpu_cores"))
+    if change.hours is not None and not 0 < change.hours <= MAX_HOURS:
+        errors[f"{prefix}_hours"] = f"Enter hours above 0 and at most {MAX_HOURS:,.0f}."
+    if cpu_only and (change.accelerator_name is not None or change.accelerator_count is not None):
+        errors[f"{prefix}_gpu"] = "This estimate is for a CPU-only machine: the team makes a new one to ask for GPUs."
+    if not cpu_only and change.cpu_cores is not None:
+        errors[f"{prefix}_cpu_cores"] = "This estimate is for GPUs: the team makes a new one to ask for CPU only."
+    if change.accelerator_name is not None and not change.accelerator_name.strip():
+        errors[f"{prefix}_gpu"] = "Choose a GPU."
+    if change.accelerator_count is not None and not 1 <= change.accelerator_count <= MAX_GPUS:
+        errors[f"{prefix}_gpu_count"] = f"Between 1 and {MAX_GPUS} GPUs."
+    if change.cpu_cores is not None and not 1 <= change.cpu_cores <= pricing.MAX_CPU_CORES:
+        errors[f"{prefix}_cpu_cores"] = f"Between 1 and {pricing.MAX_CPU_CORES} cores."
 
 
-def _stored(hours: float | None, estimate: dict | None) -> float | None:
-    # The team's own hours are stored as no change, so the page doesn't call them an admin's.
-    if hours is None or not estimate or hours == float(estimate.get("hours") or 0):
+def _stored(change: AskChange, estimate: dict | None) -> dict | None:
+    # Only what differs from the team's own ask is stored, so the page doesn't call the team's values an admin's.
+    ask = team_ask(estimate)
+    if ask is None:
         return None
-    return hours
-
-
-_ESTIMATES = (("budget_estimate", "hours_adjusted"), ("full_budget_estimate", "full_hours_adjusted"))
-
-
-def estimate_ask(estimate: dict | None) -> tuple | None:
-    """What the team chose in an estimate: the machine and the hours, not the prices, which change each time the
-    form prices it again."""
-    if not estimate:
-        return None
-    return tuple(estimate.get(key) for key in ("accelerator_name", "accelerator_count", "cpu_cores", "hours"))
+    wanted = {
+        "accelerator_name": change.accelerator_name.strip() if change.accelerator_name else None,
+        "accelerator_count": change.accelerator_count,
+        "cpu_cores": change.cpu_cores,
+        "hours": change.hours,
+    }
+    stored = {key: value for key, value in wanted.items() if value is not None and value != ask[key]}
+    return stored or None
 
 
 def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision) -> None:
@@ -80,33 +128,33 @@ def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision) ->
     newer = project.current_revision
     if newer is None or newer is revision or newer.outcome is not RevisionOutcome.PENDING:
         return
-    for field, adjusted in _ESTIMATES:
+    for field, adjusted, _ in ESTIMATES:
         ask = estimate_ask(getattr(newer, field))
         if ask is None:
             continue
-        sources = sorted(_ESTIMATES, key=lambda pair: pair[0] != field)
-        for source_field, source_adjusted in sources:
+        sources = sorted(ESTIMATES, key=lambda entry: entry[0] != field)
+        for source_field, source_adjusted, _ in sources:
             if estimate_ask(getattr(revision, source_field)) == ask:
                 setattr(newer, adjusted, getattr(revision, source_adjusted))
                 break
 
 
-def adjust_hours(
+def adjust_compute(
     session: Session,
     actor: Actor,
     project: Project,
     *,
-    hours: float | None,
-    full_hours: float | None,
+    poc: AskChange,
+    full: AskChange,
     reason: str,
 ) -> bool:
-    """Set the hours of `project`'s proof of concept (`hours`) and finished product (`full_hours`). `None` gives back
-    the team's own hours, and so does the team's own number. Returns whether anything changed. Admin only, and never
-    on the admin's own project; `reason` is required. Flushes, doesn't commit."""
+    """Set what `project`'s proof of concept (`poc`) and finished product (`full`) ask for. A key left `None`, or set
+    to the team's own value, gives back the team's. Returns whether anything changed. Admin only, and never on the
+    admin's own project; `reason` is required. Flushes, doesn't commit."""
     if not actor.is_admin:
-        raise NotAllowed("Only an admin may change the hours a team asked for.")
+        raise NotAllowed("Only an admin may change the compute a team asked for.")
     if teams.has_conflict(project, actor.user.id):
-        raise NotAllowed("You're on this project's team, so another admin has to change its hours.")
+        raise NotAllowed("You're on this project's team, so another admin has to change it.")
 
     # Lock the row and reload it, as `projects._lock_project` does: two admins saving at once each audit what they
     # actually replaced, and an approval that commits first moves the change to the newly approved revision.
@@ -115,22 +163,26 @@ def adjust_hours(
     session.refresh(project, with_for_update=True)
     revision = revision_for(project)
     if revision is None:
-        raise InvalidState("The project has no application, so there are no hours to change.")
+        raise InvalidState("The project has no application, so there is nothing to change.")
     session.refresh(revision)
 
     errors: dict[str, str] = {}
-    _check("hours", hours, revision.budget_estimate, errors)
-    _check("full_hours", full_hours, revision.full_budget_estimate, errors)
+    changes = {"poc": poc, "full": full}
+    for field, _, prefix in ESTIMATES:
+        _validate(prefix, changes[prefix], getattr(revision, field), errors)
     if not (reason and reason.strip()):
         errors["reason"] = "A reason is required."
     if errors:
         raise ValidationFailed(errors)
 
-    before = {"hours": revision.poc_hours, "full_hours": revision.full_hours}
-    revision.hours_adjusted = _stored(hours, revision.budget_estimate)
-    revision.full_hours_adjusted = _stored(full_hours, revision.full_budget_estimate)
-    after = {"hours": revision.poc_hours, "full_hours": revision.full_hours}
-    if after == before:
+    before = {"poc": revision.poc_ask, "full": revision.full_ask}
+    for field, adjusted, prefix in ESTIMATES:
+        setattr(revision, adjusted, _stored(changes[prefix], getattr(revision, field)))
+    after = {"poc": revision.poc_ask, "full": revision.full_ask}
+    changed = {
+        prefix: {"old": before[prefix], "new": after[prefix]} for prefix in after if after[prefix] != before[prefix]
+    }
+    if not changed:
         return False
 
     _keep_newer_revision_in_step(project, revision)
@@ -139,17 +191,22 @@ def adjust_hours(
         actor,
         AUDIT_ADJUST,
         project=project,
-        payload={
-            "revision_id": str(revision.id),
-            "old_hours": before["hours"],
-            "new_hours": after["hours"],
-            "old_full_hours": before["full_hours"],
-            "new_full_hours": after["full_hours"],
-        },
+        payload={"revision_id": str(revision.id), "revision_number": revision.number, "changes": changed},
         reason=reason.strip(),
     )
     session.flush()
     return True
 
 
-__all__ = ["AUDIT_ADJUST", "MAX_HOURS", "adjust_hours", "can_adjust", "estimate_ask", "revision_for"]
+__all__ = [
+    "AUDIT_ADJUST",
+    "ESTIMATES",
+    "MAX_GPUS",
+    "MAX_HOURS",
+    "AskChange",
+    "adjust_compute",
+    "ask_text",
+    "can_adjust",
+    "estimate_ask",
+    "revision_for",
+]
