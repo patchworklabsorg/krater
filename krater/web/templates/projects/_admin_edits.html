@@ -97,6 +97,7 @@
     <div class="field">
       <label for="admin-answer-affiliation-detail">{{ answer_labels.affiliation_detail }}</label>
       <textarea id="admin-answer-affiliation-detail" name="affiliation_detail" rows="2">{{ source.affiliation_detail }}</textarea>
+      {% if active and errors.affiliation_detail %}<p class="field-error">{{ errors.affiliation_detail }}</p>{% endif %}
     </div>
     <div class="field">
       {% set blocked = (source.open_source_blocked == "yes") if active else source.open_source_blocked %}
@@ -106,6 +107,7 @@
     <div class="field">
       <label for="admin-answer-open-source-obstacles">{{ answer_labels.open_source_obstacles }}</label>
       <textarea id="admin-answer-open-source-obstacles" name="open_source_obstacles" rows="2">{{ source.open_source_obstacles }}</textarea>
+      {% if active and errors.open_source_obstacles %}<p class="field-error">{{ errors.open_source_obstacles }}</p>{% endif %}
     </div>
     <div class="field">
       <label for="admin-answer-links">{{ answer_labels.links }} (one a line)</label>

@@ -107,12 +107,20 @@ _REQUIRED = ("summary", "experience", "write_up", "compute_use", "training_data"
 
 def _check_complete(revision: ProjectRevision, cleaned: dict) -> None:
     """The submit-time rules of `projects.application_errors`, on the answers as they would be after the change. Only
-    an answer the admin empties is refused, so an old revision from before a question existed can still change."""
+    what the admin changes is checked, so an old revision from before a question existed can still change."""
     merged = {field: cleaned.get(field, getattr(revision, field)) for field in FIELDS}
     errors = {field: "This answer can't be empty." for field in _REQUIRED if field in cleaned and not cleaned[field]}
-    if merged["affiliation"] != "none" and not merged["affiliation_detail"].strip():
+    if (
+        {"affiliation", "affiliation_detail"} & cleaned.keys()
+        and merged["affiliation"] != "none"
+        and not merged["affiliation_detail"].strip()
+    ):
         errors["affiliation_detail"] = "Name the contest or professor."
-    if merged["open_source_blocked"] and not merged["open_source_obstacles"].strip():
+    if (
+        {"open_source_blocked", "open_source_obstacles"} & cleaned.keys()
+        and merged["open_source_blocked"]
+        and not merged["open_source_obstacles"].strip()
+    ):
         errors["open_source_obstacles"] = "Say what would stop them open-sourcing it."
     if errors:
         raise ValidationFailed(errors)
@@ -127,7 +135,7 @@ def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision, ch
     for field, change in changes.items():
         current = list(getattr(newer, field)) if field == "links" else getattr(newer, field)
         if current == change["old"]:
-            setattr(newer, field, change["new"])
+            setattr(newer, field, list(change["new"]) if field == "links" else change["new"])
 
 
 def edit_answers(session: Session, actor: Actor, project: Project, *, answers: dict, reason: str) -> list[str]:

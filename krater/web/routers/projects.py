@@ -1858,7 +1858,7 @@ def _admin_adjust_compute(
         for label, ask in (("Proof of concept", revision.poc_ask), ("Finished product", revision.full_ask))
         if ask is not None
     )
-    reason = posted["reason"]
+    reason = posted["reason"].strip()
 
     def _notify() -> None:
         slack_post_admin_override.defer(
@@ -1921,7 +1921,7 @@ def _admin_edit_application(
     answers: dict = {field: form[field] for field in application_edits.FIELDS}
     answers["open_source_blocked"] = form["open_source_blocked"] == "yes"
     answers["links"] = form["links"].splitlines()
-    reason = form["reason"]
+    reason = form["reason"].strip()
     try:
         changed = application_edits.edit_answers(db_session, actor, project, answers=answers, reason=reason)
     except ValidationFailed as exc:

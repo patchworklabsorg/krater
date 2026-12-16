@@ -256,3 +256,27 @@ def test_an_admin_on_the_team_is_refused(client: TestClient, login_as, approved_
 def test_the_audit_action_names_are_stable() -> None:
     # The change log reads these back from the audit log, so renaming one hides the old changes.
     assert compute_requests.AUDIT_ADJUST == "admin_adjust_compute"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"affiliation": "contest", "affiliation_detail": ""}, "Name the contest or professor."),
+        ({"open_source_blocked": "yes", "open_source_obstacles": ""}, "Say what would stop them open-sourcing it."),
+    ],
+)
+def test_an_answer_that_needs_its_detail_shows_the_error_by_the_field(
+    client: TestClient, login_as, approved_project, changes: dict, message: str
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(client.get(f"/projects/{project.id}").text)
+
+    response = client.post(
+        f"/projects/{project.id}/admin-application",
+        data={"csrf_token": csrf, **_answers(project.approved_revision), **changes, "reason": "Partner ask."},
+    )
+
+    assert response.status_code == 422
+    assert message in response.text

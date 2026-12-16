@@ -211,3 +211,17 @@ def test_an_open_amendment_gets_the_change_unless_the_team_changed_that_answer(
 
     assert amendment.compute_use == "Training, then tuning."
     assert amendment.training_data == "Our own scans, and a public set."
+
+
+def test_an_old_answer_that_breaks_a_rule_does_not_block_an_unrelated_change(
+    db_session: Session, admin: Actor, member: Actor
+) -> None:
+    project = submitted_project(db_session, member)
+    # A revision from before the team had to name the contest.
+    project.current_revision.affiliation = "contest"
+    project.current_revision.affiliation_detail = ""
+    db_session.flush()
+
+    assert application_edits.edit_answers(
+        db_session, admin, project, answers={"summary": "A clearer summary."}, reason="Partner ask."
+    ) == ["summary"]
