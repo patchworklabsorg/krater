@@ -174,7 +174,9 @@ answer, or what a funder needs to read while the project waits on them. Maintain
   team's form (word limits, the summary's length, full http(s) links).
 - **Which revision:** the one in review, else the approved one (what the funder packet and the gallery read), else
   the newest submitted one. A completion revision isn't an application. If the team has a draft open, it takes the
-  change to any answer the team hasn't changed itself, so resubmitting doesn't undo it.
+  change to any answer the team hasn't changed itself, so resubmitting doesn't undo it; under an amendment or top-up
+  in review, the approved revision takes it the same way, so a rejection doesn't undo it either. Only the changed
+  answers are checked, so an answer from before a rule existed doesn't block fixing another.
 - **A record:** a change needs a reason, which the team reads. Each save writes a `reviewer_edit_application`
   `AuditEvent` with every changed field's old and new value, so the audit log is the revision's history; the project
   page lists the edits under the revision (who, when, which answers, why), and the project's channel is told. A title

@@ -236,3 +236,45 @@ def test_the_edits_are_listed_by_revision(db_session, member, reviewer, weave: S
     assert record.actor_id == reviewer.user.id
     assert record.labels == ["One-sentence summary", "Who they are and their experience"]
     assert record.reason == "Fixing a typo."
+
+
+def test_answers_stored_as_a_browser_sent_them_arent_changed_by_saving_them_back(db_session, member, reviewer) -> None:
+    project = new_project(
+        db_session, member, title="T" * 210, write_up="A rover.\r\nIt maps caves.  ", budget_requested_cents=10_000
+    )
+    projects.submit(db_session, member, project=project, criteria_read=True)
+    revision = project.current_revision
+
+    edited = _edit(db_session, reviewer, project, write_up="A rover.\nIt maps caves.", compute_use="Fine-tuning.")
+
+    assert edited.fields == ("compute_use",)  # the long title and the CRLF write-up don't block or count
+    assert revision.write_up == "A rover.\r\nIt maps caves.  "
+
+
+def test_a_fix_made_during_a_top_up_review_survives_its_rejection(db_session, member, reviewer, weave) -> None:
+    from krater.services import project_updates
+
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    approved = project.approved_revision
+    project_updates.request_topup(
+        db_session, member, project=project, amount_cents=5_000, reason="More scans.", criteria_read=True
+    )
+    topup = project.current_revision
+
+    edited = _edit(db_session, reviewer, project, training_data="Our own cave scans, 40 GB.")
+    project = _decide(db_session, reviewer, project, weave, ReviewDecision.REJECT, "Not yet.")
+
+    assert edited.revision is topup and edited.approved_fields == ("training_data",)
+    assert project.approved_revision is approved
+    assert approved.training_data == "Our own cave scans, 40 GB."
+
+
+def test_the_funder_packet_shows_the_edited_answers(db_session, member, reviewer, admin, weave) -> None:
+    from krater.services import funder_packet
+
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    _edit(db_session, reviewer, project, compute_use="Fine-tuning a small mapping model, weekly.")
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+
+    assert row.compute_use == "Fine-tuning a small mapping model, weekly."

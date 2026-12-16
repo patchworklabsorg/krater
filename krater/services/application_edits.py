@@ -10,7 +10,8 @@ a clearer answer, or what a funder needs to read while the project waits on them
   ledger and Quilt follow.
 - **Which revision.** `target_revision`: the revision in review, else the approved one (what the funder packet and
   the gallery read), else the newest submitted one. A completion revision isn't an application. A draft the team has
-  open takes the same change to any answer it hasn't changed itself, so a resubmission doesn't undo the fix.
+  open takes the same change to any answer it hasn't changed itself, so a resubmission doesn't undo the fix; under an
+  amendment in review, the approved revision takes it the same way, so a rejection doesn't undo it either.
 - **A record.** Every save that changes something needs a reason, which the team reads, and writes an `AuditEvent`
   (`AUDIT_EDIT`) with each changed field's old and new value: the revision is edited in place, so the audit log is
   its history. The project page lists the edits on the revision, and the project's channel is told.
@@ -41,7 +42,7 @@ from krater.services.projects import (
 
 AUDIT_EDIT = "reviewer_edit_application"
 REASON_MAX_CHARS = 2_000
-TITLE_MAX_CHARS = 200
+TITLE_MAX_CHARS = 255  # the column's length, as the team's form allows
 
 #: What a reviewer may change, in the order the form asks. `title` and `repo_url` live on the project.
 PROJECT_FIELDS = ("title", "repo_url")
@@ -106,8 +107,23 @@ def target_revision(session: Session, project: Project) -> ProjectRevision | Non
     )
 
 
+#: The answers that are free text: compared and saved with line breaks and outer whitespace normalized.
+_TEXT_FIELDS = (
+    "title",
+    "summary",
+    "experience",
+    "write_up",
+    "affiliation_detail",
+    "compute_use",
+    "training_data",
+    "open_source_obstacles",
+)
+#: Fields whose text can carry a link Stash should keep: every one but the title and the two choices.
+_LINK_FIELDS = frozenset(FIELDS) - {"title", "affiliation", "open_source_blocked"}
+
+
 def values_of(project: Project, revision: ProjectRevision) -> dict:
-    """The fields' values today, as the form shows and `edit` compares them."""
+    """The fields' values today, as the form shows them."""
     values = {field: getattr(project, field) for field in PROJECT_FIELDS}
     values.update({field: getattr(revision, field) for field in REVISION_FIELDS})
     values["repo_url"] = values["repo_url"] or ""
@@ -115,45 +131,50 @@ def values_of(project: Project, revision: ProjectRevision) -> dict:
     return values
 
 
-def _normalized_text(text: str) -> str:
+def _normalized_text(text: str | None) -> str:
     # A browser sends a textarea's line breaks as CRLF.
-    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def _clean(posted: dict) -> dict:
-    """`posted` checked and tidied the way the team's form is; `ValidationFailed` keyed by field."""
+def _comparable(values: dict) -> dict:
+    """`values` as `edit` compares them: free text normalized, so an answer stored with CRLF line breaks or trailing
+    spaces (as a browser sent it) isn't "changed" by a form that sends it back the same."""
+    result = dict(values)
+    for field in _TEXT_FIELDS:
+        result[field] = _normalized_text(result[field])
+    result["repo_url"] = (result["repo_url"] or "").strip()
+    result["links"] = [link.strip() for link in result["links"] or [] if link and link.strip()]
+    result["open_source_blocked"] = bool(result["open_source_blocked"])
+    return result
+
+
+def _clean(posted: dict, changed: tuple[str, ...]) -> dict:
+    """`posted`'s `changed` fields checked and tidied the way the team's form is; `ValidationFailed` keyed by field.
+    Only what changes is checked, so an answer submitted before a rule existed doesn't block fixing another one."""
     errors: dict[str, str] = {}
-    values = {}
-    for field in FIELDS:
-        if field not in posted:
-            raise ValueError(f"missing field {field!r}")
-    for field in ("title", "summary", "experience", "write_up", "affiliation_detail", "compute_use", "training_data"):
-        values[field] = _normalized_text(posted[field] or "")
-    values["open_source_obstacles"] = _normalized_text(posted["open_source_obstacles"] or "")
-    values["open_source_blocked"] = bool(posted["open_source_blocked"])
-    values["affiliation"] = posted["affiliation"]
-
-    if not values["title"]:
-        errors["title"] = "A project needs a title."
-    elif len(values["title"]) > TITLE_MAX_CHARS:
-        errors["title"] = f"Keep it to {TITLE_MAX_CHARS} characters."
-    if len(values["summary"]) > SUMMARY_MAX_CHARS:
+    values = dict(posted)
+    if "title" in changed:
+        if not values["title"]:
+            errors["title"] = "A project needs a title."
+        elif len(values["title"]) > TITLE_MAX_CHARS:
+            errors["title"] = f"Keep it to {TITLE_MAX_CHARS} characters."
+    if "summary" in changed and len(values["summary"]) > SUMMARY_MAX_CHARS:
         errors["summary"] = f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."
     for field, limit in WORD_LIMITS.items():
-        if word_count(values[field]) > limit:
+        if field in changed and word_count(values[field]) > limit:
             errors[field] = f"Keep it to {limit} words."
-    if values["affiliation"] not in AFFILIATIONS:
+    if "affiliation" in changed and values["affiliation"] not in AFFILIATIONS:
         errors["affiliation"] = "Choose one of the answers."
-    if not values["open_source_blocked"]:
-        values["open_source_obstacles"] = ""  # only asked while the answer is yes
-    try:
-        values["repo_url"] = _clean_url("repo_url", posted["repo_url"]) or ""
-    except ValidationFailed as exc:
-        errors.update(exc.errors)
-    try:
-        values["links"] = clean_links(list(posted["links"] or []))
-    except ValidationFailed as exc:
-        errors.update(exc.errors)
+    if "repo_url" in changed:
+        try:
+            values["repo_url"] = _clean_url("repo_url", values["repo_url"]) or ""
+        except ValidationFailed as exc:
+            errors.update(exc.errors)
+    if "links" in changed:
+        try:
+            values["links"] = clean_links(values["links"])
+        except ValidationFailed as exc:
+            errors.update(exc.errors)
     if errors:
         raise ValidationFailed(errors)
     return values
@@ -166,6 +187,7 @@ class Edited:
     revision: ProjectRevision
     fields: tuple[str, ...]
     draft_fields: tuple[str, ...] = ()  # also carried into the team's open draft
+    approved_fields: tuple[str, ...] = ()  # also carried into the approved revision, under an amendment in review
 
 
 def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reason: str) -> Edited:
@@ -176,17 +198,23 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
     `ValidationFailed` keyed by field (and `reason`, required when something changes)."""
     if not can_edit(actor, project):
         raise NotAllowed("Only a reviewer or an admin who isn't on the team may edit its application.")
-    values = _clean(posted)
-    reason = _normalized_text(reason or "")
+    missing = [field for field in FIELDS if field not in posted]
+    if missing:
+        raise ValueError(f"missing fields {missing!r}")
+    reason = _normalized_text(reason)
 
     _lock_project(session, project)
     revision = target_revision(session, project)
     if revision is None:
         raise InvalidState("This project hasn't submitted an application yet, so there's nothing to edit.")
     before = values_of(project, revision)
-    changed = tuple(field for field in FIELDS if values[field] != before[field])
+    stored, wanted = _comparable(before), _comparable({field: posted[field] for field in FIELDS})
+    if not wanted["open_source_blocked"]:
+        wanted["open_source_obstacles"] = ""  # only asked while the answer is yes
+    changed = tuple(field for field in FIELDS if wanted[field] != stored[field])
     if not changed:
         return Edited(revision=revision, fields=())
+    values = _clean(wanted, changed)
     if not reason:
         raise ValidationFailed({"reason": "Say why you're changing it. The team reads this."})
     if len(reason) > REASON_MAX_CHARS:
@@ -210,12 +238,13 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
         and draft.submitted_at is None
         and draft.kind is not RevisionKind.COMPLETION
     ):
-        carried = []
-        for field in changed:
-            if field in REVISION_FIELDS and _draft_value(draft, field) == before[field]:
-                setattr(draft, field, list(values[field]) if field == "links" else values[field])
-                carried.append(field)
-        draft_fields = tuple(carried)
+        draft_fields = _carry(draft, changed, stored, values)
+    # An amendment (or top-up) in review copies the approved answers: the approved revision takes the fix too, so it
+    # stays fixed in the funder packet and the gallery if the amendment is rejected.
+    approved_fields: tuple[str, ...] = ()
+    approved = project.approved_revision
+    if approved is not None and approved is not revision:
+        approved_fields = _carry(approved, changed, stored, values)
 
     audit.record(
         session,
@@ -227,20 +256,32 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
             "revision_number": revision.number,
             "changes": {field: {"before": before[field], "after": values[field]} for field in changed},
             "draft_fields": list(draft_fields),
+            "approved_fields": list(approved_fields),
         },
         reason=reason,
     )
     session.flush()
     if "title" in changed:
         quilt_events.sync_project(session, project)
-    # A new link in an answer is archived like a submitted one, so reviewers keep a copy of what they point at.
-    stash_archives.sync_project(session, project, revision)
-    return Edited(revision=revision, fields=changed, draft_fields=draft_fields)
+    if _LINK_FIELDS & set(changed):
+        # A new link in an answer is archived like a submitted one, so reviewers keep a copy of what they point at.
+        stash_archives.sync_project(session, project, revision)
+    return Edited(revision=revision, fields=changed, draft_fields=draft_fields, approved_fields=approved_fields)
 
 
-def _draft_value(draft: ProjectRevision, field: str):
-    value = getattr(draft, field)
-    return list(value or []) if field == "links" else value
+def _carry(other: ProjectRevision, changed: tuple[str, ...], stored: dict, values: dict) -> tuple[str, ...]:
+    """Set each changed answer on `other` (an open draft, or the approved revision) where it still reads as the edited
+    revision did before the edit; return those fields."""
+    other_values = _comparable({field: getattr(other, field) for field in REVISION_FIELDS} | _PROJECT_PLACEHOLDERS)
+    carried = []
+    for field in changed:
+        if field in REVISION_FIELDS and other_values[field] == stored[field]:
+            setattr(other, field, list(values[field]) if field == "links" else values[field])
+            carried.append(field)
+    return tuple(carried)
+
+
+_PROJECT_PLACEHOLDERS = {"title": "", "repo_url": ""}  # project fields: never carried, they're shared
 
 
 @dataclass(frozen=True)
