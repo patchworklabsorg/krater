@@ -9,9 +9,13 @@ application").
   needn't resubmit.
 - **In place.** An answer is changed on the revision itself, so the project page and the funder packet show the new
   answer. The old answer is kept in the `AuditEvent`, and `change_log` shows both on the project page.
-- **Later revisions.** The next revision copies the answers as they are then (`projects._answers_of`).
+- **Later revisions.** The next revision copies the answers as they are then (`projects._answers_of`). An amendment
+  opened before the change gets it too, for each answer the team hasn't changed since (`_keep_newer_revision_in_step`).
+- **Not on a draft.** The team may be editing a draft, and its next save sends every answer back: an admin changes a
+  sent application only. (The compute can change on a draft: the team's save keeps an admin's change to it.)
 - **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. The same rules as the team's own
-  form apply: the summary's length, the word limits, the affiliation's values and the links (`projects`).
+  form apply: the summary's length, the word limits, the affiliation's values, the links, and the answers it needs to
+  be sent (`projects.application_errors`).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, Project
+from krater.models import AuditEvent, Project, ProjectRevision, RevisionOutcome
 from krater.services import audit, compute_requests, projects, stash_archives, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -54,10 +58,12 @@ _AFFILIATION_LABELS = {
 
 def can_edit(actor: Actor, project: Project) -> bool:
     """Whether `actor` may change `project`'s answers: an admin not on its team, on a project with an application."""
+    revision = compute_requests.revision_for(project)
     return (
         actor.is_admin
         and not teams.has_conflict(project, actor.user.id)
-        and compute_requests.revision_for(project) is not None
+        and revision is not None
+        and revision.submitted_at is not None
     )
 
 
@@ -95,6 +101,35 @@ def _validate(answers: dict) -> dict:
     return cleaned
 
 
+#: The answers the team must give to submit (`projects.application_errors`): an admin can't empty one either.
+_REQUIRED = ("summary", "experience", "write_up", "compute_use", "training_data")
+
+
+def _check_complete(revision: ProjectRevision, cleaned: dict) -> None:
+    """The submit-time rules of `projects.application_errors`, on the answers as they would be after the change. Only
+    an answer the admin empties is refused, so an old revision from before a question existed can still change."""
+    merged = {field: cleaned.get(field, getattr(revision, field)) for field in FIELDS}
+    errors = {field: "This answer can't be empty." for field in _REQUIRED if field in cleaned and not cleaned[field]}
+    if merged["affiliation"] != "none" and not merged["affiliation_detail"].strip():
+        errors["affiliation_detail"] = "Name the contest or professor."
+    if merged["open_source_blocked"] and not merged["open_source_obstacles"].strip():
+        errors["open_source_obstacles"] = "Say what would stop them open-sourcing it."
+    if errors:
+        raise ValidationFailed(errors)
+
+
+def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision, changes: dict) -> None:
+    """An amendment opened before this change copied `revision`'s answers, and is sent once it is approved: give it
+    the same change, for each answer the team hasn't changed since (it still holds the old one)."""
+    newer = project.current_revision
+    if newer is None or newer is revision or newer.outcome is not RevisionOutcome.PENDING:
+        return
+    for field, change in changes.items():
+        current = list(getattr(newer, field)) if field == "links" else getattr(newer, field)
+        if current == change["old"]:
+            setattr(newer, field, change["new"])
+
+
 def edit_answers(session: Session, actor: Actor, project: Project, *, answers: dict, reason: str) -> list[str]:
     """Change `project`'s answers to `answers` (field -> new value, fields of `FIELDS` only). Returns the fields that
     changed, in `FIELDS` order. Admin only, and never on the admin's own project; `reason` is required. Flushes,
@@ -112,13 +147,27 @@ def edit_answers(session: Session, actor: Actor, project: Project, *, answers: d
     revision = compute_requests.revision_for(project)
     if revision is None:
         raise InvalidState("The project has no application, so there is nothing to change.")
+    if revision.submitted_at is None:
+        # The team may be editing it: their next save sends every answer and would undo the change unseen.
+        raise InvalidState("The team hasn't sent this application yet: ask them to change their draft.")
     session.refresh(revision)
 
-    cleaned = _validate(answers)
-    if not (reason and reason.strip()):
-        raise ValidationFailed({"reason": "A reason is required."})
+    # Every problem at once: the answers' and the reason's.
+    errors: dict[str, str] = {}
+    cleaned: dict = {}
+    try:
+        cleaned = _validate(answers)
+    except ValidationFailed as exc:
+        errors.update(exc.errors)
+    try:
+        compute_requests.check_reason(reason)
+    except ValidationFailed as exc:
+        errors.update(exc.errors)
+    if errors:
+        raise ValidationFailed(errors)
     if cleaned.get("open_source_blocked") is False:
         cleaned["open_source_obstacles"] = ""  # only asked while the answer is yes, as on the team's form
+    _check_complete(revision, cleaned)
 
     changes = {}
     for field in FIELDS:
@@ -133,6 +182,7 @@ def edit_answers(session: Session, actor: Actor, project: Project, *, answers: d
     if not changes:
         return []
 
+    _keep_newer_revision_in_step(project, revision, changes)
     audit.record(
         session,
         actor,

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, RevisionOutcome
+from krater.models import Project, ProjectRevision, RevisionKind, RevisionOutcome
 from krater.models.project_revision import ASK_KEYS, team_ask
 from krater.services import audit, pricing, teams
 from krater.services.actor import Actor
@@ -37,6 +37,18 @@ ESTIMATES = (
     ("budget_estimate", "estimate_adjusted", "poc"),
     ("full_budget_estimate", "full_estimate_adjusted", "full"),
 )
+
+
+#: Long enough for any reason; short enough for the Slack notice, whose text Slack cuts at 3,000 characters.
+MAX_REASON_CHARS = 1_000
+
+
+def check_reason(reason: str) -> None:
+    """Every admin change needs a reason, short enough to post. Raises `ValidationFailed` keyed `reason`."""
+    if not (reason and reason.strip()):
+        raise ValidationFailed({"reason": "A reason is required."})
+    if len(reason.strip()) > MAX_REASON_CHARS:
+        raise ValidationFailed({"reason": f"Keep the reason under {MAX_REASON_CHARS:,} characters."})
 
 
 @dataclass(frozen=True)
@@ -84,7 +96,9 @@ def ask_text(ask: dict | None) -> str:
     return f"{ask.get('accelerator_count') or 1}× {ask.get('accelerator_name') or '?'} for {hours_text}"
 
 
-def _validate(prefix: str, change: AskChange, estimate: dict | None, errors: dict[str, str]) -> None:
+def _validate(
+    prefix: str, change: AskChange, estimate: dict | None, gpu_names: set[str], errors: dict[str, str]
+) -> None:
     if change == AskChange():
         return
     if not estimate:
@@ -97,8 +111,8 @@ def _validate(prefix: str, change: AskChange, estimate: dict | None, errors: dic
         errors[f"{prefix}_gpu"] = "This estimate is for a CPU-only machine: the team makes a new one to ask for GPUs."
     if not cpu_only and change.cpu_cores is not None:
         errors[f"{prefix}_cpu_cores"] = "This estimate is for GPUs: the team makes a new one to ask for CPU only."
-    if change.accelerator_name is not None and not change.accelerator_name.strip():
-        errors[f"{prefix}_gpu"] = "Choose a GPU."
+    if change.accelerator_name is not None and change.accelerator_name.strip() not in gpu_names:
+        errors[f"{prefix}_gpu"] = "Choose a GPU from the list."
     if change.accelerator_count is not None and not 1 <= change.accelerator_count <= MAX_GPUS:
         errors[f"{prefix}_gpu_count"] = f"Between 1 and {MAX_GPUS} GPUs."
     if change.cpu_cores is not None and not 1 <= change.cpu_cores <= pricing.MAX_CPU_CORES:
@@ -116,15 +130,17 @@ def _stored(change: AskChange, estimate: dict | None) -> dict | None:
         "cpu_cores": change.cpu_cores,
         "hours": change.hours,
     }
-    stored = {key: value for key, value in wanted.items() if value is not None and value != ask[key]}
+    # A count left out of the estimate is one GPU, as everything that reads it takes it.
+    team = {**ask, "accelerator_count": ask["accelerator_count"] or 1}
+    stored = {key: value for key, value in wanted.items() if value is not None and value != team[key]}
     return stored or None
 
 
 def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision) -> None:
     """An amendment or completion opened before this change copied `revision`'s estimates, and is sent once it is
     approved: give it the same change, for each estimate the team hasn't changed since. An amendment's "what you need
-    now" starts as the finished product's estimate (`projects.start_amendment`), so an estimate is matched by what it
-    asks for, its own kind first."""
+    now" starts as the finished product's estimate (`projects.start_amendment`), so it is matched with that first; any
+    other estimate is matched with its own kind first."""
     newer = project.current_revision
     if newer is None or newer is revision or newer.outcome is not RevisionOutcome.PENDING:
         return
@@ -132,7 +148,9 @@ def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision) ->
         ask = estimate_ask(getattr(newer, field))
         if ask is None:
             continue
-        sources = sorted(ESTIMATES, key=lambda entry: entry[0] != field)
+        # An amendment's "what you need now" was the finished product's estimate; anything else matches its own kind.
+        first = "full_budget_estimate" if newer.kind is RevisionKind.AMENDMENT else field
+        sources = sorted(ESTIMATES, key=lambda entry: entry[0] != first)
         for source_field, source_adjusted, _ in sources:
             if estimate_ask(getattr(revision, source_field)) == ask:
                 setattr(newer, adjusted, getattr(revision, source_adjusted))
@@ -168,10 +186,18 @@ def adjust_compute(
 
     errors: dict[str, str] = {}
     changes = {"poc": poc, "full": full}
-    for field, _, prefix in ESTIMATES:
-        _validate(prefix, changes[prefix], getattr(revision, field), errors)
-    if not (reason and reason.strip()):
-        errors["reason"] = "A reason is required."
+    priced = pricing.list_accelerator_names(session)
+    for field, adjusted, prefix in ESTIMATES:
+        # Krater's priced GPUs, and the ones this estimate already names: the team's own may not be priced.
+        gpu_names = set(priced)
+        for named in (team_ask(getattr(revision, field)), getattr(revision, adjusted)):
+            if named and named.get("accelerator_name"):
+                gpu_names.add(named["accelerator_name"])
+        _validate(prefix, changes[prefix], getattr(revision, field), gpu_names, errors)
+    try:
+        check_reason(reason)
+    except ValidationFailed as exc:
+        errors.update(exc.errors)
     if errors:
         raise ValidationFailed(errors)
 
@@ -202,11 +228,13 @@ __all__ = [
     "AUDIT_ADJUST",
     "ESTIMATES",
     "MAX_GPUS",
+    "MAX_REASON_CHARS",
     "MAX_HOURS",
     "AskChange",
     "adjust_compute",
     "ask_text",
     "can_adjust",
+    "check_reason",
     "estimate_ask",
     "revision_for",
 ]

@@ -611,7 +611,9 @@ without a reason.
 - **Answers** (`krater.services.application_edits`): the summary, experience, write-up, contest or professor, the
   open-source answer, compute use, training data and other links. They change in place, so the project page and the
   funder packet show the new answers. The same rules as the team's form apply (summary length, word limits,
-  links). A new link on a submitted revision is archived in Stash like a submission's. The title is not an answer here:
+  links, and no answer the team must give left empty). Only a sent application changes: the team may be editing a
+  draft, and its next save would undo the change. An amendment opened before the change gets it too, for each answer
+  the team hasn't changed since. A new link on a submitted revision is archived in Stash like a submission's. The title is not an answer here:
   it names the Slack channels and Quilt's record.
 - **Compute** (`krater.services.compute_requests`): the GPU, how many, the cores of a CPU-only machine, and the hours,
   for the proof of concept and the finished product. The change is stored beside the team's estimate, which keeps its
@@ -620,7 +622,8 @@ without a reason.
   amendment, or the draft a rejection reopens) keeps the change until the team changes that estimate's machine or
   hours; a change made after the next revision opened goes to it too.
 
-**Change log.** Each change writes an `AuditEvent` with the old and new values and the reason, and is posted in the
+**Change log.** Each change writes an `AuditEvent` with the old and new values and the reason (at most 1,000
+characters, so the Slack notice holds it), and is posted in the
 project's channel. The project page's **Admin changes** card lists them all, newest first, to the team, reviewers and
 admins. The audit log is its only store: the change log reads the `admin_edit_application` and
 `admin_adjust_compute` events back.

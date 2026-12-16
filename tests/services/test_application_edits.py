@@ -7,10 +7,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import AuditEvent, StashArchive
-from krater.services import application_edits, compute_requests
+from krater.services import application_edits, compute_requests, projects
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, Actor
 from krater.services.compute_requests import AskChange
-from krater.services.errors import NotAllowed, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from tests.factories import approved_project, draft_project, submitted_project
 from tests.services.conftest import add_to_team
 
@@ -136,7 +136,7 @@ def test_only_an_admin_off_the_team_may_change_answers(
 def test_the_change_log_lists_answer_and_compute_changes_newest_first(
     db_session: Session, admin: Actor, member: Actor
 ) -> None:
-    project = draft_project(db_session, member)
+    project = submitted_project(db_session, member)
     compute_requests.adjust_compute(
         db_session, admin, project, poc=AskChange(hours=40.0), full=AskChange(), reason="Partner hours."
     )
@@ -144,7 +144,7 @@ def test_the_change_log_lists_answer_and_compute_changes_newest_first(
         db_session,
         admin,
         project,
-        answers={"affiliation": "contest", "write_up": "Line one.\nLine two."},
+        answers={"affiliation": "contest", "affiliation_detail": "A science fair.", "write_up": "Line one.\nLine two."},
         reason="Partner text.",
     )
     # One transaction gives both events the same `created_at`: order them as they happened.
@@ -165,3 +165,49 @@ def test_the_change_log_lists_answer_and_compute_changes_newest_first(
         "1× RTX4090 for 10 hours",
         "1× RTX4090 for 40 hours",
     )
+
+
+def test_a_draft_the_team_may_be_editing_is_not_changed(db_session: Session, admin: Actor, member: Actor) -> None:
+    project = draft_project(db_session, member)
+
+    assert not application_edits.can_edit(admin, project)
+    with pytest.raises(InvalidState):
+        application_edits.edit_answers(db_session, admin, project, answers={"summary": "New."}, reason="Partner.")
+
+
+@pytest.mark.parametrize(
+    ("fields", "answers", "field"),
+    [
+        ({}, {"compute_use": "   "}, "compute_use"),
+        ({}, {"affiliation": "contest", "affiliation_detail": ""}, "affiliation_detail"),
+        ({}, {"open_source_blocked": True, "open_source_obstacles": ""}, "open_source_obstacles"),
+    ],
+)
+def test_an_answer_the_team_must_give_cannot_be_emptied(
+    db_session: Session, admin: Actor, member: Actor, fields: dict, answers: dict, field: str
+) -> None:
+    project = submitted_project(db_session, member, **fields)
+
+    with pytest.raises(ValidationFailed) as caught:
+        application_edits.edit_answers(db_session, admin, project, answers=answers, reason="Partner ask.")
+
+    assert set(caught.value.errors) == {field}
+
+
+def test_an_open_amendment_gets_the_change_unless_the_team_changed_that_answer(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = approved_project(db_session, weave, reviewer, member)
+    amendment = projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, training_data="Our own scans, and a public set.")
+
+    application_edits.edit_answers(
+        db_session,
+        admin,
+        project,
+        answers={"compute_use": "Training, then tuning.", "training_data": "Scans only."},
+        reason="Partner ask.",
+    )
+
+    assert amendment.compute_use == "Training, then tuning."
+    assert amendment.training_data == "Our own scans, and a public set."

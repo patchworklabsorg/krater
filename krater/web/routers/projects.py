@@ -645,7 +645,7 @@ def _build_detail_context(
         application_edits.change_log(session, project) if is_team or actor.is_reviewer or actor.is_admin else []
     )
     change_log_names = {sub: people.lookup(weave_client, sub).label for sub in application_edits.actor_subs(change_log)}
-    ospool_estimate = (estimated.budget_estimate if estimated is not None else None) or {}
+    ospool_estimate = (estimated.poc_ask if estimated is not None else None) or {}
 
     # For each revision with an estimate, whether the amount it asks for has drifted far enough from that estimate to
     # flag for reviewers -- e.g. the team estimated one thing, then typed a requested amount well past it. An
@@ -783,7 +783,8 @@ def _build_detail_context(
         "can_admin_record_ospool": can_record_ospool,
         "can_admin_value_ospool": can_value_ospool,
         "ospool_gpu_choices": pricing.list_accelerator_names(session) if can_record_ospool or can_value_ospool else [],
-        # The GPU the team estimated with, to value the usage as unless the admin picks another.
+        # The GPU the team estimated with (or an admin changed it to), to value the usage as unless the admin picks
+        # another.
         "ospool_gpu_default": ospool_estimate.get("accelerator_name", ""),
         "ospool_today": datetime.now(UTC).date().isoformat(),
         "errors": errors or {},
@@ -1776,6 +1777,10 @@ def _parse_ask(form: dict[str, str], prefix: str, errors: dict[str, str]) -> com
             number = _parse_number(form.get(field, ""))
         except (ArithmeticError, ValueError):
             errors[field] = "Enter a number, such as 40 or 12.5." if not whole else "Enter a whole number."
+            continue
+        # Every limit is far under a billion: refuse a bigger number before `int()` spends minutes building it.
+        if number is not None and number.adjusted() > 9:
+            errors[field] = "That number is too large."
             continue
         if number is not None and whole and number != number.to_integral_value():
             errors[field] = "Enter a whole number."

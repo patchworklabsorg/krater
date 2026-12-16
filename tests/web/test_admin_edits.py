@@ -81,6 +81,8 @@ def test_an_admin_changes_the_compute_from_the_project_page(
         ("poc_hours", "nan", "Enter a number"),
         ("poc_gpu_count", "1.5", "Enter a whole number"),
         ("poc_hours", "0", "Enter hours above 0"),
+        ("poc_gpu_count", "1e2000000", "too large"),
+        ("poc_hours", "1e2000000", "too large"),
     ],
 )
 def test_a_bad_compute_value_shows_the_error_by_the_field(

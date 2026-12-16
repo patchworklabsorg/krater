@@ -12,12 +12,17 @@ from krater.services import compute_requests, funder_packet, projects
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, Actor
 from krater.services.compute_requests import AskChange
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
-from tests.factories import approved_project, draft_project, estimate, submitted_project
+from tests.factories import approved_project, draft_project, estimate, gpu_price, submitted_project
 from tests.services.conftest import add_to_team
 
 # `tests.factories.APPLICATION` asks for 1× RTX4090: 10 hours for the proof of concept, 100 for the finished product.
 TEAM_HOURS, TEAM_FULL_HOURS = 10.0, 100.0
 NONE = AskChange()
+
+
+@pytest.fixture(autouse=True)
+def _a100_is_priced(db_session: Session) -> None:
+    gpu_price(db_session, "A100")
 
 
 def _events(db_session: Session) -> list[AuditEvent]:
@@ -281,3 +286,44 @@ def test_the_funder_packet_sends_the_changed_compute(
 
     assert row.gpu.text == "2× A100 for 40 hours (80 GPU-hours), interruptible"
     assert row.full_gpu.hours == TEAM_FULL_HOURS
+
+
+def test_a_gpu_krater_does_not_price_is_refused(db_session: Session, admin: Actor, member: Actor) -> None:
+    project = submitted_project(db_session, member)
+
+    with pytest.raises(ValidationFailed) as caught:
+        _adjust(db_session, admin, project, poc=AskChange(accelerator_name="Imaginary GPU 9000"))
+
+    assert set(caught.value.errors) == {"poc_gpu"}
+
+
+def test_a_count_the_estimate_left_out_is_one_gpu(db_session: Session, admin: Actor, member: Actor) -> None:
+    no_count = {**estimate(), "accelerator_count": None}
+    project = submitted_project(db_session, member, budget_estimate=no_count)
+
+    assert not _adjust(db_session, admin, project, poc=AskChange(accelerator_count=1))
+    assert project.current_revision.estimate_adjusted is None
+
+
+def test_an_amendment_follows_the_finished_products_change_even_when_both_estimates_ask_the_same(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    same = estimate(1_000, hours=TEAM_HOURS)
+    project = approved_project(db_session, weave, reviewer, member, budget_estimate=same, full_budget_estimate=same)
+    amendment = projects.start_amendment(db_session, member, project=project)
+
+    _adjust(db_session, admin, project, full=AskChange(hours=400.0))
+
+    # The amendment's "what you need now" is the finished product's estimate, not the proof of concept's.
+    assert amendment.estimate_adjusted == {"hours": 400.0}
+
+
+def test_a_reason_too_long_to_post_is_refused(db_session: Session, admin: Actor, member: Actor) -> None:
+    project = submitted_project(db_session, member)
+
+    with pytest.raises(ValidationFailed) as caught:
+        _adjust(
+            db_session, admin, project, poc=AskChange(hours=40.0), reason="x" * (compute_requests.MAX_REASON_CHARS + 1)
+        )
+
+    assert set(caught.value.errors) == {"reason"}

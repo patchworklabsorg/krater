@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectStatus, ReviewDecision, ReviewSource
+from krater.models import GpuPrice, Project, ProjectStatus, ReviewDecision, ReviewSource
 from krater.services import projects
 from krater.services.actor import Actor
 
@@ -73,3 +75,22 @@ def approved_project(session: Session, weave, reviewer: Actor, actor: Actor, **f
     session.refresh(project)
     assert project.status is ProjectStatus.APPROVED
     return project
+
+
+def gpu_price(session: Session, name: str = "A100", *, median_cents: int = 100) -> GpuPrice:
+    """A priced GPU, as the catalog refresh stores it."""
+    price = GpuPrice(
+        accelerator_name=name,
+        accelerator_count=1,
+        vram_gib=40.0,
+        vcpus_typical=32.0,
+        memory_gib_typical=128.0,
+        on_demand_min_cents=median_cents,
+        on_demand_median_cents=median_cents,
+        spot_min_cents=None,
+        offer_count=2,
+        refreshed_at=datetime(2026, 9, 20, tzinfo=UTC),
+    )
+    session.add(price)
+    session.flush()
+    return price

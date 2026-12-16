@@ -21,6 +21,10 @@
         <label for="admin-{{ prefix }}_gpu">GPU</label>
         <select id="admin-{{ prefix }}_gpu" name="{{ prefix }}_gpu">
           <option value="">The team's {{ estimate.accelerator_name }}</option>
+          {# An admin's earlier choice stays listed even once Krater no longer prices it, so saving keeps it. #}
+          {% if chosen and chosen not in gpu_choices and chosen != estimate.accelerator_name %}
+            <option value="{{ chosen }}" selected>{{ chosen }}</option>
+          {% endif %}
           {% for name in gpu_choices if name != estimate.accelerator_name %}
             <option value="{{ name }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>
           {% endfor %}
