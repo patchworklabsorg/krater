@@ -53,8 +53,8 @@ Three roles:
 - **Submitter:** any Ganymede member who is also a **full Slack member** (see below). Can draft, submit, edit and
   resubmit after rejection, amend an approved project, and submit their project for completion review. The submitter
   leads the project's **team** (see "Project teams").
-- **Reviewer:** can approve or reject proposals and completion requests. Can't review a project they lead, are on the
-  team of, or are invited to.
+- **Reviewer:** can approve or reject proposals and completion requests, and edit a submitted application (see
+  "Reviewer edits"). Can't review or edit a project they lead, are on the team of, or are invited to.
 - **Admin:** a *Ganymede* admin. Can override the normal flow at any point: approve or reject at either stage, and adjust
   or reclaim budget, and set a project's hourly cap. Not on a project they lead, are on the team of or are invited to,
   though: there they can't decide it, add budget or raise its cap (cutting budget or the cap, reclaiming and withdrawing
@@ -163,6 +163,25 @@ on or are invited to; the team never sees either. Each note is at most 10,000 ch
 one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
 notes, not a comment thread.
 
+**Reviewer edits.** A submitted revision is frozen for its team, but reviewers and admins can fix it in place at any
+point, from **Edit application** on the project page (`krater.services.application_edits`): a typo, a clearer
+answer, or what a funder needs to read while the project waits on them. Maintainer decision (Dec 16, 2026).
+- **Who:** the same people as the reviewer notes: reviewers and admins, except on a project they lead, are on or are
+  invited to.
+- **What:** the title, the repo link and the application's answers (summary, experience, write-up, contest or
+  professor, how the compute is used, training data, open source, other links). Never the budget, the estimates or
+  the amount asked for: those change only through a review decision or an admin's budget action. Checked like the
+  team's form (word limits, the summary's length, full http(s) links).
+- **Which revision:** the one in review, else the approved one (what the funder packet and the gallery read), else
+  the newest submitted one. A completion revision isn't an application. If the team has a draft open, it takes the
+  change to any answer the team hasn't changed itself, so resubmitting doesn't undo it.
+- **A record:** a change needs a reason, which the team reads. Each save writes a `reviewer_edit_application`
+  `AuditEvent` with every changed field's old and new value, so the audit log is the revision's history; the project
+  page lists the edits under the revision (who, when, which answers, why), and the project's channel is told. A title
+  change goes to Quilt, and new links in the answers to Stash.
+- **Reviews stand:** an edit while the revision is in review doesn't reset the approvals already given. Reviewers see
+  it in the channel and can say so there.
+
 **Demographics gate.** Funders need demographic answers from the members they fund. Weave keeps the answers sealed
 and never sends them to Krater. Weave's directory record says `demographics_answered: true` once the member saved an
 answer.
@@ -204,7 +223,8 @@ Postgres. All money is stored as **integer cents** (`*_cents`). Names are sugges
   `budget_requested_cents`, completion fields (`demo_url`, `screenshot_keys[]` (the primary image, at most one),
   `image_keys[]` (the write-up's images), `tags[]`),
   `submitted_at`, `outcome` (`pending` | `approved` | `rejected` | `superseded`)
-- Drafts are edited in place. Submitting freezes them into a revision, and resubmitting creates the next one.
+- Drafts are edited in place. Submitting freezes them into a revision, and resubmitting creates the next one. Only
+  reviewers and admins change a submitted revision after that (see "Reviewer edits"), each change audited.
 
 **Review**
 - `id`, `revision_id`, `reviewer_id`, `decision` (`approve` | `reject`), `reason` (required on reject), `source`

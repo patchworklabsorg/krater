@@ -159,7 +159,8 @@ Once it's submitted:
 - Stash starts archiving your repo link.
 
 Your submitted revision is frozen. To change anything, you wait for the decision: a rejection opens a new draft
-with your answers in it.
+with your answers in it. Reviewers can fix a submitted answer for you (ask in the channel); the project page shows
+what they changed and why.
 
 ## Review
 
@@ -278,8 +279,9 @@ taken out of its channel.
 
 ## Questions
 
-**Can I edit my proposal after submitting?** Not while it's under review: the submitted revision is frozen. Ask the
-reviewers in the channel; if they reject it, you get a new draft to edit.
+**Can I edit my proposal after submitting?** Not yourself: the submitted revision is frozen. Ask the reviewers in
+the channel. They can fix an answer for you, or reject it so you get a new draft to edit. Once it's approved, an
+amendment changes it too, even while it's awaiting funding or a 3rd party review.
 
 **How much should I ask for?** What the proof of concept needs, with a margin. Use the estimator; reviewers compare
 your amount with it.
