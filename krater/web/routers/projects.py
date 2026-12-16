@@ -415,8 +415,8 @@ def _edit_context(
 
 
 def _amendment_base(session: Session, project: Project, draft: ProjectRevision) -> int:
-    """What an amendment's estimate adds to: the budget approved so far. Zero for a proposal."""
-    return budget_service.ceiling_cents(session, project) if draft.kind is RevisionKind.AMENDMENT else 0
+    """What an amendment's estimate adds to: the budget approved so far, counting a held grant. Zero for a proposal."""
+    return grants.committed_cents(session, project) if draft.kind is RevisionKind.AMENDMENT else 0
 
 
 def _editable(request: Request, db_session: Session, actor: Actor, project_id: uuid.UUID):
@@ -644,7 +644,7 @@ def _build_detail_context(
     estimate_mismatch_by_revision: dict[uuid.UUID, bool] = {}
     amendment_adds_cents = None
     if current is not None and current.kind is RevisionKind.AMENDMENT and current.outcome is RevisionOutcome.PENDING:
-        amendment_adds_cents = current.budget_requested_cents - summary.ceiling_cents
+        amendment_adds_cents = current.budget_requested_cents - grants.committed_cents(session, project)
     for revision in revisions:
         estimate = revision.budget_estimate
         if not estimate or revision.kind is RevisionKind.COMPLETION:

@@ -468,9 +468,10 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
     """Open a new draft `amendment` revision on an `approved` project. Submitter only.
 
     The draft is copied from the project's approved revision (every answer, and both estimates). Its "what you
-    need now" estimate starts as the finished product's, and its requested total as the current ceiling plus that,
-    ready for the submitter to edit via `update_draft`. Raises `InvalidState` if the project isn't
-    `approved`, or if it already has an unsubmitted draft in progress.
+    need now" estimate starts as the finished product's, and its requested total as the budget approved so far
+    (`grants.committed_cents`, which counts a held grant) plus that, ready for the team to edit via `update_draft`.
+    Raises `InvalidState` if the project isn't `approved`, if it already has an unsubmitted draft or an amendment in
+    review, or if a grant is held for the team's verification (a funding hold doesn't stop it).
     """
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team may amend it.")
@@ -483,7 +484,10 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
     if amendment_in_review(project):
         # A second would supersede the one reviewers are reading (a top-up request is one too).
         raise InvalidState("This project already has an amendment or top-up in review: wait for its decision first.")
-    grants.require_none_pending(session, project)
+    if project.funding_hold is None:
+        # A grant held for the team's verification is released by Weave clearing the team, soon; a funding hold can
+        # last as long as a funder takes, so the team can amend meanwhile (`grants.replace_pending` on approval).
+        grants.require_none_pending(session, project)
 
     approved = project.approved_revision
     if approved is None:
@@ -494,7 +498,7 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
         # The next stage is usually the finished product: start from its estimate, on top of what's approved.
         extra = approved.full_budget_cents or approved.full_budget_estimate["total_cents"]
         answers["budget_estimate"] = approved.full_budget_estimate
-        answers["budget_requested_cents"] = budget.ceiling_cents(session, project) + extra
+        answers["budget_requested_cents"] = grants.committed_cents(session, project) + extra
     draft = ProjectRevision(
         project_id=project.id,
         number=_next_revision_number(session, project),
@@ -768,7 +772,7 @@ def _check_budget(
     if amount <= 0:
         raise ValidationFailed({"budget_cents": "Enter an amount above zero."})
     if revision.kind is RevisionKind.AMENDMENT:
-        ceiling = budget.ceiling_cents(session, revision.project)
+        ceiling = grants.committed_cents(session, revision.project)
         if revision.budget_requested_cents <= ceiling:
             raise ValidationFailed({"budget_cents": "This amendment doesn't add budget, so it's approved as asked."})
         if amount <= ceiling:
@@ -853,9 +857,6 @@ def _apply_approve(
     """
     project = revision.project
     stage = approval_policy.stage_for(revision)
-    if stage is not ApprovalStage.COMPLETION and revision.kind is RevisionKind.AMENDMENT:
-        # Decided against today's ceiling, so not while an earlier grant is still held.
-        grants.require_none_pending(session, project)
 
     revision.outcome = RevisionOutcome.APPROVED
     if stage is not ApprovalStage.COMPLETION:
@@ -863,11 +864,10 @@ def _apply_approve(
         if hold is not None:
             project.funding_hold = hold
         granted = _granted_cents(session, revision, budget_cents)
-        if revision.kind is RevisionKind.AMENDMENT and revision.budget_requested_cents > budget.ceiling_cents(
-            session, project
-        ):
-            # Checked against the ceiling when it was chosen; never let a part-approval cut it.
-            granted = max(granted, budget.ceiling_cents(session, project))
+        committed = grants.committed_cents(session, project)
+        if revision.kind is RevisionKind.AMENDMENT and revision.budget_requested_cents > committed:
+            # Checked against the budget approved so far when it was chosen; never let a part-approval cut it.
+            granted = max(granted, committed)
         revision.budget_approved_cents = granted if granted != revision.budget_requested_cents else None
 
     if stage is ApprovalStage.COMPLETION:
@@ -889,9 +889,25 @@ def _apply_approve(
                 revision=revision,
             )
     elif revision.kind is RevisionKind.AMENDMENT:
-        delta = revision.approved_budget_cents - budget.ceiling_cents(session, project)
         project.approved_revision_id = revision.id
-        if delta > 0:
+        delta = revision.approved_budget_cents - budget.ceiling_cents(session, project)
+        held = grants.pending(session, project)
+        if held is not None and project.funding_hold is None and held.kind is BudgetEntryKind.ADMIN_ADJUSTMENT:
+            # An admin increase held for the team's verification while this amendment was in review: its total was
+            # chosen without it, so not until that hold is released.
+            grants.require_none_pending(session, project)
+        if held is not None:
+            # Approved while the approval's grant is held (a funding hold, which may have been cleared since while the
+            # team still waits on verification): the new total replaces the hold, so there's still only one.
+            grants.replace_pending(
+                session,
+                weave_client,
+                project=project,
+                total_cents=revision.approved_budget_cents,
+                actor=actor,
+                revision=revision,
+            )
+        elif delta > 0:
             grants.grant(
                 session,
                 weave_client,

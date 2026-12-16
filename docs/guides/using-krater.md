@@ -191,7 +191,8 @@ What can hold the budget back after approval:
   them gets a Slack message with a link to Weave's verification page. Krater checks every five minutes and adds the
   budget as soon as the last check passes. Nobody can override this in Krater.
 - **A funding hold.** A project approved as *awaiting funding* or *awaiting 3rd party review* keeps its budget held
-  until an admin clears the hold.
+  until an admin clears the hold. You can still start an amendment or ask for a top-up meanwhile, to change your
+  answers or the amount: if it's approved, the new total is held in place of the old one.
 
 Then it's yours to spend on compute: [Running jobs and boxes](compute-jobs.md). Krater warns the project's Slack
 channel at 80% and 95% of the ceiling, and stops every machine just before 100%. There's no automatic expiry, but an
@@ -226,7 +227,8 @@ Tick the Submission Criteria box and submit it. It's reviewed the same way. Whil
 stays approved and keeps its current budget**, so your jobs keep running. If it's approved, the difference is added
 (reviewers can approve a lower or higher new total than you asked for). If it's rejected, nothing changes.
 
-You can't start an amendment while an earlier grant is still held for verification.
+You can't start an amendment while an earlier grant is still held for verification. A funding hold doesn't stop
+one: the budget held counts as approved, and if the amendment is approved its new total is held instead.
 
 ## Finishing: completion and the gallery
 

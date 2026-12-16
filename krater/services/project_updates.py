@@ -7,10 +7,11 @@ reader sees what it's measured against.
 
 A top-up request is an update with an amount and a reason, usually with the progress too: that's what it's for,
 though only the reason is required. It doesn't grant anything itself: it opens and submits an amendment whose new
-total is today's ceiling plus the amount, with the approved application's answers unchanged. Reviewers then decide
-that amendment like any other (the approval policy, granting another amount, held grants, the ledger and Quilt), so
-there is one way budget is added. Everything that stops an amendment stops a top-up (a draft in progress, a grant
-still held, a project that isn't approved), and so does an amendment or top-up still in review.
+total is the budget approved so far (counting a held grant) plus the amount, with the approved application's answers
+unchanged. Reviewers then decide that amendment like any other (the approval policy, granting another amount, held
+grants, the ledger and Quilt), so there is one way budget is added. Everything that stops an amendment stops a top-up
+(a draft in progress, a grant held for the team's verification, a project that isn't approved), and so does an
+amendment or top-up still in review.
 
 Framework-free; the project pages and the API call it.
 """
@@ -29,7 +30,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
-from krater.services import budget, projects, stash_archives, teams
+from krater.services import budget, grants, projects, stash_archives, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 
@@ -137,7 +138,7 @@ def request_topup(
             "on the project page, first."
         )
 
-    ceiling = budget.ceiling_cents(session, project)
+    ceiling = grants.committed_cents(session, project)  # counts a held grant: it's approved budget too
     draft = projects.start_amendment(session, actor, project=project)
     draft.budget_requested_cents = ceiling + amount_cents
     try:

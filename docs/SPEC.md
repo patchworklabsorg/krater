@@ -482,7 +482,8 @@ them, and Krater stores none of them (`krater.services.clearance`, `krater.servi
     (see "Funding holds") shows instead while one is set. Nothing about verification stops a member submitting or a
     reviewer approving; under-18s without guardian consent, and members not yet ID-verified, can do both.
   - **One at a time.** While a grant is held, nothing else may change the project's budget: amendments can't be
-    started or approved, and admins can't adjust or reclaim it. The amount decided at approval stays right.
+    started or approved, and admins can't adjust or reclaim it. The amount decided at approval stays right. The one
+    exception is an amendment while a funding hold is set (see "Funding holds").
   - **Cancelled** when the project is withdrawn or completed first. Nothing was granted, so there's nothing to give
     back.
   - A cut (an amendment that lowers the ceiling, an admin cut, a reclaim) grants nothing, so it never waits.
@@ -536,7 +537,16 @@ While the hold is set:
 - every grant (the approval's, an amendment's, an admin increase) is held as a `HeldGrant` whatever the team's
   verification, so nothing reaches the ledger and Quilt hears of the budget only once it's granted;
 - no compute starts: new jobs and box resumes are refused, and jobs already queued wait. Machines already running
-  are left alone, and budget already granted isn't taken back.
+  are left alone, and budget already granted isn't taken back;
+- the team can still amend (or ask for a top-up), since a funder's review can take a long time and the team may need
+  to change the application meanwhile. The amendment's new total is set against the budget approved so far, counting
+  what's held (`grants.committed_cents`), and approving it replaces the held grant: the old one is cancelled and the
+  new total less the ledger's ceiling is held instead (`grants.replace_pending`), so there's still one hold, and an
+  amendment that only changes the text keeps the amount. A held approval stays an approval in the ledger when it's
+  released. The approved revision moves to the amendment, so the funder packet shows the new answers. If the hold is
+  cleared while the amendment is in review and the team still waits on verification, approving it replaces that hold
+  the same way. A rejected amendment changes nothing. An admin increase held for verification while an amendment is
+  in review still blocks approving it until it's released. Maintainer decision (Dec 16, 2026).
 
 An admin sets, changes or clears the hold on any approved project from its page, with a reason: an `AuditEvent`
 (`admin_set_funding_hold`, `admin_clear_funding_hold`) and a post in the project's channel. Clearing it releases the

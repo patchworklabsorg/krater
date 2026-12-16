@@ -55,7 +55,7 @@
         <input type="text" id="update-amount" name="amount" inputmode="decimal" required autocomplete="off"
                placeholder="25.00" value="{{ posted.amount or '' }}"
                {% if errors.amount %}aria-invalid="true" aria-describedby="update-amount-error"{% endif %}>
-        <p class="field-hint">Added to today's {{ ceiling_cents | dollars }}. Reviewers may approve less or more.</p>
+        <p class="field-hint">Added to today's {{ committed_cents | dollars }}{% if committed_cents != ceiling_cents %} (counting the budget still held){% endif %}. Reviewers may approve less or more.</p>
         {% if errors.amount %}<p class="field-error" id="update-amount-error">{{ errors.amount }}</p>{% endif %}
       </div>
       <div class="field">
