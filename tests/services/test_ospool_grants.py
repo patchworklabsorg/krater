@@ -13,9 +13,11 @@ from sqlalchemy.orm import Session
 from krater.models import (
     AuditEvent,
     BudgetEntry,
+    BudgetEntryKind,
     ComputeSettings,
     FundingHold,
     GpuPrice,
+    HeldGrant,
     OspoolUsageDay,
     Project,
     ProjectStatus,
@@ -32,6 +34,7 @@ from krater.services import (
     grants,
     ospool_grants,
     pricing,
+    project_updates,
     projects,
 )
 from krater.services.actor import Actor
@@ -273,7 +276,8 @@ def test_the_first_import_reads_from_counted_from_and_values_each_day(db_session
     assert totals.gpu_hours == Decimal("10.5")
     assert totals.core_hours == Decimal("100")
     assert totals.jobs == 15
-    assert totals.value_cents == 630
+    # 630 for the GPU-hours, plus 16 CPU-only core-hours at Krater's default CPU price ($0.05): 80.
+    assert totals.value_cents == 710
     assert [row.day for row in totals.recent] == [date(2026, 11, 4), date(2026, 11, 3)]
 
 
@@ -376,21 +380,18 @@ def test_cpu_only_core_hours_are_valued_at_krater_s_cpu_price(db_session, held_p
     assert ospool_grants.cpu_rate_text(db_session) == "Krater's CPU price, $0.01 per core-hour"
 
 
-def test_cpu_only_core_hours_without_a_cpu_price_wait_for_one(db_session, held_project, admin, weave) -> None:
+def test_cpu_only_core_hours_without_an_admin_price_are_valued_at_kraters_default(
+    db_session, held_project, admin, weave
+) -> None:
     grant = _record(db_session, admin, held_project, weave)
     client = FakeAccounting()
     client.set_day(NAME, date(2026, 11, 4), core_hours="500")
+
     ospool_grants.import_usage(db_session, grant, client, now=NOW)
-    assert _days(grant)[date(2026, 11, 4)].worth_cents == 0  # the GPU side is priced, at 0 GPU-hours
-    assert ospool_grants.summary(grant).unvalued_days == 1
-    assert ospool_grants.cpu_rate_text(db_session) == "no CPU price yet"
 
-    _set_cpu_price(db_session, 6_000)
-    # Weeks later, outside the window the import reads again.
-    ospool_grants.import_usage(db_session, grant, FakeAccounting(), now=NOW + timedelta(days=60))
-
-    assert _days(grant)[date(2026, 11, 4)].core_value_cents == 300
+    assert _days(grant)[date(2026, 11, 4)].core_value_cents == 2_500  # 500 core-hours at $0.05
     assert ospool_grants.summary(grant).unvalued_days == 0
+    assert ospool_grants.cpu_rate_text(db_session) == "Krater's CPU price, $0.05 per core-hour"
 
 
 def test_days_imported_before_the_cpu_split_are_read_again_once(db_session, held_project, admin, weave) -> None:
@@ -495,3 +496,85 @@ def test_the_funder_packet_carries_the_usage(db_session, held_project, admin, we
     row = packet.rows[0]
     assert row.status_label == "Approved, funded by an OSPool grant"
     assert row.ospool_usage == f"{NAME}: 10.0 GPU-hours, 80.0 core-hours and 4 jobs from 2026-11-01 to 2026-11-03."
+
+
+# --------------------------------------------------------------------------------------------------
+# A partner-funded project never takes Krater budget (nothing reaches the ledger, so Quilt sets no money aside)
+# --------------------------------------------------------------------------------------------------
+
+
+def _no_budget(db_session: Session, project: Project) -> None:
+    assert budget.ceiling_cents(db_session, project) == 0
+    assert grants.pending(db_session, project) is None
+    assert list(db_session.scalars(sa.select(BudgetEntry).where(BudgetEntry.project_id == project.id))) == []
+    budget_events = db_session.scalars(
+        sa.select(QuiltOutbox).where(QuiltOutbox.external_id == str(project.id), QuiltOutbox.type.like("budget.%"))
+    )
+    assert list(budget_events) == []
+
+
+def test_an_approved_amendment_of_a_partner_funded_project_adds_no_budget(
+    db_session, held_project, member, reviewer, admin, weave
+) -> None:
+    _record(db_session, admin, held_project, weave)
+    assert grants.partner_funded(db_session, held_project)
+
+    projects.start_amendment(db_session, member, project=held_project)
+    projects.update_draft(
+        db_session,
+        member,
+        project=held_project,
+        write_up="More scans.",
+        budget_requested_cents=50_000,
+        criteria_read=True,
+    )
+    amendment = projects.submit(db_session, member, project=held_project, criteria_read=True).current_revision
+    projects.record_review(
+        db_session,
+        reviewer,
+        revision=amendment,
+        decision=ReviewDecision.APPROVE,
+        source=ReviewSource.WEB,
+        weave_client=weave,
+    )
+    db_session.refresh(held_project)
+
+    assert held_project.approved_revision_id == amendment.id  # the answers move on
+    _no_budget(db_session, held_project)
+    assert grants.release_ready(db_session, weave, now=NOW) == 0
+
+
+def test_a_partner_funded_project_takes_no_top_up_or_admin_increase(
+    db_session, held_project, member, admin, weave
+) -> None:
+    _record(db_session, admin, held_project, weave)
+
+    assert not project_updates.can_request_topup(held_project)
+    with pytest.raises(InvalidState, match="partner grant"):
+        project_updates.request_topup(
+            db_session, member, project=held_project, amount_cents=5_000, reason="More.", criteria_read=True
+        )
+    with pytest.raises(InvalidState, match="partner grant"):
+        projects.admin_adjust_budget(
+            db_session, admin, project=held_project, amount_cents=5_000, reason="More.", weave_client=weave
+        )
+    _no_budget(db_session, held_project)
+
+
+def test_a_hold_left_on_a_partner_funded_project_is_cancelled_not_released(
+    db_session, held_project, admin, weave
+) -> None:
+    _record(db_session, admin, held_project, weave)
+    # A hold written behind the guard's back (an old row, say) must still never become budget.
+    db_session.add(
+        HeldGrant(
+            project_id=held_project.id,
+            kind=BudgetEntryKind.ADMIN_ADJUSTMENT,
+            amount_cents=5_000,
+            actor_id=admin.user.id,
+        )
+    )
+    db_session.flush()
+
+    assert grants.release_ready(db_session, weave, now=NOW) == 0
+    _no_budget(db_session, held_project)

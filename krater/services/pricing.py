@@ -360,9 +360,14 @@ def _market_rate(
     return _MarketRate(rate_microusd, price.refreshed_at, SOURCE_CATALOG, basis, spot_unavailable)
 
 
-def cpu_core_rate_microusd(session: Session) -> int | None:
-    """The admins' price for one CPU core-hour, in micro-dollars (`/admin/compute`); `None` when none is set."""
-    return compute_settings.org_limits(session).cpu_core_hour_microusd or None
+#: Krater's price for one CPU core-hour, in micro-dollars, while admins set none on `/admin/compute` ($0.05; RAM isn't
+#: priced). Maintainer decision (Dec 17, 2026).
+DEFAULT_CPU_CORE_HOUR_MICROUSD = 50_000
+
+
+def cpu_core_rate_microusd(session: Session) -> int:
+    """The price for one CPU core-hour, in micro-dollars: the admins' (`/admin/compute`), else Krater's default."""
+    return compute_settings.org_limits(session).cpu_core_hour_microusd or DEFAULT_CPU_CORE_HOUR_MICROUSD
 
 
 def on_demand_rate(session: Session, *, accelerator_name: str, now: datetime) -> tuple[int, str] | None:
@@ -417,8 +422,6 @@ def estimate_cost(
             errors["estimator_cpu_instances"] = f"Between 1 and {MAX_CPU_INSTANCES:,} instances."
         if cpu_memory_gb is not None and not 0 < cpu_memory_gb <= MAX_CPU_MEMORY_GB:
             errors["estimator_cpu_memory_gb"] = f"Up to {MAX_CPU_MEMORY_GB:,} GB."
-        if rate_override_microusd is None and core_rate_microusd is None:
-            errors["estimator_rate"] = "Krater has no CPU price yet: give one instance's price per hour."
     if not accelerator_name:
         errors["estimator_gpu"] = "Choose a GPU type."
     if accelerator_count <= 0:
@@ -436,11 +439,7 @@ def estimate_cost(
 
     now = now or datetime.now(UTC)
     if cpu_cores is not None:
-        market = (
-            None
-            if core_rate_microusd is None
-            else _MarketRate(core_rate_microusd * cpu_cores * cpu_instances, now, SOURCE_CPU_PRICE, basis, False)
-        )
+        market = _MarketRate(core_rate_microusd * cpu_cores * cpu_instances, now, SOURCE_CPU_PRICE, basis, False)
     else:
         market = _market_rate(
             session, accelerator_name=accelerator_name, accelerator_count=accelerator_count, basis=basis, now=now
@@ -501,6 +500,7 @@ __all__ = [
     "cpu_shape_text",
     "MAX_CPU_INSTANCES",
     "MAX_CPU_MEMORY_GB",
+    "DEFAULT_CPU_CORE_HOUR_MICROUSD",
     "MAX_CPU_CORES",
     "SOURCE_CPU_PRICE",
     "SOURCE_CATALOG",

@@ -285,7 +285,7 @@ ORG_FIELDS: tuple[PolicyField, ...] = (
         "CPU price per core-hour",
         "What the application form prices a CPU-only estimate at: cores × hours × this. Teams can give their own "
         "price instead, and reviewers see both. Partner grants' CPU-only core-hours are valued at it too. Up to six "
-        "decimal places. 0 = no price: teams must give their own.",
+        "decimal places. 0 = Krater's default, $0.05. RAM isn't priced.",
         "USD",
         0,
         1_000_000,

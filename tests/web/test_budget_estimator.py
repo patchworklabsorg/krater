@@ -85,13 +85,12 @@ def test_estimate_endpoint_prices_a_cpu_only_machine_at_the_teams_price(client: 
         "estimator_margin_percent": "10",
     }
 
-    missing = client.post("/pricing/estimate", data=fields)
+    default = client.post("/pricing/estimate", data=fields)
     response = client.post("/pricing/estimate", data={**fields, "estimator_rate": "0.15"})
 
-    assert missing.status_code == 422
-    assert missing.json()["errors"] == {
-        "estimator_rate": "Krater has no CPU price yet: give one instance's price per hour."
-    }
+    # With no admin price, Krater's default: 32 cores x $0.05 x 100h = $160.00, +10% = $176.00. RAM isn't priced.
+    assert default.status_code == 200
+    assert default.json()["total_dollars"] == "176.00"
     assert response.status_code == 200
     body = response.json()
     # $0.15 x 100h = $15.00, +10% = $16.50: the whole machine's price, not per core.

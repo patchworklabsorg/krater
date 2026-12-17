@@ -192,7 +192,7 @@ def parse_and_estimate(
     in `estimator_gpu_count`; another card needs `estimator_rate`, the team's price per GPU-hour in dollars, which
     otherwise is optional and replaces Krater's own. `CPU_ONLY` is no GPU: `estimator_cpu_instances` instances of
     `estimator_cpu_cores` cores and `estimator_cpu_memory_gb` GB of RAM each, at Krater's price per core-hour;
-    `estimator_rate` is then one instance's price per hour, needed only while Krater has no CPU price.
+    `estimator_rate` is then one instance's price per hour, in place of Krater's CPU price.
 
     Raises `ValidationFailed` (field name -> message, keyed the same as the form's `name=` attributes)
     for anything wrong -- an empty/unparseable field, an unknown GPU key, or a GPU Krater currently has
@@ -229,8 +229,6 @@ def parse_and_estimate(
                 raise ValueError
         except ValueError:
             errors["estimator_cpu_instances"] = f"Between 1 and {pricing.MAX_CPU_INSTANCES:,} instances."
-        if not estimator_rate.strip() and pricing.cpu_core_rate_microusd(session) is None:
-            errors["estimator_rate"] = "Krater has no CPU price yet: give one instance's price per hour."
     elif estimator_gpu == OTHER_GPU:
         accelerator_name = " ".join(estimator_gpu_other.split())[:64]
         if not accelerator_name:

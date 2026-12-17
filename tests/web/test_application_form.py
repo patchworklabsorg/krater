@@ -179,7 +179,8 @@ def test_the_team_can_ask_for_a_cpu_only_machine(client: TestClient, login_as, d
     revision = _revision(db_session, response)
     estimate = revision.budget_estimate
     assert (estimate["accelerator_name"], estimate["accelerator_count"], estimate["cpu_cores"]) == ("CPU only", 1, 16)
-    assert estimate["rate_source"] == "member" and estimate["market_rate_cents"] is None
+    # Krater's default CPU price comes to 16 cores x $0.05 = $0.80/hr; the team's own price wins.
+    assert estimate["rate_source"] == "member" and estimate["market_rate_cents"] == 80
     # $0.09 a machine-hour x 40h, whatever the core count
     assert estimate["total_cents"] == 360
     assert (estimate["memory_gb"], estimate["instances"]) == (32.0, 1)
@@ -198,14 +199,14 @@ def test_the_team_can_ask_for_a_cpu_only_machine(client: TestClient, login_as, d
     assert 'value="0.15"' in edit
 
 
-def test_a_cpu_only_machine_needs_its_cores_and_price(client: TestClient, login_as) -> None:
+def test_a_cpu_only_machine_needs_its_cores(client: TestClient, login_as) -> None:
     login_as(MEMBER_SUB)
 
     response = _create(client, poc_gpu="cpu", poc_cpu_cores="0")
 
     assert response.status_code == 422
     assert "Between 1 and 512 cores." in response.text
-    assert "Krater has no CPU price yet: give one instance&#39;s price per hour." in response.text
+    assert "Krater has no CPU price" not in response.text  # Krater's default prices it: no price needed
 
 
 def _set_cpu_price(db_session: Session, microusd: int) -> None:

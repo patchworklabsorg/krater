@@ -271,8 +271,8 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   Krater has no price for is estimated), and can request a different amount than the estimate. Instead of a card, the
   team can pick **CPU only**: the cores and RAM (GB) of each instance, and how many instances run at once (one
   instance is one machine or job, as on the OSPool; up to 512 cores, 2,048 GB and 100,000 instances), priced at
-  cores × instances × hours × the admins' **CPU price per core-hour** (`/admin/compute`). RAM isn't priced. Until an
-  admin sets a CPU price, the team gives one instance's price per hour. An estimate made before RAM and instances
+  cores × instances × hours × the admins' **CPU price per core-hour** (`/admin/compute`), $0.05 until an admin sets
+  one (maintainer decision, Dec 17, 2026). RAM isn't priced. The team can give one instance's price per hour instead. An estimate made before RAM and instances
   were asked is one instance with no RAM given (Krater Compute can't run CPU-only jobs yet either: this only lets
   a proposal ask for them). Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
   when they differ a lot.
@@ -593,6 +593,10 @@ values the usage at what renting the GPU would have cost.
   Krater budget (reclaim it first), and the name isn't another grant's. The project's pending budget hold is cancelled
   and its funding hold cleared, so no dollars reach the ledger or Quilt: OSPool capacity is free, and every ledger
   entry would become cash through Quilt. An admin can't record one on their own project. A project has one grant.
+- **No Krater budget, ever after.** Once a project has a grant, nothing adds to its ledger (`grants.partner_funded`,
+  checked in `grants.grant`): an approved amendment moves the approved answers but grants nothing, the team can't ask
+  for a top-up, an admin increase is refused, and a held grant left on it is cancelled, never released. Maintainer
+  decision (Dec 17, 2026).
 - **Usage.** A daily worker task (`ospool_usage_import`, `KRATER_OSPOOL_USAGE_IMPORT_CRON`) reads each grant's usage
   per UTC day from OSG's public accounting (GRACC, `krater.ospool.accounting`): GPU-hours, core-hours and jobs of the
   user's jobs (`ResourceType: Payload`, never the pilots that ran them), from the summary index only, which names no

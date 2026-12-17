@@ -905,6 +905,10 @@ def _apply_approve(
                 reason="Unspent budget reclaimed on completion.",
                 revision=revision,
             )
+    elif revision.kind is RevisionKind.AMENDMENT and grants.partner_funded(session, project):
+        # A partner grant funds it (docs/SPEC.md "OSPool grants"): the amendment changes the application, never the
+        # ledger, so Quilt sets no money aside for it.
+        project.approved_revision_id = revision.id
     elif revision.kind is RevisionKind.AMENDMENT:
         project.approved_revision_id = revision.id
         delta = revision.approved_budget_cents - budget.ceiling_cents(session, project)
