@@ -81,6 +81,22 @@ never sees:
 Each save is recorded in the activity log, with the new text. As with reviewing, you can't see or edit the notes of a
 project you lead, are on the team of, or are invited to.
 
+### Editing an application
+
+A team can't change what it submitted, but you can: **Edit application** on the project page changes the submitted
+answers in place, at any point (in review, approved, waiting on a funder). Use it for a typo, a clearer answer, or what
+a funding partner needs to read.
+
+- It edits the revision in review, or else the approved one: what the funder packet and the gallery show.
+- You can change the title, the repo link and the answers. The budget, the estimates and the amount asked for aren't
+  here: they change through a review or an admin's budget action.
+- Say why: the team reads it on the project page, and the project's channel is told what changed. The activity log
+  keeps the old and new text.
+- If the team has a draft open, it takes your change wherever they haven't changed that answer themselves.
+- Approvals already given still count, so mention a bigger change in the channel.
+
+As with notes, you can't edit a project you lead, are on the team of, or are invited to.
+
 ### Rules
 
 - **No self-review.** You can't review a project you lead, are on the team of, or are invited to. An approval from a

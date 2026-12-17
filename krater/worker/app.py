@@ -613,6 +613,29 @@ def slack_post_admin_override(
         session.close()
 
 
+@app.task(name="slack_post_application_edit")
+def slack_post_application_edit(project_id: str, *, actor_sub: str, change: str, reason: str) -> None:
+    """Tell a project's channel that a reviewer edited its application. A no-op if it has none. The job carries the
+    reviewer's Patchwork ID, and their name is read from Weave when the notice is posted."""
+    session = get_sessionmaker()()
+    try:
+        project = session.get(Project, uuid.UUID(project_id))
+        if project is None:
+            return
+        slack_notify.post_application_edit(
+            get_slack_client(),
+            project=project,
+            actor_name=people.lookup(get_weave_client(), actor_sub).label,
+            change=change,
+            reason=reason,
+        )
+    except SlackError as exc:
+        logger.exception("krater.slack_post_application_edit failed")
+        _report_failure("slack", f"slack_post_application_edit: {_failure(exc)}")
+    finally:
+        session.close()
+
+
 @app.task(name="slack_invite_team")
 def slack_invite_team(project_id: str) -> None:
     """Invite a project's team to its channel after someone joins, and take a reviewer who joined out of its
