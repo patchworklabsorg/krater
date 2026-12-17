@@ -785,3 +785,7 @@
 </aside>
 </div>
 {% endblock %}
+
+{% block scripts %}
+  {% if can_admin_adjust_compute %}<script src="/static/js/admin-compute.js" defer></script>{% endif %}
+{% endblock %}

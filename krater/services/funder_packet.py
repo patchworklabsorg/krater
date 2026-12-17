@@ -33,7 +33,17 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import GalleryMinorNames, Project, ProjectRevision, ProjectStatus
-from krater.services import audit, budget, compute_requests, funding_holds, grants, ospool_grants, people, residency
+from krater.services import (
+    audit,
+    budget,
+    compute_requests,
+    funding_holds,
+    grants,
+    ospool_grants,
+    people,
+    pricing,
+    residency,
+)
 from krater.services.actor import Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
 from krater.services.guardian import team_users
@@ -114,18 +124,29 @@ class GpuEstimate:
     name: str
     hours: float
     interruptible: bool
-    #: A CPU-only machine with this many cores; `None` for GPUs.
+    #: CPU only: the cores and RAM of each instance, and how many instances; `None` for GPUs.
     cpu_cores: int | None = None
+    memory_gb: float | None = None
+    instances: int = 1
+
+    @property
+    def core_hours(self) -> float:
+        return (self.cpu_cores or 0) * self.instances * self.hours
 
     @property
     def text(self) -> str:
         """`"2× RTX3060 for 10 hours (20 GPU-hours), interruptible"`, or
-        `"CPU only, 16 cores for 10 hours (160 core-hours), on-demand"`."""
+        `"CPU only, 100 instances of 4 cores, 8 GB RAM each for 10 hours (4,000 core-hours), on-demand"`."""
         kind = "interruptible" if self.interruptible else "on-demand"
         if self.cpu_cores:
-            total = self.cpu_cores * self.hours
-            return f"CPU only, {self.cpu_cores} cores for {_hours(self.hours)} ({total:g} core-hours), {kind}"
+            shape = pricing.cpu_shape_text(self.cpu_cores, self.memory_gb, self.instances)
+            return f"CPU only, {shape} for {_hours(self.hours)} ({_count(self.core_hours)} core-hours), {kind}"
         return f"{self.count}× {self.name} for {_hours(self.hours)} ({self.count * self.hours:g} GPU-hours), {kind}"
+
+
+def _count(value: float) -> str:
+    """`4,000`, `12.5`: thousands separated, never in exponent form."""
+    return f"{int(value):,}" if value == int(value) else f"{value:,.2f}".rstrip("0").rstrip(".")
 
 
 def _hours(hours: float) -> str:
@@ -351,6 +372,8 @@ def _gpu(estimate: dict | None, ask: dict | None = None) -> GpuEstimate | None:
         hours=float(ask.get("hours") or 0),
         interruptible=estimate.get("basis") == "spot",
         cpu_cores=int(ask["cpu_cores"]) if ask.get("cpu_cores") else None,
+        memory_gb=float(ask["memory_gb"]) if ask.get("cpu_cores") and ask.get("memory_gb") else None,
+        instances=int(ask.get("instances") or 1) if ask.get("cpu_cores") else 1,
     )
 
 

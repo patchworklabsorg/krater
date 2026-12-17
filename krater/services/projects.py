@@ -512,7 +512,9 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
         # The next stage is usually the finished product: start from its estimate, on top of what's approved.
         extra = approved.full_budget_cents or approved.full_budget_estimate["total_cents"]
         answers["budget_estimate"] = approved.full_budget_estimate
-        answers["estimate_adjusted"] = approved.full_estimate_adjusted
+        # The team's own estimate: an admin's change to the finished product stays on the finished product, and the
+        # proof of concept's was for the old proof of concept.
+        answers["estimate_adjusted"] = None
         answers["budget_requested_cents"] = grants.committed_cents(session, project) + extra
     draft = ProjectRevision(
         project_id=project.id,

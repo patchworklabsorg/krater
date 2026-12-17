@@ -94,6 +94,8 @@ def estimate(
     estimator_gpu_other: Annotated[str, Form()] = "",
     estimator_gpu_count: Annotated[str, Form()] = "",
     estimator_cpu_cores: Annotated[str, Form()] = "",
+    estimator_cpu_memory_gb: Annotated[str, Form()] = "",
+    estimator_cpu_instances: Annotated[str, Form()] = "",
 ):
     """JSON estimate for the application form's compute estimators
     (`krater/web/static/js/budget-estimator.js`). Signed-in members only, like every other draft-form
@@ -112,6 +114,8 @@ def estimate(
             estimator_gpu_other=estimator_gpu_other,
             estimator_gpu_count=estimator_gpu_count,
             estimator_cpu_cores=estimator_cpu_cores,
+            estimator_cpu_memory_gb=estimator_cpu_memory_gb,
+            estimator_cpu_instances=estimator_cpu_instances,
         )
     except ValidationFailed as exc:
         return JSONResponse({"errors": exc.errors}, status_code=422)

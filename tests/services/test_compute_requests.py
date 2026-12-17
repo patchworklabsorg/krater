@@ -108,16 +108,60 @@ def test_a_bad_ask_is_refused_by_the_field(
     assert set(caught.value.errors) == {field}
 
 
-def test_a_cpu_only_estimate_changes_its_cores_not_a_gpu(db_session: Session, admin: Actor, member: Actor) -> None:
+def test_a_cpu_only_estimate_changes_its_cores_ram_and_instances(
+    db_session: Session, admin: Actor, member: Actor
+) -> None:
     cpu = {**estimate(), "accelerator_name": "CPU only", "cpu_cores": 16}
     project = submitted_project(db_session, member, budget_estimate=cpu)
 
     with pytest.raises(ValidationFailed) as caught:
-        _adjust(db_session, admin, project, poc=AskChange(accelerator_name="A100"))
-    assert set(caught.value.errors) == {"poc_gpu"}
+        _adjust(db_session, admin, project, poc=AskChange(accelerator_count=2))
+    assert set(caught.value.errors) == {"poc_gpu_count"}
 
-    _adjust(db_session, admin, project, poc=AskChange(cpu_cores=32))
-    assert compute_requests.ask_text(project.current_revision.poc_ask) == "CPU only, 32 cores for 10 hours"
+    _adjust(db_session, admin, project, poc=AskChange(cpu_cores=4, memory_gb=8.0, instances=100))
+    revision = project.current_revision
+    assert revision.estimate_adjusted == {"cpu_cores": 4, "memory_gb": 8.0, "instances": 100}
+    assert (
+        compute_requests.ask_text(revision.poc_ask) == "CPU only, 100 instances of 4 cores, 8 GB RAM each for 10 hours"
+    )
+
+
+def test_a_gpu_estimate_can_be_made_cpu_only_and_back(db_session: Session, admin: Actor, member: Actor) -> None:
+    # A team that picked "another card" for CPU work, as some did before Krater had CPU only.
+    project = submitted_project(db_session, member, budget_estimate=estimate(name="OSPool CPU (placeholder)"))
+    revision = project.current_revision
+
+    with pytest.raises(ValidationFailed) as caught:
+        _adjust(db_session, admin, project, poc=AskChange(accelerator_name="CPU only"))
+    assert set(caught.value.errors) == {"poc_cpu_cores"}
+
+    _adjust(db_session, admin, project, poc=AskChange(accelerator_name="CPU only", cpu_cores=1, memory_gb=2.0))
+    assert compute_requests.ask_text(revision.poc_ask) == "CPU only, 1 core, 2 GB RAM for 10 hours"
+
+    _adjust(db_session, admin, project, poc=AskChange(accelerator_name="A100", accelerator_count=2))
+    assert compute_requests.ask_text(revision.poc_ask) == "2× A100 for 10 hours"
+
+
+def test_a_cpu_only_estimate_can_be_made_a_gpu(db_session: Session, admin: Actor, member: Actor) -> None:
+    cpu = {**estimate(), "accelerator_name": "CPU only", "cpu_cores": 16, "memory_gb": 32.0, "instances": 4}
+    project = submitted_project(db_session, member, budget_estimate=cpu)
+
+    with pytest.raises(ValidationFailed) as caught:
+        _adjust(db_session, admin, project, poc=AskChange(accelerator_name="A100", instances=2))
+    assert set(caught.value.errors) == {"poc_instances"}
+
+    _adjust(db_session, admin, project, poc=AskChange(accelerator_name="A100"))
+    revision = project.current_revision
+    assert revision.estimate_adjusted == {"accelerator_name": "A100", "cpu_cores": 0}
+    assert compute_requests.ask_text(revision.poc_ask) == "1× A100 for 10 hours"
+    # Blank keeps the team's own: CPU only again.
+    _adjust(db_session, admin, project, poc=AskChange())
+    assert revision.estimate_adjusted is None
+
+
+def test_saving_an_old_cpu_estimate_again_isnt_a_change_to_its_ask() -> None:
+    old = {**estimate(), "accelerator_name": "CPU only", "cpu_cores": 16}
+    assert compute_requests.estimate_ask(old) == compute_requests.estimate_ask({**old, "instances": 1})
 
 
 def test_blank_or_the_teams_own_values_give_back_the_teams_ask(
@@ -153,11 +197,12 @@ def test_an_approved_project_changes_its_approved_revision_and_an_open_amendment
     _adjust(db_session, admin, project, poc=AskChange(hours=40.0), full=AskChange(hours=400.0))
 
     assert approved.estimate_adjusted == {"hours": 40.0}
-    # The amendment's "what you need now" started as the finished product's estimate, so it follows that change.
-    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == ({"hours": 400.0}, {"hours": 400.0})
+    # Each estimate follows the change to the same estimate: the amendment's "what you need now" started as a copy of
+    # the finished product's, but a change to the finished product isn't a change to what the team needs now.
+    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, {"hours": 400.0})
 
 
-def test_an_amendment_keeps_the_finished_products_change_as_what_it_needs_now(
+def test_an_amendment_keeps_the_finished_products_change_on_the_finished_product_only(
     db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
 ) -> None:
     project = approved_project(db_session, weave, reviewer, member)
@@ -165,7 +210,7 @@ def test_an_amendment_keeps_the_finished_products_change_as_what_it_needs_now(
 
     amendment = projects.start_amendment(db_session, member, project=project)
 
-    assert amendment.poc_ask["hours"] == 400.0
+    assert amendment.poc_ask["hours"] == TEAM_FULL_HOURS
     assert amendment.full_ask["hours"] == 400.0
 
 
@@ -302,6 +347,19 @@ def test_a_cpu_only_projects_new_hours_reach_the_funder_packet(
     assert (row.gpu.cpu_cores, row.gpu.hours) == (16, 200.0)
 
 
+def test_the_packet_counts_every_cpu_instances_core_hours(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    cpu = {**estimate(), "accelerator_name": "CPU only", "cpu_cores": 4, "memory_gb": 8.0, "instances": 100}
+    project = approved_project(db_session, weave, reviewer, member, budget_estimate=cpu)
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+
+    assert row.gpu.text == (
+        "CPU only, 100 instances of 4 cores, 8 GB RAM each for 10 hours (4,000 core-hours), interruptible"
+    )
+
+
 def test_the_change_log_lists_compute_changes_newest_first(db_session: Session, admin: Actor, member: Actor) -> None:
     project = submitted_project(db_session, member)
     _adjust(db_session, admin, project, poc=AskChange(hours=40.0), reason="First.")
@@ -335,7 +393,7 @@ def test_a_count_the_estimate_left_out_is_one_gpu(db_session: Session, admin: Ac
     assert project.current_revision.estimate_adjusted is None
 
 
-def test_an_amendment_follows_the_finished_products_change_even_when_both_estimates_ask_the_same(
+def test_a_finished_product_change_isnt_copied_to_what_an_amendment_needs_now_when_both_ask_the_same(
     db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
 ) -> None:
     same = estimate(1_000, hours=TEAM_HOURS)
@@ -344,8 +402,8 @@ def test_an_amendment_follows_the_finished_products_change_even_when_both_estima
 
     _adjust(db_session, admin, project, full=AskChange(hours=400.0))
 
-    # The amendment's "what you need now" is the finished product's estimate, not the proof of concept's.
-    assert amendment.estimate_adjusted == {"hours": 400.0}
+    # Seen on production (Dec 17, 2026): one change showed on both of the amendment's estimates.
+    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, {"hours": 400.0})
 
 
 def test_a_reason_too_long_to_post_is_refused(db_session: Session, admin: Actor, member: Actor) -> None:

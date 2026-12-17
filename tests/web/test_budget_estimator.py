@@ -79,6 +79,7 @@ def test_estimate_endpoint_prices_a_cpu_only_machine_at_the_teams_price(client: 
         "csrf_token": csrf,
         "estimator_gpu": "cpu",
         "estimator_cpu_cores": "32",
+        "estimator_cpu_memory_gb": "64",
         "estimator_hours": "100",
         "estimator_basis": "spot",
         "estimator_margin_percent": "10",
@@ -89,13 +90,69 @@ def test_estimate_endpoint_prices_a_cpu_only_machine_at_the_teams_price(client: 
 
     assert missing.status_code == 422
     assert missing.json()["errors"] == {
-        "estimator_rate": "Krater has no CPU price yet: give the machine's price per hour."
+        "estimator_rate": "Krater has no CPU price yet: give one instance's price per hour."
     }
     assert response.status_code == 200
     body = response.json()
     # $0.15 x 100h = $15.00, +10% = $16.50: the whole machine's price, not per core.
     assert body["total_dollars"] == "16.50"
-    assert body["summary"].startswith("CPU only, 32 cores × 100h at $0.15/hr (interruptible)")
+    assert body["summary"].startswith("CPU only, 32 cores, 64 GB RAM × 100h at $0.15/hr (interruptible)")
+
+
+def test_estimate_endpoint_prices_every_cpu_instance(client: TestClient, login_as) -> None:
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(client.get("/projects/new").text)
+    fields = {
+        "csrf_token": csrf,
+        "estimator_gpu": "cpu",
+        "estimator_cpu_cores": "4",
+        "estimator_cpu_memory_gb": "8",
+        "estimator_cpu_instances": "100",
+        "estimator_hours": "10",
+        "estimator_basis": "on_demand",
+        "estimator_margin_percent": "0",
+        "estimator_rate": "0.02",
+    }
+
+    response = client.post("/pricing/estimate", data=fields)
+
+    assert response.status_code == 200
+    body = response.json()
+    # $0.02 an instance-hour x 100 instances x 10h = $20.00
+    assert body["total_dollars"] == "20.00"
+    assert body["summary"].startswith(
+        "CPU only, 100 instances of 4 cores, 8 GB RAM each × 10h at $0.02/hr each, $2.00/hr in all (on-demand)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"estimator_cpu_memory_gb": ""}, "estimator_cpu_memory_gb"),
+        ({"estimator_cpu_memory_gb": "4096"}, "estimator_cpu_memory_gb"),
+        ({"estimator_cpu_instances": "0"}, "estimator_cpu_instances"),
+        ({"estimator_cpu_instances": "1.5"}, "estimator_cpu_instances"),
+    ],
+)
+def test_a_cpu_only_estimate_needs_ram_and_a_whole_number_of_instances(
+    client: TestClient, login_as, changes: dict, field: str
+) -> None:
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(client.get("/projects/new").text)
+    fields = {
+        "csrf_token": csrf,
+        "estimator_gpu": "cpu",
+        "estimator_cpu_cores": "4",
+        "estimator_cpu_memory_gb": "8",
+        "estimator_hours": "10",
+        "estimator_rate": "0.02",
+        **changes,
+    }
+
+    response = client.post("/pricing/estimate", data=fields)
+
+    assert response.status_code == 422
+    assert set(response.json()["errors"]) == {field}
 
 
 def test_estimate_endpoint_unknown_gpu_key_is_a_field_error(client: TestClient, login_as) -> None:

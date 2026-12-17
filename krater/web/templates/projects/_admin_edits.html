@@ -1,38 +1,48 @@
 {# The Admin card's change to the compute a team asked for (krater.services.compute_requests). It needs a reason,
    and the change log on the page shows it. The answers are edited on their own page (application_edits). #}
-{% macro compute_field(prefix, key, label, placeholder, inputs, posted, errors, active, mode) %}
+{# `team` is the team's own value, shown as the placeholder; without one, `otherwise` is. #}
+{% macro compute_field(prefix, key, label, team, inputs, posted, errors, active, mode, otherwise="") %}
   {% set name = prefix ~ "_" ~ key %}
   <div class="field">
     <label for="admin-{{ name }}">{{ label }}</label>
     <input type="text" id="admin-{{ name }}" name="{{ name }}" inputmode="{{ mode }}"
-      placeholder="The team's {{ placeholder }}" value="{{ posted[name] if active else inputs[name] }}">
+      placeholder="{% if team is not none %}The team's {{ team }}{% else %}{{ otherwise }}{% endif %}" value="{{ posted[name] if active else inputs[name] }}">
     {% if active and errors[name] %}<p class="field-error">{{ errors[name] }}</p>{% endif %}
   </div>
 {% endmacro %}
 
-{% macro compute_fields(prefix, label, estimate, inputs, posted, errors, active, gpu_choices) %}
-  <fieldset class="form-fieldset">
+{% macro compute_fields(prefix, label, estimate, inputs, posted, errors, active, gpu_choices, cpu_name) %}
+  {% set team_cpu = estimate.cpu_cores %}
+  {% set chosen = posted[prefix ~ "_gpu"] if active else inputs[prefix ~ "_gpu"] %}
+  <fieldset class="form-fieldset" data-role="compute-ask" data-team-cpu="{{ 'yes' if team_cpu else '' }}"
+            data-cpu-value="{{ cpu_name }}">
     <legend>{{ label }}: the team asked for {{ estimate | ask_text }}</legend>
-    {% if estimate.cpu_cores %}
-      {{ compute_field(prefix, "cpu_cores", "CPU cores", estimate.cpu_cores, inputs, posted, errors, active, "numeric") }}
-    {% else %}
-      {% set chosen = posted[prefix ~ "_gpu"] if active else inputs[prefix ~ "_gpu"] %}
-      <div class="field">
-        <label for="admin-{{ prefix }}_gpu">GPU</label>
-        <select id="admin-{{ prefix }}_gpu" name="{{ prefix }}_gpu">
-          <option value="">The team's {{ estimate.accelerator_name }}</option>
-          {# An admin's earlier choice stays listed even once Krater no longer prices it, so saving keeps it. #}
-          {% if chosen and chosen not in gpu_choices and chosen != estimate.accelerator_name %}
-            <option value="{{ chosen }}" selected>{{ chosen }}</option>
-          {% endif %}
-          {% for name in gpu_choices if name != estimate.accelerator_name %}
-            <option value="{{ name }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>
-          {% endfor %}
-        </select>
-        {% if active and errors[prefix ~ "_gpu"] %}<p class="field-error">{{ errors[prefix ~ "_gpu"] }}</p>{% endif %}
-      </div>
-      {{ compute_field(prefix, "gpu_count", "How many GPUs", estimate.accelerator_count or 1, inputs, posted, errors, active, "numeric") }}
-    {% endif %}
+    <div class="field">
+      <label for="admin-{{ prefix }}_gpu">Machine</label>
+      <select id="admin-{{ prefix }}_gpu" name="{{ prefix }}_gpu" data-role="machine">
+        <option value="">The team's {{ cpu_name if team_cpu else estimate.accelerator_name }}</option>
+        {% if not team_cpu %}
+          <option value="{{ cpu_name }}"{% if chosen == cpu_name %} selected{% endif %}>CPU only</option>
+        {% endif %}
+        {# An admin's earlier choice stays listed even once Krater no longer prices it, so saving keeps it. #}
+        {% if chosen and chosen != cpu_name and chosen not in gpu_choices and chosen != estimate.accelerator_name %}
+          <option value="{{ chosen }}" selected>{{ chosen }}</option>
+        {% endif %}
+        {% for name in gpu_choices if name != estimate.accelerator_name %}
+          <option value="{{ name }}"{% if name == chosen %} selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+      {% if active and errors[prefix ~ "_gpu"] %}<p class="field-error">{{ errors[prefix ~ "_gpu"] }}</p>{% endif %}
+    </div>
+    <div data-machine="gpu">
+      {{ compute_field(prefix, "gpu_count", "How many GPUs", none if team_cpu else (estimate.accelerator_count or 1), inputs, posted, errors, active, "numeric", "1") }}
+    </div>
+    <div data-machine="cpu">
+      <p class="field-hint">CPU only: what each instance needs, and how many run at once.</p>
+      {{ compute_field(prefix, "cpu_cores", "Cores per instance", estimate.cpu_cores if team_cpu else none, inputs, posted, errors, active, "numeric", "Required") }}
+      {{ compute_field(prefix, "memory_gb", "RAM per instance (GB)", ("%g" | format(estimate.memory_gb)) if team_cpu and estimate.memory_gb else none, inputs, posted, errors, active, "decimal", "Not given") }}
+      {{ compute_field(prefix, "instances", "How many instances", (estimate.instances or 1) if team_cpu else none, inputs, posted, errors, active, "numeric", "1") }}
+    </div>
     {{ compute_field(prefix, "hours", "Hours", "%g" | format(estimate.hours or 0), inputs, posted, errors, active, "decimal") }}
   </fieldset>
 {% endmacro %}
@@ -42,8 +52,8 @@
   <div class="admin-action">
   <h3>Compute requested</h3>
   <p class="muted">
-    Change the GPU, how many, or the hours the team asked for, such as when a partner asks for other compute and the
-    team agrees. The change is to revision {{ edited_revision.number }}{% if edited_revision is sameas project.approved_revision %}, the approved one{% endif %}.
+    Change the machine the team asked for (a GPU and how many, or CPU only with each instance's cores and RAM and how
+    many instances) or the hours, such as when a partner asks for other compute and the team agrees. The change is to revision {{ edited_revision.number }}{% if edited_revision is sameas project.approved_revision %}, the approved one{% endif %}.
     Partners see it. The team's estimate, its prices and the budget don't change. A blank field keeps the team's
     value. A later revision keeps the change until the team changes that estimate. The team's channel gets your
     reason: leave partners' names out of it.
@@ -51,10 +61,10 @@
   <form method="post" action="/projects/{{ project.id }}/admin-compute" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% if edited_revision.budget_estimate %}
-      {{ compute_fields("poc", "Proof of concept", edited_revision.budget_estimate, compute_inputs, posted, errors, active, compute_gpu_choices) }}
+      {{ compute_fields("poc", "Proof of concept", edited_revision.budget_estimate, compute_inputs, posted, errors, active, compute_gpu_choices, cpu_only_name) }}
     {% endif %}
     {% if edited_revision.full_budget_estimate %}
-      {{ compute_fields("full", "Finished product", edited_revision.full_budget_estimate, compute_inputs, posted, errors, active, compute_gpu_choices) }}
+      {{ compute_fields("full", "Finished product", edited_revision.full_budget_estimate, compute_inputs, posted, errors, active, compute_gpu_choices, cpu_only_name) }}
     {% endif %}
     <div class="field">
       <label for="admin-compute-reason">Reason (required)</label>

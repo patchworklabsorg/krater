@@ -113,8 +113,10 @@ Your name and Patchwork ID come from Weave. Then:
   in and puts it in the amount to request; there's nothing to press. (Without JavaScript, an **Estimate** button does
   it instead; it doesn't save.) You can give your
   own price per card-hour (for a card Krater has no price for, say) and request a different amount from the
-  estimate. If your project needs no GPU, pick **CPU only** instead of a card and say how many cores; Krater prices
-  it per core-hour (if it has no CPU price yet, give the machine's price per hour). Reviewers see the estimate, Krater's price when you gave your own, and the amount you asked for, flagged
+  estimate. If your project needs no GPU, pick **CPU only** instead of a card, then give the cores and RAM
+  each instance needs and how many instances run at once (an instance is one machine or job). Krater prices it per
+  core-hour, for every instance; RAM isn't priced. If Krater has no CPU price yet, give one instance's price per
+  hour. Reviewers see the estimate, Krater's price when you gave your own, and the amount you asked for, flagged
   when they differ a lot.
 
 [GPU pricing](/pricing) shows what each card costs now, and [price history](/pricing/history) how it moves.
