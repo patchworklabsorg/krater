@@ -35,6 +35,7 @@ from krater.models import (
 from krater.services import (
     application_edits,
     clearance,
+    compute_requests,
     demographics,
     funding_holds,
     grants,
@@ -641,7 +642,13 @@ def _build_detail_context(
     )
     can_value_ospool = actor.is_admin and not conflicted and ospool_grant is not None
     estimated = project.approved_revision or current
-    ospool_estimate = (estimated.budget_estimate if estimated is not None else None) or {}
+    # An admin may change the team's answers and compute, for a partner (`krater.services.application_edits`,
+    # `krater.services.compute_requests`). The team, reviewers and admins see every change in the change log.
+    edited_revision = compute_requests.revision_for(project)
+    can_adjust_compute = compute_requests.can_adjust(actor, project)
+    change_log = compute_requests.change_log(session, project) if is_team or actor.is_reviewer or actor.is_admin else []
+    change_log_names = {sub: people.lookup(weave_client, sub).label for sub in compute_requests.actor_subs(change_log)}
+    ospool_estimate = (estimated.poc_ask if estimated is not None else None) or {}
 
     # For each revision with an estimate, whether the amount it asks for has drifted far enough from that estimate to
     # flag for reviewers -- e.g. the team estimated one thing, then typed a requested amount well past it. An
@@ -753,6 +760,12 @@ def _build_detail_context(
         else cents_to_input(project.max_hourly_cost_cents),
         "default_hourly_cap_cents": get_settings().compute_max_hourly_cost_cents,
         "can_admin_set_hourly_cap": actor.is_admin and project.status not in _TERMINAL_STATUSES,
+        "edited_revision": edited_revision,
+        "can_admin_adjust_compute": can_adjust_compute,
+        "compute_inputs": _compute_inputs(edited_revision) if can_adjust_compute else {},
+        "compute_gpu_choices": pricing.list_accelerator_names(session) if can_adjust_compute else [],
+        "change_log": change_log,
+        "change_log_names": change_log_names,
         "can_edit_notes": reviewer_notes.can_use(actor, project),
         "can_edit_application": application_edits.can_edit(actor, project)
         and application_edits.target_revision(session, project) is not None,
@@ -768,7 +781,8 @@ def _build_detail_context(
         "can_admin_record_ospool": can_record_ospool,
         "can_admin_value_ospool": can_value_ospool,
         "ospool_gpu_choices": pricing.list_accelerator_names(session) if can_record_ospool or can_value_ospool else [],
-        # The GPU the team estimated with, to value the usage as unless the admin picks another.
+        # The GPU the team estimated with (or an admin changed it to), to value the usage as unless the admin picks
+        # another.
         "ospool_gpu_default": ospool_estimate.get("accelerator_name", ""),
         "ospool_today": datetime.now(UTC).date().isoformat(),
         "errors": errors or {},
@@ -1831,6 +1845,142 @@ def admin_set_hourly_cap(
         )
 
     return _success_redirect(db_session, request, project.id, f"Hourly cap set to {described}.", after_commit=_notify)
+
+
+def _number_text(value: float | int | None) -> str:
+    if value is None:
+        return ""
+    # `:g` rounds to 6 digits: keep every digit when it would, so the form gives back exactly the number it shows.
+    text = f"{value:g}"
+    return text if float(text) == value else repr(value)
+
+
+def _compute_inputs(revision: ProjectRevision | None) -> dict[str, str]:
+    """The compute form's fields: only an admin's change fills one, as blank is the team's own value."""
+    inputs: dict[str, str] = {}
+    for _, adjusted, prefix in compute_requests.ESTIMATES:
+        change = (getattr(revision, adjusted) if revision is not None else None) or {}
+        inputs[f"{prefix}_gpu"] = change.get("accelerator_name") or ""
+        inputs[f"{prefix}_gpu_count"] = _number_text(change.get("accelerator_count"))
+        inputs[f"{prefix}_cpu_cores"] = _number_text(change.get("cpu_cores"))
+        inputs[f"{prefix}_hours"] = _number_text(change.get("hours"))
+    return inputs
+
+
+def _parse_number(text: str) -> Decimal | None:
+    """A number from the form: blank is `None` (the team's own). Raises `ValueError` for anything not finite."""
+    if not text.strip():
+        return None
+    value = Decimal(text.strip())
+    if not value.is_finite():
+        raise ValueError(text)
+    return value
+
+
+def _parse_ask(form: dict[str, str], prefix: str, errors: dict[str, str]) -> compute_requests.AskChange:
+    values: dict = {"accelerator_name": form.get(f"{prefix}_gpu", "").strip() or None}
+    for key, field, whole in (
+        ("accelerator_count", f"{prefix}_gpu_count", True),
+        ("cpu_cores", f"{prefix}_cpu_cores", True),
+        ("hours", f"{prefix}_hours", False),
+    ):
+        try:
+            number = _parse_number(form.get(field, ""))
+        except (ArithmeticError, ValueError):
+            errors[field] = "Enter a number, such as 40 or 12.5." if not whole else "Enter a whole number."
+            continue
+        # Every limit is far under a billion: refuse a bigger number before `int()` spends minutes building it.
+        if number is not None and number.adjusted() > 9:
+            errors[field] = "That number is too large."
+            continue
+        if number is not None and whole and number != number.to_integral_value():
+            errors[field] = "Enter a whole number."
+            continue
+        values[key] = None if number is None else (int(number) if whole else float(number))
+    return compute_requests.AskChange(**values)
+
+
+@router.post("/projects/{project_id}/admin-compute", dependencies=[Depends(verify_csrf_token)])
+def admin_adjust_compute(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    poc_gpu: Annotated[str, Form()] = "",
+    poc_gpu_count: Annotated[str, Form()] = "",
+    poc_cpu_cores: Annotated[str, Form()] = "",
+    poc_hours: Annotated[str, Form()] = "",
+    full_gpu: Annotated[str, Form()] = "",
+    full_gpu_count: Annotated[str, Form()] = "",
+    full_cpu_cores: Annotated[str, Form()] = "",
+    full_hours: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    form = {
+        "poc_gpu": poc_gpu,
+        "poc_gpu_count": poc_gpu_count,
+        "poc_cpu_cores": poc_cpu_cores,
+        "poc_hours": poc_hours,
+        "full_gpu": full_gpu,
+        "full_gpu_count": full_gpu_count,
+        "full_cpu_cores": full_cpu_cores,
+        "full_hours": full_hours,
+        "reason": reason,
+    }
+    return _admin_adjust_compute(request, project_id, db_session, actor, weave_client, form)
+
+
+def _admin_adjust_compute(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Session,
+    actor: Actor,
+    weave_client: WeaveClient,
+    form: dict[str, str],
+):
+    project = _get_visible_project(db_session, actor, project_id)
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may change the compute a team asked for.")
+    posted = form
+    errors: dict[str, str] = {}
+    poc = _parse_ask(posted, "poc", errors)
+    full = _parse_ask(posted, "full", errors)
+    try:
+        if errors:
+            raise ValidationFailed(errors)
+        changed = compute_requests.adjust_compute(
+            db_session, actor, project, poc=poc, full=full, reason=posted["reason"]
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        context = _build_detail_context(
+            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_compute", posted=posted
+        )
+        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    if not changed:
+        return _success_redirect(db_session, request, project.id, "Nothing changed in the compute.")
+
+    revision = compute_requests.revision_for(project)
+    described = "; ".join(
+        f"{label}: {compute_requests.ask_text(ask)}"
+        for label, ask in (("Proof of concept", revision.poc_ask), ("Finished product", revision.full_ask))
+        if ask is not None
+    )
+    reason = posted["reason"].strip()
+
+    def _notify() -> None:
+        slack_post_admin_override.defer(
+            project_id=str(project.id),
+            action="admin_adjust_compute",
+            actor_sub=actor.user.weave_sub,
+            reason=reason,
+            extra=f"Compute requested now: {described}",
+        )
+
+    return _success_redirect(db_session, request, project.id, f"Compute changed. {described}.", after_commit=_notify)
 
 
 _COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "links", "tags")

@@ -615,6 +615,8 @@ At any point an admin can:
 - approve or reject at either review stage, bypassing `ApprovalPolicy`;
 - adjust an approved project's budget up or down, or reclaim unspent funds;
 - set a project's own hourly cap per rented machine, or put it back to the default;
+- change the GPU, GPU count, cores or hours a team's compute estimates ask for (see below; its answers are changed
+  as "Reviewer edits" says);
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
@@ -630,6 +632,27 @@ grants is held, and the compute waits, until Weave clears the team.
 
 Every override writes an `AuditEvent` with who, what, when and a required reason. Budget changes also write a
 `BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them.
+
+### Admin changes to the compute asked for
+
+A partner such as OSPool can ask a team for other hours or another GPU. Once the team agrees, an admin makes the
+change on the project page, so the team needn't resubmit. (A clearer answer is a reviewer edit: see "Reviewer
+edits".) The change goes to the revision the funder packet sends: the approved one, else the newest one (a draft too,
+as the packet sends drafts). A project in any status can be changed, as the packet can send any project. Not on the
+admin's own project, and never without a reason.
+
+- **What** (`krater.services.compute_requests`): the GPU, how many, the cores of a CPU-only machine, and the hours,
+  for the proof of concept and the finished product. The change is stored beside the team's estimate, which keeps its
+  prices and dollar totals; the budget doesn't change (that is Adjust budget). A GPU estimate can't become a CPU-only
+  one, or the other way round. A blank field, or the team's own value, keeps the team's. The next revision (an
+  amendment, or the draft a rejection reopens) keeps the change until the team changes that estimate's machine or
+  hours; a change made after the next revision opened goes to it too.
+- **Change log.** Each change writes an `admin_adjust_compute` `AuditEvent` with the old and new asks and the reason
+  (at most 1,000 characters, so the Slack notice holds it), and is posted in the project's channel. The project
+  page's **Compute changes** card lists them, newest first, to the team, reviewers and admins. The audit log is its
+  only store.
+
+### Admin console and access
 
 **Admin console.** The navigation bar shows an Admin link to anyone whose cached roles include `ganymede:admin`.
 That check is for display only: every `/admin` page still checks Weave fresh. Read-only views:

@@ -33,7 +33,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import GalleryMinorNames, Project, ProjectRevision, ProjectStatus
-from krater.services import audit, budget, funding_holds, grants, ospool_grants, people, residency
+from krater.services import audit, budget, compute_requests, funding_holds, grants, ospool_grants, people, residency
 from krater.services.actor import Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
 from krater.services.guardian import team_users
@@ -107,7 +107,8 @@ def parse_fields(keys: Collection[str]) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class GpuEstimate:
-    """The proposal's compute estimate, as the team made it on the application form."""
+    """The proposal's compute estimate, as the team made it on the application form, with any change an admin made
+    (`krater.services.compute_requests`)."""
 
     count: int
     name: str
@@ -219,8 +220,9 @@ def _require_admin(actor: Actor) -> None:
 
 
 def _revision(project: Project) -> ProjectRevision | None:
-    # An approved project shows what was approved, not an amendment still in review; any other shows its newest.
-    return project.approved_revision or project.current_revision
+    # An approved project shows what was approved, not an amendment still in review; any other shows its newest. The
+    # same revision an admin changes the hours of.
+    return compute_requests.revision_for(project)
 
 
 def candidates(session: Session, weave_client: WeaveClient, actor: Actor) -> list[Candidate]:
@@ -296,7 +298,7 @@ def _row(
         compute_use=revision.compute_use if revision else "",
         training_data=revision.training_data if revision else "",
         status=project.status,
-        gpu=_gpu(revision.budget_estimate if revision else None),
+        gpu=_gpu(revision.budget_estimate, revision.poc_ask) if revision else None,
         team_names=team_names,
         unnamed=unnamed,
         team_size=team_size,
@@ -306,7 +308,7 @@ def _row(
         affiliation=_affiliation(revision),
         open_source=_open_source(revision),
         repo_url=project.repo_url or "",
-        full_gpu=_gpu(revision.full_budget_estimate if revision else None),
+        full_gpu=_gpu(revision.full_budget_estimate, revision.full_ask) if revision else None,
         hold_label=funding_holds.approval_label(
             project,
             verification_held=grants.pending(session, project) is not None,
@@ -337,15 +339,18 @@ def _open_source(revision: ProjectRevision | None) -> str:
     return f"Something might stop it: {obstacles}" if obstacles else "Something might stop it."
 
 
-def _gpu(estimate: dict | None) -> GpuEstimate | None:
+def _gpu(estimate: dict | None, ask: dict | None = None) -> GpuEstimate | None:
+    # `ask` is the revision's own (`ProjectRevision.poc_ask`), as an admin may have changed the team's machine or
+    # hours; without it, the estimate's. The basis is always the team's.
     if not estimate or not estimate.get("accelerator_name"):
         return None
+    ask = ask or estimate
     return GpuEstimate(
-        count=int(estimate.get("accelerator_count") or 1),
-        name=str(estimate["accelerator_name"]),
-        hours=float(estimate.get("hours") or 0),
+        count=int(ask.get("accelerator_count") or 1),
+        name=str(ask.get("accelerator_name") or estimate["accelerator_name"]),
+        hours=float(ask.get("hours") or 0),
         interruptible=estimate.get("basis") == "spot",
-        cpu_cores=int(estimate["cpu_cores"]) if estimate.get("cpu_cores") else None,
+        cpu_cores=int(ask["cpu_cores"]) if ask.get("cpu_cores") else None,
     )
 
 

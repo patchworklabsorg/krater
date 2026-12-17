@@ -47,6 +47,14 @@ Never in it, whatever you tick: emails, Patchwork IDs, demographics answers (Wea
 or compute logs. Weave doesn't give Krater a member's country, so the PDF says
 only whether every member is a verified US resident.
 
+## OSPool asks for changes
+
+When OSPool asks a team for other hours, another GPU or a clearer answer, and the team agrees, make the change
+yourself: the team needn't resubmit. In the project page's **Admin** card, **Compute requested** changes the GPU, how
+many, the CPU cores and the hours. **Edit application**, under the application on the project page, changes the
+answers. Each needs a reason. The PDF then sends the change: export it again if you sent one already. The team's
+channel gets your reason, and the team sees it on the project page, so leave OSPool's name out of it.
+
 ## A team isn't OSPool-ready
 
 The project page tells reviewers and admins who on the team isn't a verified US resident (the "Not all US residents"

@@ -192,8 +192,12 @@ project's Slack channel so reviewers see it.
 | **Reclaim budget** | Take back unspent budget, such as from a stalled project |
 | **Funding hold** | Set, change or clear the project's hold |
 | **Hourly cap** | The most any one machine of the project may cost per hour, or back to the default ($5) |
+| **Compute requested** | Change the GPU, how many, or the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks and the team agrees. Partners see the change. The team's estimate and the budget don't change |
 | **Withdraw project (admin)** | Close it: unspent budget reclaimed, machines destroyed, channels archived a week later |
 | **Record a partner grant** | For a project a partner funds instead of Krater's budget. Admins: see the grant guide on Help |
+
+Every change to the compute shows in the project page's **Compute changes** card, with its reason, to the team,
+reviewers and admins. To change the team's answers, use **Edit application** (see "Editing an application").
 
 **Your own project** (you lead it, are on its team or are invited): you can't decide it, add to its budget, raise its
 hourly cap or clear its funding hold. Another admin, or the normal review, has to. You can still cut, reclaim or

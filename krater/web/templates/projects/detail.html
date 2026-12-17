@@ -246,6 +246,7 @@
             {%- else %} requested.{% endif %}
             {% if rev.granted_other_amount %}<br><strong>Approved for {{ rev.budget_approved_cents | dollars }}</strong>{% if rev.kind.value == "amendment" %} in total{% endif %}.{% endif %}
             {% if rev.budget_estimate %}<br><span class="muted">Estimate: {{ rev.budget_estimate | estimate_summary }}</span>{% endif %}
+            {% if rev.estimate_adjusted %}<br><strong>An admin changed it to {{ rev.poc_ask | ask_text }}</strong> (the team asked for {{ rev.budget_estimate | ask_text }}).{% endif %}
           </p>
           {% if estimate_mismatch_by_revision.get(rev.id) %}
             <p class="field-error">The requested amount differs a lot from the estimate.</p>
@@ -256,6 +257,7 @@
           <p>
             {% if rev.full_budget_cents %}<strong>{{ rev.full_budget_cents | dollars }}</strong>, roughly.{% else %}Not answered yet.{% endif %}
             {% if rev.full_budget_estimate %}<br><span class="muted">Estimate: {{ rev.full_budget_estimate | estimate_summary }}</span>{% endif %}
+            {% if rev.full_estimate_adjusted %}<br><strong>An admin changed it to {{ rev.full_ask | ask_text }}</strong> (the team asked for {{ rev.full_budget_estimate | ask_text }}).{% endif %}
           </p>
         </div>
       </div>
@@ -300,6 +302,8 @@
     </ul>
   {% endif %}
 </section>
+
+{% include "projects/_change_log.html" %}
 
 {% if ospool_grant %}{% include "projects/_ospool.html" %}{% endif %}
 
@@ -373,6 +377,7 @@
       {% if revision.budget_estimate %}
         <p class="muted">
           Estimate: {{ revision.budget_estimate | estimate_summary }}
+          {%- if revision.estimate_adjusted %} &mdash; an admin changed it to {{ revision.poc_ask | ask_text }}{% endif %}
           {%- if estimate_mismatch_by_revision.get(revision.id) %}
             &mdash; <strong class="field-error">requested budget differs a lot from this estimate</strong>
           {%- endif %}
@@ -757,6 +762,8 @@
     </form>
     </div>
   {% endif %}
+
+  {% include "projects/_admin_edits.html" %}
 
   {% if can_admin_withdraw %}
     <div class="admin-action">

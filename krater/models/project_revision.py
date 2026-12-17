@@ -70,6 +70,13 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     # approval never funds it (that takes an amendment later), so it never feeds the budget ledger.
     full_budget_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     full_budget_estimate: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # An admin's change to what `budget_estimate` and `full_budget_estimate` ask for (`ASK_KEYS`: the GPU, how many,
+    # the cores of a CPU-only machine, the hours), made with a reason in the audit log
+    # (`krater.services.compute_requests`), such as when a partner asks for other hours and the team agrees. Only the
+    # keys the admin changed; null keeps the team's own ask. The estimates stay as the team made them, so their dollar
+    # totals don't change. Read them through `poc_ask` and `full_ask`.
+    estimate_adjusted: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    full_estimate_adjusted: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     # Completion-only fields; left empty/null for `proposal` and `amendment` revisions.
     demo_url: Mapped[str | None] = mapped_column(sa.String(2048), nullable=True)
@@ -115,6 +122,17 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         return self.budget_requested_cents
 
     @property
+    def poc_ask(self) -> dict | None:
+        """What the proof of concept asks for (`ASK_KEYS`): the team's estimate with an admin's change on top; `None`
+        without an estimate."""
+        return merged_ask(self.budget_estimate, self.estimate_adjusted)
+
+    @property
+    def full_ask(self) -> dict | None:
+        """What the finished product asks for, as `poc_ask`."""
+        return merged_ask(self.full_budget_estimate, self.full_estimate_adjusted)
+
+    @property
     def granted_less(self) -> bool:
         """Whether the approvers granted less than this revision asked for."""
         return self.budget_approved_cents is not None and self.budget_approved_cents < self.budget_requested_cents
@@ -131,3 +149,21 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ProjectRevision project_id={self.project_id} number={self.number} kind={self.kind.value}>"
+
+
+#: What a team chooses in an estimate, as opposed to the prices Krater works out: an admin may change these.
+ASK_KEYS = ("accelerator_name", "accelerator_count", "cpu_cores", "hours")
+
+
+def team_ask(estimate: dict | None) -> dict | None:
+    """The `ASK_KEYS` of a stored estimate, as the team chose them; `None` without an estimate."""
+    if not estimate:
+        return None
+    return {key: estimate.get(key) for key in ASK_KEYS}
+
+
+def merged_ask(estimate: dict | None, adjusted: dict | None) -> dict | None:
+    ask = team_ask(estimate)
+    if ask is None:
+        return None
+    return {**ask, **(adjusted or {})}

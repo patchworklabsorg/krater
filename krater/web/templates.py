@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from krater.config import get_settings
-from krater.services import funding_holds
+from krater.services import compute_requests, funding_holds
 from krater.services.actor import GROUP_ADMIN
 from krater.web.csrf import register_csrf_template_global
 from krater.web.estimator_form import summary_text_from_dict
@@ -28,6 +28,7 @@ templates.env.filters["nl2br"] = nl2br
 templates.env.filters["minutes_ago"] = minutes_ago
 templates.env.filters["markdown"] = markdown
 templates.env.filters["estimate_summary"] = summary_text_from_dict
+templates.env.filters["ask_text"] = compute_requests.ask_text
 
 
 #: Session key remembering the last answer, for pages that never load the user (the gallery, pricing, error pages).

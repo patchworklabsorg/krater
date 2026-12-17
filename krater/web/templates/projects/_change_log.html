@@ -1,0 +1,26 @@
+{# Every admin change to the compute asked for (krater.services.compute_requests.change_log). #}
+{% if change_log %}
+<section class="card" id="admin-changes">
+  <h2>Compute changes</h2>
+  <p class="muted">Changes an admin made to the compute this application asks for, with the reason for each. Edits to the answers are listed with their revision below.</p>
+  <ul class="change-log">
+    {% for entry in change_log %}
+      <li>
+        <p>
+          <strong>{{ change_log_names.get(entry.actor_sub, "An admin") }}</strong>
+          &middot; {{ entry.at.strftime("%Y-%m-%d %H:%M UTC") }}
+          {%- if entry.revision_number %} &middot; revision {{ entry.revision_number }}{% endif %}
+        </p>
+        <p>Reason: {{ entry.reason }}</p>
+        <ul>
+          {% for change in entry.changes %}
+            <li>
+              {{ change.label }}: {{ change.old }} &rarr; <strong>{{ change.new }}</strong>
+            </li>
+          {% endfor %}
+        </ul>
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

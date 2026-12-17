@@ -48,6 +48,7 @@ from krater.services import (
     approval_policy,
     audit,
     budget,
+    compute_requests,
     compute_watch,
     grants,
     quilt_events,
@@ -80,6 +81,9 @@ _ANSWER_FIELDS = (
     "full_budget_cents",
     "full_budget_estimate",
     "links",
+    # An admin's change to the compute (`krater.services.compute_requests`) stays until the team changes that estimate.
+    "estimate_adjusted",
+    "full_estimate_adjusted",
 )
 
 
@@ -315,6 +319,15 @@ def update_draft(
             draft.criteria_read_at = None
         elif draft.criteria_read_at is None:
             draft.criteria_read_at = datetime.now(UTC)
+    # The team asking for another machine or other hours replaces an admin's change to that estimate. Saving the form
+    # again prices it again, so only what the team chose counts.
+    for field, adjusted, value in (
+        ("budget_estimate", "estimate_adjusted", budget_estimate),
+        ("full_budget_estimate", "full_estimate_adjusted", full_budget_estimate),
+    ):
+        ask = compute_requests.estimate_ask
+        if value is not ... and ask(value) != ask(getattr(draft, field)):
+            setattr(draft, adjusted, None)
     for field, value in (
         ("budget_estimate", budget_estimate),
         ("full_budget_cents", full_budget_cents),
@@ -499,6 +512,7 @@ def start_amendment(session: Session, actor: Actor, *, project: Project) -> Proj
         # The next stage is usually the finished product: start from its estimate, on top of what's approved.
         extra = approved.full_budget_cents or approved.full_budget_estimate["total_cents"]
         answers["budget_estimate"] = approved.full_budget_estimate
+        answers["estimate_adjusted"] = approved.full_estimate_adjusted
         answers["budget_requested_cents"] = grants.committed_cents(session, project) + extra
     draft = ProjectRevision(
         project_id=project.id,
