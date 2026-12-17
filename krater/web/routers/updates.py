@@ -17,7 +17,7 @@ from krater.config import get_settings
 from krater.db import get_session
 from krater.models import Project
 from krater.services import budget as budget_service
-from krater.services import demographics, project_updates
+from krater.services import demographics, grants, project_updates
 from krater.services.actor import Actor
 from krater.services.demographics import DemographicsCheckUnavailable, DemographicsRequired
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
@@ -55,6 +55,8 @@ def _form_context(
     return {
         "project": project,
         "ceiling_cents": ceiling,
+        # What a top-up adds to: the ceiling plus a held grant (`grants.committed_cents`), approved budget too.
+        "committed_cents": grants.committed_cents(session, project),
         "spent_cents": spent,
         "percent_used": None if ceiling <= 0 else round(spent * 100 / ceiling),
         "can_topup": can_topup,

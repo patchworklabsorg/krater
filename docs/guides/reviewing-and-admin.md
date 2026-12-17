@@ -122,6 +122,10 @@ While a hold is set, the project is approved and reads *Approved · awaiting fun
 review*). Every grant is held, nothing reaches the ledger or Quilt, and no compute starts. Machines already running
 aren't stopped.
 
+The team can still **amend** the project (or ask for a top-up) while it waits. Review it as usual: its new total
+counts the budget that's held, and approving it replaces the held amount with the new total, still held. An
+amendment that only changes the answers keeps the amount, and the funder packet shows the new answers.
+
 An **admin** sets, changes or clears a hold on any approved project from its page, with a reason. Clearing it
 releases the held budget at once if the team is verified, and otherwise leaves it waiting for verification. An admin
 can't clear the hold on their own project.

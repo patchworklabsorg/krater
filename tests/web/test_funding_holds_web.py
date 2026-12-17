@@ -6,11 +6,12 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, FundingHold, ProjectStatus
-from krater.services import budget, funding_holds, grants
+from krater.models import AuditEvent, FundingHold, ProjectStatus, ReviewDecision, ReviewSource
+from krater.services import budget, funding_holds, grants, projects
 from krater.services.actor import Actor
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.services.conftest import add_to_team
+from tests.web.conftest import actor_for
 from tests.web.test_application_form import _create, _revision, _seed_price
 
 
@@ -302,3 +303,31 @@ def test_a_held_projects_compute_page_offers_no_launch(client, login_as, approve
 
     assert "New job or box" not in page
     assert "New job or box" in unheld
+
+
+def test_the_team_can_start_an_amendment_while_awaiting_a_3rd_party_review(
+    client, login_as, submitted_project, db_session, weave_stub
+):
+    member = login_as(MEMBER_SUB)
+    reviewer = login_as(REVIEWER_SUB)
+    project = submitted_project(member)
+    projects.record_review(
+        db_session,
+        actor_for(reviewer),
+        revision=project.current_revision,
+        decision=ReviewDecision.APPROVE,
+        source=ReviewSource.WEB,
+        weave_client=weave_stub,
+        funding_hold=FundingHold.AWAITING_THIRD_PARTY_REVIEW,
+    )
+    db_session.commit()
+    held = grants.pending(db_session, project).amount_cents
+    assert budget.ceiling_cents(db_session, project) == 0
+
+    login_as(MEMBER_SUB)
+    page = f"/projects/{project.id}"
+    response = _post(client, f"{page}/amend", page)
+
+    assert response.status_code == 303
+    edit = client.get(f"{page}/edit").text
+    assert f'data-base-cents="{held}"' in edit  # the amendment adds to the budget approved, though it's held

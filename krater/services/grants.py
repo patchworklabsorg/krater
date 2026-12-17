@@ -16,6 +16,12 @@ only once Weave has cleared every team member (`krater.services.clearance`). Unt
 - **Funding holds.** While `Project.funding_hold` is set (`krater.services.funding_holds`), every grant is held
   whatever the team's verification, and nothing is released. Clearing the flag releases the hold at once if the team
   is cleared (`release_project`); otherwise it waits for verification as usual.
+- **Amending a held project.** The one exception to "nothing else may change the budget": an amendment may be started
+  while a funding hold is set (the team can't do anything about that hold), and approving any amendment while a grant
+  is held replaces the hold (`replace_pending`): the old one is cancelled and the new one holds the amendment's total
+  less the ledger's ceiling. A held admin increase is never replaced: it still blocks amendments until released.
+  Amounts are then compared with `committed_cents`, the ceiling plus what's held, so an
+  amendment that only changes the text keeps the budget the project was approved for.
 """
 
 from __future__ import annotations
@@ -109,6 +115,53 @@ def require_none_pending(session: Session, project: Project) -> None:
     """Refuse a budget change while a grant is held: the hold's amount was decided against today's ceiling."""
     if pending(session, project) is not None:
         raise InvalidState(FUNDING_HELD_MESSAGE if project.funding_hold is not None else HELD_MESSAGE)
+
+
+def committed_cents(session: Session, project: Project) -> int:
+    """The budget approved so far, counting a held grant: the ledger's ceiling plus the pending hold's amount. What an
+    amendment's new total is set against, since a held grant is approved budget the project hasn't received yet."""
+    held = pending(session, project)
+    return budget.ceiling_cents(session, project) + (held.amount_cents if held is not None else 0)
+
+
+def replaceable(held: HeldGrant | None) -> bool:
+    """Whether an amendment's approval may replace `held`: an approval's held grant (a proposal's or an amendment's),
+    never an admin increase, which is the admin's own decision."""
+    return held is not None and held.kind is not BudgetEntryKind.ADMIN_ADJUSTMENT
+
+
+def replace_pending(
+    session: Session,
+    weave_client: WeaveClient,
+    *,
+    project: Project,
+    total_cents: int,
+    actor: Actor,
+    revision: ProjectRevision,
+) -> Granted:
+    """An amendment approved while a grant is held: cancel the hold and hold (or grant, if nothing holds it any more)
+    `total_cents` less the ledger's ceiling instead. A total at or under the ceiling grants nothing, so it's a cut
+    entry (or nothing) at once. A held approval stays an approval, so the project's first ledger row still reads as
+    one when it's released. Only an approval's hold is replaced (`replaceable`). The caller holds the project's row
+    lock and calls `quilt_events.sync_project` after."""
+    held = pending(session, project)
+    if not replaceable(held):
+        raise InvalidState("This project has no held approval to replace.")
+    kind = held.kind  # a held approval stays an approval; a held amendment, an amendment
+    cancel_pending(
+        session, project, actor=actor, reason=f"Replaced by the approval of revision {revision.number} (an amendment)."
+    )
+    delta = total_cents - budget.ceiling_cents(session, project)
+    if delta > 0:
+        return grant(
+            session, weave_client, project=project, kind=kind, amount_cents=delta, actor=actor, revision=revision
+        )
+    if delta < 0:
+        entry = budget.add_entry(
+            session, project=project, kind=BudgetEntryKind.AMENDMENT, amount_cents=delta, actor=actor, revision=revision
+        )
+        return Granted(entry=entry)
+    return Granted()
 
 
 def _not_cleared(session: Session, weave_client: WeaveClient, project: Project) -> dict | None:
@@ -271,10 +324,13 @@ __all__ = [
     "Granted",
     "all_pending",
     "cancel_pending",
+    "committed_cents",
     "grant",
     "held_project_ids",
     "pending",
     "release_project",
     "release_ready",
+    "replace_pending",
+    "replaceable",
     "require_none_pending",
 ]
