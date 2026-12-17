@@ -38,8 +38,12 @@ SOURCE_MEMBER = "member"
 SOURCE_CPU_PRICE = "krater_cpu_price"
 #: `BudgetEstimate.accelerator_name` for a CPU-only machine (`cpu_cores` set), priced per core-hour.
 CPU_ONLY_NAME = "CPU only"
-#: The most cores a CPU-only estimate can ask for: Vast's biggest hosts list 512.
+#: The most cores a CPU-only estimate can ask for, per instance: Vast's biggest hosts list 512.
 MAX_CPU_CORES = 512
+#: The most RAM one CPU-only instance can ask for, in GB.
+MAX_CPU_MEMORY_GB = 2048
+#: The most instances a CPU-only estimate can ask for: OSPool jobs often run thousands at once.
+MAX_CPU_INSTANCES = 100_000
 #: Krater's samples are used once a GPU has at least `SAMPLE_MIN_SPAN` of them within `SAMPLE_WINDOW`.
 SAMPLE_WINDOW = timedelta(days=7)
 SAMPLE_MIN_SPAN = timedelta(days=1)
@@ -229,9 +233,14 @@ class BudgetEstimate:
     # often a fraction of a cent, $0.0587/h), or one GPU's share of a catalog machine price ($5.65 for two H200s is
     # $2.825). `rate_cents` is that rounded, for display; the totals use this. `None` for Krater's whole-cent rates.
     rate_microusd: int | None = None
-    # A CPU-only machine with this many cores (`accelerator_name` is `CPU_ONLY_NAME`, `accelerator_count` 1, and the
-    # rate is the whole machine's: cores x Krater's price per core-hour, or the team's own); `None` for GPUs.
+    # CPU only: `cpu_instances` instances (machines or jobs running at once) of `cpu_cores` cores and `cpu_memory_gb`
+    # GB of RAM each. `accelerator_name` is `CPU_ONLY_NAME`, `accelerator_count` 1, and the rate is every instance's
+    # together: cores x instances x Krater's price per core-hour, or the team's price per instance-hour x instances.
+    # RAM isn't priced. `None` for GPUs; an estimate from before instances and RAM were asked has one instance and no
+    # RAM.
     cpu_cores: int | None = None
+    cpu_memory_gb: float | None = None
+    cpu_instances: int | None = None
 
     def as_dict(self) -> dict:
         data = {
@@ -252,7 +261,22 @@ class BudgetEstimate:
         }
         if self.cpu_cores is not None:
             data["cpu_cores"] = self.cpu_cores
+            data["instances"] = self.cpu_instances or 1
+            if self.cpu_memory_gb is not None:
+                data["memory_gb"] = self.cpu_memory_gb
         return data
+
+
+def cpu_shape_text(cores, memory_gb=None, instances=None) -> str:
+    """A CPU-only ask in words: `"4 cores, 8 GB RAM"`, or `"100 instances of 4 cores, 8 GB RAM each"`. A stored
+    estimate from before RAM and instances were asked has no RAM and one instance."""
+    shape = f"{cores} core{'' if cores == 1 else 's'}"
+    if memory_gb:
+        shape += f", {float(memory_gb):g} GB RAM"
+    instances = int(instances or 1)
+    if instances == 1:
+        return shape
+    return f"{instances:,} instances of {shape} each"
 
 
 def _normalized(name: str) -> str:
@@ -336,9 +360,14 @@ def _market_rate(
     return _MarketRate(rate_microusd, price.refreshed_at, SOURCE_CATALOG, basis, spot_unavailable)
 
 
-def cpu_core_rate_microusd(session: Session) -> int | None:
-    """The admins' price for one CPU core-hour, in micro-dollars (`/admin/compute`); `None` when none is set."""
-    return compute_settings.org_limits(session).cpu_core_hour_microusd or None
+#: Krater's price for one CPU core-hour, in micro-dollars, while admins set none on `/admin/compute` ($0.05; RAM isn't
+#: priced). Maintainer decision (Dec 17, 2026).
+DEFAULT_CPU_CORE_HOUR_MICROUSD = 50_000
+
+
+def cpu_core_rate_microusd(session: Session) -> int:
+    """The price for one CPU core-hour, in micro-dollars: the admins' (`/admin/compute`), else Krater's default."""
+    return compute_settings.org_limits(session).cpu_core_hour_microusd or DEFAULT_CPU_CORE_HOUR_MICROUSD
 
 
 def on_demand_rate(session: Session, *, accelerator_name: str, now: datetime) -> tuple[int, str] | None:
@@ -359,6 +388,8 @@ def estimate_cost(
     margin_percent: int,
     rate_override_microusd: int | None = None,
     cpu_cores: int | None = None,
+    cpu_memory_gb: float | None = None,
+    cpu_instances: int = 1,
     now: datetime | None = None,
 ) -> BudgetEstimate:
     """Recompute a budget estimate from Krater's own Vast samples, or else its current `GpuPrice` (catalog) row.
@@ -371,9 +402,10 @@ def estimate_cost(
     (`SOURCE_MEMBER`), works for a card Krater has no price for, and keeps Krater's rate beside it
     (`market_rate_cents`) for reviewers.
 
-    `cpu_cores` makes it a CPU-only machine (`accelerator_name`/`accelerator_count` become `CPU_ONLY_NAME` and 1),
-    priced at `cpu_cores` x the admins' price per core-hour (`SOURCE_CPU_PRICE`), whatever the basis. With no price
-    set, it needs `rate_override_microusd`, the whole machine's price per hour.
+    `cpu_cores` makes it CPU only (`accelerator_name`/`accelerator_count` become `CPU_ONLY_NAME` and 1):
+    `cpu_instances` instances of `cpu_cores` cores and `cpu_memory_gb` GB of RAM each, priced at cores x instances x
+    the admins' price per core-hour (`SOURCE_CPU_PRICE`), whatever the basis. RAM isn't priced. With no price set,
+    it needs `rate_override_microusd`, then the price of one instance per hour.
 
     Raises `ValidationFailed` (field name -> message, matching every other form-validating service
     call) for bad input or an accelerator/basis Krater has no current pricing for -- callers show these
@@ -386,8 +418,10 @@ def estimate_cost(
         core_rate_microusd = cpu_core_rate_microusd(session)
         if not 1 <= cpu_cores <= MAX_CPU_CORES:
             errors["estimator_cpu_cores"] = f"Between 1 and {MAX_CPU_CORES} cores."
-        if rate_override_microusd is None and core_rate_microusd is None:
-            errors["estimator_rate"] = "Krater has no CPU price yet: give the machine's price per hour."
+        if not 1 <= cpu_instances <= MAX_CPU_INSTANCES:
+            errors["estimator_cpu_instances"] = f"Between 1 and {MAX_CPU_INSTANCES:,} instances."
+        if cpu_memory_gb is not None and not 0 < cpu_memory_gb <= MAX_CPU_MEMORY_GB:
+            errors["estimator_cpu_memory_gb"] = f"Up to {MAX_CPU_MEMORY_GB:,} GB."
     if not accelerator_name:
         errors["estimator_gpu"] = "Choose a GPU type."
     if accelerator_count <= 0:
@@ -405,18 +439,15 @@ def estimate_cost(
 
     now = now or datetime.now(UTC)
     if cpu_cores is not None:
-        market = (
-            None
-            if core_rate_microusd is None
-            else _MarketRate(core_rate_microusd * cpu_cores, now, SOURCE_CPU_PRICE, basis, False)
-        )
+        market = _MarketRate(core_rate_microusd * cpu_cores * cpu_instances, now, SOURCE_CPU_PRICE, basis, False)
     else:
         market = _market_rate(
             session, accelerator_name=accelerator_name, accelerator_count=accelerator_count, basis=basis, now=now
         )
     rate_microusd = None
     if rate_override_microusd is not None:
-        rate_microusd = rate_override_microusd
+        # The team prices one CPU instance; the estimate's rate is all of them together.
+        rate_microusd = rate_override_microusd * (cpu_instances if cpu_cores is not None else 1)
         rate_cents, refreshed_at, rate_source, spot_unavailable = (
             round(rate_microusd / 10_000),
             now,
@@ -457,6 +488,8 @@ def estimate_cost(
         market_rate_cents=market_rate_cents,
         rate_microusd=rate_microusd,
         cpu_cores=cpu_cores,
+        cpu_memory_gb=cpu_memory_gb if cpu_cores is not None else None,
+        cpu_instances=cpu_instances if cpu_cores is not None else None,
     )
 
 
@@ -464,6 +497,10 @@ __all__ = [
     "BASIS_ON_DEMAND",
     "BASIS_SPOT",
     "CPU_ONLY_NAME",
+    "cpu_shape_text",
+    "MAX_CPU_INSTANCES",
+    "MAX_CPU_MEMORY_GB",
+    "DEFAULT_CPU_CORE_HOUR_MICROUSD",
     "MAX_CPU_CORES",
     "SOURCE_CPU_PRICE",
     "SOURCE_CATALOG",

@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from krater.models import AuditEvent, ComputeSettings, OspoolGrant
 from krater.ospool.accounting import FakeAccounting
-from krater.services import budget, compute_settings, grants, ospool_grants
+from krater.services import budget, compute_settings, grants, ospool_grants, projects
+from krater.services.actor import Actor
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.web.test_application_form import _seed_price
 
@@ -243,3 +244,30 @@ def test_the_projects_slack_channel_never_names_ospool(
         assert "ospool" not in f"{post['action']} {post['extra']}".lower()
     # The audit log keeps the real action names.
     assert db_session.scalar(sa.select(AuditEvent).where(AuditEvent.action == ospool_grants.AUDIT_RECORD)) is not None
+
+
+def test_a_partner_funded_projects_pages_offer_no_krater_budget(
+    client: TestClient, login_as, submitted_project, db_session: Session, weave_stub
+):
+    project = _held(client, login_as, submitted_project, db_session, weave_stub)
+    login_as(ADMIN_SUB)
+    assert _record(client, project, gpu_name="CPU only").status_code == 303  # no GPU price needed for CPU only
+
+    member = Actor(user=login_as(MEMBER_SUB), groups=frozenset({"ganymede:member"}))
+    page = client.get(f"/projects/{project.id}").text
+    assert "Krater adds no budget to this\n      project" in page
+    assert "Request a top-up" not in page and "ask for a top-up" not in page
+    assert _post(client, f"/projects/{project.id}/amend", f"/projects/{project.id}").status_code == 303
+    projects.update_draft(db_session, member, project=project, budget_requested_cents=50_000, criteria_read=True)
+    projects.submit(db_session, member, project=project, criteria_read=True)
+    db_session.commit()
+
+    login_as(REVIEWER_SUB)
+    page = client.get(f"/projects/{project.id}").text
+    assert "approving moves the application on, and adds no Krater" in page
+    assert "Fund it now?" not in page
+    assert "a partner grant funds it: Krater adds no budget" in page
+    response = _post(client, f"/projects/{project.id}/review", f"/projects/{project.id}", decision="approve")
+    assert response.status_code == 303
+    assert budget.ceiling_cents(db_session, project) == 0
+    assert grants.pending(db_session, project) is None

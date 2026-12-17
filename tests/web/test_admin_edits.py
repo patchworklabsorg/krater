@@ -18,10 +18,14 @@ COMPUTE_BLANK = {
     "poc_gpu": "",
     "poc_gpu_count": "",
     "poc_cpu_cores": "",
+    "poc_memory_gb": "",
+    "poc_instances": "",
     "poc_hours": "",
     "full_gpu": "",
     "full_gpu_count": "",
     "full_cpu_cores": "",
+    "full_memory_gb": "",
+    "full_instances": "",
     "full_hours": "",
 }
 
@@ -56,6 +60,35 @@ def test_an_admin_changes_the_compute_from_the_project_page(
     assert "Compute changed." in page.text
     assert "An admin changed it to 2× RTX4090 for 40 hours" in page.text
     assert "The partner asked for 40 hours on two cards." in page.text  # the change log
+
+
+def test_an_admin_makes_a_gpu_estimate_cpu_only_from_the_project_page(
+    client: TestClient, login_as, approved_project, db_session: Session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    login_as(ADMIN_SUB)
+    page = client.get(f"/projects/{project.id}")
+    assert '<option value="CPU only">CPU only</option>' in page.text
+    assert "/static/js/admin-compute.js" in page.text
+
+    response = client.post(
+        f"/projects/{project.id}/admin-compute",
+        data={
+            "csrf_token": get_csrf_token(page.text),
+            **COMPUTE_BLANK,
+            "poc_gpu": "CPU only",
+            "poc_cpu_cores": "1",
+            "poc_memory_gb": "2",
+            "poc_instances": "500",
+            "reason": "The team's work is CPU only.",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    page = client.get(f"/projects/{project.id}")
+    assert "An admin changed it to CPU only, 500 instances of 1 core, 2 GB RAM each for 10 hours" in page.text
 
 
 @pytest.mark.parametrize(

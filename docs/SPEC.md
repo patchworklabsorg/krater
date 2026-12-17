@@ -137,7 +137,7 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
 - **Which fields.** The admin ticks them on the page too (`funder_packet.FIELDS`); the title always goes. Ticked when
   the page opens: summary (the one sentence), how the compute is used, where the training data comes from, status
   (with the funding hold, if any), the proof-of-concept compute (the approved revision's estimate, not an amendment in
-  review; for a project never approved, its newest revision's: card or CPU-only cores, count, hours with the total
+  review; for a project never approved, its newest revision's: card or CPU-only instances, cores and RAM, count, hours with the total
   GPU-hours or core-hours, interruptible or on-demand), the team's names and size, and whether every team member is a verified
   US resident, the OSPool usage of a project with an OSPool grant (see "OSPool grants"), and the reviewers' notes for
   OSPool of a project that has them (see "Reviewer notes"; never the internal notes). Unticked until the
@@ -269,9 +269,12 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   of concept** and the **finished product**. Each is a card and about how many hours (plus rental type and safety
   margin), and each can be overridden twice over: the team can give its own price per card-hour (also how a card
   Krater has no price for is estimated), and can request a different amount than the estimate. Instead of a card, the
-  team can pick **CPU only** with a number of cores, priced at the admins' **CPU price per core-hour**
-  (`/admin/compute`); until an admin sets one, the team gives the machine's price per hour (Krater Compute can't
-  run CPU-only jobs yet either: this only lets a proposal ask for them). Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
+  team can pick **CPU only**: the cores and RAM (GB) of each instance, and how many instances run at once (one
+  instance is one machine or job, as on the OSPool; up to 512 cores, 2,048 GB and 100,000 instances), priced at
+  cores × instances × hours × the admins' **CPU price per core-hour** (`/admin/compute`), $0.05 until an admin sets
+  one (maintainer decision, Dec 17, 2026). RAM isn't priced. The team can give one instance's price per hour instead. An estimate made before RAM and instances
+  were asked is one instance with no RAM given (Krater Compute can't run CPU-only jobs yet either: this only lets
+  a proposal ask for them). Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
   when they differ a lot.
 
 Only the proof of concept is approved at first: its amount is `budget_requested_cents`. The finished product's amount
@@ -590,6 +593,10 @@ values the usage at what renting the GPU would have cost.
   Krater budget (reclaim it first), and the name isn't another grant's. The project's pending budget hold is cancelled
   and its funding hold cleared, so no dollars reach the ledger or Quilt: OSPool capacity is free, and every ledger
   entry would become cash through Quilt. An admin can't record one on their own project. A project has one grant.
+- **No Krater budget, ever after.** Once a project has a grant, nothing adds to its ledger (`grants.partner_funded`,
+  checked in `grants.grant`): an approved amendment moves the approved answers but grants nothing, the team can't ask
+  for a top-up, an admin increase is refused, and a held grant left on it is cancelled, never released. Maintainer
+  decision (Dec 17, 2026).
 - **Usage.** A daily worker task (`ospool_usage_import`, `KRATER_OSPOOL_USAGE_IMPORT_CRON`) reads each grant's usage
   per UTC day from OSG's public accounting (GRACC, `krater.ospool.accounting`): GPU-hours, core-hours and jobs of the
   user's jobs (`ResourceType: Payload`, never the pilots that ran them), from the summary index only, which names no
@@ -641,12 +648,17 @@ edits".) The change goes to the revision the funder packet sends: the approved o
 as the packet sends drafts). A project in any status can be changed, as the packet can send any project. Not on the
 admin's own project, and never without a reason.
 
-- **What** (`krater.services.compute_requests`): the GPU, how many, the cores of a CPU-only machine, and the hours,
-  for the proof of concept and the finished product. The change is stored beside the team's estimate, which keeps its
-  prices and dollar totals; the budget doesn't change (that is Adjust budget). A GPU estimate can't become a CPU-only
-  one, or the other way round. A blank field, or the team's own value, keeps the team's. The next revision (an
-  amendment, or the draft a rejection reopens) keeps the change until the team changes that estimate's machine or
-  hours; a change made after the next revision opened goes to it too.
+- **What** (`krater.services.compute_requests`): the machine (a GPU and how many, or CPU only with each instance's
+  cores and RAM and how many instances) and the hours, for the proof of concept and the finished product. The change
+  is stored beside the team's estimate, which keeps its prices and dollar totals; the budget doesn't change (that is
+  Adjust budget). An admin can make a GPU estimate CPU only (the cores are then required), or a CPU-only one a GPU,
+  such as for a team that picked "another card" for CPU work. A blank field, or the team's own value, keeps the
+  team's.
+- **Later revisions.** The next revision (an amendment, or the draft a rejection reopens) keeps the change to each
+  estimate until the team changes that estimate's machine or hours; a change made after the next revision opened goes
+  to the same estimate in it too. Never across: an amendment's "what you need now" starts as a copy of the team's
+  finished-product estimate, without the admin's change, and a later change to the finished product stays on the
+  finished product. Maintainer decision (Dec 17, 2026), after one change showed on both of an amendment's estimates.
 - **Change log.** Each change writes an `admin_adjust_compute` `AuditEvent` with the old and new asks and the reason
   (at most 1,000 characters, so the Slack notice holds it), and is posted in the project's channel. The project
   page's **Compute changes** card lists them, newest first, to the team, reviewers and admins. The audit log is its

@@ -92,7 +92,12 @@ def _validate(
         errors["gpu_name"] = "Choose the GPU to value the usage as."
     elif len(gpu_name) > 64:
         errors["gpu_name"] = "That GPU name is too long."
-    elif rate_override_microusd is None and pricing.on_demand_rate(session, accelerator_name=gpu_name, now=now) is None:
+    elif (
+        rate_override_microusd is None
+        # A CPU-only project's grant is valued as CPU only: its core-hours at Krater's CPU price, and no GPU price.
+        and gpu_name != pricing.CPU_ONLY_NAME
+        and pricing.on_demand_rate(session, accelerator_name=gpu_name, now=now) is None
+    ):
         # The usage is valued per single GPU: a GPU Krater prices only as a 4- or 8-card machine has no price here.
         errors["gpu_name"] = (
             "Krater has no on-demand price for one of that GPU. Choose one it prices, or give a price per GPU-hour."
@@ -443,6 +448,8 @@ def cpu_rate_text(session: Session) -> str:
 
 def rate_text(grant: OspoolGrant) -> str:
     """How the grant's next days are valued, for display: "$2.49/GPU-hour (Lambda's posted price)"."""
+    if grant.rate_override_microusd is None and grant.gpu_name == pricing.CPU_ONLY_NAME:
+        return "CPU only, with no GPU price"
     if grant.rate_override_microusd is None:
         return f"Krater's on-demand price for {grant.gpu_name}"
     dollars = (Decimal(grant.rate_override_microusd) / 1_000_000).normalize()

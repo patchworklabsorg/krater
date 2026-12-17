@@ -79,16 +79,29 @@
 
     <div class="form-grid" data-role="cpu-only"{% if values[f ~ 'gpu'] != cpu_only.key %} hidden{% endif %}>
       <div class="field">
-        <label for="{{ f }}cpu_cores">CPU cores</label>
-        <input type="number" id="{{ f }}cpu_cores" name="{{ f }}cpu_cores" min="1" max="512" step="1" placeholder="16"
+        <label for="{{ f }}cpu_cores">Cores per instance</label>
+        <input type="number" id="{{ f }}cpu_cores" name="{{ f }}cpu_cores" min="1" max="512" step="1" placeholder="4"
                value="{{ values[f ~ 'cpu_cores'] }}"{% if errors[f ~ 'cpu_cores'] %} aria-invalid="true"{% endif %}>
-        <p class="field-hint">
-          {%- if cpu_only.core_price %}Priced at Krater's CPU price, {{ cpu_only.core_price }} per core-hour. You can give
-          your own price for the whole machine below.
-          {%- else %}Krater has no CPU price yet: give the whole machine's price per hour below.{% endif -%}
-        </p>
         {% if errors[f ~ 'cpu_cores'] %}<p class="field-error">{{ errors[f ~ 'cpu_cores'] }}</p>{% endif %}
       </div>
+      <div class="field">
+        <label for="{{ f }}cpu_memory_gb">RAM per instance (GB)</label>
+        <input type="number" id="{{ f }}cpu_memory_gb" name="{{ f }}cpu_memory_gb" min="0.5" max="2048" step="0.5"
+               inputmode="decimal" placeholder="8"
+               value="{{ values[f ~ 'cpu_memory_gb'] }}"{% if errors[f ~ 'cpu_memory_gb'] %} aria-invalid="true"{% endif %}>
+        {% if errors[f ~ 'cpu_memory_gb'] %}<p class="field-error">{{ errors[f ~ 'cpu_memory_gb'] }}</p>{% endif %}
+      </div>
+      <div class="field">
+        <label for="{{ f }}cpu_instances">How many instances</label>
+        <input type="number" id="{{ f }}cpu_instances" name="{{ f }}cpu_instances" min="1" step="1" placeholder="1"
+               value="{{ values[f ~ 'cpu_instances'] }}"{% if errors[f ~ 'cpu_instances'] %} aria-invalid="true"{% endif %}>
+        {% if errors[f ~ 'cpu_instances'] %}<p class="field-error">{{ errors[f ~ 'cpu_instances'] }}</p>{% endif %}
+      </div>
+      <p class="field-hint">
+        An instance is one machine or job; they run at the same time, each for the hours above.
+        Priced at Krater's CPU price, {{ cpu_only.core_price }} per core-hour; RAM isn't priced. You can give your own
+        price for one instance below.
+      </p>
     </div>
 
     <details class="estimator__more" data-role="more"{% if values[f ~ 'rate'] or errors[f ~ 'rate'] or errors[f ~ 'margin_percent'] or (values[f ~ 'gpu'] == cpu_only.key and not cpu_only.core_price) %} open{% endif %}>
@@ -104,8 +117,8 @@
         </div>
         <div class="field">
           <label for="{{ f }}rate" data-role="rate-label" data-gpu-text="Your price per card-hour (USD)"
-                 data-cpu-text="Your price per machine-hour (USD)">
-            {%- if values[f ~ 'gpu'] == cpu_only.key %}Your price per machine-hour (USD){% else %}Your price per card-hour (USD){% endif -%}
+                 data-cpu-text="Your price per instance-hour (USD)">
+            {%- if values[f ~ 'gpu'] == cpu_only.key %}Your price per instance-hour (USD){% else %}Your price per card-hour (USD){% endif -%}
           </label>
           <input type="text" id="{{ f }}rate" name="{{ f }}rate" inputmode="decimal" placeholder="Krater's price"
                  value="{{ values[f ~ 'rate'] }}"{% if errors[f ~ 'rate'] %} aria-invalid="true"{% endif %}>

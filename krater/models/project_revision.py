@@ -71,7 +71,7 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     full_budget_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     full_budget_estimate: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # An admin's change to what `budget_estimate` and `full_budget_estimate` ask for (`ASK_KEYS`: the GPU, how many,
-    # the cores of a CPU-only machine, the hours), made with a reason in the audit log
+    # or CPU only with its cores, RAM and instances; the hours), made with a reason in the audit log
     # (`krater.services.compute_requests`), such as when a partner asks for other hours and the team agrees. Only the
     # keys the admin changed; null keeps the team's own ask. The estimates stay as the team made them, so their dollar
     # totals don't change. Read them through `poc_ask` and `full_ask`.
@@ -151,15 +151,20 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         return f"<ProjectRevision project_id={self.project_id} number={self.number} kind={self.kind.value}>"
 
 
-#: What a team chooses in an estimate, as opposed to the prices Krater works out: an admin may change these.
-ASK_KEYS = ("accelerator_name", "accelerator_count", "cpu_cores", "hours")
+#: What a team chooses in an estimate, as opposed to the prices Krater works out: an admin may change these. A
+#: CPU-only estimate (`cpu_cores` set) asks for `instances` of `cpu_cores` cores and `memory_gb` GB of RAM each.
+ASK_KEYS = ("accelerator_name", "accelerator_count", "cpu_cores", "memory_gb", "instances", "hours")
 
 
 def team_ask(estimate: dict | None) -> dict | None:
-    """The `ASK_KEYS` of a stored estimate, as the team chose them; `None` without an estimate."""
+    """The `ASK_KEYS` of a stored estimate, as the team chose them; `None` without an estimate. A CPU-only estimate
+    from before instances were asked is one instance, so saving it again isn't a change."""
     if not estimate:
         return None
-    return {key: estimate.get(key) for key in ASK_KEYS}
+    ask = {key: estimate.get(key) for key in ASK_KEYS}
+    if ask["cpu_cores"]:
+        ask["instances"] = ask["instances"] or 1
+    return ask
 
 
 def merged_ask(estimate: dict | None, adjusted: dict | None) -> dict | None:

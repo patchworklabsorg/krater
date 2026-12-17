@@ -33,7 +33,15 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import BudgetEntry, BudgetEntryKind, HeldGrant, Project, ProjectRevision, ProjectStatus
+from krater.models import (
+    BudgetEntry,
+    BudgetEntryKind,
+    HeldGrant,
+    OspoolGrant,
+    Project,
+    ProjectRevision,
+    ProjectStatus,
+)
 from krater.services import audit, budget, clearance, quilt_events
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState
@@ -182,6 +190,17 @@ def _not_cleared(session: Session, weave_client: WeaveClient, project: Project) 
     return {"waiting_on": [member.user.weave_sub for member in members]}
 
 
+#: Why a project a partner funds takes no Krater budget (`partner_funded`).
+PARTNER_FUNDED_MESSAGE = "A partner grant funds this project, so Krater doesn't add budget to it."
+
+
+def partner_funded(session: Session, project: Project) -> bool:
+    """Whether a partner (the OSPool) funds `project` instead of Krater (`krater.services.ospool_grants`). Its compute
+    is the partner's, so it never takes Krater budget: nothing is added to its ledger, and nothing reaches Quilt, which
+    would set money aside for it."""
+    return bool(session.scalar(sa.select(sa.exists().where(OspoolGrant.project_id == project.id))))
+
+
 def grant(
     session: Session,
     weave_client: WeaveClient,
@@ -194,7 +213,10 @@ def grant(
     revision: ProjectRevision | None = None,
 ) -> Granted:
     """Grant `amount_cents` (positive) to `project`: a `BudgetEntry` now if Weave clears the team, else a
-    `HeldGrant`. The caller holds the project's row lock and calls `quilt_events.sync_project` after."""
+    `HeldGrant`. The caller holds the project's row lock and calls `quilt_events.sync_project` after. Refused
+    (`InvalidState`) for a project a partner funds (`partner_funded`): the last guard, as callers check first."""
+    if partner_funded(session, project):
+        raise InvalidState(PARTNER_FUNDED_MESSAGE)
     require_none_pending(session, project)
     waiting = _not_cleared(session, weave_client, project)
     if waiting is None:
@@ -294,6 +316,10 @@ def _release_locked(
 ) -> bool:
     if not held.pending or project.status not in _OPEN_STATUSES:
         return False
+    if partner_funded(session, project):
+        # Recording the partner grant cancels the hold; a hold left anyway must never become budget.
+        cancel_pending(session, project, actor=None, reason=PARTNER_FUNDED_MESSAGE)
+        return False
     if _not_cleared(session, weave_client, project) is not None:
         return False
     approver = Actor(user=held.actor, groups=frozenset())
@@ -320,6 +346,7 @@ __all__ = [
     "AUDIT_GRANT_RELEASED",
     "FUNDING_HELD_MESSAGE",
     "HELD_MESSAGE",
+    "PARTNER_FUNDED_MESSAGE",
     "KIND_LABELS",
     "Granted",
     "all_pending",
@@ -327,6 +354,7 @@ __all__ = [
     "committed_cents",
     "grant",
     "held_project_ids",
+    "partner_funded",
     "pending",
     "release_project",
     "release_ready",

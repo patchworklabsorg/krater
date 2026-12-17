@@ -78,7 +78,7 @@ class ComputeSettings(Base):
     # Message a job's submitter in Slack when it ends: 0 = never (the default), 1 = when it fails, 2 = always.
     dm_job_endings: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default="0")
     # Krater's price for one CPU core for an hour, in micro-dollars: what the application form prices a CPU-only
-    # estimate at (cores x hours x this). 0 = no price set; teams give their own.
+    # estimate at (cores x instances x hours x this). 0 = Krater's default (`pricing.DEFAULT_CPU_CORE_HOUR_MICROUSD`).
     cpu_core_hour_microusd: Mapped[int] = mapped_column(sa.Integer, nullable=False, server_default="0")
 
     # The stop switch: set while an admin has stopped all compute (`krater.services.compute_halt`).

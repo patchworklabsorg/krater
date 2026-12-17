@@ -192,7 +192,7 @@ project's Slack channel so reviewers see it.
 | **Reclaim budget** | Take back unspent budget, such as from a stalled project |
 | **Funding hold** | Set, change or clear the project's hold |
 | **Hourly cap** | The most any one machine of the project may cost per hour, or back to the default ($5) |
-| **Compute requested** | Change the GPU, how many, or the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks and the team agrees. Partners see the change. The team's estimate and the budget don't change |
+| **Compute requested** | Change the machine (a GPU and how many, or CPU only with the cores and RAM per instance and how many instances) or the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks and the team agrees. **Machine** can turn a GPU estimate into CPU only, for a team that picked another card for CPU work. Partners see the change. The team's estimate and the budget don't change |
 | **Withdraw project (admin)** | Close it: unspent budget reclaimed, machines destroyed, channels archived a week later |
 | **Record a partner grant** | For a project a partner funds instead of Krater's budget. Admins: see the grant guide on Help |
 
@@ -238,7 +238,7 @@ Below the defaults are the **organization limits**, one value for all of Krater:
 | Low credit alert | Off | The alerts channel hears when the Vast account's credit falls under this |
 | Credit reserve | Off | Krater rents nothing new while the credit wouldn't cover this many hours of every machine it holds plus the new one; jobs wait, saying why |
 | Message the submitter when a job ends | 0 (never) | 1: Krater's Slack app messages whoever queued a job when it fails; 2: whenever one ends. On top of the notice in the project's channel |
-| CPU price per core-hour | Not set | What the application form prices a CPU-only estimate at (cores × hours × this), and what partner grants' CPU-only core-hours are worth. Until it's set, teams give their own price and that usage waits for a price |
+| CPU price per core-hour | $0.05 | What the application form prices a CPU-only estimate at (cores × instances × hours × this; RAM isn't priced), and what partner grants' CPU-only core-hours are worth. 0 means Krater's default, $0.05 |
 | Delete finished projects' files after | 30 days | A completed or withdrawn project's checkpoints and outputs are deleted this long after it finishes. The date is fixed then and posted in its channel; 0 keeps them |
 
 The spending caps use Krater's own estimate, which trails Vast's charges by up to an hour, so leave a margin.

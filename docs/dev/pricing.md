@@ -156,10 +156,11 @@ differ from the estimate's total; it starts as the total, and the project page f
 (`budget_estimate_flag_threshold_percent`). Both estimates are always stored when filled in, whatever was requested.
 
 **CPU only.** The card `<select>` also offers "CPU only" (`*_gpu = cpu`, `estimator_form.CPU_ONLY`) with a core count
-(`*_cpu_cores`, 1 to 512). It's priced at cores × the admins' **CPU price per core-hour**
-(`compute_settings.cpu_core_hour_microusd`, an organization limit on `/admin/compute`, micro-dollars, 0 = not set),
-for either rental type: `rate_source: krater_cpu_price`. With no price set, `*_rate` is required. `*_rate` is always
-the whole machine's price per hour, not per core; with a price set, Krater's machine price is kept as
+(`*_cpu_cores`, 1 to 512), RAM per instance (`*_cpu_memory_gb`) and instances (`*_cpu_instances`). It's priced at
+cores × instances × the **CPU price per core-hour** (`pricing.cpu_core_rate_microusd`: the admins'
+`compute_settings.cpu_core_hour_microusd` on `/admin/compute`, micro-dollars, or Krater's default
+`DEFAULT_CPU_CORE_HOUR_MICROUSD`, $0.05, while that's 0), for either rental type: `rate_source: krater_cpu_price`.
+RAM isn't priced. `*_rate` is optional and is one instance's price per hour, not per core; Krater's price is kept as
 `market_rate_cents`. The stored estimate has `accelerator_name: "CPU only"`, `accelerator_count: 1` and `cpu_cores`;
 its summary reads "CPU only, 16 cores × 40h at $0.096/hr ... (Krater's CPU price, $0.006 per core-hour)". Only GPU
 estimates leave `cpu_cores` out. Krater Compute itself still rents GPU machines only.

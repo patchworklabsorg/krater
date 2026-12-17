@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from krater.models import (
     ComputeJob,
@@ -66,7 +66,10 @@ def can_request_topup(project: Project) -> bool:
     and no amendment or top-up in review (a second would supersede it)."""
     current = project.current_revision
     has_draft = current is not None and current.submitted_at is None
-    return project.status is ProjectStatus.APPROVED and not has_draft and not projects.amendment_in_review(project)
+    if project.status is not ProjectStatus.APPROVED or has_draft or projects.amendment_in_review(project):
+        return False
+    # A partner grant funds it: Krater adds no budget to it (`grants.partner_funded`).
+    return not grants.partner_funded(object_session(project), project)
 
 
 def list_for(session: Session, actor: Actor, project: Project) -> list[UpdateView]:
@@ -131,6 +134,8 @@ def request_topup(
     if errors:
         raise ValidationFailed(errors)
     if not can_request_topup(project):
+        if grants.partner_funded(session, project):
+            raise InvalidState(grants.PARTNER_FUNDED_MESSAGE)
         if project.status is not ProjectStatus.APPROVED:
             raise InvalidState("A top-up can only be asked for while the project is approved.")
         raise InvalidState(

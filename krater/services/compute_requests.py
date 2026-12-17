@@ -1,16 +1,17 @@
 """An admin's change to the compute a team asked for (docs/SPEC.md "Admin changes to an application").
 
-- **What.** What the proof of concept's estimate and the finished product's ask for (`ASK_KEYS`: the GPU, how many,
-  the cores of a CPU-only machine, the hours), on the revision the funder packet sends (`revision_for`): the approved
-  one, else the newest one. The team's estimate stays as they made it, with its prices and dollar totals; only what a
-  partner sees changes. The budget doesn't change either: that is what Adjust budget is for. A GPU estimate can't
-  become a CPU-only one, or the other way round: the team makes a new estimate for that.
+- **What.** What the proof of concept's estimate and the finished product's ask for (`ASK_KEYS`: the GPU and how
+  many, or CPU only with its cores and RAM per instance and how many instances; the hours), on the revision the
+  funder packet sends (`revision_for`): the approved one, else the newest one. The team's estimate stays as they made
+  it, with its prices and dollar totals; only what a partner sees changes. The budget doesn't change either: that is
+  what Adjust budget is for. An admin can make a GPU estimate CPU only, or the other way round: a team that picked
+  "another card" for CPU work is the usual case.
 - **Why.** A partner such as OSPool can ask a team for other hours or another GPU. The admin makes the change once
   the team agrees, so the team needn't resubmit.
 - **Later revisions.** The change carries to the next revision as the team's answers do (`projects._answers_of`),
   so an amendment or a reopened draft keeps it, until the team changes that estimate's ask: then the team's new
-  answer is its request (`projects.update_draft`). A change made after the next revision opened goes to it too
-  (`_keep_newer_revision_in_step`).
+  answer is its request (`projects.update_draft`). A change made after the next revision opened goes to the same
+  estimate in it too, while the team hasn't changed that estimate (`_keep_newer_revision_in_step`).
 - **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. Each change writes an `AuditEvent`
   with the ask before and after (`change_log` shows it on the project page).
 """
@@ -23,7 +24,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, Project, ProjectRevision, RevisionKind, RevisionOutcome
+from krater.models import AuditEvent, Project, ProjectRevision, RevisionOutcome
 from krater.models.project_revision import ASK_KEYS, team_ask
 from krater.services import audit, pricing, teams
 from krater.services.actor import Actor
@@ -57,9 +58,13 @@ def check_reason(reason: str) -> None:
 class AskChange:
     """What an admin asks one estimate for. `None` keeps the team's own value of that key."""
 
+    #: A GPU's name, or `pricing.CPU_ONLY_NAME` to make a GPU estimate CPU only.
     accelerator_name: str | None = None
     accelerator_count: int | None = None
+    #: CPU only: per instance.
     cpu_cores: int | None = None
+    memory_gb: float | None = None
+    instances: int | None = None
     hours: float | None = None
 
 
@@ -87,15 +92,29 @@ def estimate_ask(estimate: dict | None) -> tuple | None:
     return None if ask is None else tuple(ask[key] for key in ASK_KEYS)
 
 
+def is_cpu_only(ask: dict | None) -> bool:
+    """Whether `ask` (an estimate, or an ask with an admin's change on top) is CPU only."""
+    return bool(ask and ask.get("cpu_cores"))
+
+
 def ask_text(ask: dict | None) -> str:
-    """`"2× A100 for 40 hours"`, or `"CPU only, 16 cores for 10 hours"`; `""` for no ask."""
+    """`"2× A100 for 40 hours"`, or `"CPU only, 100 instances of 4 cores, 8 GB RAM each for 10 hours"`; `""` for no
+    ask."""
     if not ask:
         return ""
     hours = float(ask.get("hours") or 0)
     hours_text = f"{hours:g} hour{'' if hours == 1 else 's'}"
-    if ask.get("cpu_cores"):
-        return f"{pricing.CPU_ONLY_NAME}, {ask['cpu_cores']} cores for {hours_text}"
+    if is_cpu_only(ask):
+        shape = pricing.cpu_shape_text(ask["cpu_cores"], ask.get("memory_gb"), ask.get("instances"))
+        return f"{pricing.CPU_ONLY_NAME}, {shape} for {hours_text}"
     return f"{ask.get('accelerator_count') or 1}× {ask.get('accelerator_name') or '?'} for {hours_text}"
+
+
+def _becomes_cpu_only(change: AskChange, estimate: dict) -> bool:
+    """Whether the estimate asks for CPU only once `change` is made."""
+    if change.accelerator_name is None:
+        return is_cpu_only(estimate)
+    return change.accelerator_name.strip() == pricing.CPU_ONLY_NAME
 
 
 def _validate(
@@ -106,19 +125,30 @@ def _validate(
     if not estimate:
         errors[f"{prefix}_hours"] = "The team gave no estimate here, so there is nothing to change."
         return
-    cpu_only = bool(estimate.get("cpu_cores"))
+    cpu_only = _becomes_cpu_only(change, estimate)
     if change.hours is not None and not 0 < change.hours <= MAX_HOURS:
         errors[f"{prefix}_hours"] = f"Enter hours above 0 and at most {MAX_HOURS:,.0f}."
-    if cpu_only and (change.accelerator_name is not None or change.accelerator_count is not None):
-        errors[f"{prefix}_gpu"] = "This estimate is for a CPU-only machine: the team makes a new one to ask for GPUs."
-    if not cpu_only and change.cpu_cores is not None:
-        errors[f"{prefix}_cpu_cores"] = "This estimate is for GPUs: the team makes a new one to ask for CPU only."
-    if change.accelerator_name is not None and change.accelerator_name.strip() not in gpu_names:
-        errors[f"{prefix}_gpu"] = "Choose a GPU from the list."
+    if cpu_only:
+        if change.accelerator_count is not None:
+            errors[f"{prefix}_gpu_count"] = "CPU only has no GPUs: leave this blank."
+        if change.cpu_cores is None and not is_cpu_only(estimate):
+            errors[f"{prefix}_cpu_cores"] = "Give the cores each instance needs."
+    else:
+        cpu_values = {"cpu_cores": change.cpu_cores, "memory_gb": change.memory_gb, "instances": change.instances}
+        for field, value in cpu_values.items():
+            if value is not None:
+                errors[f"{prefix}_{field}"] = "Only for CPU only: leave this blank for a GPU."
+        name = change.accelerator_name
+        if name is not None and name.strip() not in gpu_names:
+            errors[f"{prefix}_gpu"] = "Choose a GPU from the list."
     if change.accelerator_count is not None and not 1 <= change.accelerator_count <= MAX_GPUS:
         errors[f"{prefix}_gpu_count"] = f"Between 1 and {MAX_GPUS} GPUs."
     if change.cpu_cores is not None and not 1 <= change.cpu_cores <= pricing.MAX_CPU_CORES:
         errors[f"{prefix}_cpu_cores"] = f"Between 1 and {pricing.MAX_CPU_CORES} cores."
+    if change.memory_gb is not None and not 0 < change.memory_gb <= pricing.MAX_CPU_MEMORY_GB:
+        errors[f"{prefix}_memory_gb"] = f"Up to {pricing.MAX_CPU_MEMORY_GB:,} GB."
+    if change.instances is not None and not 1 <= change.instances <= pricing.MAX_CPU_INSTANCES:
+        errors[f"{prefix}_instances"] = f"Between 1 and {pricing.MAX_CPU_INSTANCES:,} instances."
 
 
 def _stored(change: AskChange, estimate: dict | None) -> dict | None:
@@ -126,12 +156,21 @@ def _stored(change: AskChange, estimate: dict | None) -> dict | None:
     ask = team_ask(estimate)
     if ask is None:
         return None
+    was_cpu, cpu = is_cpu_only(ask), _becomes_cpu_only(change, ask)
     wanted = {
         "accelerator_name": change.accelerator_name.strip() if change.accelerator_name else None,
         "accelerator_count": change.accelerator_count,
         "cpu_cores": change.cpu_cores,
+        "memory_gb": change.memory_gb,
+        "instances": change.instances,
         "hours": change.hours,
     }
+    if cpu and not was_cpu:
+        # A GPU estimate made CPU only: one "machine" in the GPU sense, and one instance unless the admin says more.
+        wanted.update(accelerator_name=pricing.CPU_ONLY_NAME, accelerator_count=1, instances=change.instances or 1)
+    elif was_cpu and not cpu:
+        # Made a GPU: no cores (0, not `None`, which would keep the team's), one GPU unless the admin says more.
+        wanted.update(cpu_cores=0, accelerator_count=change.accelerator_count or 1)
     # A count left out of the estimate is one GPU, as everything that reads it takes it.
     team = {**ask, "accelerator_count": ask["accelerator_count"] or 1}
     stored = {key: value for key, value in wanted.items() if value is not None and value != team[key]}
@@ -140,23 +179,17 @@ def _stored(change: AskChange, estimate: dict | None) -> dict | None:
 
 def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision) -> None:
     """An amendment or completion opened before this change copied `revision`'s estimates, and is sent once it is
-    approved: give it the same change, for each estimate the team hasn't changed since. An amendment's "what you need
-    now" starts as the finished product's estimate (`projects.start_amendment`), so it is matched with that first; any
-    other estimate is matched with its own kind first."""
+    approved: give each of its estimates the change made to the same estimate here (the proof of concept's to its
+    proof of concept, the finished product's to its finished product), while the team hasn't changed that estimate's
+    ask since. Never across: an amendment's "what you need now" starts as the finished product's estimate, but a
+    change to the finished product isn't a change to what the team needs now."""
     newer = project.current_revision
     if newer is None or newer is revision or newer.outcome is not RevisionOutcome.PENDING:
         return
     for field, adjusted, _ in ESTIMATES:
         ask = estimate_ask(getattr(newer, field))
-        if ask is None:
-            continue
-        # An amendment's "what you need now" was the finished product's estimate; anything else matches its own kind.
-        first = "full_budget_estimate" if newer.kind is RevisionKind.AMENDMENT else field
-        sources = sorted(ESTIMATES, key=lambda entry: entry[0] != first)
-        for source_field, source_adjusted, _ in sources:
-            if estimate_ask(getattr(revision, source_field)) == ask:
-                setattr(newer, adjusted, getattr(revision, source_adjusted))
-                break
+        if ask is not None and ask == estimate_ask(getattr(revision, field)):
+            setattr(newer, adjusted, getattr(revision, adjusted))
 
 
 def adjust_compute(
@@ -292,6 +325,7 @@ __all__ = [
     "AskChange",
     "adjust_compute",
     "ask_text",
+    "is_cpu_only",
     "can_adjust",
     "check_reason",
     "estimate_ask",

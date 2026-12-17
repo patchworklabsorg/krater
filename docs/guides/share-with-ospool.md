@@ -50,8 +50,9 @@ only whether every member is a verified US resident.
 ## OSPool asks for changes
 
 When OSPool asks a team for other hours, another GPU or a clearer answer, and the team agrees, make the change
-yourself: the team needn't resubmit. In the project page's **Admin** card, **Compute requested** changes the GPU, how
-many, the CPU cores and the hours. **Edit application**, under the application on the project page, changes the
+yourself: the team needn't resubmit. In the project page's **Admin** card, **Compute requested** changes the GPU and how
+many, or for CPU only the cores and RAM per instance and how many instances, and the hours. A team that picked
+"another card" for CPU work can be made **CPU only** there, so the PDF counts core-hours, not GPU-hours. **Edit application**, under the application on the project page, changes the
 answers. Each needs a reason. The PDF then sends the change: export it again if you sent one already. The team's
 channel gets your reason, and the team sees it on the project page, so leave OSPool's name out of it.
 

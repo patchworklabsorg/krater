@@ -165,10 +165,13 @@ def test_the_team_can_ask_for_a_cpu_only_machine(client: TestClient, login_as, d
         client,
         poc_gpu="cpu",
         poc_cpu_cores="16",
+        poc_cpu_memory_gb="32",
         poc_rate="0.09",
         poc_basis="on_demand",
         full_gpu="cpu",
         full_cpu_cores="32",
+        full_cpu_memory_gb="64",
+        full_cpu_instances="10",
         full_rate="0.15",
     )
 
@@ -176,28 +179,34 @@ def test_the_team_can_ask_for_a_cpu_only_machine(client: TestClient, login_as, d
     revision = _revision(db_session, response)
     estimate = revision.budget_estimate
     assert (estimate["accelerator_name"], estimate["accelerator_count"], estimate["cpu_cores"]) == ("CPU only", 1, 16)
-    assert estimate["rate_source"] == "member" and estimate["market_rate_cents"] is None
+    # Krater's default CPU price comes to 16 cores x $0.05 = $0.80/hr; the team's own price wins.
+    assert estimate["rate_source"] == "member" and estimate["market_rate_cents"] == 80
     # $0.09 a machine-hour x 40h, whatever the core count
     assert estimate["total_cents"] == 360
-    assert revision.full_budget_estimate["cpu_cores"] == 32
+    assert (estimate["memory_gb"], estimate["instances"]) == (32.0, 1)
+    full = revision.full_budget_estimate
+    assert (full["cpu_cores"], full["memory_gb"], full["instances"]) == (32, 64.0, 10)
     detail = client.get(response.headers["location"]).text
-    assert "CPU only, 16 cores × 40h at $0.09/hr (on-demand)" in detail
+    assert "CPU only, 16 cores, 32 GB RAM × 40h at $0.09/hr (on-demand)" in detail
     # The edit form comes back on "CPU only" with the cores and price filled in.
     project_id = response.headers["location"].removeprefix("/projects/")
     edit = client.get(f"/projects/{project_id}/edit").text
     assert re.search(r'<option value="cpu"\s+selected>', edit)
-    assert 'name="poc_cpu_cores" min="1" max="512" step="1" placeholder="16"\n               value="16"' in edit
+    assert 'name="poc_cpu_cores" min="1" max="512" step="1" placeholder="4"\n               value="16"' in edit
     assert 'value="0.09"' in edit
+    assert 'name="full_cpu_instances"' in edit and 'value="10"' in edit
+    # The team prices one instance: the form gives back $0.15, not the ten instances' $1.50.
+    assert 'value="0.15"' in edit
 
 
-def test_a_cpu_only_machine_needs_its_cores_and_price(client: TestClient, login_as) -> None:
+def test_a_cpu_only_machine_needs_its_cores(client: TestClient, login_as) -> None:
     login_as(MEMBER_SUB)
 
     response = _create(client, poc_gpu="cpu", poc_cpu_cores="0")
 
     assert response.status_code == 422
     assert "Between 1 and 512 cores." in response.text
-    assert "Krater has no CPU price yet: give the machine&#39;s price per hour." in response.text
+    assert "Krater has no CPU price" not in response.text  # Krater's default prices it: no price needed
 
 
 def _set_cpu_price(db_session: Session, microusd: int) -> None:
@@ -209,9 +218,18 @@ def _set_cpu_price(db_session: Session, microusd: int) -> None:
 def test_a_cpu_only_machine_is_priced_at_krater_s_cpu_price(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
     _set_cpu_price(db_session, 6_000)
-    assert "Priced at Krater's CPU price, $0.006 per core-hour." in client.get("/projects/new").text
+    assert "Priced at Krater's CPU price, $0.006 per core-hour;" in client.get("/projects/new").text
 
-    response = _create(client, poc_gpu="cpu", poc_cpu_cores="16", full_gpu="cpu", full_cpu_cores="16", full_rate="0.5")
+    response = _create(
+        client,
+        poc_gpu="cpu",
+        poc_cpu_cores="16",
+        poc_cpu_memory_gb="32",
+        full_gpu="cpu",
+        full_cpu_cores="16",
+        full_cpu_memory_gb="32",
+        full_rate="0.5",
+    )
 
     assert response.status_code == 303
     revision = _revision(db_session, response)
@@ -226,7 +244,7 @@ def test_a_cpu_only_machine_is_priced_at_krater_s_cpu_price(client: TestClient, 
     assert (revision.full_budget_estimate["rate_cents"], revision.full_budget_estimate["market_rate_cents"]) == (50, 10)
     detail = client.get(response.headers["location"]).text
     assert (
-        "CPU only, 16 cores × 40h at $0.096/hr (on-demand) + 0% margin = $3.84 "
+        "CPU only, 16 cores, 32 GB RAM × 40h at $0.096/hr (on-demand) + 0% margin = $3.84 "
         "(Krater&#39;s CPU price, $0.006 per core-hour)" in detail
     )
     assert "Krater&#39;s CPU price comes to $0.10/hr" in detail

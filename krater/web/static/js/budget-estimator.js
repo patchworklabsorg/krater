@@ -18,7 +18,18 @@
 (function () {
   "use strict";
 
-  var FIELDS = ["gpu", "gpu_other", "gpu_count", "cpu_cores", "hours", "basis", "margin_percent", "rate"];
+  var FIELDS = [
+    "gpu",
+    "gpu_other",
+    "gpu_count",
+    "cpu_cores",
+    "cpu_memory_gb",
+    "cpu_instances",
+    "hours",
+    "basis",
+    "margin_percent",
+    "rate",
+  ];
 
   function setUp(widget) {
     var prefix = widget.getAttribute("data-estimator");

@@ -724,7 +724,8 @@ def _build_detail_context(
         "can_withdraw": is_lead and project.status not in _TERMINAL_STATUSES,
         "can_review": can_review,
         # A proposal or amendment approval may be held for funding (`krater.services.funding_holds`).
-        "can_hold_funding": current_is_pending and current.kind is not RevisionKind.COMPLETION,
+        # A partner-funded project takes no Krater budget, so there's nothing to hold.
+        "can_hold_funding": current_is_pending and current.kind is not RevisionKind.COMPLETION and ospool_grant is None,
         "funding_hold_choices": [(hold.value, label) for hold, label in funding_holds.LABELS.items()],
         # An approver may grant less or more than a proposal asks for, or approve another new total for an amendment
         # that adds budget (`project_service.record_review`). The field starts at the full request.
@@ -764,6 +765,7 @@ def _build_detail_context(
         "can_admin_adjust_compute": can_adjust_compute,
         "compute_inputs": _compute_inputs(edited_revision) if can_adjust_compute else {},
         "compute_gpu_choices": pricing.list_accelerator_names(session) if can_adjust_compute else [],
+        "cpu_only_name": pricing.CPU_ONLY_NAME,
         "change_log": change_log,
         "change_log_names": change_log_names,
         "can_edit_notes": reviewer_notes.can_use(actor, project),
@@ -1862,7 +1864,10 @@ def _compute_inputs(revision: ProjectRevision | None) -> dict[str, str]:
         change = (getattr(revision, adjusted) if revision is not None else None) or {}
         inputs[f"{prefix}_gpu"] = change.get("accelerator_name") or ""
         inputs[f"{prefix}_gpu_count"] = _number_text(change.get("accelerator_count"))
-        inputs[f"{prefix}_cpu_cores"] = _number_text(change.get("cpu_cores"))
+        # 0 cores is how a CPU-only estimate made a GPU is stored, not a number the admin typed.
+        inputs[f"{prefix}_cpu_cores"] = _number_text(change.get("cpu_cores") or None)
+        inputs[f"{prefix}_memory_gb"] = _number_text(change.get("memory_gb"))
+        inputs[f"{prefix}_instances"] = _number_text(change.get("instances"))
         inputs[f"{prefix}_hours"] = _number_text(change.get("hours"))
     return inputs
 
@@ -1882,6 +1887,8 @@ def _parse_ask(form: dict[str, str], prefix: str, errors: dict[str, str]) -> com
     for key, field, whole in (
         ("accelerator_count", f"{prefix}_gpu_count", True),
         ("cpu_cores", f"{prefix}_cpu_cores", True),
+        ("memory_gb", f"{prefix}_memory_gb", False),
+        ("instances", f"{prefix}_instances", True),
         ("hours", f"{prefix}_hours", False),
     ):
         try:
@@ -1910,10 +1917,14 @@ def admin_adjust_compute(
     poc_gpu: Annotated[str, Form()] = "",
     poc_gpu_count: Annotated[str, Form()] = "",
     poc_cpu_cores: Annotated[str, Form()] = "",
+    poc_memory_gb: Annotated[str, Form()] = "",
+    poc_instances: Annotated[str, Form()] = "",
     poc_hours: Annotated[str, Form()] = "",
     full_gpu: Annotated[str, Form()] = "",
     full_gpu_count: Annotated[str, Form()] = "",
     full_cpu_cores: Annotated[str, Form()] = "",
+    full_memory_gb: Annotated[str, Form()] = "",
+    full_instances: Annotated[str, Form()] = "",
     full_hours: Annotated[str, Form()] = "",
     reason: Annotated[str, Form()] = "",
 ):
@@ -1921,10 +1932,14 @@ def admin_adjust_compute(
         "poc_gpu": poc_gpu,
         "poc_gpu_count": poc_gpu_count,
         "poc_cpu_cores": poc_cpu_cores,
+        "poc_memory_gb": poc_memory_gb,
+        "poc_instances": poc_instances,
         "poc_hours": poc_hours,
         "full_gpu": full_gpu,
         "full_gpu_count": full_gpu_count,
         "full_cpu_cores": full_cpu_cores,
+        "full_memory_gb": full_memory_gb,
+        "full_instances": full_instances,
         "full_hours": full_hours,
         "reason": reason,
     }
