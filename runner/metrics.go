@@ -58,6 +58,7 @@ type Metrics struct {
 	cpu, throttled, netIn, netOut counter
 	syncs                         map[string]*syncState
 	lastSampleAt                  time.Time
+	recordFrom                    time.Time // where the last record ended: the next one's rates start there
 	acc                           accumulator
 	ring                          []metricRecord
 	seq                           int64
@@ -367,6 +368,7 @@ func (m *Metrics) closeRecord() {
 		return
 	}
 	m.acc = accumulator{}
+	m.recordFrom = a.last
 	m.seq++
 	r := metricRecord{Seq: m.seq, Samples: a.n, end: a.last, Seconds: a.last.Sub(a.start).Seconds()}
 	var wall float64
@@ -543,10 +545,7 @@ func (m *Metrics) sampleLoop(ctx context.Context) {
 			return
 		}
 		m.add(s)
-		m.mu.Lock()
-		due := m.acc.n > 0 && s.at.Sub(m.acc.start) >= m.RecordEvery-m.SampleEvery/2
-		m.mu.Unlock()
-		if due {
+		if m.recordDue(s.at) {
 			m.closeRecord()
 		}
 		select {
@@ -555,6 +554,18 @@ func (m *Metrics) sampleLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// recordDue says whether the samples so far make a record. A record runs from where the last one ended (its
+// counters start there), not from its own first sample, or each would take one sample more than RecordEvery.
+func (m *Metrics) recordDue(at time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	from := m.recordFrom
+	if from.IsZero() {
+		from = m.acc.start
+	}
+	return m.acc.n > 0 && at.Sub(from) >= m.RecordEvery-m.SampleEvery/2
 }
 
 // read takes one sample of everything this machine can report.
