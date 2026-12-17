@@ -724,7 +724,8 @@ def _build_detail_context(
         "can_withdraw": is_lead and project.status not in _TERMINAL_STATUSES,
         "can_review": can_review,
         # A proposal or amendment approval may be held for funding (`krater.services.funding_holds`).
-        "can_hold_funding": current_is_pending and current.kind is not RevisionKind.COMPLETION,
+        # A partner-funded project takes no Krater budget, so there's nothing to hold.
+        "can_hold_funding": current_is_pending and current.kind is not RevisionKind.COMPLETION and ospool_grant is None,
         "funding_hold_choices": [(hold.value, label) for hold, label in funding_holds.LABELS.items()],
         # An approver may grant less or more than a proposal asks for, or approve another new total for an amendment
         # that adds budget (`project_service.record_review`). The field starts at the full request.

@@ -578,3 +578,16 @@ def test_a_hold_left_on_a_partner_funded_project_is_cancelled_not_released(
 
     assert grants.release_ready(db_session, weave, now=NOW) == 0
     _no_budget(db_session, held_project)
+
+
+def test_a_cpu_only_projects_grant_is_valued_as_cpu_only_with_no_gpu_price(db_session, held_project, admin, weave):
+    grant = _record(db_session, admin, held_project, weave, gpu_name=pricing.CPU_ONLY_NAME)
+    client = FakeAccounting()
+    client.set_day(NAME, date(2026, 11, 4), core_hours="200")
+
+    ospool_grants.import_usage(db_session, grant, client, now=NOW)
+
+    assert ospool_grants.rate_text(grant) == "CPU only, with no GPU price"
+    assert _days(grant)[date(2026, 11, 4)].core_value_cents == 1_000  # 200 core-hours at $0.05
+    totals = ospool_grants.summary(grant)
+    assert (totals.value_cents, totals.unvalued_days) == (1_000, 0)

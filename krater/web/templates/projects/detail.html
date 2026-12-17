@@ -17,6 +17,11 @@
 
 {% macro grant_amount_field(field_id, form, with_reason) %}
   {% set amendment = summary.current_revision.kind.value == "amendment" %}
+  {% if ospool_grant %}
+  <input type="hidden" name="budget" value="{{ grant_input }}">
+  <p class="field-hint">A partner grant funds this project: approving moves the application on, and adds no Krater
+    budget.</p>
+  {% else %}
   <div class="field">
     <label for="{{ field_id }}">{{ "New total to approve (USD)" if amendment else "Amount to grant (USD)" }}</label>
     <input type="text" id="{{ field_id }}" name="budget" inputmode="decimal"
@@ -31,6 +36,7 @@
     <textarea id="{{ field_id }}-reason" name="reason" rows="2">{{ posted.reason if error_form == form else "" }}</textarea>
     {% if error_form == form and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
   </div>
+  {% endif %}
   {% endif %}
 {% endmacro %}
 
@@ -242,7 +248,8 @@
           <p>
             <strong>{{ rev.budget_requested_cents | dollars }}</strong>
             {%- if rev.kind.value == "amendment" %} new total requested
-              {%- if rev is sameas current and amendment_adds_cents is not none %} ({{ "adds" if amendment_adds_cents >= 0 else "cuts" }} {{ amendment_adds_cents | abs | dollars }} to the {{ summary.ceiling_cents | dollars }} approved now){% endif %}.
+              {%- if ospool_grant %} (a partner grant funds it: Krater adds no budget)
+              {%- elif rev is sameas current and amendment_adds_cents is not none %} ({{ "adds" if amendment_adds_cents >= 0 else "cuts" }} {{ amendment_adds_cents | abs | dollars }} to the {{ summary.ceiling_cents | dollars }} approved now){% endif %}.
             {%- else %} requested.{% endif %}
             {% if rev.granted_other_amount %}<br><strong>Approved for {{ rev.budget_approved_cents | dollars }}</strong>{% if rev.kind.value == "amendment" %} in total{% endif %}.{% endif %}
             {% if rev.budget_estimate %}<br><span class="muted">Estimate: {{ rev.budget_estimate | estimate_summary }}</span>{% endif %}
@@ -352,8 +359,8 @@
       </p>
     </article>
   {% else %}
-    <p class="muted">No updates yet.{% if can_post_update %} Share what you've done so reviewers can follow along, and
-      ask for a top-up here when you need more budget.{% endif %}</p>
+    <p class="muted">No updates yet.{% if can_post_update %} Share what you've done so reviewers can follow along
+      {%- if ospool_grant %}.{% else %}, and ask for a top-up here when you need more budget.{% endif %}{% endif %}</p>
   {% endfor %}
 </section>
 
@@ -495,6 +502,10 @@
       finish your final write-up with <strong>Edit draft</strong>, then choose
       <strong>Submit completion for review</strong>.
       <a href="/help/using-krater#finishing-completion-and-the-gallery">About completion</a>
+    {% elif status == "approved" and ospool_grant %}
+      run your work on the partner's machines (see <strong>Partner grant</strong>); Krater adds no budget to this
+      project. <strong>Start amendment</strong> to change the application. Finished? <strong>Start completion</strong>
+      to write it up for the gallery.
     {% elif status == "approved" %}
       {% if compute_on %}run your work from <a href="/projects/{{ project.id }}/compute">Compute</a>
       (<a href="/help/compute-jobs">how to run jobs</a>).{% else %}do the work on your budget.{% endif %}
