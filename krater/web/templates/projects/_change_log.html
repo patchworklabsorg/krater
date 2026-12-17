@@ -1,8 +1,8 @@
-{# Every admin change to the application and its compute (krater.services.application_edits.change_log). #}
+{# Every admin change to the compute asked for (krater.services.compute_requests.change_log). #}
 {% if change_log %}
 <section class="card" id="admin-changes">
-  <h2>Admin changes</h2>
-  <p class="muted">Changes an admin made to this application after the team sent it, with the reason for each.</p>
+  <h2>Compute changes</h2>
+  <p class="muted">Changes an admin made to the compute this application asks for, with the reason for each. Edits to the answers are listed with their revision below.</p>
   <ul class="change-log">
     {% for entry in change_log %}
       <li>
@@ -15,17 +15,7 @@
         <ul>
           {% for change in entry.changes %}
             <li>
-              {% if change.long %}
-                <details>
-                  <summary>{{ change.label }}</summary>
-                  <p class="muted">Before:</p>
-                  <p class="write-up">{{ change.old | nl2br }}</p>
-                  <p class="muted">After:</p>
-                  <p class="write-up">{{ change.new | nl2br }}</p>
-                </details>
-              {% else %}
-                {{ change.label }}: {{ change.old }} &rarr; <strong>{{ change.new }}</strong>
-              {% endif %}
+              {{ change.label }}: {{ change.old }} &rarr; <strong>{{ change.new }}</strong>
             </li>
           {% endfor %}
         </ul>

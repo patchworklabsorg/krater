@@ -53,8 +53,8 @@ Three roles:
 - **Submitter:** any Ganymede member who is also a **full Slack member** (see below). Can draft, submit, edit and
   resubmit after rejection, amend an approved project, and submit their project for completion review. The submitter
   leads the project's **team** (see "Project teams").
-- **Reviewer:** can approve or reject proposals and completion requests. Can't review a project they lead, are on the
-  team of, or are invited to.
+- **Reviewer:** can approve or reject proposals and completion requests, and edit a submitted application (see
+  "Reviewer edits"). Can't review or edit a project they lead, are on the team of, or are invited to.
 - **Admin:** a *Ganymede* admin. Can override the normal flow at any point: approve or reject at either stage, and adjust
   or reclaim budget, and set a project's hourly cap. Not on a project they lead, are on the team of or are invited to,
   though: there they can't decide it, add budget or raise its cap (cutting budget or the cap, reclaiming and withdrawing
@@ -163,6 +163,27 @@ on or are invited to; the team never sees either. Each note is at most 10,000 ch
 one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
 notes, not a comment thread.
 
+**Reviewer edits.** A submitted revision is frozen for its team, but reviewers and admins can fix it in place at any
+point, from **Edit application** on the project page (`krater.services.application_edits`): a typo, a clearer
+answer, or what a funder needs to read while the project waits on them. Maintainer decision (Dec 16, 2026).
+- **Who:** the same people as the reviewer notes: reviewers and admins, except on a project they lead, are on or are
+  invited to.
+- **What:** the title, the repo link and the application's answers (summary, experience, write-up, contest or
+  professor, how the compute is used, training data, open source, other links). Never the budget, the estimates or
+  the amount asked for: those change only through a review decision or an admin's budget action. Checked like the
+  team's form (word limits, the summary's length, full http(s) links).
+- **Which revision:** the one in review, else the approved one (what the funder packet and the gallery read), else
+  the newest submitted one. A completion revision isn't an application. If the team has a draft open, it takes the
+  change to any answer the team hasn't changed itself, so resubmitting doesn't undo it; under an amendment or top-up
+  in review, the approved revision takes it the same way, so a rejection doesn't undo it either. Only the changed
+  answers are checked, so an answer from before a rule existed doesn't block fixing another.
+- **A record:** a change needs a reason, which the team reads. Each save writes a `reviewer_edit_application`
+  `AuditEvent` with every changed field's old and new value, so the audit log is the revision's history; the project
+  page lists the edits under the revision (who, when, which answers, why), and the project's channel is told. A title
+  change goes to Quilt, and new links in the answers to Stash.
+- **Reviews stand:** an edit while the revision is in review doesn't reset the approvals already given. Reviewers see
+  it in the channel and can say so there.
+
 **Demographics gate.** Funders need demographic answers from the members they fund. Weave keeps the answers sealed
 and never sends them to Krater. Weave's directory record says `demographics_answered: true` once the member saved an
 answer.
@@ -204,7 +225,8 @@ Postgres. All money is stored as **integer cents** (`*_cents`). Names are sugges
   `budget_requested_cents`, completion fields (`demo_url`, `screenshot_keys[]` (the primary image, at most one),
   `image_keys[]` (the write-up's images), `tags[]`),
   `submitted_at`, `outcome` (`pending` | `approved` | `rejected` | `superseded`)
-- Drafts are edited in place. Submitting freezes them into a revision, and resubmitting creates the next one.
+- Drafts are edited in place. Submitting freezes them into a revision, and resubmitting creates the next one. Only
+  reviewers and admins change a submitted revision after that (see "Reviewer edits"), each change audited.
 
 **Review**
 - `id`, `revision_id`, `reviewer_id`, `decision` (`approve` | `reject`), `reason` (required on reject), `source`
@@ -482,7 +504,8 @@ them, and Krater stores none of them (`krater.services.clearance`, `krater.servi
     (see "Funding holds") shows instead while one is set. Nothing about verification stops a member submitting or a
     reviewer approving; under-18s without guardian consent, and members not yet ID-verified, can do both.
   - **One at a time.** While a grant is held, nothing else may change the project's budget: amendments can't be
-    started or approved, and admins can't adjust or reclaim it. The amount decided at approval stays right.
+    started or approved, and admins can't adjust or reclaim it. The amount decided at approval stays right. The one
+    exception is an amendment while a funding hold is set (see "Funding holds").
   - **Cancelled** when the project is withdrawn or completed first. Nothing was granted, so there's nothing to give
     back.
   - A cut (an amendment that lowers the ceiling, an admin cut, a reclaim) grants nothing, so it never waits.
@@ -536,7 +559,16 @@ While the hold is set:
 - every grant (the approval's, an amendment's, an admin increase) is held as a `HeldGrant` whatever the team's
   verification, so nothing reaches the ledger and Quilt hears of the budget only once it's granted;
 - no compute starts: new jobs and box resumes are refused, and jobs already queued wait. Machines already running
-  are left alone, and budget already granted isn't taken back.
+  are left alone, and budget already granted isn't taken back;
+- the team can still amend (or ask for a top-up), since a funder's review can take a long time and the team may need
+  to change the application meanwhile. The amendment's new total is set against the budget approved so far, counting
+  what's held (`grants.committed_cents`), and approving it replaces the held grant: the old one is cancelled and the
+  new total less the ledger's ceiling is held instead (`grants.replace_pending`), so there's still one hold, and an
+  amendment that only changes the text keeps the amount. A held approval stays an approval in the ledger when it's
+  released. The approved revision moves to the amendment, so the funder packet shows the new answers. If the hold is
+  cleared while the amendment is in review and the team still waits on verification, approving it replaces that hold
+  the same way. A rejected amendment changes nothing. A held admin increase is never replaced: it blocks starting or
+  approving an amendment until it's released. Maintainer decision (Dec 16, 2026).
 
 An admin sets, changes or clears the hold on any approved project from its page, with a reason: an `AuditEvent`
 (`admin_set_funding_hold`, `admin_clear_funding_hold`) and a post in the project's channel. Clearing it releases the
@@ -583,7 +615,8 @@ At any point an admin can:
 - approve or reject at either review stage, bypassing `ApprovalPolicy`;
 - adjust an approved project's budget up or down, or reclaim unspent funds;
 - set a project's own hourly cap per rented machine, or put it back to the default;
-- change a team's answers, and the GPU, GPU count, cores or hours its compute estimates ask for (see below);
+- change the GPU, GPU count, cores or hours a team's compute estimates ask for (see below; its answers are changed
+  as "Reviewer edits" says);
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
@@ -600,33 +633,24 @@ grants is held, and the compute waits, until Weave clears the team.
 Every override writes an `AuditEvent` with who, what, when and a required reason. Budget changes also write a
 `BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them.
 
-### Admin changes to an application
+### Admin changes to the compute asked for
 
-A partner such as OSPool can ask for changes to a team's application: other hours, another GPU, a clearer answer.
-Once the team agrees, an admin makes them on the project page, so the team needn't resubmit. Each change goes to the
-revision the funder packet sends: the approved one, else the newest one (a draft too, as the packet sends drafts). A
-project in any status can be changed, as the packet can send any project. Not on the admin's own project, and never
-without a reason.
+A partner such as OSPool can ask a team for other hours or another GPU. Once the team agrees, an admin makes the
+change on the project page, so the team needn't resubmit. (A clearer answer is a reviewer edit: see "Reviewer
+edits".) The change goes to the revision the funder packet sends: the approved one, else the newest one (a draft too,
+as the packet sends drafts). A project in any status can be changed, as the packet can send any project. Not on the
+admin's own project, and never without a reason.
 
-- **Answers** (`krater.services.application_edits`): the summary, experience, write-up, contest or professor, the
-  open-source answer, compute use, training data and other links. They change in place, so the project page and the
-  funder packet show the new answers. The same rules as the team's form apply (summary length, word limits,
-  links, and no answer the team must give left empty). Only a sent application changes: the team may be editing a
-  draft, and its next save would undo the change. An amendment opened before the change gets it too, for each answer
-  the team hasn't changed since. A new link on a submitted revision is archived in Stash like a submission's. The title is not an answer here:
-  it names the Slack channels and Quilt's record.
-- **Compute** (`krater.services.compute_requests`): the GPU, how many, the cores of a CPU-only machine, and the hours,
+- **What** (`krater.services.compute_requests`): the GPU, how many, the cores of a CPU-only machine, and the hours,
   for the proof of concept and the finished product. The change is stored beside the team's estimate, which keeps its
   prices and dollar totals; the budget doesn't change (that is Adjust budget). A GPU estimate can't become a CPU-only
   one, or the other way round. A blank field, or the team's own value, keeps the team's. The next revision (an
   amendment, or the draft a rejection reopens) keeps the change until the team changes that estimate's machine or
   hours; a change made after the next revision opened goes to it too.
-
-**Change log.** Each change writes an `AuditEvent` with the old and new values and the reason (at most 1,000
-characters, so the Slack notice holds it), and is posted in the
-project's channel. The project page's **Admin changes** card lists them all, newest first, to the team, reviewers and
-admins. The audit log is its only store: the change log reads the `admin_edit_application` and
-`admin_adjust_compute` events back.
+- **Change log.** Each change writes an `admin_adjust_compute` `AuditEvent` with the old and new asks and the reason
+  (at most 1,000 characters, so the Slack notice holds it), and is posted in the project's channel. The project
+  page's **Compute changes** card lists them, newest first, to the team, reviewers and admins. The audit log is its
+  only store.
 
 ### Admin console and access
 

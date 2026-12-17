@@ -51,9 +51,9 @@ only whether every member is a verified US resident.
 
 When OSPool asks a team for other hours, another GPU or a clearer answer, and the team agrees, make the change
 yourself: the team needn't resubmit. In the project page's **Admin** card, **Compute requested** changes the GPU, how
-many and the hours, and **Edit the application** changes the answers. Each needs a reason. The PDF then sends the
-change. The team's channel gets your reason, and the team sees it in the **Admin changes** card, so leave OSPool's
-name out of it.
+many, the CPU cores and the hours. **Edit application**, under the application on the project page, changes the
+answers. Each needs a reason. The PDF then sends the change: export it again if you sent one already. The team's
+channel gets your reason, and the team sees it on the project page, so leave OSPool's name out of it.
 
 ## A team isn't OSPool-ready
 

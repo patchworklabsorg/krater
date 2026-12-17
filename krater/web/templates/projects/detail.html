@@ -193,6 +193,10 @@
   {% endif %}
   {% if rev %}
     <h2>{{ "Draft application" if not rev.submitted_at else ("Approved application" if rev.outcome.value == "approved" else "Application") }}</h2>
+    {% if can_edit_application %}
+      <p><a class="button button--small" href="/projects/{{ project.id }}/application/edit">Edit application</a>
+        <span class="muted">Fix the submitted answers. The team reads why.</span></p>
+    {% endif %}
       <div class="answers">
         {% if rev.summary %}<p class="answer-summary">{{ rev.summary }}</p>{% endif %}
         <div>
@@ -378,6 +382,19 @@
             &mdash; <strong class="field-error">requested budget differs a lot from this estimate</strong>
           {%- endif %}
         </p>
+      {% endif %}
+      {% set edits = application_edits.get(revision.id | string, []) %}
+      {% if edits %}
+        <ul class="review-list">
+          {% for record in edits %}
+            <li>
+              <strong>Edited by {{ names_by_id.get(record.actor_id, "a reviewer") }}</strong>
+              <span class="muted">{{ record.at.strftime("%Y-%m-%d %H:%M UTC") }}</span> &middot;
+              {{ record.labels | join(", ") }}
+              {% if record.reason %}<span class="muted"> &mdash; {{ record.reason }}</span>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
       {% endif %}
       {% if revision.reviews %}
         <ul class="review-list">

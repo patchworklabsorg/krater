@@ -12,16 +12,18 @@
   answer is its request (`projects.update_draft`). A change made after the next revision opened goes to it too
   (`_keep_newer_revision_in_step`).
 - **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. Each change writes an `AuditEvent`
-  with the ask before and after (`krater.services.application_edits.change_log` shows it on the project page).
+  with the ask before and after (`change_log` shows it on the project page).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, RevisionKind, RevisionOutcome
+from krater.models import AuditEvent, Project, ProjectRevision, RevisionKind, RevisionOutcome
 from krater.models.project_revision import ASK_KEYS, team_ask
 from krater.services import audit, pricing, teams
 from krater.services.actor import Actor
@@ -224,8 +226,65 @@ def adjust_compute(
     return True
 
 
+#: The compute, as the change log labels it.
+COMPUTE_LABELS = {"poc": "Proof-of-concept compute", "full": "Finished-product compute"}
+
+
+@dataclass(frozen=True)
+class LoggedChange:
+    label: str
+    old: str
+    new: str
+
+
+@dataclass(frozen=True)
+class LogEntry:
+    at: datetime
+    actor_sub: str | None
+    revision_number: int | None
+    reason: str
+    changes: list[LoggedChange]
+
+
+def change_log(session: Session, project: Project) -> list[LogEntry]:
+    """Every admin change to `project`'s compute, newest first, with the old and new asks and the reason. The project
+    page shows it to the team, reviewers and admins. (Changes to the answers are listed with their revision:
+    `krater.services.application_edits.edits_by_revision`.)"""
+    events = session.scalars(
+        sa.select(AuditEvent)
+        .where(AuditEvent.project_id == project.id, AuditEvent.action == AUDIT_ADJUST)
+        .order_by(AuditEvent.created_at.desc())
+    )
+    return [
+        LogEntry(
+            at=event.created_at,
+            actor_sub=event.actor_sub,
+            revision_number=event.payload.get("revision_number"),
+            reason=event.reason or "",
+            changes=[
+                LoggedChange(
+                    COMPUTE_LABELS.get(field, field),
+                    ask_text(change.get("old")) or "None",
+                    ask_text(change.get("new")) or "None",
+                )
+                for field, change in (event.payload.get("changes") or {}).items()
+            ],
+        )
+        for event in events
+    ]
+
+
+def actor_subs(entries: list[LogEntry]) -> set[str]:
+    return {entry.actor_sub for entry in entries if entry.actor_sub}
+
+
 __all__ = [
     "AUDIT_ADJUST",
+    "COMPUTE_LABELS",
+    "LogEntry",
+    "LoggedChange",
+    "actor_subs",
+    "change_log",
     "ESTIMATES",
     "MAX_GPUS",
     "MAX_REASON_CHARS",

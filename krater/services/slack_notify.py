@@ -528,6 +528,23 @@ def post_admin_override(
     slack_client.post_message(project.slack_channel_id, blocks=blocks, text="\n".join(fallback_lines))
 
 
+def post_application_edit(
+    slack_client: SlackClient, *, project: Project, actor_name: str, change: str, reason: str
+) -> None:
+    """Tell `project`'s channel that a reviewer edited its submitted application (`krater.services.application_edits`):
+    who, what and why, so the team and the other reviewers know the text changed. A no-op without a channel."""
+    if project.slack_channel_id is None:
+        return
+    lines = [
+        f":pencil2: *{_escape_mrkdwn(actor_name)}* edited the application of *{_escape_mrkdwn(project.title)}*.",
+        _escape_mrkdwn(change),
+        f"*Reason:* {_escape_mrkdwn(reason)}",
+    ]
+    text = f"{actor_name} edited the application of {project.title}. {change} Reason: {reason}"
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}}]
+    slack_client.post_message(project.slack_channel_id, blocks=blocks, text=text)
+
+
 def _archive_on(project: Project) -> datetime | None:
     """When `project`'s channels are due to be archived: `ARCHIVE_AFTER` after it finished. `None` for a project
     finished before Krater recorded when, which is due now."""

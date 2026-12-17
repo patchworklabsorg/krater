@@ -3,6 +3,8 @@ revision it changes, how later revisions keep it, the reason it needs, and the a
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -286,6 +288,34 @@ def test_the_funder_packet_sends_the_changed_compute(
 
     assert row.gpu.text == "2× A100 for 40 hours (80 GPU-hours), interruptible"
     assert row.full_gpu.hours == TEAM_FULL_HOURS
+
+
+def test_a_cpu_only_projects_new_hours_reach_the_funder_packet(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    cpu = {**estimate(), "accelerator_name": "CPU only", "cpu_cores": 16}
+    project = approved_project(db_session, weave, reviewer, member, budget_estimate=cpu)
+
+    _adjust(db_session, admin, project, poc=AskChange(hours=200.0))
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+    assert (row.gpu.cpu_cores, row.gpu.hours) == (16, 200.0)
+
+
+def test_the_change_log_lists_compute_changes_newest_first(db_session: Session, admin: Actor, member: Actor) -> None:
+    project = submitted_project(db_session, member)
+    _adjust(db_session, admin, project, poc=AskChange(hours=40.0), reason="First.")
+    [first] = _events(db_session)
+    first.created_at -= timedelta(minutes=5)  # one transaction gives both the same time
+    _adjust(db_session, admin, project, poc=AskChange(hours=50.0), reason="Second.")
+
+    log = compute_requests.change_log(db_session, project)
+
+    assert [entry.reason for entry in log] == ["Second.", "First."]
+    [change] = log[0].changes
+    assert change.label == "Proof-of-concept compute"
+    assert "40 hours" in change.old and "50 hours" in change.new
+    assert compute_requests.actor_subs(log) == {admin.user.weave_sub}
 
 
 def test_a_gpu_krater_does_not_price_is_refused(db_session: Session, admin: Actor, member: Actor) -> None:

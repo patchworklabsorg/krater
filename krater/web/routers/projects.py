@@ -86,6 +86,7 @@ from krater.worker.app import (
     slack_notify_decision,
     slack_notify_revision_submitted,
     slack_post_admin_override,
+    slack_post_application_edit,
     slack_remove_from_channel,
 )
 
@@ -417,8 +418,8 @@ def _edit_context(
 
 
 def _amendment_base(session: Session, project: Project, draft: ProjectRevision) -> int:
-    """What an amendment's estimate adds to: the budget approved so far. Zero for a proposal."""
-    return budget_service.ceiling_cents(session, project) if draft.kind is RevisionKind.AMENDMENT else 0
+    """What an amendment's estimate adds to: the budget approved so far, counting a held grant. Zero for a proposal."""
+    return grants.committed_cents(session, project) if draft.kind is RevisionKind.AMENDMENT else 0
 
 
 def _editable(request: Request, db_session: Session, actor: Actor, project_id: uuid.UUID):
@@ -564,7 +565,12 @@ def _build_detail_context(
     reviewer_ids = {review.reviewer_id for revision in revisions for review in revision.reviews}
     updates = project_updates.list_for(session, actor, project)
     author_ids = {view.update.author_id for view in updates}
-    user_ids = reviewer_ids | author_ids | {project.submitter_id} | {member.user_id for member in project.members}
+    # Reviewers' edits of a submitted application, listed under the revision they changed.
+    application_edits_by_revision = application_edits.edits_by_revision(session, project)
+    editor_ids = {record.actor_id for records in application_edits_by_revision.values() for record in records}
+    user_ids = (
+        reviewer_ids | author_ids | editor_ids | {project.submitter_id} | {member.user_id for member in project.members}
+    ) - {None}
     users = list(session.scalars(sa.select(User).where(User.id.in_(user_ids))))
     names_by_id = people.names(weave_client, users)
     subs_by_id = {user.id: user.weave_sub for user in users}
@@ -640,11 +646,8 @@ def _build_detail_context(
     # `krater.services.compute_requests`). The team, reviewers and admins see every change in the change log.
     edited_revision = compute_requests.revision_for(project)
     can_adjust_compute = compute_requests.can_adjust(actor, project)
-    can_edit_answers = application_edits.can_edit(actor, project)
-    change_log = (
-        application_edits.change_log(session, project) if is_team or actor.is_reviewer or actor.is_admin else []
-    )
-    change_log_names = {sub: people.lookup(weave_client, sub).label for sub in application_edits.actor_subs(change_log)}
+    change_log = compute_requests.change_log(session, project) if is_team or actor.is_reviewer or actor.is_admin else []
+    change_log_names = {sub: people.lookup(weave_client, sub).label for sub in compute_requests.actor_subs(change_log)}
     ospool_estimate = (estimated.poc_ask if estimated is not None else None) or {}
 
     # For each revision with an estimate, whether the amount it asks for has drifted far enough from that estimate to
@@ -655,7 +658,7 @@ def _build_detail_context(
     estimate_mismatch_by_revision: dict[uuid.UUID, bool] = {}
     amendment_adds_cents = None
     if current is not None and current.kind is RevisionKind.AMENDMENT and current.outcome is RevisionOutcome.PENDING:
-        amendment_adds_cents = current.budget_requested_cents - summary.ceiling_cents
+        amendment_adds_cents = current.budget_requested_cents - grants.committed_cents(session, project)
     for revision in revisions:
         estimate = revision.budget_estimate
         if not estimate or revision.kind is RevisionKind.COMPLETION:
@@ -761,17 +764,12 @@ def _build_detail_context(
         "can_admin_adjust_compute": can_adjust_compute,
         "compute_inputs": _compute_inputs(edited_revision) if can_adjust_compute else {},
         "compute_gpu_choices": pricing.list_accelerator_names(session) if can_adjust_compute else [],
-        "can_admin_edit_answers": can_edit_answers,
-        "answer_labels": application_edits.FIELDS,
-        "affiliation_choices": [
-            ("none", "Neither"),
-            ("contest", "A contest"),
-            ("professor", "A professor"),
-            ("both", "A contest and a professor"),
-        ],
         "change_log": change_log,
         "change_log_names": change_log_names,
         "can_edit_notes": reviewer_notes.can_use(actor, project),
+        "can_edit_application": application_edits.can_edit(actor, project)
+        and application_edits.target_revision(session, project) is not None,
+        "application_edits": application_edits_by_revision,
         "notes_max_chars": reviewer_notes.MAX_CHARS,
         "ospool_grant": ospool_grant,
         "ospool_summary": ospool_grants.summary(ospool_grant) if ospool_grant is not None else None,
@@ -1674,6 +1672,119 @@ def save_reviewer_notes(
     )
 
 
+# --------------------------------------------------------------------------------------------------
+# Reviewers editing a submitted application (krater.services.application_edits)
+# --------------------------------------------------------------------------------------------------
+
+
+def _application_edit_context(
+    db_session: Session,
+    project: Project,
+    revision: ProjectRevision,
+    *,
+    values: dict | None = None,
+    errors: dict | None = None,
+    reason: str = "",
+) -> dict:
+    if values is None:
+        values = application_edits.values_of(project, revision)
+        values = {
+            **values,
+            "links": "\n".join(values["links"]),
+            "open_source_blocked": "yes" if values["open_source_blocked"] else "",
+        }
+    current = project.current_revision
+    return {
+        "project": project,
+        "revision": revision,
+        "values": values,
+        "errors": errors or {},
+        "reason": reason,
+        "reason_max": application_edits.REASON_MAX_CHARS,
+        "summary_max": project_service.SUMMARY_MAX_CHARS,
+        "word_limits": project_service.WORD_LIMITS,
+        "max_links": project_service.MAX_LINKS,
+        # The team's open draft, if any: the edit carries into it where they haven't changed the answer themselves.
+        "team_draft": current
+        if current is not None and current is not revision and current.submitted_at is None
+        else None,
+    }
+
+
+def _application_editable(request: Request, db_session: Session, actor: Actor, project_id: uuid.UUID):
+    """`(project, revision)` when `actor` may edit the project's submitted application now; else `(project, None)`
+    after a flash."""
+    project = _get_visible_project(db_session, actor, project_id)
+    if not application_edits.can_edit(actor, project):
+        raise NotAllowed("Only a reviewer or an admin who isn't on the team may edit its application.")
+    revision = application_edits.target_revision(db_session, project)
+    if revision is None:
+        flash(request, "This project hasn't submitted an application yet, so there's nothing to edit.", "error")
+    return project, revision
+
+
+@router.get("/projects/{project_id}/application/edit")
+def edit_application_form(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+):
+    project, revision = _application_editable(request, db_session, actor, project_id)
+    if revision is None:
+        return _redirect_to_project(project.id)
+    context = _application_edit_context(db_session, project, revision)
+    return templates.TemplateResponse(request, "projects/application_edit.html", context)
+
+
+@router.post("/projects/{project_id}/application/edit", dependencies=[Depends(verify_csrf_token)])
+async def edit_application(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+):
+    project, revision = _application_editable(request, db_session, actor, project_id)
+    if revision is None:
+        return _redirect_to_project(project.id)
+    form = await request.form()
+    values = {field: str(form.get(field, "")) for field in application_edits.FIELDS}
+    reason = str(form.get("reason", ""))
+    posted = {
+        **values,
+        "links": application_form.link_lines(values["links"]),
+        "open_source_blocked": values["open_source_blocked"] == "yes",
+    }
+    try:
+        edited = application_edits.edit(db_session, actor, project, posted=posted, reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        context = _application_edit_context(
+            db_session, project, revision, values=values, errors=exc.errors, reason=reason
+        )
+        return templates.TemplateResponse(request, "projects/application_edit.html", context, status_code=422)
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    if not edited.fields:
+        flash(request, "Nothing changed in the application.", "info")
+        return _redirect_to_project(project.id)
+
+    change = application_edits.describe(edited)
+    clean_reason = reason.strip()
+
+    def _notify() -> None:
+        slack_post_application_edit.defer(
+            project_id=str(project.id), actor_sub=actor.user.weave_sub, change=change, reason=clean_reason
+        )
+
+    message = (
+        f"Application saved: revision {edited.revision.number} changed. The team is told in the project's channel."
+    )
+    if edited.draft_fields:
+        message += " Their open draft takes the change too."
+    return _success_redirect(db_session, request, project.id, message, after_commit=_notify)
+
+
 @router.post("/projects/{project_id}/admin-hourly-cap", dependencies=[Depends(verify_csrf_token)])
 def admin_set_hourly_cap(
     request: Request,
@@ -1870,83 +1981,6 @@ def _admin_adjust_compute(
         )
 
     return _success_redirect(db_session, request, project.id, f"Compute changed. {described}.", after_commit=_notify)
-
-
-@router.post("/projects/{project_id}/admin-application", dependencies=[Depends(verify_csrf_token)])
-def admin_edit_application(
-    request: Request,
-    project_id: uuid.UUID,
-    db_session: Annotated[Session, Depends(get_session)],
-    actor: Annotated[Actor, Depends(fresh_actor)],
-    weave_client: Weave,
-    summary: Annotated[str, Form()] = "",
-    experience: Annotated[str, Form()] = "",
-    write_up: Annotated[str, Form()] = "",
-    affiliation: Annotated[str, Form()] = "none",
-    affiliation_detail: Annotated[str, Form()] = "",
-    open_source_blocked: Annotated[str, Form()] = "",
-    open_source_obstacles: Annotated[str, Form()] = "",
-    compute_use: Annotated[str, Form()] = "",
-    training_data: Annotated[str, Form()] = "",
-    links: Annotated[str, Form()] = "",
-    reason: Annotated[str, Form()] = "",
-):
-    form = {
-        "summary": summary,
-        "experience": experience,
-        "write_up": write_up,
-        "affiliation": affiliation,
-        "affiliation_detail": affiliation_detail,
-        "open_source_blocked": open_source_blocked,
-        "open_source_obstacles": open_source_obstacles,
-        "compute_use": compute_use,
-        "training_data": training_data,
-        "links": links,
-        "reason": reason,
-    }
-    return _admin_edit_application(request, project_id, db_session, actor, weave_client, form)
-
-
-def _admin_edit_application(
-    request: Request,
-    project_id: uuid.UUID,
-    db_session: Session,
-    actor: Actor,
-    weave_client: WeaveClient,
-    form: dict[str, str],
-):
-    project = _get_visible_project(db_session, actor, project_id)
-    if not actor.is_admin:
-        raise NotAllowed("Only an admin may change a team's application.")
-    answers: dict = {field: form[field] for field in application_edits.FIELDS}
-    answers["open_source_blocked"] = form["open_source_blocked"] == "yes"
-    answers["links"] = form["links"].splitlines()
-    reason = form["reason"].strip()
-    try:
-        changed = application_edits.edit_answers(db_session, actor, project, answers=answers, reason=reason)
-    except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_application", posted=form
-        )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
-    except InvalidState as exc:
-        return _invalid_state_redirect(db_session, request, project.id, exc)
-    if not changed:
-        return _success_redirect(db_session, request, project.id, "Nothing changed in the application.")
-
-    labels = ", ".join(application_edits.FIELDS[field] for field in changed)
-
-    def _notify() -> None:
-        slack_post_admin_override.defer(
-            project_id=str(project.id),
-            action="admin_edit_application",
-            actor_sub=actor.user.weave_sub,
-            reason=reason,
-            extra=f"Changed: {labels}",
-        )
-
-    return _success_redirect(db_session, request, project.id, f"Application changed: {labels}.", after_commit=_notify)
 
 
 _COMPLETION_FIELDS = ("title", "repo_url", "write_up", "demo_url", "links", "tags")

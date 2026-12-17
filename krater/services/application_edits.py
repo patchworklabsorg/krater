@@ -1,21 +1,21 @@
-"""An admin's changes to a team's application, and the log of every change (docs/SPEC.md "Admin changes to an
-application").
+"""Reviewers editing a submitted application (docs/SPEC.md "Reviewer edits").
 
-- **What.** The answers in `FIELDS`, on the revision the funder packet sends (`compute_requests.revision_for`): the
-  approved one, else the newest one. The compute is changed beside them, in `krater.services.compute_requests`.
-  The project's title and its budget are not answers here: the title names its Slack channels and Quilt's record,
-  and Adjust budget changes the budget.
-- **Why.** A partner such as OSPool can ask for changes. The admin makes them once the team agrees, so the team
-  needn't resubmit.
-- **In place.** An answer is changed on the revision itself, so the project page and the funder packet show the new
-  answer. The old answer is kept in the `AuditEvent`, and `change_log` shows both on the project page.
-- **Later revisions.** The next revision copies the answers as they are then (`projects._answers_of`). An amendment
-  opened before the change gets it too, for each answer the team hasn't changed since (`_keep_newer_revision_in_step`).
-- **Not on a draft.** The team may be editing a draft, and its next save sends every answer back: an admin changes a
-  sent application only. (The compute can change on a draft: the team's save keeps an admin's change to it.)
-- **Who.** An admin who isn't on the team (`teams.has_conflict`), with a reason. The same rules as the team's own
-  form apply: the summary's length, the word limits, the affiliation's values, the links, and the answers it needs to
-  be sent (`projects.application_errors`).
+A submitted revision is frozen for its team. Reviewers and admins can still fix it in place, at any point, for a typo,
+a clearer answer, or what a funder needs to read while the project waits on them:
+
+- **Who.** Reviewers and admins who aren't on the team or invited to it (`reviewer_notes.can_use`): the same people
+  who keep the reviewer notes. The team edits its own drafts as before.
+- **What.** The title, the repository link and the application's answers (`FIELDS`). Never the budget, the estimates
+  or the amount asked for: money changes only through a review decision or an admin's budget action, which the
+  ledger and Quilt follow.
+- **Which revision.** `target_revision`: the revision in review, else the approved one (what the funder packet and
+  the gallery read), else the newest submitted one. A completion revision isn't an application. A draft the team has
+  open takes the same change to any answer it hasn't changed itself, so a resubmission doesn't undo the fix; under an
+  amendment in review, the approved revision takes it the same way, so a rejection doesn't undo it either.
+- **A record.** Every save that changes something needs a reason, which the team reads, and writes an `AuditEvent`
+  (`AUDIT_EDIT`) with each changed field's old and new value: the revision is edited in place, so the audit log is
+  its history. The project page lists the edits on the revision, and the project's channel is told.
+- **Reviews stand.** An edit during review doesn't reset the approvals already given; reviewers see it in the channel.
 """
 
 from __future__ import annotations
@@ -26,259 +26,315 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, Project, ProjectRevision, RevisionOutcome
-from krater.services import audit, compute_requests, projects, stash_archives, teams
+from krater.models import AuditEvent, Project, ProjectRevision, RevisionKind, RevisionOutcome
+from krater.services import audit, quilt_events, reviewer_notes, stash_archives
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
+from krater.services.projects import (
+    AFFILIATIONS,
+    SUMMARY_MAX_CHARS,
+    WORD_LIMITS,
+    _clean_url,
+    _lock_project,
+    clean_links,
+    word_count,
+)
 
-AUDIT_EDIT = "admin_edit_application"
+AUDIT_EDIT = "reviewer_edit_application"
+REASON_MAX_CHARS = 2_000
+TITLE_MAX_CHARS = 255  # the column's length, as the team's form allows
 
-#: The answers an admin may change, with the label the project page and the change log give them.
-FIELDS = {
+#: What a reviewer may change, in the order the form asks. `title` and `repo_url` live on the project.
+PROJECT_FIELDS = ("title", "repo_url")
+REVISION_FIELDS = (
+    "summary",
+    "experience",
+    "write_up",
+    "affiliation",
+    "affiliation_detail",
+    "compute_use",
+    "training_data",
+    "open_source_blocked",
+    "open_source_obstacles",
+    "links",
+)
+FIELDS = PROJECT_FIELDS + REVISION_FIELDS
+
+#: How each field reads in the change list.
+LABELS = {
+    "title": "Title",
+    "repo_url": "Repository link",
     "summary": "One-sentence summary",
     "experience": "Who they are and their experience",
-    "write_up": "The project: what it is, what it builds on, why it matters",
+    "write_up": "What they're building",
     "affiliation": "Contest or professor",
-    "affiliation_detail": "The contest or professor",
-    "open_source_blocked": "Anything stopping them open-sourcing it",
-    "open_source_obstacles": "What stops them open-sourcing it",
-    "compute_use": "How they'll use the compute",
-    "training_data": "Where their training data comes from",
+    "affiliation_detail": "Which contest or professor",
+    "compute_use": "How the compute is used",
+    "training_data": "Where the training data comes from",
+    "open_source_blocked": "Anything stopping it being open source",
+    "open_source_obstacles": "What stops it being open source",
     "links": "Other links",
-}
-#: The compute, as `compute_requests` changes it, in the same log.
-COMPUTE_LABELS = {"poc": "Proof-of-concept compute", "full": "Finished-product compute"}
-_AFFILIATION_LABELS = {
-    "none": "Neither",
-    "contest": "A contest",
-    "professor": "A professor",
-    "both": "A contest and a professor",
 }
 
 
 def can_edit(actor: Actor, project: Project) -> bool:
-    """Whether `actor` may change `project`'s answers: an admin not on its team, on a project with an application."""
-    revision = compute_requests.revision_for(project)
-    return (
-        actor.is_admin
-        and not teams.has_conflict(project, actor.user.id)
-        and revision is not None
-        and revision.submitted_at is not None
+    """Whether `actor` may edit `project`'s submitted application: a reviewer or admin who isn't on its team."""
+    return reviewer_notes.can_use(actor, project)
+
+
+def target_revision(session: Session, project: Project) -> ProjectRevision | None:
+    """The submitted application a reviewer edits: the one in review, else the approved one, else the newest one
+    submitted. `None` while nothing has been submitted."""
+    current = project.current_revision
+    if (
+        current is not None
+        and current.kind is not RevisionKind.COMPLETION
+        and current.submitted_at is not None
+        and current.outcome is RevisionOutcome.PENDING
+    ):
+        return current
+    if project.approved_revision is not None:
+        return project.approved_revision
+    return session.scalar(
+        sa.select(ProjectRevision)
+        .where(
+            ProjectRevision.project_id == project.id,
+            ProjectRevision.kind != RevisionKind.COMPLETION,
+            ProjectRevision.submitted_at.is_not(None),
+        )
+        .order_by(ProjectRevision.number.desc())
+        .limit(1)
     )
 
 
-def _normalized(text: str) -> str:
+#: The answers that are free text: compared and saved with line breaks and outer whitespace normalized.
+_TEXT_FIELDS = (
+    "title",
+    "summary",
+    "experience",
+    "write_up",
+    "affiliation_detail",
+    "compute_use",
+    "training_data",
+    "open_source_obstacles",
+)
+#: Fields whose text can carry a link Stash should keep: every one but the title and the two choices.
+_LINK_FIELDS = frozenset(FIELDS) - {"title", "affiliation", "open_source_blocked"}
+
+
+def values_of(project: Project, revision: ProjectRevision) -> dict:
+    """The fields' values today, as the form shows them."""
+    values = {field: getattr(project, field) for field in PROJECT_FIELDS}
+    values.update({field: getattr(revision, field) for field in REVISION_FIELDS})
+    values["repo_url"] = values["repo_url"] or ""
+    values["links"] = list(values["links"] or [])
+    return values
+
+
+def _normalized_text(text: str | None) -> str:
     # A browser sends a textarea's line breaks as CRLF.
-    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def _validate(answers: dict) -> dict:
-    """The answers cleaned the way the team's form cleans them. Raises `ValidationFailed` by field."""
-    unknown = set(answers) - set(FIELDS)
-    if unknown:
-        raise ValidationFailed({field: "This answer can't be changed here." for field in unknown})
-    cleaned: dict = {}
+def _comparable(values: dict) -> dict:
+    """`values` as `edit` compares them: free text normalized, so an answer stored with CRLF line breaks or trailing
+    spaces (as a browser sent it) isn't "changed" by a form that sends it back the same."""
+    result = dict(values)
+    for field in _TEXT_FIELDS:
+        result[field] = _normalized_text(result[field])
+    result["repo_url"] = (result["repo_url"] or "").strip()
+    result["links"] = [link.strip() for link in result["links"] or [] if link and link.strip()]
+    result["open_source_blocked"] = bool(result["open_source_blocked"])
+    return result
+
+
+def _clean(posted: dict, changed: tuple[str, ...]) -> dict:
+    """`posted`'s `changed` fields checked and tidied the way the team's form is; `ValidationFailed` keyed by field.
+    Only what changes is checked, so an answer submitted before a rule existed doesn't block fixing another one."""
     errors: dict[str, str] = {}
-    for field, value in answers.items():
-        if field == "open_source_blocked":
-            cleaned[field] = bool(value)
-        elif field == "links":
-            try:
-                cleaned[field] = projects.clean_links([link for link in value if link.strip()])
-            except ValidationFailed as exc:
-                errors.update(exc.errors)
-        else:
-            cleaned[field] = _normalized(str(value))
-    if "summary" in cleaned and len(cleaned["summary"]) > projects.SUMMARY_MAX_CHARS:
-        errors["summary"] = f"Keep it to one sentence: {projects.SUMMARY_MAX_CHARS} characters at most."
-    for field, limit in projects.WORD_LIMITS.items():
-        if field in cleaned and projects.word_count(cleaned[field]) > limit:
+    values = dict(posted)
+    if "title" in changed:
+        if not values["title"]:
+            errors["title"] = "A project needs a title."
+        elif len(values["title"]) > TITLE_MAX_CHARS:
+            errors["title"] = f"Keep it to {TITLE_MAX_CHARS} characters."
+    if "summary" in changed and len(values["summary"]) > SUMMARY_MAX_CHARS:
+        errors["summary"] = f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."
+    for field, limit in WORD_LIMITS.items():
+        if field in changed and word_count(values[field]) > limit:
             errors[field] = f"Keep it to {limit} words."
-    if "affiliation" in cleaned and cleaned["affiliation"] not in projects.AFFILIATIONS:
+    if "affiliation" in changed and values["affiliation"] not in AFFILIATIONS:
         errors["affiliation"] = "Choose one of the answers."
+    if "repo_url" in changed:
+        try:
+            values["repo_url"] = _clean_url("repo_url", values["repo_url"]) or ""
+        except ValidationFailed as exc:
+            errors.update(exc.errors)
+    if "links" in changed:
+        try:
+            values["links"] = clean_links(values["links"])
+        except ValidationFailed as exc:
+            errors.update(exc.errors)
     if errors:
         raise ValidationFailed(errors)
-    return cleaned
+    return values
 
 
-#: The answers the team must give to submit (`projects.application_errors`): an admin can't empty one either.
-_REQUIRED = ("summary", "experience", "write_up", "compute_use", "training_data")
+@dataclass(frozen=True)
+class Edited:
+    """What `edit` changed: the revision it edited and the fields, in form order. Empty when nothing changed."""
+
+    revision: ProjectRevision
+    fields: tuple[str, ...]
+    draft_fields: tuple[str, ...] = ()  # also carried into the team's open draft
+    approved_fields: tuple[str, ...] = ()  # also carried into the approved revision, under an amendment in review
 
 
-def _check_complete(revision: ProjectRevision, cleaned: dict) -> None:
-    """The submit-time rules of `projects.application_errors`, on the answers as they would be after the change. Only
-    what the admin changes is checked, so an old revision from before a question existed can still change."""
-    merged = {field: cleaned.get(field, getattr(revision, field)) for field in FIELDS}
-    errors = {field: "This answer can't be empty." for field in _REQUIRED if field in cleaned and not cleaned[field]}
-    if (
-        {"affiliation", "affiliation_detail"} & cleaned.keys()
-        and merged["affiliation"] != "none"
-        and not merged["affiliation_detail"].strip()
-    ):
-        errors["affiliation_detail"] = "Name the contest or professor."
-    if (
-        {"open_source_blocked", "open_source_obstacles"} & cleaned.keys()
-        and merged["open_source_blocked"]
-        and not merged["open_source_obstacles"].strip()
-    ):
-        errors["open_source_obstacles"] = "Say what would stop them open-sourcing it."
-    if errors:
-        raise ValidationFailed(errors)
+def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reason: str) -> Edited:
+    """Change `project`'s submitted application (`target_revision`) to `posted`, which carries every field in
+    `FIELDS`. Flushes, doesn't commit; the caller tells the project's channel after the commit.
 
+    `NotAllowed` for anyone but a reviewer or admin off the team; `InvalidState` while nothing has been submitted;
+    `ValidationFailed` keyed by field (and `reason`, required when something changes)."""
+    if not can_edit(actor, project):
+        raise NotAllowed("Only a reviewer or an admin who isn't on the team may edit its application.")
+    missing = [field for field in FIELDS if field not in posted]
+    if missing:
+        raise ValueError(f"missing fields {missing!r}")
+    reason = _normalized_text(reason)
 
-def _keep_newer_revision_in_step(project: Project, revision: ProjectRevision, changes: dict) -> None:
-    """An amendment opened before this change copied `revision`'s answers, and is sent once it is approved: give it
-    the same change, for each answer the team hasn't changed since (it still holds the old one)."""
-    newer = project.current_revision
-    if newer is None or newer is revision or newer.outcome is not RevisionOutcome.PENDING:
-        return
-    for field, change in changes.items():
-        current = list(getattr(newer, field)) if field == "links" else getattr(newer, field)
-        if current == change["old"]:
-            setattr(newer, field, list(change["new"]) if field == "links" else change["new"])
-
-
-def edit_answers(session: Session, actor: Actor, project: Project, *, answers: dict, reason: str) -> list[str]:
-    """Change `project`'s answers to `answers` (field -> new value, fields of `FIELDS` only). Returns the fields that
-    changed, in `FIELDS` order. Admin only, and never on the admin's own project; `reason` is required. Flushes,
-    doesn't commit."""
-    if not actor.is_admin:
-        raise NotAllowed("Only an admin may change a team's application.")
-    if teams.has_conflict(project, actor.user.id):
-        raise NotAllowed("You're on this project's team, so another admin has to change it.")
-
-    # Lock the row and reload it, as `projects._lock_project` does: two admins saving at once each audit what they
-    # actually replaced.
-    session.flush()
-    session.expire(project)
-    session.refresh(project, with_for_update=True)
-    revision = compute_requests.revision_for(project)
+    _lock_project(session, project)
+    revision = target_revision(session, project)
     if revision is None:
-        raise InvalidState("The project has no application, so there is nothing to change.")
-    if revision.submitted_at is None:
-        # The team may be editing it: their next save sends every answer and would undo the change unseen.
-        raise InvalidState("The team hasn't sent this application yet: ask them to change their draft.")
-    session.refresh(revision)
+        raise InvalidState("This project hasn't submitted an application yet, so there's nothing to edit.")
+    before = values_of(project, revision)
+    stored, wanted = _comparable(before), _comparable({field: posted[field] for field in FIELDS})
+    if not wanted["open_source_blocked"]:
+        wanted["open_source_obstacles"] = ""  # only asked while the answer is yes
+    changed = tuple(field for field in FIELDS if wanted[field] != stored[field])
+    if not changed:
+        return Edited(revision=revision, fields=())
+    values = _clean(wanted, changed)
+    if not reason:
+        raise ValidationFailed({"reason": "Say why you're changing it. The team reads this."})
+    if len(reason) > REASON_MAX_CHARS:
+        raise ValidationFailed({"reason": f"Keep it to {REASON_MAX_CHARS:,} characters."})
 
-    # Every problem at once: the answers' and the reason's.
-    errors: dict[str, str] = {}
-    cleaned: dict = {}
-    try:
-        cleaned = _validate(answers)
-    except ValidationFailed as exc:
-        errors.update(exc.errors)
-    try:
-        compute_requests.check_reason(reason)
-    except ValidationFailed as exc:
-        errors.update(exc.errors)
-    if errors:
-        raise ValidationFailed(errors)
-    if cleaned.get("open_source_blocked") is False:
-        cleaned["open_source_obstacles"] = ""  # only asked while the answer is yes, as on the team's form
-    _check_complete(revision, cleaned)
+    for field in changed:
+        value = values[field]
+        if field == "repo_url":
+            project.repo_url = value or None
+        elif field in PROJECT_FIELDS:
+            setattr(project, field, value)
+        else:
+            setattr(revision, field, list(value) if field == "links" else value)
 
-    changes = {}
-    for field in FIELDS:
-        if field not in cleaned:
-            continue
-        old = list(getattr(revision, field)) if field == "links" else getattr(revision, field)
-        # The form sends every answer back: one that only differs by its line breaks or edges isn't a change.
-        same = _normalized(old) == cleaned[field] if isinstance(old, str) else old == cleaned[field]
-        if not same:
-            changes[field] = {"old": old, "new": cleaned[field]}
-            setattr(revision, field, cleaned[field])
-    if not changes:
-        return []
+    # The team's open draft keeps what they changed themselves, and takes the fix for the rest.
+    draft_fields: tuple[str, ...] = ()
+    draft = project.current_revision
+    if (
+        draft is not None
+        and draft is not revision
+        and draft.submitted_at is None
+        and draft.kind is not RevisionKind.COMPLETION
+    ):
+        draft_fields = _carry(draft, changed, stored, values)
+    # An amendment (or top-up) in review copies the approved answers: the approved revision takes the fix too, so it
+    # stays fixed in the funder packet and the gallery if the amendment is rejected.
+    approved_fields: tuple[str, ...] = ()
+    approved = project.approved_revision
+    if approved is not None and approved is not revision:
+        approved_fields = _carry(approved, changed, stored, values)
 
-    _keep_newer_revision_in_step(project, revision, changes)
     audit.record(
         session,
         actor,
         AUDIT_EDIT,
         project=project,
-        payload={"revision_id": str(revision.id), "revision_number": revision.number, "changes": changes},
-        reason=reason.strip(),
+        payload={
+            "revision_id": str(revision.id),
+            "revision_number": revision.number,
+            "changes": {field: {"before": before[field], "after": values[field]} for field in changed},
+            "draft_fields": list(draft_fields),
+            "approved_fields": list(approved_fields),
+        },
+        reason=reason,
     )
-    # A new link on a submitted revision, in its links or written in an answer, is archived as a submission's are
-    # (`docs/stash-integration.md`). The worker asks Stash later.
-    if revision.submitted_at is not None:
-        stash_archives.sync_project(session, project, revision)
     session.flush()
-    return list(changes)
+    if "title" in changed:
+        quilt_events.sync_project(session, project)
+    if _LINK_FIELDS & set(changed):
+        # A new link in an answer is archived like a submitted one, so reviewers keep a copy of what they point at.
+        stash_archives.sync_project(session, project, revision)
+    return Edited(revision=revision, fields=changed, draft_fields=draft_fields, approved_fields=approved_fields)
+
+
+def _carry(other: ProjectRevision, changed: tuple[str, ...], stored: dict, values: dict) -> tuple[str, ...]:
+    """Set each changed answer on `other` (an open draft, or the approved revision) where it still reads as the edited
+    revision did before the edit; return those fields."""
+    other_values = _comparable({field: getattr(other, field) for field in REVISION_FIELDS} | _PROJECT_PLACEHOLDERS)
+    carried = []
+    for field in changed:
+        if field in REVISION_FIELDS and other_values[field] == stored[field]:
+            setattr(other, field, list(values[field]) if field == "links" else values[field])
+            carried.append(field)
+    return tuple(carried)
+
+
+_PROJECT_PLACEHOLDERS = {"title": "", "repo_url": ""}  # project fields: never carried, they're shared
 
 
 @dataclass(frozen=True)
-class LoggedChange:
-    label: str
-    old: str
-    new: str
-    #: Long text: the page folds it away.
-    long: bool
+class EditRecord:
+    """One reviewer edit, as the project page lists it under its revision."""
 
-
-@dataclass(frozen=True)
-class LogEntry:
     at: datetime
-    actor_sub: str | None
-    revision_number: int | None
-    reason: str
-    changes: list[LoggedChange]
+    actor_id: object
+    fields: tuple[str, ...]
+    reason: str | None
+
+    @property
+    def labels(self) -> list[str]:
+        return [LABELS.get(field, field) for field in self.fields]
 
 
-def _text(field: str, value) -> str:
-    if field in COMPUTE_LABELS:
-        return compute_requests.ask_text(value) or "None"
-    if field == "affiliation":
-        return _AFFILIATION_LABELS.get(value, str(value))
-    if field == "open_source_blocked":
-        return "Yes" if value else "No"
-    if field == "links":
-        return "\n".join(value) if value else "None"
-    return str(value) if value else "Not answered"
-
-
-def change_log(session: Session, project: Project) -> list[LogEntry]:
-    """Every admin change to `project`'s application and compute, newest first, with the old and new values and the
-    reason. The project page shows it to the team, reviewers and admins."""
+def edits_by_revision(session: Session, project: Project) -> dict[str, list[EditRecord]]:
+    """Every reviewer edit of `project`'s revisions, oldest first, keyed by revision id (as a string)."""
     events = session.scalars(
         sa.select(AuditEvent)
-        .where(
-            AuditEvent.project_id == project.id,
-            AuditEvent.action.in_((AUDIT_EDIT, compute_requests.AUDIT_ADJUST)),
-        )
-        .order_by(AuditEvent.created_at.desc())
+        .where(AuditEvent.project_id == project.id, AuditEvent.action == AUDIT_EDIT)
+        .order_by(AuditEvent.created_at)
     )
-    entries = []
+    result: dict[str, list[EditRecord]] = {}
     for event in events:
-        changes = []
-        for field, change in (event.payload.get("changes") or {}).items():
-            label = COMPUTE_LABELS.get(field) or FIELDS.get(field, field)
-            old, new = _text(field, change.get("old")), _text(field, change.get("new"))
-            changes.append(LoggedChange(label, old, new, long=max(len(old), len(new)) > 200 or "\n" in old + new))
-        entries.append(
-            LogEntry(
-                at=event.created_at,
-                actor_sub=event.actor_sub,
-                revision_number=event.payload.get("revision_number"),
-                reason=event.reason or "",
-                changes=changes,
-            )
+        payload = event.payload or {}
+        record = EditRecord(
+            at=event.created_at,
+            actor_id=event.actor_id,
+            fields=tuple(f for f in FIELDS if f in (payload.get("changes") or {})),
+            reason=event.reason,
         )
-    return entries
+        result.setdefault(payload.get("revision_id", ""), []).append(record)
+    return result
 
 
-def actor_subs(entries: list[LogEntry]) -> set[str]:
-    return {entry.actor_sub for entry in entries if entry.actor_sub}
+def describe(edited: Edited) -> str:
+    """The line the project's channel reads."""
+    labels = ", ".join(LABELS[field].lower() if i else LABELS[field] for i, field in enumerate(edited.fields))
+    return f"Edited revision {edited.revision.number}'s application: {labels}."
 
 
 __all__ = [
     "AUDIT_EDIT",
-    "COMPUTE_LABELS",
     "FIELDS",
-    "LogEntry",
-    "LoggedChange",
-    "actor_subs",
+    "LABELS",
+    "REASON_MAX_CHARS",
+    "EditRecord",
+    "Edited",
     "can_edit",
-    "change_log",
-    "edit_answers",
+    "describe",
+    "edit",
+    "edits_by_revision",
+    "target_revision",
+    "values_of",
 ]

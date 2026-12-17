@@ -1,4 +1,4 @@
-"""An admin's changes to a team's answers, and the change log (`krater.services.application_edits`)."""
+"""Reviewers editing a submitted application (`krater.services.application_edits`, docs/SPEC.md "Reviewer edits")."""
 
 from __future__ import annotations
 
@@ -6,13 +6,43 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, StashArchive
-from krater.services import application_edits, compute_requests, projects
-from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, Actor
-from krater.services.compute_requests import AskChange
+from krater.models import AuditEvent, Project, QuiltOutbox, ReviewDecision, ReviewSource, StashArchive
+from krater.services import application_edits, projects
+from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
-from tests.factories import approved_project, draft_project, submitted_project
+from krater.weave import StubWeaveClient
+from tests.factories import new_project
 from tests.services.conftest import add_to_team
+
+
+def _submitted(db_session: Session, member: Actor) -> Project:
+    project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=10_000)
+    return projects.submit(db_session, member, project=project, criteria_read=True)
+
+
+def _decide(db_session, reviewer, project, weave, decision=ReviewDecision.APPROVE, reason=None) -> Project:
+    projects.record_review(
+        db_session,
+        reviewer,
+        revision=project.current_revision,
+        decision=decision,
+        reason=reason,
+        source=ReviewSource.WEB,
+        weave_client=weave,
+    )
+    db_session.refresh(project)
+    return project
+
+
+def _posted(project: Project, revision, **changes) -> dict:
+    return {**application_edits.values_of(project, revision), **changes}
+
+
+def _edit(db_session, actor, project, *, reason="Fixing a typo.", **changes) -> application_edits.Edited:
+    revision = application_edits.target_revision(db_session, project)
+    return application_edits.edit(
+        db_session, actor, project, posted=_posted(project, revision, **changes), reason=reason
+    )
 
 
 def _events(db_session: Session) -> list[AuditEvent]:
@@ -25,203 +55,226 @@ def _events(db_session: Session) -> list[AuditEvent]:
     )
 
 
-def test_an_admin_changes_answers_in_place_and_the_old_ones_are_kept_in_the_audit(
-    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
-) -> None:
-    project = approved_project(db_session, weave, reviewer, member)
-    revision = project.approved_revision
-
-    changed = application_edits.edit_answers(
-        db_session,
-        admin,
-        project,
-        answers={"summary": "A rover that maps caves for OSPool.", "compute_use": "Training.\r\nThen tuning."},
-        reason="  The partner asked for a clearer summary.  ",
-    )
-
-    assert changed == ["summary", "compute_use"]
-    assert revision.summary == "A rover that maps caves for OSPool."
-    assert revision.compute_use == "Training.\nThen tuning."
-    [event] = _events(db_session)
-    assert event.actor_id == admin.user.id
-    assert event.reason == "The partner asked for a clearer summary."
-    assert event.payload["changes"]["summary"] == {
-        "old": "A small rover that maps caves.",
-        "new": "A rover that maps caves for OSPool.",
-    }
-
-
-def test_an_answer_sent_back_unchanged_is_not_a_change(db_session: Session, admin: Actor, member: Actor) -> None:
-    project = submitted_project(db_session, member)
+def test_a_reviewer_edits_the_application_in_review_and_it_is_audited(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
     revision = project.current_revision
 
-    changed = application_edits.edit_answers(
-        db_session,
-        admin,
-        project,
-        answers={"summary": revision.summary, "experience": f"  {revision.experience}\r\n", "links": []},
-        reason="Nothing really.",
+    edited = _edit(db_session, reviewer, project, write_up="A rover that maps caves.", reason="Clearer for funders.")
+
+    assert edited.revision is revision
+    assert edited.fields == ("write_up",)
+    assert revision.write_up == "A rover that maps caves."
+    assert revision.submitted_at is not None  # still the submitted revision, edited in place
+    [event] = _events(db_session)
+    assert event.actor_id == reviewer.user.id
+    assert event.reason == "Clearer for funders."
+    assert event.payload["revision_number"] == revision.number
+    assert event.payload["changes"] == {"write_up": {"before": "A rover.", "after": "A rover that maps caves."}}
+
+
+def test_an_admin_edits_the_approved_application_while_it_awaits_a_funder(
+    db_session, member, reviewer, admin, weave
+) -> None:
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    approved = project.approved_revision
+
+    edited = _edit(db_session, admin, project, compute_use="Fine-tuning a small mapping model, weekly.")
+
+    assert edited.revision is approved  # what the funder packet reads
+    assert approved.compute_use == "Fine-tuning a small mapping model, weekly."
+
+
+def test_the_approved_application_is_edited_while_a_rejected_amendment_is_current(
+    db_session, member, reviewer, weave
+) -> None:
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    approved = project.approved_revision
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, budget_requested_cents=20_000, criteria_read=True)
+    projects.submit(db_session, member, project=project, criteria_read=True)
+    project = _decide(db_session, reviewer, project, weave, ReviewDecision.REJECT, "Not yet.")
+
+    assert application_edits.target_revision(db_session, project) is approved
+
+
+def test_an_amendment_in_review_is_the_one_edited(db_session, member, reviewer, weave) -> None:
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, budget_requested_cents=20_000, criteria_read=True)
+    projects.submit(db_session, member, project=project, criteria_read=True)
+
+    assert application_edits.target_revision(db_session, project) is project.current_revision
+
+
+def test_the_teams_open_draft_takes_the_fix_where_they_havent_changed_the_answer(
+    db_session, member, reviewer, weave
+) -> None:
+    project = _decide(
+        db_session, reviewer, _submitted(db_session, member), weave, ReviewDecision.REJECT, "More detail."
+    )
+    rejected = application_edits.target_revision(db_session, project)
+    draft = project.current_revision
+    assert draft.submitted_at is None and rejected is not draft
+    projects.update_draft(db_session, member, project=project, write_up="A rover, with more detail.")
+
+    edited = _edit(
+        db_session, reviewer, project, write_up="A rover (fixed).", training_data="Our own cave scans, 40 GB."
     )
 
-    assert changed == []
+    assert edited.revision is rejected
+    assert edited.draft_fields == ("training_data",)
+    assert draft.write_up == "A rover, with more detail."  # theirs: kept
+    assert draft.training_data == "Our own cave scans, 40 GB."
+
+
+def test_a_title_change_goes_to_quilt_and_new_links_to_stash(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
+    before = db_session.scalar(sa.select(sa.func.count()).select_from(QuiltOutbox))
+
+    _edit(db_session, reviewer, project, title="Cave Rover", links=["https://example.org/paper"])
+
+    assert project.title == "Cave Rover"
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(QuiltOutbox)) > before
+    urls = set(db_session.scalars(sa.select(StashArchive.url).where(StashArchive.project_id == project.id)))
+    assert "https://example.org/paper" in urls
+
+
+def test_nothing_changed_writes_nothing_and_needs_no_reason(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
+
+    edited = _edit(db_session, reviewer, project, reason="")
+
+    assert edited.fields == ()
     assert _events(db_session) == []
 
 
-def test_a_change_needs_a_reason(db_session: Session, admin: Actor, member: Actor) -> None:
-    project = submitted_project(db_session, member)
+def test_a_change_needs_a_reason(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
 
-    with pytest.raises(ValidationFailed) as caught:
-        application_edits.edit_answers(db_session, admin, project, answers={"summary": "New."}, reason=" ")
+    with pytest.raises(ValidationFailed) as excinfo:
+        _edit(db_session, reviewer, project, summary="A rover.", reason="  ")
 
-    assert set(caught.value.errors) == {"reason"}
-
-
-@pytest.mark.parametrize(
-    ("answers", "field"),
-    [
-        ({"summary": "x" * 301}, "summary"),
-        ({"write_up": "word " * 501}, "write_up"),
-        ({"affiliation": "club"}, "affiliation"),
-        ({"links": ["not a link"]}, "links"),
-    ],
-)
-def test_the_team_forms_rules_apply(
-    db_session: Session, admin: Actor, member: Actor, answers: dict, field: str
-) -> None:
-    project = submitted_project(db_session, member)
-
-    with pytest.raises(ValidationFailed) as caught:
-        application_edits.edit_answers(db_session, admin, project, answers=answers, reason="Partner ask.")
-
-    assert set(caught.value.errors) == {field}
+    assert set(excinfo.value.errors) == {"reason"}
 
 
-def test_turning_off_the_open_source_answer_clears_what_stops_it(
-    db_session: Session, admin: Actor, member: Actor
-) -> None:
-    project = submitted_project(db_session, member, open_source_blocked=True, open_source_obstacles="A contest rule.")
+def test_the_answers_are_checked_like_the_teams_form(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
 
-    application_edits.edit_answers(
-        db_session, admin, project, answers={"open_source_blocked": False}, reason="The contest allows it now."
+    with pytest.raises(ValidationFailed) as excinfo:
+        _edit(
+            db_session,
+            reviewer,
+            project,
+            title="",
+            summary="x" * 301,
+            write_up="word " * 501,
+            affiliation="maybe",
+            repo_url="javascript:alert(1)",
+            links=["ftp://nope"],
+        )
+
+    assert set(excinfo.value.errors) == {"title", "summary", "write_up", "affiliation", "repo_url", "links"}
+
+
+def test_unticking_open_source_clears_what_stops_it(db_session, member, reviewer) -> None:
+    project = new_project(
+        db_session,
+        member,
+        title="Rover",
+        write_up="A rover.",
+        budget_requested_cents=10_000,
+        open_source_blocked=True,
+        open_source_obstacles="The contest's rules.",
     )
+    projects.submit(db_session, member, project=project, criteria_read=True)
 
+    _edit(db_session, reviewer, project, open_source_blocked=False)
+
+    assert project.current_revision.open_source_obstacles == ""
+
+
+def test_the_budget_isnt_editable_here(db_session, member, reviewer) -> None:
+    project = _submitted(db_session, member)
     revision = project.current_revision
-    assert (revision.open_source_blocked, revision.open_source_obstacles) == (False, "")
+    posted = {**_posted(project, revision), "budget_requested_cents": 1}
+
+    application_edits.edit(db_session, reviewer, project, posted=posted, reason="Trying.")
+
+    assert revision.budget_requested_cents == 10_000
 
 
-def test_a_new_link_on_a_submitted_revision_is_archived(db_session: Session, admin: Actor, member: Actor) -> None:
-    project = submitted_project(db_session, member)
+def test_the_team_and_members_cant_use_it(db_session, member, reviewer, make_actor) -> None:
+    project = _submitted(db_session, member)
+    add_to_team(db_session, project, reviewer)
 
-    application_edits.edit_answers(
-        db_session, admin, project, answers={"links": ["https://example.com/slides"]}, reason="Partner ask."
-    )
-
-    urls = db_session.scalars(sa.select(StashArchive.url).where(StashArchive.project_id == project.id))
-    assert "https://example.com/slides" in set(urls)
-
-
-def test_only_an_admin_off_the_team_may_change_answers(
-    db_session: Session, reviewer: Actor, member: Actor, make_actor
-) -> None:
-    project = submitted_project(db_session, member)
-    teammate = make_actor(groups=frozenset({GROUP_MEMBER, GROUP_ADMIN}))
-    add_to_team(db_session, project, teammate)
-
-    for actor in (reviewer, member, teammate):
+    for actor in (member, reviewer):  # the lead, and a reviewer who is on the team
         assert not application_edits.can_edit(actor, project)
         with pytest.raises(NotAllowed):
-            application_edits.edit_answers(db_session, actor, project, answers={"summary": "Mine."}, reason="x")
+            _edit(db_session, actor, project, write_up="Mine.")
 
 
-def test_the_change_log_lists_answer_and_compute_changes_newest_first(
-    db_session: Session, admin: Actor, member: Actor
-) -> None:
-    project = submitted_project(db_session, member)
-    compute_requests.adjust_compute(
-        db_session, admin, project, poc=AskChange(hours=40.0), full=AskChange(), reason="Partner hours."
-    )
-    application_edits.edit_answers(
-        db_session,
-        admin,
-        project,
-        answers={"affiliation": "contest", "affiliation_detail": "A science fair.", "write_up": "Line one.\nLine two."},
-        reason="Partner text.",
-    )
-    # One transaction gives both events the same `created_at`: order them as they happened.
-    events = _events(db_session)
-    events[0].created_at = events[0].created_at.replace(year=events[0].created_at.year + 1)
-    db_session.flush()
+def test_nothing_to_edit_before_a_submission(db_session, member, reviewer) -> None:
+    project = new_project(db_session, member, title="Rover")
 
-    newest, oldest = application_edits.change_log(db_session, project)
-
-    assert newest.reason == "Partner text."
-    assert newest.actor_sub == admin.user.weave_sub
-    labels = {change.label: change for change in newest.changes}
-    assert (labels["Contest or professor"].old, labels["Contest or professor"].new) == ("Neither", "A contest")
-    assert labels[application_edits.FIELDS["write_up"]].long
-    [compute] = oldest.changes
-    assert (compute.label, compute.old, compute.new) == (
-        "Proof-of-concept compute",
-        "1× RTX4090 for 10 hours",
-        "1× RTX4090 for 40 hours",
-    )
-
-
-def test_a_draft_the_team_may_be_editing_is_not_changed(db_session: Session, admin: Actor, member: Actor) -> None:
-    project = draft_project(db_session, member)
-
-    assert not application_edits.can_edit(admin, project)
+    assert application_edits.target_revision(db_session, project) is None
     with pytest.raises(InvalidState):
-        application_edits.edit_answers(db_session, admin, project, answers={"summary": "New."}, reason="Partner.")
+        application_edits.edit(
+            db_session,
+            reviewer,
+            project,
+            posted={**application_edits.values_of(project, project.current_revision), "write_up": "New."},
+            reason="Why not.",
+        )
 
 
-@pytest.mark.parametrize(
-    ("fields", "answers", "field"),
-    [
-        ({}, {"compute_use": "   "}, "compute_use"),
-        ({}, {"affiliation": "contest", "affiliation_detail": ""}, "affiliation_detail"),
-        ({}, {"open_source_blocked": True, "open_source_obstacles": ""}, "open_source_obstacles"),
-    ],
-)
-def test_an_answer_the_team_must_give_cannot_be_emptied(
-    db_session: Session, admin: Actor, member: Actor, fields: dict, answers: dict, field: str
-) -> None:
-    project = submitted_project(db_session, member, **fields)
+def test_the_edits_are_listed_by_revision(db_session, member, reviewer, weave: StubWeaveClient) -> None:
+    project = _submitted(db_session, member)
+    _edit(db_session, reviewer, project, summary="A rover for caves.", experience="We build robots.")
 
-    with pytest.raises(ValidationFailed) as caught:
-        application_edits.edit_answers(db_session, admin, project, answers=answers, reason="Partner ask.")
+    [record] = application_edits.edits_by_revision(db_session, project)[str(project.current_revision.id)]
 
-    assert set(caught.value.errors) == {field}
+    assert record.actor_id == reviewer.user.id
+    assert record.labels == ["One-sentence summary", "Who they are and their experience"]
+    assert record.reason == "Fixing a typo."
 
 
-def test_an_open_amendment_gets_the_change_unless_the_team_changed_that_answer(
-    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
-) -> None:
-    project = approved_project(db_session, weave, reviewer, member)
-    amendment = projects.start_amendment(db_session, member, project=project)
-    projects.update_draft(db_session, member, project=project, training_data="Our own scans, and a public set.")
-
-    application_edits.edit_answers(
-        db_session,
-        admin,
-        project,
-        answers={"compute_use": "Training, then tuning.", "training_data": "Scans only."},
-        reason="Partner ask.",
+def test_answers_stored_as_a_browser_sent_them_arent_changed_by_saving_them_back(db_session, member, reviewer) -> None:
+    project = new_project(
+        db_session, member, title="T" * 210, write_up="A rover.\r\nIt maps caves.  ", budget_requested_cents=10_000
     )
+    projects.submit(db_session, member, project=project, criteria_read=True)
+    revision = project.current_revision
 
-    assert amendment.compute_use == "Training, then tuning."
-    assert amendment.training_data == "Our own scans, and a public set."
+    edited = _edit(db_session, reviewer, project, write_up="A rover.\nIt maps caves.", compute_use="Fine-tuning.")
+
+    assert edited.fields == ("compute_use",)  # the long title and the CRLF write-up don't block or count
+    assert revision.write_up == "A rover.\r\nIt maps caves.  "
 
 
-def test_an_old_answer_that_breaks_a_rule_does_not_block_an_unrelated_change(
-    db_session: Session, admin: Actor, member: Actor
-) -> None:
-    project = submitted_project(db_session, member)
-    # A revision from before the team had to name the contest.
-    project.current_revision.affiliation = "contest"
-    project.current_revision.affiliation_detail = ""
-    db_session.flush()
+def test_a_fix_made_during_a_top_up_review_survives_its_rejection(db_session, member, reviewer, weave) -> None:
+    from krater.services import project_updates
 
-    assert application_edits.edit_answers(
-        db_session, admin, project, answers={"summary": "A clearer summary."}, reason="Partner ask."
-    ) == ["summary"]
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    approved = project.approved_revision
+    project_updates.request_topup(
+        db_session, member, project=project, amount_cents=5_000, reason="More scans.", criteria_read=True
+    )
+    topup = project.current_revision
+
+    edited = _edit(db_session, reviewer, project, training_data="Our own cave scans, 40 GB.")
+    project = _decide(db_session, reviewer, project, weave, ReviewDecision.REJECT, "Not yet.")
+
+    assert edited.revision is topup and edited.approved_fields == ("training_data",)
+    assert project.approved_revision is approved
+    assert approved.training_data == "Our own cave scans, 40 GB."
+
+
+def test_the_funder_packet_shows_the_edited_answers(db_session, member, reviewer, admin, weave) -> None:
+    from krater.services import funder_packet
+
+    project = _decide(db_session, reviewer, _submitted(db_session, member), weave)
+    _edit(db_session, reviewer, project, compute_use="Fine-tuning a small mapping model, weekly.")
+
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+
+    assert row.compute_use == "Fine-tuning a small mapping model, weekly."

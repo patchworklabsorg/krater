@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% import "projects/_application.html" as application with context %}
+
+{% block title %}Edit application{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}">&larr; Back to project</a>
+    <h1>Edit application</h1>
+    <p class="page-subtitle">
+      &ldquo;{{ project.title }}&rdquo;, revision {{ revision.number }}
+      ({{ "in review" if revision.outcome.value == "pending" else revision.outcome.value }}).
+    </p>
+  </div>
+</div>
+
+<section class="card form-card">
+  <p>
+    You're changing what the team submitted, in place. The team reads your reason, and the project's channel is told
+    what changed. Every version stays in the audit log.
+    {% if revision.outcome.value == "pending" %}Approvals already given still count.{% endif %}
+    {% if revision.outcome.value == "approved" %}The funder packet and the gallery show the new answers.{% endif %}
+  </p>
+  {% if team_draft %}
+    <p class="muted">The team has a draft open (revision {{ team_draft.number }}). It takes your change to any answer
+      they haven't changed themselves.</p>
+  {% endif %}
+  <p class="muted">The budget, the estimates and the amount asked for aren't edited here: they change only through a
+    review or an admin's budget action.</p>
+
+  <form method="post" action="/projects/{{ project.id }}/application/edit" class="form" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <fieldset class="form-fieldset">
+      <legend>The project</legend>
+      {{ application.text_field("title", "Project name", values, errors, maxlength=200) }}
+      {{ application.text_field("summary", "What is it, in one sentence?", values, errors, maxlength=summary_max) }}
+      {{ application.text_field("write_up", "What it is, what it builds on, and why it matters", values, errors,
+                                rows=10, limit=word_limits.write_up) }}
+      {{ application.text_field("repo_url", "Repo link", values, errors, placeholder="https://github.com/...") }}
+      {{ application.text_field("links", "Other links", values, errors, rows=3,
+                                hint="One full https:// link per line, " ~ max_links ~ " at most.") }}
+      <div class="field">
+        <fieldset class="choice-list">
+          <legend class="field-label">Part of a contest or with the help of a professor?</legend>
+          {% for value, label in (("none", "Neither"), ("contest", "A contest"), ("professor", "A professor"), ("both", "Both")) %}
+            <label class="choice">
+              <input type="radio" name="affiliation" value="{{ value }}"
+                     {% if values.affiliation == value %}checked{% endif %}> {{ label }}
+            </label>
+          {% endfor %}
+        </fieldset>
+        {% if errors.affiliation %}<p class="field-error">{{ errors.affiliation }}</p>{% endif %}
+      </div>
+      {{ application.text_field("affiliation_detail", "Which contest or professor", values, errors, rows=2) }}
+      <div class="field">
+        <fieldset class="choice-list">
+          <legend class="field-label">Anything stopping it being open source?</legend>
+          <label class="choice">
+            <input type="checkbox" name="open_source_blocked" value="yes"
+                   {% if values.open_source_blocked == "yes" %}checked{% endif %}> Yes
+          </label>
+        </fieldset>
+      </div>
+      {{ application.text_field("open_source_obstacles", "What stops it", values, errors, rows=3,
+                                hint="Cleared when the box above is unticked.") }}
+    </fieldset>
+
+    <fieldset class="form-fieldset">
+      <legend>The team and the compute</legend>
+      {{ application.text_field("experience", "Who they are and their experience", values, errors, rows=6,
+                                limit=word_limits.experience) }}
+      {{ application.text_field("compute_use", "How the compute is used", values, errors, rows=5) }}
+      {{ application.text_field("training_data", "Where the training data comes from", values, errors, rows=4) }}
+    </fieldset>
+
+    <div class="field">
+      <label for="reason">Why you're changing it</label>
+      <textarea id="reason" name="reason" rows="3" maxlength="{{ reason_max }}"
+        {%- if errors.reason %} aria-invalid="true"{% endif %}>{{ reason }}</textarea>
+      <p class="field-hint">The team reads this, on the project page and in its channel.</p>
+      {% if errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
+    </div>
+
+    <div class="action-row">
+      <button type="submit" class="button button--primary">Save changes</button>
+      <a class="button" href="/projects/{{ project.id }}">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/application-form.js" defer></script>
+{% endblock %}
