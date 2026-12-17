@@ -34,10 +34,10 @@
       </select>
       {% if active and errors[prefix ~ "_gpu"] %}<p class="field-error">{{ errors[prefix ~ "_gpu"] }}</p>{% endif %}
     </div>
-    <div data-machine="gpu">
+    <div class="form-grid" data-machine="gpu">
       {{ compute_field(prefix, "gpu_count", "How many GPUs", none if team_cpu else (estimate.accelerator_count or 1), inputs, posted, errors, active, "numeric", "1") }}
     </div>
-    <div data-machine="cpu">
+    <div class="form-grid" data-machine="cpu">
       <p class="field-hint">CPU only: what each instance needs, and how many run at once.</p>
       {{ compute_field(prefix, "cpu_cores", "Cores per instance", estimate.cpu_cores if team_cpu else none, inputs, posted, errors, active, "numeric", "Required") }}
       {{ compute_field(prefix, "memory_gb", "RAM per instance (GB)", ("%g" | format(estimate.memory_gb)) if team_cpu and estimate.memory_gb else none, inputs, posted, errors, active, "decimal", "Not given") }}
