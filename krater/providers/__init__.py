@@ -297,3 +297,49 @@ register(
         create_request=_vast_create_request,
     )
 )
+
+
+def _lambda_client(settings: Settings) -> ComputeProvider | None:
+    # Imported here: `krater.lambda_cloud` builds on this package's errors.
+    from krater.lambda_cloud import get_lambda_client
+
+    del settings  # get_lambda_client reads the same settings
+    return get_lambda_client()
+
+
+def _lambda_create_request(launch: Launch) -> Any:
+    from krater.lambda_cloud.launch import create_request
+
+    return create_request(launch)
+
+
+#: Lambda's GPU cloud (docs/compute/lambda.md): whole VMs on demand at fixed prices, nothing else. No stop and start
+#: (so no boxes), no bids, no spot, no usage API, and no self-stop: a key that can terminate one machine can terminate
+#: them all, and a shutdown from inside keeps billing, so Krater's own reaper and caps end its machines. Paid from
+#: Lambda's credit grant, not cash.
+register(
+    ProviderInfo(
+        name="lambda",
+        title="Lambda",
+        capabilities=Capabilities(
+            on_demand=True,
+            interruptible=False,
+            bids=False,
+            outbid_pauses=False,
+            stop_start=False,
+            ssh=False,
+            self_stop=False,
+            charges=False,
+            search_quota=False,
+        ),
+        self_stop_method=None,
+        client=_lambda_client,
+        create_request=_lambda_create_request,
+        gpu_names=frozenset(
+            {"A10", "A100 PCIE", "A100 SXM4", "RTX A6000", "Q RTX 6000", "H100 PCIE", "H100 SXM", "Tesla V100", "B200"}
+        ),
+        machine_is_host=False,
+        cpu_only=True,
+        funding="credits",
+    )
+)

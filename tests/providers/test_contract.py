@@ -9,8 +9,8 @@ import httpx
 import pytest
 
 from krater import providers
+from krater.lambda_cloud import launch as lambda_launch
 from krater.lambda_cloud.fake import FakeLambda
-from krater.lambda_cloud.types import LaunchRequest
 from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer, cpu_offer
 from krater.vast.client import VastClient
 from krater.vast.fake import API_HOST, FakeVast
@@ -93,11 +93,6 @@ LAMBDA_CAPABILITIES = providers.Capabilities(
 )
 
 
-def _lambda_request(launch: providers.Launch) -> LaunchRequest:
-    # A stand-in for the launch package's cloud-init: the runner's environment rides in the user data.
-    return LaunchRequest(label=launch.label, user_data=f"#cloud-config\n# {launch.bootstrap[:20]} {launch.env}\n")
-
-
 def _lambda() -> Harness:
     fake = FakeLambda()
     state = {"lose_create": False, "time_out": False}
@@ -123,7 +118,8 @@ def _lambda() -> Harness:
         capabilities=LAMBDA_CAPABILITIES,
         self_stop_method=None,
         client=lambda settings: client,
-        create_request=_lambda_request,
+        create_request=lambda_launch.create_request,
+        cpu_only=True,
         machine_is_host=False,
     )
     return Harness(

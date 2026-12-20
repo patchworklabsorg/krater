@@ -167,7 +167,6 @@ def test_search_filters(client: LambdaClient) -> None:
     assert ids(max_price_microusd=1_090_000) == ["gpu_1x_rtx6000@us-west-1", "gpu_1x_a6000@us-south-1"]
     assert ids(min_cuda=13.0) == [] and ids(min_cuda=12.0)
     assert ids(machine_id="1") == [] and ids(min_direct_ports=1) == []
-    assert ids(num_gpus=0, min_cpu_cores=4) == []  # no CPU-only types
 
 
 def test_configured_regions_limit_offers(fake: FakeLambda) -> None:
@@ -324,17 +323,30 @@ def test_a_429_is_rate_limited_with_retry_after(fake: FakeLambda, client: Lambda
     assert limited.value.retry_after == 5 and client.list_instances() == []
 
 
-def test_two_launches_within_twelve_seconds_are_rate_limited(fake: FakeLambda) -> None:
+def test_launches_wait_out_lambdas_twelve_second_gap(fake: FakeLambda) -> None:
     fake.launch_limit = True
     client = fake.client()
+    start = fake.now
     client.create_instance(A10, _request("krater-test-00001-"))
+    fake.advance_clock(5)
 
-    with pytest.raises(LambdaRateLimitedError) as limited:
-        client.create_instance(A10, _request("krater-test-00002-"))
-
-    assert limited.value.retry_after == 12
-    fake.advance_clock(12)
     client.create_instance(A10, _request("krater-test-00002-"))
+
+    assert fake.now == start + 12 and len(fake.instances) == 2
+    fake.advance_clock(30)
+    client.create_instance(A10, _request("krater-test-00003-"))
+    assert fake.now == start + 42  # no wait once the gap has passed
+
+
+def test_a_rate_limited_launch_is_a_refusal_not_a_lost_answer(fake: FakeLambda, client: LambdaClient) -> None:
+    fake.throttle()
+
+    with pytest.raises(LambdaRequestFailedError) as refused:
+        client.create_instance(A10, _request())
+
+    assert refused.value.error == "global/rate-limited" and refused.value.status_code == 429
+    assert not refused.value.may_have_happened and not refused.value.unavailable
+    assert fake.instances == {}
 
 
 def test_stop_start_and_bids_are_refused_without_asking_lambda(fake: FakeLambda, client: LambdaClient) -> None:
@@ -410,7 +422,21 @@ def test_production_refuses_a_fake_lambda() -> None:
         )
 
 
-def test_lambda_is_not_a_registered_provider_yet() -> None:
+def test_lambda_is_registered_on_demand_only_and_paid_from_credits() -> None:
     from krater import providers
 
-    assert "lambda" not in providers.registered()
+    info = providers.info("lambda")
+    assert info is not None and info.title == "Lambda" and info.funding == "credits"
+    can = info.capabilities
+    assert can.on_demand and not (can.interruptible or can.bids or can.boxes or can.self_stop or can.charges)
+    assert info.self_stop_method is None and not info.machine_is_host and info.cpu_only
+    assert "Q RTX 6000" in info.gpu_names and "GH200" not in info.gpu_names
+
+
+def test_cpu_only_searches_find_cpu_types(client: LambdaClient) -> None:
+    (cpu,) = client.search_offers(OfferQuery(rental_type="ondemand", num_gpus=0, min_cpu_cores=4))
+
+    assert (cpu.id, cpu.gpu_name, cpu.num_gpus, cpu.gpu_ram_mb) == ("cpu_4x_general@us-east-1", gpus.CPU, 0, None)
+    assert cpu.on_demand_price == Decimal("0.20")
+    assert client.search_offers(OfferQuery(rental_type="ondemand", num_gpus=0, min_cpu_cores=8)) == []
+    assert client.search_offers(OfferQuery(rental_type="ondemand", num_gpus=0, gpu_names=("A10",))) == []

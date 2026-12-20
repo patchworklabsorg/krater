@@ -12,7 +12,8 @@ It models what costs money to get wrong, with levers for each:
 - a revoked key (`revoke_key`).
 
 Every request is kept in `requests` (method, path, JSON body). The instance-type names and descriptions are made up in
-Lambda's style; the prices are Lambda's published per-GPU prices (lambda.com/pricing, 2026-12-19) times the GPUs.
+Lambda's style; the prices are Lambda's published per-GPU prices (lambda.com/pricing, 2026-12-19) times the GPUs. The
+`gpu_description` strings are the forms a live account saw on 2026-12-20 ("N/A" for a CPU type).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ FAKE_TYPES: tuple[tuple[str, str, int, int, int, int, int, str, tuple[str, ...]]
     ("gpu_1x_gh200", "GH200 (96 GB)", 1, 259, 64, 432, 4096, "arm64", ("us-east-3",)),
     ("gpu_2x_h100_sxm5", "H100 (80 GB SXM5)", 2, 958, 52, 450, 5632, "x86_64", ()),  # no capacity anywhere
     ("gpu_8x_v100", "Tesla V100 (16 GB)", 8, 632, 88, 448, 5939, "x86_64", ("us-south-1",)),
+    ("cpu_4x_general", "N/A", 0, 20, 4, 16, 100, "x86_64", ("us-east-1",)),
 )
 
 
@@ -121,6 +123,7 @@ class FakeLambda:
             base_url=f"https://{API_HOST}",
             http_client=httpx.Client(transport=transport if transport is not None else self.transport()),
             clock=lambda: self.now,
+            sleep=self.advance_clock,
         )
 
     # -- Levers --------------------------------------------------------------------------------------

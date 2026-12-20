@@ -4,8 +4,9 @@ Rules it follows, from Lambda's API reference:
 
 - `https://cloud.lambda.com/api/v1/...`, the key as `Authorization: Bearer`. Answers are `{"data": ...}`; errors
   `{"error": {"code", "message", "suggestion"}}`, and Krater branches on `code`.
-- About one request a second, and one launch every 12 seconds; a 429 (`global/rate-limited`) says when to retry in
-  `Retry-After`. Instance types (every type, its price and the regions with capacity) are one call, kept for
+- About one request a second, and one launch every 12 seconds (the client waits out the gap); a 429
+  (`global/rate-limited`) says when to retry in `Retry-After`, and a rate-limited launch is a refusal (nothing was
+  made). Instance types (every type, its price and the regions with capacity) are one call, kept for
   `catalog_seconds` so a scheduler pass searching for many jobs asks once.
 - There is no stop or start: a machine runs, and bills, until it's terminated. `stop_instance` and `start_instance`
   refuse, and Lambda's registration says it can't stop machines.
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "https://cloud.lambda.com"
 #: How long one instance-types answer serves searches.
 CATALOG_SECONDS = 60.0
+#: Lambda's launch limit: one every 12 seconds.
+LAUNCH_GAP = 12.0
 
 
 class LambdaClient:
@@ -65,6 +68,7 @@ class LambdaClient:
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
         catalog_seconds: float = CATALOG_SECONDS,
     ) -> None:
         if not api_key:
@@ -75,6 +79,8 @@ class LambdaClient:
         self._base_url = base_url.rstrip("/")
         self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
         self._clock = clock
+        self._sleep = sleep
+        self._last_launch: float | None = None
         self._catalog_seconds = catalog_seconds
         self._catalog: tuple[float, list[InstanceType]] | None = None
         self._unnamed: set[str] = set()
@@ -107,8 +113,8 @@ class LambdaClient:
         on demand only: an interruptible search finds nothing."""
         if query.rental_type == "bid" or query.machine_id is not None or query.min_direct_ports > 0:
             return []
-        if query.num_gpus == 0:
-            return []  # Lambda has no CPU-only types
+        if query.num_gpus == 0 and query.gpu_names:
+            return []
         if query.min_cuda is not None and query.min_cuda > IMAGE_CUDA:
             return []
         wanted = _wanted_gpus(query.gpu_names)
@@ -116,7 +122,7 @@ class LambdaClient:
         for kind in self.instance_types():
             if kind.architecture != "x86_64" or kind.gpus != query.num_gpus or kind.storage_gib < query.disk_gb:
                 continue  # an arm64 type (GH200) can't run the runner or most images
-            named = canonical_gpu(kind.gpu_description)
+            named = (gpus.CPU, None) if kind.gpus == 0 else canonical_gpu(kind.gpu_description)
             if named is None:
                 if kind.name not in self._unnamed:
                     self._unnamed.add(kind.name)
@@ -127,7 +133,7 @@ class LambdaClient:
             gpu_name, gpu_ram_mb = named
             if wanted is not None and gpu_name not in wanted:
                 continue
-            if query.min_gpu_ram_gb is not None and gpu_ram_mb < query.min_gpu_ram_gb * 1000:
+            if query.min_gpu_ram_gb is not None and (gpu_ram_mb or 0) < query.min_gpu_ram_gb * 1000:
                 continue
             if query.min_cpu_cores is not None and kind.vcpus < query.min_cpu_cores:
                 continue
@@ -149,7 +155,16 @@ class LambdaClient:
             raise TypeError("LambdaClient.create_instance takes a LaunchRequest")
         instance_type, region = parse_offer_id(offer_id)
         body = launch_body(request, instance_type=instance_type, region=region, ssh_key_name=self._ssh_key_name)
-        data = self._request("POST", "/api/v1/instance-operations/launch", json=body)
+        if self._last_launch is not None:
+            wait = LAUNCH_GAP - (self._clock() - self._last_launch)
+            if wait > 0:
+                self._sleep(wait)  # Lambda takes one launch every 12 seconds
+        self._last_launch = self._clock()
+        try:
+            data = self._request("POST", "/api/v1/instance-operations/launch", json=body)
+        except LambdaRateLimitedError as exc:
+            # Lambda launched nothing: refuse, so the scheduler requeues the job rather than looking for a machine.
+            raise LambdaRequestFailedError(str(exc), status_code=429, error="global/rate-limited") from exc
         ids = data.get("instance_ids") if isinstance(data, dict) else None
         if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str):
             # Lambda took the launch: the next pass finds the machine by its label.

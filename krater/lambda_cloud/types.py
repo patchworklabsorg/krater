@@ -19,10 +19,10 @@ from krater.providers.types import Instance, Offer
 LABEL_TAG = "krater-label"
 #: Lambda's longest instance name.
 MAX_NAME = 64
-#: The newest CUDA Krater assumes the default image's driver runs. **Assumed**, not documented: Lambda doesn't
-#: publish the Lambda Stack image's driver (docs/compute/lambda.md, "Still open"). Lower than it may be, so a job
-#: built for a newer CUDA waits for Vast rather than failing on Lambda.
-IMAGE_CUDA = 12.4
+#: The newest CUDA Krater lets a job ask for on Lambda. Lambda Stack ships the CUDA 12.8 toolkit, whose driver runs
+#: 12.8 at least; a live RTX 6000 (2026-12-20) had driver 580.105 (CUDA 13.0). Kept at the documented 12.8 until more
+#: types are seen.
+IMAGE_CUDA = 12.8
 
 
 def offer_id(instance_type: str, region: str) -> str:
