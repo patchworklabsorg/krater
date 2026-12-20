@@ -888,13 +888,25 @@ def _stash_archive() -> None:
         if result is not None and result.stopped and result.stopped != "rate_limited":
             # Nothing gets through until someone fixes the setup, so count it towards the alert like a crash.
             _report_failure("stash", _STASH_STOPPED.get(result.stopped, _STASH_STOPPED_HTTP).format(result.stopped))
-        if result is not None and (result.archived or result.retried or result.failed or result.refreshed):
+        if result is not None and (
+            result.archived
+            or result.retried
+            or result.failed
+            or result.refreshed
+            or result.follows_sent
+            or result.follows_retried
+            or result.follows_refreshed
+        ):
             logger.info(
-                "krater stash_archive: archived %d, retry %d, failed %d, refreshed %d",
+                "krater stash_archive: archived %d, retry %d, failed %d, refreshed %d; "
+                "follows sent %d, retry %d, refreshed %d",
                 result.archived,
                 result.retried,
                 result.failed,
                 result.refreshed,
+                result.follows_sent,
+                result.follows_retried,
+                result.follows_refreshed,
             )
     except Exception as exc:
         logger.exception("krater.stash_archive failed")

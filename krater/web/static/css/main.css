@@ -2514,6 +2514,17 @@ fieldset.choice-list legend {
   color: var(--text-muted);
 }
 
+/* The repository's follow in Stash (krater.services.stash_follows): its status, copies and timeline. */
+.archives__follow {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
 /* Help (/help): the guides in docs/guides. A guide keeps its own h2-h4 headings, with ids for its contents list;
    the sticky header would cover a heading jumped to, so it stops a little lower. */
 .help-list {

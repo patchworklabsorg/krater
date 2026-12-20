@@ -4,6 +4,8 @@ Stash ([patchworklabsorg/stash](https://github.com/patchworklabsorg/stash)) is t
 URL and keeps a durable copy of what was at that URL: a web page, a repository, a document, a video. Krater asks Stash
 to archive every link of the project a team gives it (the repository, the demo, slides and other links, the links in
 the write-up and in progress updates), so a reviewer can see what was submitted after the member changes or deletes it.
+While a project is approved, Krater also asks Stash to follow its repository, so Stash archives it again on a
+schedule and a reviewer can see how the project grew ("Following the repository").
 
 The contract is Stash's `docs/api.md`. The `stash` scope is a Weave `client_credentials` scope on the Krater app.
 
@@ -48,10 +50,13 @@ Code map:
 | `krater.models.StashArchive` | The `stash_archives` table: one row per project and URL, in `seq` order |
 | `krater.services.stash_archives` | Which links of a submission or an update get a row, the backfill, and what the page says about each |
 | `krater.backfill_stash_archives` | The one-off command that runs the backfill |
-| `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}` and `GET .../api/v1/access`. The only code that knows Stash's URLs |
+| `krater.models.StashFollow` | The `stash_follows` table: one row per project and followed URL |
+| `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
+| `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, and `POST .../follows`, `GET` and `DELETE .../follows/{id}`. The only code that knows Stash's URLs |
 | `krater.stash.access` | `AccessChecker`: the fail-open access check of one request |
 | `krater.services.repo_access` | Which link the access check asks about, and the field error it gives |
-| `krater.stash.sender` | Order, locks, retries, backoff and the status refresh |
+| `krater.stash.sender` | Order, locks, retries, backoff and the status refresh. Each run also runs `krater.stash.follows` |
+| `krater.stash.follows` | Sends the follows' actions and reads the running follows back |
 | `krater.weave` (`WeaveClient.stash_token`) | The client_credentials token with the `stash` scope |
 | `krater.worker.app` | `stash_archive` (every minute) and `stash_archive_now` (the kick after a commit) |
 
@@ -235,10 +240,107 @@ share. Make it public, or send a public URL."
 Stash pages need a signed-in person with Stash's `viewer` role. Krater doesn't check that: a reviewer without it sees
 Stash's sign-in page.
 
+## Following the repository
+
+A follow makes Stash archive a URL again and again until the follow ends (Stash's `docs/api.md`, "Follow a URL over
+time"). Stash looks at the source every 6 hours: a GitHub repository gets a new archive after each new push. Krater
+drives the follow of each approved project's repository (`projects.repo_url`). The demo and the other links are not
+followed in this version: they get one archive each, as above.
+
+### When Krater starts, renews and stops it
+
+`krater.services.stash_follows.sync` decides, in the transaction that changes the project, and writes the decision
+on the project's `stash_follows` row as `action`. The worker sends it later, so a member's request never waits on
+Stash.
+
+| Event | Where | What the row gets |
+| --- | --- | --- |
+| The proposal is approved | `projects.record_review`, `projects.admin_decide` | A new row for the repository, `action` `renew` (start) |
+| The team posts a progress update | `project_updates.post` | `renew` |
+| The team submits an amendment or a top-up | `projects.submit` | `renew` |
+| A review, a completion submission, a reviewer's edit | `projects`, `application_edits` | `renew` only when Stash stopped or ended the follow, or it is not running yet |
+| The repository link changes (an amendment, or a reviewer's edit) | `projects.submit`, `application_edits.edit` | The old row `stop`, a new row for the new URL `renew` |
+| The completion is approved | `projects.record_review`, `projects.admin_decide` | `stop` |
+| The project is withdrawn | `projects.withdraw` | `stop` |
+
+Krater follows the repository in the statuses in which the team works on an approved project: `approved`,
+`pending_completion_review` and `completion_changes_requested`. A link with a user name or password is not followed,
+for the same reason it is not archived.
+
+**Renewals.** Krater has no program or cohort end date, so it sends no `ends_at`. Each start or renewal makes the
+follow last 90 days from that call (Stash's default). A team that posts an update or an amendment at least once in 90
+days keeps its repository followed until the project ends; a quiet project's follow ends by itself, and the next
+update starts it again. A renewal also starts a follow Stash stopped (at 100 archives, say). If Krater gets a program
+end date one day, `StashClient.create_follow` already takes `ends_at`.
+
+A stop for a follow Stash never confirmed sends nothing. If a request did reach Stash and its answer was lost, that
+follow ends by itself after 90 days.
+
+### The request
+
+```json
+{
+  "url": "https://github.com/someone/project",
+  "reference": {
+    "patch": "ganymede",
+    "project": "<the Krater Project.id>",
+    "project_title": "Rover",
+    "source": "repo_url",
+    "submitter": "PWL5A1B2C3D4",
+    "team": "PWL5A1B2C3D4 PWL9F8E7D6C5",
+    "project_url": "{KRATER_BASE_URL}/projects/<Project.id>"
+  }
+}
+```
+
+`reference.project` keys the follow in Stash: one per caller, URL and project. The same request again is a renewal
+(`200`), so a retry never makes a second follow. Stash copies the reference onto each archive the follow makes, so a
+search in Stash for the project finds them too.
+
+### Delivery
+
+The follows go in the same worker run as the archives, first, with the same token. A run makes at most
+`KRATER_STASH_BATCH_SIZE` requests that change something and as many reads, follows and archives together. Each
+row is taken with `SELECT ... FOR UPDATE SKIP LOCKED`, one row per transaction, oldest first; `sync` locks the rows
+it changes, so it never undoes an answer the worker is writing.
+
+| Stash answers | `renew` (`POST /api/v1/follows`) | `stop` (`DELETE /api/v1/follows/{id}`) |
+| --- | --- | --- |
+| `201`, `200` | Done. The row keeps the follow's id, state, end time, count and timeline | Done (`200`). The state is `stopped` |
+| `403 not_owner`, `404 not_found` | Retry with backoff, and the run stops (a configuration error) | Done: there is nothing of Krater's to stop. A `404` makes the state `missing` |
+| `5xx`, no answer | Retry with backoff | Retry with backoff |
+| `429` | Wait `Retry-After`; no attempt counted; the run stops | The same |
+| `401`, another `403`, another `4xx` | Retry with backoff; the run stops and logs a configuration error (`401` also drops the token) | The same |
+| `422`, `413` | Done, no follow. The page says "Not followable" | (not sent) |
+
+The backoff is the archives' one: 30 seconds, then twice as long each time, up to 1 hour.
+
+**The read-back.** Each run reads back the running follows (state `active`, nothing to send) that nobody read for an
+hour, least recently read first, so the page shows how many archives each made. A `404 not_found` means an admin
+deleted the follow in Stash: the state becomes `missing`, and the next renewal starts a new follow. A `429` ends the
+reads for this run. A follow that is `stopped` or `ended` is not read again.
+
+### What reviewers see
+
+The repository's line under "Archived copies" also shows the follow, with the number of archives it made and a link
+to Stash's timeline of the URL:
+
+| Row | Status on the page |
+| --- | --- |
+| `renew` sent, no answer yet | Follow pending |
+| Stash state `active` | Followed |
+| Stash state `ended` | Follow ended |
+| Stash state `stopped`, or Krater stopped it | Follow stopped |
+| Stash answered `404` | Follow removed |
+| Stash answered `422` or `413` | Not followable |
+
+A follow Krater dropped before Stash had it shows nothing. The team sees nothing of the follow.
+
 ## When `KRATER_STASH_URL` is blank
 
-The services still write every row. The sender does nothing and logs once per worker process that the links wait.
-When an operator sets `KRATER_STASH_URL`, the worker sends the backlog, oldest first. Nothing is lost.
+The services still write every row, archives and follows. The sender does nothing and logs once per worker process
+that the links wait. When an operator sets `KRATER_STASH_URL`, the worker sends the backlog, oldest first. Nothing
+is lost.
 
 In production `KRATER_STASH_URL` must be blank or an `https://` URL. In stub mode the Stash token is a fixed fake
 (`stub-stash-token`), and a real Stash refuses it.
@@ -261,7 +363,7 @@ Settings:
 | `KRATER_STASH_URL` | blank | Stash's base URL. Blank means "don't archive yet" |
 | `KRATER_STASH_TIMEOUT_SECONDS` | `10` | The HTTP timeout for each request |
 | `KRATER_STASH_ACCESS_TIMEOUT_SECONDS` | `15` | The read timeout of the access check at submit (connecting gets 3 seconds). Stash answers in about 10 seconds at most; past this, the link is taken unchecked |
-| `KRATER_STASH_BATCH_SIZE` | `30` | The most archive requests, and the most status reads, one run makes |
+| `KRATER_STASH_BATCH_SIZE` | `30` | The most requests that change something (archives and follows), and the most reads, one run makes |
 
 The Weave token uses the same `KRATER_WEAVE_CLIENT_ID` and `KRATER_WEAVE_CLIENT_SECRET` as sign-in, the directory
 and Quilt.
@@ -272,7 +374,9 @@ A worker run that ends in an error, or that stops because of the setup (no token
 status), counts towards the admin alert "Archiving submission links in Stash keeps failing"
 (`krater.services.ops_alerts`, key `stash`). A row Krater has been trying to send for 30 minutes opens "Archive
 requests to Stash are backing up" (`stash_backlog`). A `422` from Stash is not an error: the page shows the link as
-not archivable, and the worker logs a warning. A `429` is not an error either.
+not archivable, and the worker logs a warning. A `429` is not an error either. The backlog alert counts archive
+rows only: a follow that keeps failing shows in the worker's log, and a setup fault opens the "stash" alert as for
+the archives.
 
 ## Backfill
 
@@ -296,4 +400,6 @@ tell which repository link was submitted, so it skips that project's repository 
 - Krater archives links only. A file the team uploads (the primary image, the write-up's images) stays in Krater's
   own storage.
 - Links in reviews, Slack and the team's compute jobs are not archived.
+- Only the repository link is followed. The backfill adds no follows: a project approved before this release gets
+  its follow at its next update, amendment or review.
 - There is no admin Retry for a `failed` row: Stash refused the URL itself, so the member has to submit another link.

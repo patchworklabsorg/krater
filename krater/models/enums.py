@@ -105,6 +105,14 @@ class StashArchiveState(enum.StrEnum):
     SKIPPED = "skipped"  # never asked: the project was withdrawn before Stash was asked
 
 
+class StashFollowAction(enum.StrEnum):
+    """What Krater still has to tell Stash about a `StashFollow` row. `None` on the row means nothing. See
+    `docs/stash-integration.md` "Following the repository"."""
+
+    RENEW = "renew"  # POST /api/v1/follows: start the follow, or move its end time and start it again
+    STOP = "stop"  # DELETE /api/v1/follows/{id}
+
+
 class ApprovalStage(enum.StrEnum):
     PROPOSAL = "proposal"
     COMPLETION = "completion"

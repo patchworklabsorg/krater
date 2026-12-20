@@ -53,6 +53,7 @@ from krater.services import (
     grants,
     quilt_events,
     stash_archives,
+    stash_follows,
     teams,
 )
 from krater.services.actor import Actor
@@ -420,6 +421,8 @@ def submit(session: Session, actor: Actor, *, project: Project, criteria_read: b
     session.flush()
     quilt_events.sync_project(session, project)
     stash_archives.sync_project(session, project)
+    # An amendment says the team still works on the project: renew the follow (to its new repository, if it moved).
+    stash_follows.sync(session, project, renew=draft.kind is RevisionKind.AMENDMENT)
     return project
 
 
@@ -640,6 +643,7 @@ def submit_completion(session: Session, actor: Actor, *, project: Project) -> Pr
     session.flush()
     quilt_events.sync_project(session, project)
     stash_archives.sync_project(session, project)
+    stash_follows.sync(session, project)
     return project
 
 
@@ -781,6 +785,7 @@ def record_review(
         _apply_approve(session, actor, revision, weave_client=weave_client)
 
     quilt_events.sync_project(session, project)
+    stash_follows.sync(session, project)  # an approval starts the follow, a completion stops it
     return review
 
 
@@ -1097,6 +1102,7 @@ def admin_decide(
         reason=reason,
     )
     quilt_events.sync_project(session, project)
+    stash_follows.sync(session, project)  # an approval starts the follow, a completion stops it
     return revision
 
 
@@ -1327,6 +1333,7 @@ def withdraw(session: Session, actor: Actor, *, project: Project, reason: str | 
     session.flush()
     quilt_events.sync_project(session, project)
     stash_archives.cancel_pending(session, project)
+    stash_follows.sync(session, project)  # stops the follow
     return project
 
 

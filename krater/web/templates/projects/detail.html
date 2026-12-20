@@ -304,6 +304,15 @@
             <span>{{ archive.url }}</span>
           {% endif %}
           {% if archive.detail %}<span class="archives__detail">{{ archive.detail }}</span>{% endif %}
+          {% set follow = stash_follows.get(archive.url) %}
+          {% if follow %}
+            {# Stash archives the repository again on a schedule while the team works on the project. #}
+            <span class="archives__follow">
+              <span class="badge badge--{{ follow.tone }}">{{ follow.label }}</span>
+              <span>{{ follow.archives_count }} {{ "copy" if follow.archives_count == 1 else "copies" }}</span>
+              {% if follow.timeline_url %}<a href="{{ follow.timeline_url }}">Timeline</a>{% endif %}
+            </span>
+          {% endif %}
         </li>
       {% endfor %}
     </ul>

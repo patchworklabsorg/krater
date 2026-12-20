@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from krater.models import StashArchiveState
-from krater.services import stash_archives
+from krater.services import stash_archives, stash_follows
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
 
 REPO = "https://github.com/someone/rover"
@@ -148,3 +148,61 @@ def test_a_project_without_links_shows_no_archive_section(client: TestClient, lo
 
     assert response.status_code == 200
     assert "Archived copies" not in response.text
+
+
+TIMELINE = "https://stash.test/archives/timeline?url=https%3A%2F%2Fgithub.com%2Fsomeone%2Frover"
+
+
+def _followed(db_session: Session, project, *, archives_count: int) -> None:
+    """What the worker leaves once Stash follows the repository and has made `archives_count` copies."""
+    [row] = stash_follows.for_project(db_session, project)
+    row.action = None
+    row.follow_id = "fol_4k8xJm2pN9qW"
+    row.follow_state = "active"
+    row.archives_count = archives_count
+    row.timeline_url = TIMELINE
+    db_session.flush()
+
+
+def test_a_reviewer_sees_that_stash_follows_the_repository(
+    client: TestClient, db_session: Session, login_as, approved_project
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB), title="Rover", repo_url=REPO)
+    _archived(db_session, project)
+    _followed(db_session, project, archives_count=3)
+
+    response = client.get(f"/projects/{project.id}")
+
+    assert response.status_code == 200
+    assert "Followed</span>" in response.text
+    assert "3 copies" in response.text
+    assert f'<a href="{TIMELINE.replace("&", "&amp;")}">Timeline</a>' in response.text
+
+
+def test_a_follow_on_its_way_reads_as_pending(
+    client: TestClient, db_session: Session, login_as, approved_project
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB), title="Rover", repo_url=REPO)
+
+    login_as(ADMIN_SUB)
+    response = client.get(f"/projects/{project.id}")
+
+    assert "Follow pending</span>" in response.text
+    assert "0 copies" in response.text
+    assert "Timeline" not in response.text
+
+
+def test_the_team_does_not_see_the_follow(client: TestClient, db_session: Session, login_as, approved_project) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB), title="Rover", repo_url=REPO)
+    _archived(db_session, project)
+    _followed(db_session, project, archives_count=1)
+
+    login_as(MEMBER_SUB)
+    response = client.get(f"/projects/{project.id}")
+
+    assert response.status_code == 200
+    assert "Followed" not in response.text
+    assert TIMELINE not in response.text

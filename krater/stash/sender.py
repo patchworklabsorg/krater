@@ -10,6 +10,8 @@ Rules (see `docs/stash-integration.md`, "Delivery"):
   too, but they are a configuration error: the run stops and logs it. 422 and 413 fail for good: the URL can't be
   archived.
 - A member's request never waits on Stash, and a submission never fails because Stash is down: the rows wait.
+- The same run sends the follows' actions first and reads the running follows back (`krater.stash.follows`), within
+  the same budget: at most `limit` requests that change something and `limit` reads.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from sqlalchemy.orm import Session
 from krater.config import Settings
 from krater.models import StashArchive, StashArchiveState
 from krater.models.stash_archive import FINAL_ARCHIVE_STATUSES
+from krater.stash import follows
 from krater.stash.client import StashClient, StashResponse
 from krater.weave import WeaveClient, WeaveUnavailableError
 
@@ -84,6 +87,9 @@ class DeliveryResult:
     retried: int = 0
     failed: int = 0
     refreshed: int = 0
+    follows_sent: int = 0  # follow starts, renewals and stops Stash took
+    follows_retried: int = 0
+    follows_refreshed: int = 0  # follows read back whose state or count changed
     stopped: str | None = None  # why the run stopped early, if it did
 
 
@@ -240,6 +246,15 @@ def _config_error(response: StashResponse) -> None:
     )
 
 
+def _stop_for_follows(result: DeliveryResult, stopped: str, status: int | None, weave_client: WeaveClient) -> None:
+    """A follow request stopped the run: a rate limit, or a configuration error (`status`) to log."""
+    result.stopped = stopped
+    if status is not None:
+        if status == 401:
+            weave_client.invalidate_stash_token()
+        _config_error(StashResponse(status=status))
+
+
 def deliver(
     session: Session,
     client: StashClient,
@@ -259,7 +274,23 @@ def deliver(
         result.stopped = "no_token"
         return result
 
-    for _ in range(limit):
+    sent, retried, status, stopped = follows.send(
+        session,
+        client,
+        token,
+        limit=limit,
+        base_url=base_url,
+        patch=PATCH,
+        now=now,
+        backoff=backoff,
+        retry_after=_retry_after,
+    )
+    result.follows_sent, result.follows_retried = sent, retried
+    if stopped is not None:
+        _stop_for_follows(result, stopped, status, weave_client)
+        return result
+
+    for _ in range(max(limit - sent - retried, 0)):
         current = now()
         row = next_row(session, current)
         if row is None:
@@ -288,7 +319,12 @@ def deliver(
             result.stopped = f"http_{response.status}"
             return result
 
-    _refresh(session, client, token, result, limit=limit, weave_client=weave_client, now=now)
+    read, changed, status, stopped = follows.refresh(session, client, token, limit=limit, now=now)
+    result.follows_refreshed = changed
+    if stopped is not None:
+        _stop_for_follows(result, stopped, status, weave_client)
+        return result
+    _refresh(session, client, token, result, limit=max(limit - read, 0), weave_client=weave_client, now=now)
     return result
 
 
