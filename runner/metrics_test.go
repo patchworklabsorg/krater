@@ -513,3 +513,25 @@ func TestReadsTheRealCgroup(t *testing.T) {
 		t.Fatalf("memory: ok %v, %d of %d, oom ok %v", after.memOK, after.mem, after.memLimit, after.oomOK)
 	}
 }
+
+func TestARecordIsMadeEveryMinuteNotEveryMinuteAndASample(t *testing.T) {
+	m := &Metrics{SampleEvery: 15 * time.Second, RecordEvery: time.Minute}
+	t0 := time.Now()
+	var closedAt []int
+	for sec := 0; sec <= 240; sec += 15 {
+		at := t0.Add(time.Duration(sec) * time.Second)
+		m.add(sample{at: at, cpu: time.Duration(sec) * time.Second, cpuOK: true, cpuLimit: 4})
+		if m.recordDue(at) {
+			m.closeRecord()
+			closedAt = append(closedAt, sec)
+		}
+	}
+	if got, want := closedAt, []int{60, 120, 180, 240}; len(got) != len(want) || got[0] != 60 || got[3] != 240 {
+		t.Fatalf("records closed at %v seconds, want %v", got, want)
+	}
+	for _, r := range m.ring {
+		if r.Seconds != 60 {
+			t.Fatalf("record %d spans %v seconds, want 60", r.Seq, r.Seconds)
+		}
+	}
+}
