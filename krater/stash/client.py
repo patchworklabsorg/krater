@@ -70,7 +70,8 @@ class StashClient:
 
     def check_access(self, url: str, *, token: str) -> AccessResponse:
         """Ask Stash whether it can read the GitHub repository at `url` (Stash asks GitHub with pwlbot's token).
-        Stash caches nothing: ask again after the team invites the bot."""
+        Stash keeps a `readable` answer for 10 minutes and a `needs_access` answer for 30 seconds, so an invitation
+        counts on a check up to 30 seconds later."""
         try:
             response = self._http.get(self._access_url, params={"url": url}, headers=self._headers(token))
         except httpx.HTTPError as exc:

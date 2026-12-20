@@ -203,8 +203,10 @@ Krater asks Stash once whether it can read the repository.
 
 - If Stash answers `needs_access` (GitHub says the repository is private to pwlbot, or doesn't exist), the submission
   is refused with an error on the repository field: "Krater can't read this repository. If it is private, invite
-  pwlbot (https://github.com/pwlbot) to it with read access, then submit again. If not, check the URL." The draft
-  stays as it was. When Stash has no GitHub token, the message doesn't name pwlbot.
+  pwlbot (https://github.com/pwlbot) to it with read access, then submit again (it can take up to a minute to
+  count). If not, check the URL." The draft stays as it was. When Stash has no GitHub token, the message doesn't name pwlbot.
+- Krater asks only when the submit could otherwise go through (on the team, an unsubmitted draft, a status that
+  allows it).
 - It fails open: when Stash isn't set up, can't be reached, times out or answers anything else, the link is taken.
 - Saving a draft is not checked. Details: [stash-integration.md](stash-integration.md#the-access-check-at-submit).
 

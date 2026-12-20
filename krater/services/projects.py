@@ -340,6 +340,27 @@ def update_draft(
 # --------------------------------------------------------------------------------------------------
 
 
+def may_submit(project: Project, actor: Actor, *, completion: bool = False) -> bool:
+    """Whether `submit` (or `submit_completion`, with `completion`) would get past its team and state checks now,
+    without the lock. A cheap guard before a costly check, such as the repository access check in Stash: the submit
+    itself checks again under the lock."""
+    if not teams.on_team(project, actor.user.id):
+        return False
+    draft = project.current_revision
+    if draft is None or draft.submitted_at is not None:
+        return False
+    if completion:
+        return draft.kind is RevisionKind.COMPLETION and project.status in (
+            ProjectStatus.APPROVED,
+            ProjectStatus.COMPLETION_CHANGES_REQUESTED,
+        )
+    if draft.kind is RevisionKind.COMPLETION:
+        return False
+    if draft.kind is RevisionKind.AMENDMENT:
+        return project.status is ProjectStatus.APPROVED
+    return project.status in (ProjectStatus.DRAFT, ProjectStatus.CHANGES_REQUESTED)
+
+
 def submit(session: Session, actor: Actor, *, project: Project, criteria_read: bool | None = None) -> Project:
     """Submit the project's draft `proposal`/`amendment` revision for review. The project's team only.
 

@@ -64,23 +64,30 @@ first"). Krater has no GitHub token of its own.
 
 - **What.** The project's repository link (`repo_url`), when its host is `github.com`. Other links are not checked:
   they are often other people's work, and the team can't invite pwlbot there.
-- **When.** When the team submits a proposal, an amendment or a completion. The route asks before it locks the
-  project row. Saving a draft is never checked: a draft can hold a repository the team hasn't shared yet, and Stash
-  allows only 20 checks a minute per token, so Krater asks once per submit.
+- **When.** When the team submits a proposal, an amendment or a completion, and only when the submit could go
+  through (`projects.may_submit`: the person is on the team, there is an unsubmitted draft, and the status allows
+  it). So a refused or repeated post spends none of Stash's 20 checks a minute per token, which share the token's
+  limit of 120 a minute with the worker. The route asks before it locks the project row. An `async` route runs the
+  call in the thread pool, so it never holds the event loop. Saving a draft is never checked: a draft can hold a
+  repository the team hasn't shared yet.
 - **The call.** `GET {KRATER_STASH_URL}/api/v1/access?url=<repo_url>` with the same `stash` token as the archive
   requests (`WeaveClient.stash_token`, cached). The web process gets the token the same way as the worker: it has
   the same `KRATER_WEAVE_CLIENT_ID` and `KRATER_WEAVE_CLIENT_SECRET`.
 - **`needs_access`.** GitHub answered 404 to pwlbot: the repository is private and pwlbot can't read it, or it
   doesn't exist (GitHub answers the same for both). Krater refuses the submission, keeps the draft, and shows on
   the repository field: "Krater can't read this repository. If it is private, invite pwlbot
-  (https://github.com/pwlbot) to it with read access, then submit again. If not, check the URL." The message at the
-  top of the page names the link. Stash accepts pwlbot's pending invitation itself, so the team only invites and
-  submits again. When Stash has no GitHub token (`bot` is `null`), the message says to make the repository public
+  (https://github.com/pwlbot) to it with read access, then submit again (it can take up to a minute to count). If
+  not, check the URL." The message at the top of the page names the link. After "Save and submit for review" the
+  page redirects to the edit page, and the session carries the field error there once, so Krater doesn't ask Stash
+  again. Stash accepts pwlbot's pending invitation itself, so the team only invites and submits again. Stash keeps
+  a `needs_access` answer for 30 seconds (and a `readable` one for 10 minutes), so an invitation can take that long
+  to count. When Stash has no GitHub token (`bot` is `null`), the message says to make the repository public
   instead, and doesn't name pwlbot. Krater uses its own words, not Stash's `hint`.
 - **`readable`, `not_checked`.** Krater takes the link.
 - **Fail open.** Krater takes the link unchecked when `KRATER_STASH_URL` is blank, Weave gives no token, Stash
-  doesn't answer within `KRATER_STASH_ACCESS_TIMEOUT_SECONDS`, or Stash answers anything but `200` (a `5xx`, a
-  `429`, a `401` ...). It logs a warning without the token. A submission never fails because Stash or GitHub is down;
+  doesn't connect within 3 seconds or answer within `KRATER_STASH_ACCESS_TIMEOUT_SECONDS`, Stash answers anything
+  but `200` (a `5xx`, a `429`, a `401` ...), or anything else goes wrong in the check. A timeout is not a refusal.
+  It logs a warning without the token. A submission never fails because Stash or GitHub is down;
   the archive tells the team later. In stub mode a real Stash refuses the fake token, so the check takes the link.
 
 ## What Krater sends
@@ -249,7 +256,7 @@ Settings:
 | --- | --- | --- |
 | `KRATER_STASH_URL` | blank | Stash's base URL. Blank means "don't archive yet" |
 | `KRATER_STASH_TIMEOUT_SECONDS` | `10` | The HTTP timeout for each request |
-| `KRATER_STASH_ACCESS_TIMEOUT_SECONDS` | `10` | The timeout of the access check at submit. Stash answers in about 10 seconds at most; past this, the link is taken unchecked |
+| `KRATER_STASH_ACCESS_TIMEOUT_SECONDS` | `15` | The read timeout of the access check at submit (connecting gets 3 seconds). Stash answers in about 10 seconds at most; past this, the link is taken unchecked |
 | `KRATER_STASH_BATCH_SIZE` | `30` | The most archive requests, and the most status reads, one run makes |
 
 The Weave token uses the same `KRATER_WEAVE_CLIENT_ID` and `KRATER_WEAVE_CLIENT_SECRET` as sign-in, the directory

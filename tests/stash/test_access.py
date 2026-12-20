@@ -160,14 +160,42 @@ def test_a_401_drops_the_cached_token() -> None:
     assert weave.stash_token_invalidations == 1
 
 
-def test_no_token_from_weave_takes_the_link_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [WeaveUnavailableError("down"), ValueError("Weave's answer wasn't JSON")])
+def test_no_token_from_weave_takes_the_link_unchecked(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     weave = StubWeaveClient()
 
     def no_token() -> str:
-        raise WeaveUnavailableError("down")
+        raise error
 
     monkeypatch.setattr(weave, "stash_token", no_token)
     stash = Recorder(_json(200, {"result": "needs_access"}))
 
     assert _checker(stash, weave).result(REPO) == Access(NOT_CHECKED)
     assert stash.requests == []
+
+
+def test_any_other_error_in_the_call_takes_the_link_unchecked(caplog) -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("Authorization: Bearer stub-stash-token")
+
+    with caplog.at_level(logging.WARNING, logger=access_module.__name__):
+        assert _checker(broken).result(REPO) == Access(NOT_CHECKED)
+
+    assert "RuntimeError" in caplog.text
+    assert "stub-stash-token" not in caplog.text
+
+
+def test_an_invalid_url_takes_the_link_unchecked() -> None:
+    # `httpx.InvalidURL` is not an `httpx.HTTPError`, so the client lets it through; the checker catches it.
+    def invalid(request: httpx.Request) -> httpx.Response:
+        raise httpx.InvalidURL("bad host")
+
+    assert _checker(invalid).result(REPO) == Access(NOT_CHECKED)
+
+
+def test_the_checker_gives_connecting_its_own_short_timeout() -> None:
+    checker = AccessChecker(Settings(stash_url=STASH_URL, stash_access_timeout_seconds=15), StubWeaveClient())
+
+    timeout = checker._stash_client()._http.timeout
+    assert (timeout.connect, timeout.read) == (access_module.CONNECT_TIMEOUT_SECONDS, 15)
+    checker.close()

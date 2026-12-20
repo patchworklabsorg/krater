@@ -3,16 +3,19 @@ it (Stash reads private repositories as pwlbot). See `docs/stash-integration.md`
 
 The check fails open. Krater refuses a link only when Stash answers `needs_access`. When Stash is not set up
 (`KRATER_STASH_URL` blank), Weave gives no token, Stash doesn't answer in time (`KRATER_STASH_ACCESS_TIMEOUT_SECONDS`),
-or Stash answers anything but 200 (a 5xx, a 429, a 401 ...), the link is taken unchecked: the archive tells the team
-later. A submission never fails because Stash or GitHub is down.
+or Stash answers anything but 200 (a 5xx, a 429, a 401 ...), or anything else goes wrong, the link is taken unchecked:
+the archive tells the team later. A submission never fails because Stash or GitHub is down.
 
-Stash allows 20 access checks a minute per token, so Krater asks once per submit, never on a draft save.
+Stash allows 20 access checks a minute per token, so Krater asks once per submit, never on a draft save. The call is
+synchronous: an `async` route runs it in the thread pool, so it never holds the event loop.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+
+import httpx
 
 from krater.config import Settings
 from krater.stash.client import StashClient
@@ -23,6 +26,9 @@ logger = logging.getLogger(__name__)
 READABLE = "readable"
 NEEDS_ACCESS = "needs_access"
 NOT_CHECKED = "not_checked"
+
+#: The connect timeout of the access check. The other phases get `KRATER_STASH_ACCESS_TIMEOUT_SECONDS`.
+CONNECT_TIMEOUT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -62,7 +68,13 @@ class AccessChecker:
             token = self._weave.stash_token()
         except WeaveUnavailableError:
             return self._give_up("no `stash` token from Weave")
-        response = self._stash_client().check_access(url, token=token)
+        except Exception as exc:  # noqa: BLE001 -- fail open: nothing in this check may block a submission
+            return self._give_up("getting the `stash` token failed (%s)", type(exc).__name__)
+        try:
+            response = self._stash_client().check_access(url, token=token)
+        except Exception as exc:  # noqa: BLE001 -- an invalid URL, a bad setting: take the link unchecked
+            # The type only: an exception's text could carry the request and its Authorization header.
+            return self._give_up("the call failed (%s)", type(exc).__name__)
         if response.status == 200 and response.result is not None:
             return Access(response.result, response.bot)
         if response.status == 401:
@@ -77,9 +89,9 @@ class AccessChecker:
 
     def _stash_client(self) -> StashClient:
         if self._client is None:
-            self._client = StashClient(
-                self._settings.stash_url, timeout_seconds=self._settings.stash_access_timeout_seconds
-            )
+            # httpx applies a timeout to each phase (connect, read ...), so connecting gets its own short one.
+            timeout = httpx.Timeout(self._settings.stash_access_timeout_seconds, connect=CONNECT_TIMEOUT_SECONDS)
+            self._client = StashClient(self._settings.stash_url, http_client=httpx.Client(timeout=timeout))
         return self._client
 
     def close(self) -> None:

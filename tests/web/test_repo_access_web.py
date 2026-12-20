@@ -25,7 +25,7 @@ from tests.web.test_application_form import ANSWERS
 REPO = "https://github.com/someone/rover"
 REFUSED = (
     "Krater can't read this repository. If it is private, invite pwlbot (https://github.com/pwlbot) to it with read "
-    "access, then submit again. If not, check the URL."
+    "access, then submit again (it can take up to a minute to count). If not, check the URL."
 )
 
 
@@ -133,6 +133,56 @@ def test_save_and_submit_keeps_the_draft_and_names_the_repository(
     page = html.unescape(client.get(response.headers["location"]).text)
     assert "isn't submitted yet" in page
     assert f"{REPO}: {REFUSED}" in page
+    # The redirected page marks the repository field, without asking Stash again.
+    assert f'<p class="field-error">{REFUSED}</p>' in page
+    # Only once: a reload doesn't keep a stale mark.
+    again = html.unescape(client.get(response.headers["location"]).text)
+    assert f'<p class="field-error">{REFUSED}</p>' not in again
+
+
+def test_an_unticked_box_and_a_refused_repository_show_both_messages(
+    client: TestClient, login_as, create_project, db_session: Session, stash_access
+) -> None:
+    stash_access(Access(NEEDS_ACCESS, "pwlbot"))
+    project = create_project(login_as(MEMBER_SUB), repo_url=REPO)
+    db_session.commit()
+    csrf = get_csrf_token(client.get(f"/projects/{project.id}").text)
+
+    response = client.post(f"/projects/{project.id}/submit", data={"csrf_token": csrf}, follow_redirects=False)
+
+    assert response.status_code == 422
+    page = html.unescape(response.text)
+    assert f"{REPO}: {REFUSED}" in page
+    assert "Read the Ganymede Submission Criteria" in page
+    assert "Some answers are missing" not in page
+
+
+def test_a_submit_that_cannot_go_through_asks_stash_nothing(
+    client: TestClient, login_as, submitted_project, db_session: Session, stash_access
+) -> None:
+    fake = stash_access(Access(NEEDS_ACCESS, "pwlbot"))
+    project = submitted_project(login_as(MEMBER_SUB), repo_url=REPO)  # already submitted
+    db_session.commit()
+
+    response = _post_submit(client, project.id)
+
+    assert response.status_code == 303  # the usual "nothing to submit" redirect
+    assert fake.asked == []
+
+
+def test_someone_off_the_team_asks_stash_nothing(
+    client: TestClient, login_as, create_project, db_session: Session, stash_access
+) -> None:
+    fake = stash_access(Access(NEEDS_ACCESS, "pwlbot"))
+    project = create_project(login_as(MEMBER_SUB), repo_url=REPO)
+    db_session.commit()
+    login_as(REVIEWER_SUB)
+
+    _post_submit(client, project.id)
+
+    assert fake.asked == []
+    db_session.refresh(project)
+    assert project.status is ProjectStatus.DRAFT
 
 
 def test_a_completion_with_a_repository_pwlbot_cannot_read_is_refused(

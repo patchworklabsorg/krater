@@ -8,14 +8,13 @@ first. `docs/stash-integration.md`, "The access check at submit".
   other links, links in the answers) are not checked: they are often other people's work, and Stash allows only 20
   checks a minute, so Krater asks once per submit.
 - **When.** At submit (a proposal, an amendment, a completion), never on a draft save: a draft can hold a repository
-  the team hasn't shared yet.
+  the team hasn't shared yet. The route asks only when the submit could go through (`projects.may_submit`).
 - **Fail open.** Only Stash's `needs_access` refuses the link. Everything else, and every failure to ask, takes it
   (`krater.stash.access`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -37,11 +36,12 @@ class AccessAnswer(Protocol):
 
 def needs_access_message(bot: str | None) -> str:
     """The field error under a repository link Stash can't read. GitHub answers the same for a private repository
-    and a missing one, so the message covers both. Without a bot, Stash reads public repositories only."""
+    and a missing one, so the message covers both. Without a bot, Stash reads public repositories only. Stash keeps a
+    `needs_access` answer for 30 seconds, so an invitation can take up to a minute to count."""
     if bot:
         return (
             f"Krater can't read this repository. If it is private, invite {bot} (https://github.com/{bot}) to it "
-            "with read access, then submit again. If not, check the URL."
+            "with read access, then submit again (it can take up to a minute to count). If not, check the URL."
         )
     return (
         "Krater can't read this repository. If it is private, make it public, then submit again. If not, check the URL."
@@ -69,16 +69,17 @@ def is_github(url: str) -> bool:
     return host is not None and host.lower() in GITHUB_HOSTS
 
 
-def check(project: Project, result: Callable[[str], AccessAnswer]) -> Refusal | None:
-    """The `Refusal` when `result` (`krater.stash.access.AccessChecker.result`, or a fake in tests) answers
-    `needs_access` for the project's GitHub repository link, else `None`. Asks at most once."""
+def url_to_check(project: Project) -> str | None:
+    """The link to ask Stash about: the project's repository link when it is on GitHub, else `None`."""
     url = project.repo_url
-    if not url or not is_github(url):
-        return None
-    answer = result(url)
+    return url if url and is_github(url) else None
+
+
+def refusal(url: str, answer: AccessAnswer) -> Refusal | None:
+    """The `Refusal` when Stash's `answer` for `url` is `needs_access`, else `None` (the link is taken)."""
     if answer.result != _NEEDS_ACCESS:
         return None
     return Refusal(url=url, errors={"repo_url": needs_access_message(answer.bot)})
 
 
-__all__ = ["AccessAnswer", "Refusal", "check", "is_github", "needs_access_message"]
+__all__ = ["AccessAnswer", "Refusal", "is_github", "needs_access_message", "refusal", "url_to_check"]
