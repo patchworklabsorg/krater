@@ -66,7 +66,7 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
 - **Errors:** a 429 is `LambdaRateLimitedError` with `Retry-After`; a 5xx or timeout is unavailable; no capacity and
   over quota set `unavailable`, so the offer sits out for a while.
 - **Settings:** `KRATER_LAMBDA_MODE` (`fake` or `live`; the fake is refused in production once Lambda is a provider
-  there), `KRATER_LAMBDA_API_KEY_FILE` (read by the worker only, re-read every pass), `KRATER_LAMBDA_SSH_KEY_NAME`
+  there), `KRATER_LAMBDA_API_KEY_FILE` (read by the worker only, re-read every pass) or else `KRATER_LAMBDA_API_KEY`, `KRATER_LAMBDA_SSH_KEY_NAME`
   (the account's key every launch names), `KRATER_LAMBDA_REGIONS` (empty: any region), `KRATER_LAMBDA_API_URL`.
 
 ## What Lambda's limits mean for Krater
