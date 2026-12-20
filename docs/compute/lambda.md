@@ -27,17 +27,28 @@ Lambda moved from lambda.ai and lambdalabs.com to lambda.com; the old API hosts 
 | Instances | `GET /instances` (without paging parameters, every instance at once, oldest first), `GET /instances/{id}` (404 `global/object-does-not-exist` when unknown), `POST /instances/{id}` to rename or retag |
 | Statuses | `booting`, `active`, `unhealthy`, `terminating`, `terminated`, `preempted` (the spec gives no meaning for each) |
 | Errors Krater branches on | 400 `instance-operations/launch/insufficient-capacity`, 400 `global/quota-exceeded`, 400 `global/invalid-parameters`, 401 `global/invalid-api-key`, 403 `global/account-inactive`, 404 `global/object-does-not-exist`, 429 `global/rate-limited` |
-| Not there | **No stop, start or suspend** (only launch, restart and terminate); **no spot or interruptible** rental; **no usage, charges or credit-balance API** (`GET /account` has only `id` and `name`). Searched the whole spec |
+| Not there | **No stop, start or suspend** (only launch, restart and terminate); **no spot or interruptible** rental; **no usage, charges or credit-balance API** (`GET /account` has only `id` and `name`). Searched the whole spec (v1.10.0, 2026-12-20). `GET /audit-events` lists each machine's `launched` and `terminated` times, but not when it went `active`, where billing starts |
 
 Also in the API, unused so far: SSH keys, images by region, filesystems, firewall rules and rulesets, and IAM
 (identities, roles, API keys per identity, workspaces).
 
 ## Billing and prices
 
-- **Per minute**, from the moment a launched machine passes its health checks until it's terminated, "regardless if
-  they're actively being used". There is no stopped state that stops billing.
+- **Per minute**, from the moment a launched machine passes its health checks until the terminate call, "regardless
+  if they're actively being used". There is no stopped state that stops billing: a machine shut down from inside goes
+  to Alert and still bills, and Lambda's docs say instances can't be suspended.
 - **Data in and out is free.** The root disk comes with the type (`storage_gib`), billed in the hourly price.
-  Filesystems are extra (per GiB-month); Krater uses none.
+  Filesystems are extra (per GiB used per month, billed hourly while the filesystem exists, mounted or not); Krater
+  uses none.
+- **Sales tax** (or VAT/GST) is added by the billing address. Lambda's docs list no other fee (none for IPs, firewalls, minimums or
+  idle machines). Invoices are weekly. December 2026's $0.42 on the dashboard was exactly the five machines' lines.
+- **How Krater counts it** (`krater.compute.spend`, `ProviderInfo.bills_up_to_terminate`): the full price from the
+  machine coming up (the first pass that sees it `active`, or the runner's start if that's earlier) in every state,
+  up to Krater's terminate call (it's listed as `terminating` for a few seconds after). Lambda's dashboard is the
+  only place for the real bill and the grant's balance. Staging, 2026-12-20: an H100 PCIe smoke test went `active`
+  about 17:48 and was terminated at 17:50:23; Lambda billed 0.04 h ($0.14), and Krater, which then counted the GPU
+  only once a pass saw it `active` (none did), counted $0.00. Counting from the runner's start (17:49:02) would have
+  given about $0.08: a pass that misses `active` still undercounts by up to the time before the runner starts.
 - Published on-demand prices per GPU-hour (2026-12-19): A10 $1.29, RTX A6000 $1.09, Quadro RTX 6000 $0.69, A100
   40 GB $1.99, A100 80 GB (8×) $3.19, H100 PCIe $3.79, H100 SXM $4.69–$4.89, B200 $7.69–$7.99, B300 $9.50, GH200
   $2.59 (arm64), V100 (8×) $0.79. Multi-GPU types cost the per-GPU price times the GPUs. No CPU-only types.
@@ -157,7 +168,8 @@ over a public tunnel. Three jobs on `gpu_1x_rtx6000` in `us-south-2`, about $0.2
 
 ## Still open (a live machine answers these)
 
-1. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
+1. What `preempted` means on demand (not documented). An `unhealthy` machine is counted as billed, as Lambda's
+   Alert state is. Lambda's docs also have a
    page on suspending instances, which the API spec doesn't show: check whether suspend exists.
 2. Whether the `gpu_description` strings of types not seen yet (B200, A100 SXM4) match the forms above.
 3. The account's quota.

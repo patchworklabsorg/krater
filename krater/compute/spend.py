@@ -64,9 +64,35 @@ def list_microusd(instance: ComputeInstance, microusd: int | None = None) -> int
     return pricing.list_microusd(amount, instance.price_multiplier_bp)
 
 
-def hourly_rate_microusd(instance: ComputeInstance) -> int:
-    """What the instance costs per hour in its current state: disk always, the GPU only while running."""
+def _bills_up_to_terminate(instance: ComputeInstance) -> bool:
+    found = providers.info(instance.provider) if instance.provider else None
+    return found is not None and found.bills_up_to_terminate
+
+
+def gpu_billed_from(instance: ComputeInstance) -> datetime | None:
+    """When the provider started billing the GPU, as far as Krater can tell, or `None` while it doesn't.
+
+    Running, it bills. Before Krater has seen it running, a runner that started proves the machine is up: the runner
+    only starts once it is (Lambda bills from its health checks passing, which a one-minute pass can miss; staging,
+    2026-12-20: an H100 smoke test ran 2 minutes, Lambda billed them, and Krater counted none). A provider that bills
+    up to the terminate call (`ProviderInfo.bills_up_to_terminate`) bills from then on, whatever state it's in."""
+    up = min(
+        (t for t in (instance.running_since, instance.runner_started_at) if t is not None),
+        default=None,
+    )
     if instance.state is ComputeInstanceState.RUNNING:
+        return instance.created_at  # all of the time since the last accrual
+    if instance.state is ComputeInstanceState.PROVISIONING and instance.runner_started_at is not None:
+        return instance.runner_started_at
+    if up is not None and instance.state in BILLING_STATES and _bills_up_to_terminate(instance):
+        return up
+    return None
+
+
+def hourly_rate_microusd(instance: ComputeInstance) -> int:
+    """What the instance costs per hour in its current state: disk always, the GPU while it bills
+    (`gpu_billed_from`)."""
+    if gpu_billed_from(instance) is not None:
         return instance.disk_microusd + instance.gpu_microusd
     return instance.disk_microusd
 
@@ -90,17 +116,26 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
         if row.state not in BILLING_STATES:
             continue
         start = row.accrued_until or row.created_at
-        if now <= start:
+        end = now
+        if row.destroy_requested_at is not None and _bills_up_to_terminate(row):
+            # Billing stops at the terminate call, though the machine is listed (`terminating`) for a while after.
+            end = min(now, max(row.destroy_requested_at, start))
+        if end <= start:
             continue
-        seconds = (now - start).total_seconds()
-        total = round(hourly_rate_microusd(row) * seconds / SECONDS_PER_HOUR)
-        gpu = round(row.gpu_microusd * seconds / SECONDS_PER_HOUR) if row.state is ComputeInstanceState.RUNNING else 0
+        seconds = (end - start).total_seconds()
+        gpu_from = gpu_billed_from(row)
+        gpu_seconds = 0.0 if gpu_from is None or gpu_from >= end else (end - max(gpu_from, start)).total_seconds()
+        gpu = round(row.gpu_microusd * gpu_seconds / SECONDS_PER_HOUR)
+        if gpu_seconds == seconds:
+            total = round((row.disk_microusd + row.gpu_microusd) * seconds / SECONDS_PER_HOUR)
+        else:
+            total = round(row.disk_microusd * seconds / SECONDS_PER_HOUR) + gpu
         row.accrued_microusd += total
         row.est_gpu_microusd += min(gpu, total)
         row.est_disk_microusd += total - min(gpu, total)
         if row.state is ComputeInstanceState.RUNNING:
             row.run_seconds += round(seconds)
-        row.accrued_until = now
+        row.accrued_until = end
         touched_jobs.add(row.job_id)
     if not touched_jobs:
         return set()
