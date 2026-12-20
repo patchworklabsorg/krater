@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectStatus, StashFollow, StashFollowAction
-from krater.services.stash_archives import archivable
+from krater.models import Project, ProjectStatus, StashArchive, StashFollow, StashFollowAction
+from krater.services.stash_archives import SOURCE_REPO, archivable
 
 #: The statuses in which the team works on an approved project: Stash follows its repository in these. A completed
 #: or withdrawn project, and one not approved yet, has no follow.
@@ -59,6 +59,33 @@ def normalized(url: str) -> str:
     )
     path = parts.path.removesuffix("/") if len(parts.path) > 1 else parts.path
     return urlunsplit((scheme, netloc, path or "/", urlencode(pairs), ""))
+
+
+def _last_submitted_repo(session: Session, project: Project) -> str | None:
+    """The repository link of the project's last submission, from its archive row (the repository link lives on the
+    project, so an open draft may have changed `repo_url`; the archive row keeps what was submitted). `None` when
+    the project has no such row."""
+    url = session.scalar(
+        sa.select(StashArchive.url)
+        .where(StashArchive.project_id == project.id, StashArchive.source == SOURCE_REPO)
+        .order_by(StashArchive.seq.desc())
+        .limit(1)
+    )
+    return url if url is not None and archivable(url) else None
+
+
+def backfill(session: Session) -> int:
+    """Start the follows of projects approved before Krater followed repositories: `sync` each project in a
+    followed status. Safe to run again: `sync` adds nothing a project already has. Returns how many rows it added.
+    The caller commits; the worker sends them."""
+    before = session.scalar(sa.select(sa.func.count()).select_from(StashFollow)) or 0
+    projects = session.scalars(
+        sa.select(Project).where(Project.status.in_(FOLLOWED_STATUSES)).order_by(Project.created_at)
+    )
+    for project in projects:
+        sync(session, project)
+    session.flush()
+    return (session.scalar(sa.select(sa.func.count()).select_from(StashFollow)) or 0) - before
 
 
 def _draft_open(project: Project) -> bool:
@@ -104,9 +131,9 @@ def sync(session: Session, project: Project, *, renew: bool = False) -> None:
     if project.status not in FOLLOWED_STATUSES:
         url = None
     elif _draft_open(project):
-        if not wanted:
+        url = wanted[-1].url if wanted else _last_submitted_repo(session, project)
+        if url is None:
             return
-        url = wanted[-1].url
     else:
         url = followed_url(project)
 
@@ -125,7 +152,8 @@ def sync(session: Session, project: Project, *, renew: bool = False) -> None:
             .on_conflict_do_nothing(constraint="uq_stash_follows_project_id_url")
         )
         return
-    if not keep.wanted or renew or keep.follow_state in NOT_RUNNING_STATES:
+    gave_up = keep.follow_id is None and keep.action is None and not keep.refused
+    if not keep.wanted or renew or keep.follow_state in NOT_RUNNING_STATES or gave_up:
         _renew(keep)
 
 
@@ -145,13 +173,16 @@ def _renew(row: StashFollow) -> None:
 
 
 def _stop(row: StashFollow) -> None:
-    # A follow Stash confirmed is stopped by its id. One Krater asked for without an answer (a lost answer, or a
-    # request still on its way: `attempts` counts it) may exist in Stash too: the worker looks it up by URL.
-    asked = row.follow_id is not None or (row.action is StashFollowAction.RENEW and row.attempts > 0)
+    # A follow Stash confirmed is stopped by its id. One Krater asked for without an answer (a lost answer, a
+    # request still on its way, or a 200 without a follow) may exist in Stash too: the worker looks it up by URL.
+    asked = row.follow_id is not None or row.asked_without_answer
     row.wanted = False
-    row.attempts = 0
+    row.attempts = row.empty_answers = 0
     row.next_attempt_at = None
     row.action = StashFollowAction.STOP if asked else None
+    if row.last_status in (413, 422):
+        # The refusal was for that time: if the project comes back to this link, ask again.
+        row.last_status = row.last_error = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +235,7 @@ __all__ = [
     "NOT_RUNNING_STATES",
     "FollowDisplay",
     "at_archive_limit",
+    "backfill",
     "display",
     "followed_url",
     "for_project",

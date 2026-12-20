@@ -50,6 +50,7 @@ Code map:
 | `krater.models.StashArchive` | The `stash_archives` table: one row per project and URL, in `seq` order |
 | `krater.services.stash_archives` | Which links of a submission or an update get a row, the backfill, and what the page says about each |
 | `krater.backfill_stash_archives` | The one-off command that runs the backfill |
+| `krater.backfill_stash_follows` | The one-off command that starts the follows of projects approved before this release |
 | `krater.models.StashFollow` | The `stash_follows` table: one row per project and followed URL |
 | `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
 | `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, and `POST .../follows`, `GET` and `DELETE .../follows/{id}`. The only code that knows Stash's URLs |
@@ -269,7 +270,8 @@ for the same reason it is not archived.
 
 **An open draft.** The repository link lives on the project, so a draft that changes it changes `repo_url` at once,
 before anybody reviews it. While a draft is open, the follow stays on the repository it has; the draft's link counts
-when the draft is submitted. A completion or a withdrawal still stops the follow.
+when the draft is submitted. A project with an open draft and no follow yet follows the repository of its last
+submission, taken from its `repo_url` archive row. A completion or a withdrawal still stops the follow.
 
 **One follow per normalized URL.** Stash keys a follow on its caller, the URL in a normal form (lowercase scheme and
 host, no default port, no fragment, no tracking parameters such as `utm_*`, sorted query, no trailing slash) and
@@ -283,13 +285,17 @@ days keeps its repository followed until the project ends; a quiet project's fol
 update starts it again. A renewal starts again a follow that ended or that its owner stopped. It does not start a
 follow Stash stopped at its limit of 100 archives (`stop_reason` `archive_limit`): Stash answers such a renewal with
 the stopped follow, so Krater asks no more for that URL; a new repository link gets a new follow. A URL Stash refused
-(`422`, `413`) stays refused until the link changes. If Krater gets a program end date one day,
+(`422`, `413`) stays refused while the project links to it; when the link moves away, the refusal is cleared, so a
+later move back asks again. A follow Krater gave up on (Stash kept answering without a follow) is asked again at the
+next `sync`. If Krater gets a program end date one day,
 `StashClient.create_follow` already takes `ends_at`.
 
-**A stop without a follow id.** When Krater asked for a follow but never heard back (a lost answer, or a request
-still on its way when the project stopped), the stop looks the follow up with `GET /api/v1/follows?url=<url>` and
-deletes each active follow whose `reference.project` is this project. A `403 not_owner` is another caller's follow:
-Krater skips it. A request that comes back after `sync` stopped the row leaves its follow id on the row, and the row
+**A stop without a follow id.** When Krater asked for a follow but never heard back (a lost answer, a request still
+on its way when the project stopped, or `200`s without a follow), the stop looks the follow up with
+`GET /api/v1/follows?url=<url>` and deletes each active follow whose `reference.project` is this project. A
+`403 not_owner` is another caller's follow: Krater skips it. The deletes count towards the run's budget; when it runs
+out, the next run carries on. Stash lists at most 50 follows of a URL, newest first: when 50 come back and none is
+this project's, the worker logs a warning, because an older one may be missing from the list. A request that comes back after `sync` stopped the row leaves its follow id on the row, and the row
 gets a `stop`.
 
 ### The request
@@ -317,7 +323,10 @@ search in Stash for the project finds them too.
 
 The follows go in the same worker run as the archives, first, with the same token. A run makes at most
 `KRATER_STASH_BATCH_SIZE` requests that change something and as many reads, follows and archives together; every
-follow request counts, a refused one and a lookup too.
+follow request counts, a refused one and a lookup too. The follows get at most half of each (at least one), so the
+archives always get the rest. After 3 follow requests in a row that end in a `5xx` or no answer, the follow part of
+the run stops quietly and the archives go on. A row that raises an error in Krater is backed off with the error in
+`last_error`, and the run goes on with the next row.
 
 The worker claims a row (`SELECT ... FOR UPDATE SKIP LOCKED`, counts the attempt, and sets `next_attempt_at` 5
 minutes ahead as a lease) and commits before it asks Stash. A member's request that changes the row meanwhile waits
@@ -327,7 +336,7 @@ decision meanwhile, the newer decision stays, and only Stash's facts (the follow
 | Stash answers | `renew` (`POST /api/v1/follows`) | `stop` (`DELETE /api/v1/follows/{id}`) |
 | --- | --- | --- |
 | `201`, `200` with a follow | Done. The row keeps the follow's id, state, `stop_reason`, end time, count and timeline | Done (`200`). The state is `stopped` |
-| `200`, `201` without a follow | Retry with backoff; after 5 such answers Krater stops asking, and the page says "Not followed" | (as `200`) |
+| `200`, `201` without a follow | Retry with backoff; after 5 such answers in a row Krater stops asking, and the page says "Not followed" | (as `200`) |
 | `403 not_owner` | A configuration error (below) | Done: the state is `stopped`, and the follow ends by itself |
 | `404 not_found` | A configuration error (below) | Done: the state is `missing` |
 | `404` without a JSON error | Stash has no follow API (or `KRATER_STASH_URL` is wrong). Retry with backoff; the follow part of the run stops, quietly. The archives go on | The same |
@@ -403,8 +412,8 @@ status), counts towards the admin alert "Archiving submission links in Stash kee
 requests to Stash are backing up" (`stash_backlog`). A `422` from Stash is not an error: the page shows the link as
 not archivable, and the worker logs a warning. A `429` is not an error either. The backlog alert counts archive
 rows only: a follow that keeps failing shows in the worker's log. A setup fault of the follows (`403`, another `4xx`)
-opens the "stash" alert while the archives go on; a `404` without a JSON error (a Stash without the follow API) does
-not.
+opens the "stash" alert while the archives go on; a `404` without a JSON error (a Stash without the follow API) and
+3 follow `5xx` answers in a row do not.
 
 ## Backfill
 
@@ -423,11 +432,25 @@ large backfill waits behind it: run it at a quiet time. It is safe to run again:
 The repository link lives on the project, not on the revision. When a project has an open draft, the backfill can't
 tell which repository link was submitted, so it skips that project's repository link; its next submission adds it.
 
+### Follows
+
+Projects approved before Krater followed repositories have no follow. Run this once where the portal runs, after the
+release that adds follows (after the archive backfill, so a project with an open draft can use its repository's
+archive row):
+
+```sh
+python -m krater.backfill_stash_follows
+```
+
+It runs `stash_follows.sync` on each project that is `approved`, `pending_completion_review` or
+`completion_changes_requested`. A project with an open draft follows the repository of its last submission, from its
+`repo_url` archive row; a project without such a row is skipped, and gets its follow at its next submission. The
+worker sends the rows within the follows' half of each run. It is safe to run again: a second run adds nothing.
+
 ## Limits
 
 - Krater archives links only. A file the team uploads (the primary image, the write-up's images) stays in Krater's
   own storage.
 - Links in reviews, Slack and the team's compute jobs are not archived.
-- Only the repository link is followed. The backfill adds no follows: a project approved before this release gets
-  its follow at its next update, amendment or review.
+- Only the repository link is followed.
 - There is no admin Retry for a `failed` row: Stash refused the URL itself, so the member has to submit another link.

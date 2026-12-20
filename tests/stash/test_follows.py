@@ -22,7 +22,7 @@ from krater.services.actor import Actor
 from krater.stash import StashClient
 from krater.stash import follows as follows_module
 from krater.stash import sender as sender_module
-from krater.stash.follows import LEASE, MAX_EMPTY_ANSWERS, REFRESH_INTERVAL, follow_request
+from krater.stash.follows import LEASE, LIST_LIMIT, MAX_EMPTY_ANSWERS, REFRESH_INTERVAL, follow_request
 from krater.stash.sender import deliver
 from krater.weave import StubWeaveClient
 from krater.weave.stub import STUB_STASH_TOKEN
@@ -658,3 +658,118 @@ def test_a_renewal_answered_with_a_follow_at_its_archive_limit_keeps_the_reason(
     assert (row.action, row.follow_state, row.stop_reason) == (None, "stopped", "archive_limit")
     shown = stash_follows.display(row)
     assert shown is not None and shown.label == "Archive limit reached"
+
+
+# --------------------------------------------------------------------------------------------------
+# Round 2: half the budget, a run that stops when Stash's follow API is down, a poison row, the lookup's budget
+# --------------------------------------------------------------------------------------------------
+
+
+def _more_follows(db_session: Session, member: Actor, count: int) -> list[StashFollow]:
+    rows = []
+    for n in range(count):
+        project = new_project(db_session, member, title=f"Rover {n}", write_up="A rover.", repo_url=f"{REPO}-{n}")
+        project.current_revision.submitted_at = NOW - timedelta(days=1)
+        project.status = ProjectStatus.APPROVED
+        stash_follows.sync(db_session, project)
+        rows.extend(stash_follows.for_project(db_session, project))
+    db_session.flush()
+    return rows
+
+
+def test_follow_errors_stop_after_three_in_a_row_and_the_archives_go(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, member
+) -> None:
+    row = add_follow()
+    _more_follows(db_session, member, 4)
+    archive = _archive_row(db_session, row)
+    stash.post_answer = (500, None)
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert len(stash.of("POST")) == 3 + 1  # three follows, then the archive
+    assert (result.stopped, result.follows_stopped, result.follows_retried) == (None, "down", 3)
+    assert archive.archive_id is not None
+
+
+def test_follows_take_at_most_half_the_budget(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, member
+) -> None:
+    row = add_follow()
+    _more_follows(db_session, member, 3)
+    archive = _archive_row(db_session, row)
+
+    result = _deliver(db_session, client, weave_stub, limit=4)
+
+    assert result.follows_sent == 2
+    assert archive.archive_id is not None
+
+
+def test_a_row_that_raises_is_set_aside_and_the_run_goes_on(
+    db_session: Session,
+    stash: FakeStash,
+    client: StashClient,
+    weave_stub: StubWeaveClient,
+    add_follow,
+    monkeypatch,
+) -> None:
+    row = add_follow()
+    archive = _archive_row(db_session, row)
+
+    def broken(*args, **kwargs):
+        raise ValueError("a broken project")
+
+    monkeypatch.setattr(follows_module, "follow_request", broken)
+    db_session.commit()  # in production every row the run reads is committed; the rollback keeps them
+
+    result = _deliver(db_session, client, weave_stub)
+
+    db_session.refresh(row)
+    assert row.action is StashFollowAction.RENEW
+    assert row.next_attempt_at == NOW + timedelta(seconds=30)
+    assert row.last_error == "ValueError: a broken project"
+    assert (result.stopped, result.archived) == (None, 1)
+    assert archive.archive_id is not None
+
+
+def test_empty_answers_count_only_in_a_row(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    at = NOW
+    for answer in [(200, None)] * (MAX_EMPTY_ANSWERS - 1) + [(500, None)] + [(200, None)]:
+        if answer[0] == 200:
+            stash.post_answer, stash.post_body = (200, None), {"ok": True}
+        else:
+            stash.post_answer, stash.post_body = answer, None
+        _deliver(db_session, client, weave_stub, at=at)
+        at += timedelta(hours=2)
+
+    assert (row.action, row.empty_answers) == (StashFollowAction.RENEW, 1)
+
+
+def test_a_lookup_stops_at_the_budget_and_the_next_run_carries_on(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    project_id = str(row.project_id)
+    for n in (1, 2):
+        stash.follows[f"fol_{n}"] = {**follow_body(f"fol_{n}"), "reference": {"project": project_id}}
+
+    _deliver(db_session, client, weave_stub, limit=4)  # the follows get 2 requests: the list and one stop
+
+    assert len(stash.of("DELETE")) == 1
+    assert (row.action, row.attempts, row.next_attempt_at) == (StashFollowAction.STOP, 0, None)
+
+
+def test_a_full_list_without_kraters_follow_is_logged(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, caplog
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    for n in range(LIST_LIMIT):
+        stash.follows[f"fol_{n}"] = {**follow_body(f"fol_{n}"), "reference": {"project": "another"}}
+
+    _deliver(db_session, client, weave_stub)
+
+    assert row.action is None
+    assert "an older one may be missed" in caplog.text

@@ -60,12 +60,22 @@ class StashFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Requests for the current `action` that Stash hasn't confirmed: the worker counts one before it asks, so a
     # request on its way counts too. For the backoff. `next_attempt_at` `None` means "send it on the next run".
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    # Consecutive 200/201 answers without a follow in them (not the contract). Krater gives up after a few.
+    empty_answers: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # The HTTP status of the last request (`None`: none yet, or no answer).
     last_status: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     last_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
     project: Mapped[Project] = relationship(foreign_keys=[project_id])
+
+    @property
+    def asked_without_answer(self) -> bool:
+        """Whether a `renew` may have made a follow in Stash that Krater has no id for: a request went out with no
+        answer yet (or a lost one), or Stash answered 200/201 without a follow in it."""
+        if self.follow_id is not None:
+            return False
+        return (self.action is StashFollowAction.RENEW and self.attempts > 0) or self.last_status in (200, 201)
 
     @property
     def refused(self) -> bool:

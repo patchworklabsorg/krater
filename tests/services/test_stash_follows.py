@@ -13,7 +13,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectStatus, ReviewDecision, ReviewSource, StashFollow, StashFollowAction
+from krater.models import (
+    Project,
+    ProjectStatus,
+    ReviewDecision,
+    ReviewSource,
+    StashArchive,
+    StashFollow,
+    StashFollowAction,
+)
 from krater.services import application_edits, project_updates, projects, stash_follows
 from krater.services.actor import Actor
 from tests.factories import new_project
@@ -453,3 +461,79 @@ def test_any_reviewer_edit_restarts_a_follow_stash_ended(
     application_edits.edit(db_session, reviewer, project, posted=posted, reason="A clearer title.")
 
     assert _state(db_session, project) == [(REPO, True, RENEW)]
+
+
+def test_coming_back_to_a_refused_link_asks_again(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    [row] = _rows(db_session, project)
+    row.action, row.last_status, row.last_error = None, 422, "invalid"
+    project.repo_url = NEW_REPO
+    stash_follows.sync(db_session, project)
+    assert (row.last_status, row.last_error) == (None, None)
+
+    project.repo_url = REPO
+    stash_follows.sync(db_session, project)
+
+    assert _state(db_session, project) == [(REPO, True, RENEW), (NEW_REPO, False, None)]
+
+
+def test_a_follow_krater_gave_up_on_is_asked_again_by_any_sync(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    [row] = _rows(db_session, project)
+    row.action, row.last_status = None, 200  # gave up: Stash kept answering without a follow
+    db_session.flush()
+
+    stash_follows.sync(db_session, project)
+
+    assert _state(db_session, project) == [(REPO, True, RENEW)]
+
+
+def test_stopping_after_empty_answers_still_looks_the_follow_up(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    [row] = _rows(db_session, project)
+    row.action, row.attempts, row.last_status = None, 0, 201
+    db_session.flush()
+
+    projects.withdraw(db_session, member, project=project)
+
+    assert _state(db_session, project) == [(REPO, False, STOP)]
+
+
+def test_backfill_follows_approved_projects_once(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
+    approved = _approved(db_session, member, reviewer, weave)
+    db_session.execute(sa.delete(StashFollow))  # approved before Krater followed repositories
+    pending = _project(db_session, member, repo_url="https://github.com/someone/pending")
+    projects.submit(db_session, member, project=pending)
+
+    assert stash_follows.backfill(db_session) == 1
+    assert stash_follows.backfill(db_session) == 0
+    assert _state(db_session, approved) == [(REPO, True, RENEW)]
+    assert _rows(db_session, pending) == []
+
+
+def test_backfill_uses_the_submitted_repository_while_a_draft_is_open(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    db_session.execute(sa.delete(StashFollow))
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, repo_url=NEW_REPO)
+
+    stash_follows.backfill(db_session)
+
+    assert _state(db_session, project) == [(REPO, True, RENEW)]
+
+
+def test_backfill_skips_an_open_draft_without_a_submitted_repository(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    db_session.execute(sa.delete(StashFollow))
+    db_session.execute(sa.delete(StashArchive))
+    projects.start_amendment(db_session, member, project=project)
+
+    assert stash_follows.backfill(db_session) == 0

@@ -90,8 +90,8 @@ class DeliveryResult:
     follows_sent: int = 0  # follow starts, renewals and stops Stash took
     follows_retried: int = 0
     follows_refreshed: int = 0  # follows read back whose state or count changed
-    # Why the follow part stopped early while the archives went on: `unavailable` (Stash has no follow API) or
-    # `http_<status>` (a configuration error).
+    # Why the follow part stopped early while the archives went on: `unavailable` (Stash has no follow API), `down`
+    # (5xx or no answer, several times in a row) or `http_<status>` (a configuration error).
     follows_stopped: str | None = None
     stopped: str | None = None  # why the run stopped early, if it did
 
@@ -267,6 +267,10 @@ def _follows_stopped(result: DeliveryResult, run: follows.FollowRun, weave_clien
         logger.info("stash: the follow API answered 404; the follows wait and the archives go on")
         result.follows_stopped = "unavailable"
         return False
+    if run.stop == follows.DOWN:
+        # Stash's 5xx or no answer, more than once: the follows wait for the next run, quietly. The archives go on.
+        result.follows_stopped = "down"
+        return False
     _config_error(StashResponse(status=run.status))
     result.follows_stopped = f"http_{run.status}"
     return False
@@ -291,11 +295,13 @@ def deliver(
         result.stopped = "no_token"
         return result
 
+    # The follows get at most half the run's budget, so the archives always get the rest.
+    follow_limit = max(limit // 2, 1)
     sent = follows.send(
         session,
         client,
         token,
-        limit=limit,
+        limit=follow_limit,
         base_url=base_url,
         patch=PATCH,
         now=now,
@@ -337,7 +343,7 @@ def deliver(
 
     reads = 0
     if result.follows_stopped is None:
-        read = follows.refresh(session, client, token, limit=limit, now=now)
+        read = follows.refresh(session, client, token, limit=follow_limit, now=now)
         result.follows_refreshed, reads = read.refreshed, read.requests
         if _follows_stopped(result, read, weave_client):
             return result
