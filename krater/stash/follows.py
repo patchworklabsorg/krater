@@ -1,35 +1,63 @@
 """The follow sender: tells Stash what `krater.services.stash_follows` decided (start or renew a follow, or stop it),
-one row per transaction, and reads the running follows back now and then, so the project page shows how many
-archives each made.
+one row at a time, and reads the running follows back now and then, so the project page shows how many archives
+each made.
 
 Rules (see `docs/stash-integration.md`, "Following the repository"):
 
-- Each row is taken with `SELECT ... FOR UPDATE SKIP LOCKED`, so two workers never send the same action twice.
-- A `renew` is `POST /api/v1/follows`: 201 and 200 mean done, and the row keeps Stash's follow. A `stop` is
-  `DELETE /api/v1/follows/{id}`: 200 means done, and so do 403 `not_owner` and 404 `not_found` (there is nothing of
-  Krater's left to stop). 5xx and network errors are retried with backoff. 429 waits `Retry-After`, counts no
-  attempt and stops the run. 401, 403 and other 4xx are retried too, but they are a configuration error: the run
-  stops. 422 and 413 on a `renew` mean Stash won't follow the URL: no retry.
-- `krater.stash.sender.deliver` runs this in the same run as the archives, with the same token and request budget.
+- The worker claims a row (`SELECT ... FOR UPDATE SKIP LOCKED`, counts the attempt, sets a lease in
+  `next_attempt_at`) and commits before it asks Stash, so a member's request that changes the row never waits on
+  Stash. After the answer it reads the row again: when `sync` changed the decision meanwhile, the newer decision
+  stays and only Stash's facts (the follow's id and state) are copied.
+- A `renew` is `POST /api/v1/follows`: 201 and 200 mean done. A `stop` is `DELETE /api/v1/follows/{id}`: 200 means
+  done, and so do 403 `not_owner` and 404 `not_found`. A `stop` without a follow id (Krater never heard back from its
+  `renew`) looks the follow up by URL first. A stop is never sent for a follow a wanted row of the project holds.
+- 5xx and network errors are retried with backoff. 429 waits `Retry-After`, counts no attempt and stops the whole
+  run (the limit is per token). 401 stops the whole run. A bare 404 (Stash without follows) and other 4xx are
+  retried with backoff and stop only the follow part of the run: the archives still go. 422 and 413 on a `renew`
+  mean Stash won't follow the URL: no retry.
+- Every request counts towards the run's budget (`krater.stash.sender.deliver`).
 """
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import StashFollow, StashFollowAction
+from krater.services.stash_follows import normalized
 from krater.stash.client import StashClient, StashResponse
 
 logger = logging.getLogger(__name__)
 
 #: A running follow is read back at most this often: Stash looks at a source every 6 hours.
 REFRESH_INTERVAL = timedelta(hours=1)
+
+#: How long a claimed row waits before another run may take it, if the run that claimed it never comes back.
+LEASE = timedelta(minutes=5)
+
+#: A 200 or 201 without a follow in it breaks the contract: asked again with backoff this many times, then dropped.
+MAX_EMPTY_ANSWERS = 5
+
+#: Why the follow part of a run stopped. `rate_limited` and `token` stop the whole run.
+RATE_LIMITED, TOKEN, CONFIG, UNAVAILABLE = "rate_limited", "token", "config", "unavailable"
+
+
+@dataclass
+class FollowRun:
+    requests: int = 0  # every HTTP request, for the run's budget
+    sent: int = 0  # actions Stash took
+    retried: int = 0
+    reads: int = 0
+    refreshed: int = 0  # follows read back whose state or count changed
+    stop: str | None = None
+    status: int | None = None  # the HTTP status that stopped it
 
 
 def follow_request(row: StashFollow, *, base_url: str, patch: str) -> dict:
@@ -91,6 +119,16 @@ def next_stale(session: Session, exclude: set, *, before: datetime) -> StashFoll
     return session.scalars(stmt).first()
 
 
+def _reread(session: Session, row_id: uuid.UUID) -> StashFollow:
+    stmt = (
+        sa.select(StashFollow)
+        .where(StashFollow.id == row_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return session.scalars(stmt).one()
+
+
 def apply_follow(row: StashFollow, follow: dict) -> None:
     """Copy what Stash says about the follow onto the row."""
     if isinstance(follow.get("id"), str) and follow["id"]:
@@ -98,6 +136,9 @@ def apply_follow(row: StashFollow, follow: dict) -> None:
     state = follow.get("state")
     if isinstance(state, str) and state:
         row.follow_state = state[:32]
+    if "stop_reason" in follow:
+        reason = follow["stop_reason"]
+        row.stop_reason = reason[:32] if isinstance(reason, str) and reason else None
     count = follow.get("archives_count")
     if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
         row.archives_count = count
@@ -117,6 +158,62 @@ def _gone(response: StashResponse) -> bool:
     return (response.status, response.error) in ((403, "not_owner"), (404, "not_found"))
 
 
+def _kind(response: StashResponse) -> str | None:
+    """What an answer that isn't a success means for the run, or `None` when the run may go on."""
+    status = response.status
+    if status == 429:
+        return RATE_LIMITED
+    if status == 401:
+        return TOKEN
+    if status == 404 and response.error is None:
+        # No JSON error: the route isn't there. A Stash without follows (or a wrong KRATER_STASH_URL).
+        return UNAVAILABLE
+    if status is not None and 400 <= status < 500:
+        return CONFIG
+    return None
+
+
+def _held_by_wanted(session: Session, row: StashFollow) -> bool:
+    """Whether a wanted row of the same project is the same Stash follow: it holds the follow id, or its URL is
+    the same once normalized (Stash keys a follow on the normalized URL). Stopping would stop that one."""
+    others = session.scalars(
+        sa.select(StashFollow).where(
+            StashFollow.project_id == row.project_id, StashFollow.wanted.is_(True), StashFollow.id != row.id
+        )
+    )
+    key = normalized(row.url)
+    return any(
+        (row.follow_id is not None and other.follow_id == row.follow_id) or normalized(other.url) == key
+        for other in others
+    )
+
+
+def _stop_by_url(client: StashClient, token: str, *, url: str, project_id: str, run: FollowRun) -> StashResponse:
+    """Stop the follow Krater asked for but never heard back about: list the URL's follows and delete the active
+    ones whose `reference.project` is this project. A 403 `not_owner` is another caller's follow: skip it. Answers
+    a 200 (with the last follow stopped, if any) when done, else the answer that failed."""
+    listed = client.list_follows(url, token=token)
+    run.requests += 1
+    if listed.status != 200 or listed.follow is None:
+        return listed
+    stopped: dict | None = None
+    for follow in listed.follow.get("follows", []):
+        if not isinstance(follow, dict) or not isinstance(follow.get("id"), str):
+            continue
+        reference = follow.get("reference")
+        if not isinstance(reference, dict) or reference.get("project") != project_id:
+            continue
+        if follow.get("state") != "active":
+            continue
+        response = client.stop_follow(follow["id"], token=token)
+        run.requests += 1
+        if response.status == 200 and response.follow is not None:
+            stopped = response.follow
+        elif not _gone(response):
+            return response
+    return StashResponse(status=200, follow=stopped)
+
+
 def send(
     session: Session,
     client: StashClient,
@@ -128,125 +225,180 @@ def send(
     now: Callable[[], datetime],
     backoff: Callable[[int], timedelta],
     retry_after: Callable[[StashResponse], timedelta],
-) -> tuple[int, int, int | None, str | None]:
-    """Send up to `limit` due actions, committing after each. Returns how many were done, how many wait for a
-    retry, the HTTP status that should stop the run (`None` when it may go on), and why it stopped."""
-    done = retried = 0
-    for _ in range(limit):
+) -> FollowRun:
+    """Send due actions until `limit` requests are made. Returns what happened, and why it stopped early."""
+    run = FollowRun()
+    while run.requests < limit:
         current = now()
         row = next_due(session, current)
         if row is None:
             session.commit()
             break
-        action = row.action
-        if action is StashFollowAction.STOP and row.follow_id is None:
-            row.action = None  # nothing Stash knows about to stop
+        action, wanted = row.action, row.wanted
+        assert action is not None
+        if action is StashFollowAction.STOP and _held_by_wanted(session, row):
+            row.action, row.attempts, row.next_attempt_at = None, 0, None
             session.commit()
             continue
-        if action is StashFollowAction.RENEW:
-            response = client.create_follow(token=token, **follow_request(row, base_url=base_url, patch=patch))
-            ok = response.status in (200, 201) and response.follow is not None
-        else:
-            assert row.follow_id is not None
-            response = client.stop_follow(row.follow_id, token=token)
-            ok = (response.status == 200 and response.follow is not None) or _gone(response)
-        row.last_status = response.status
-        row.updated_at = current
-
-        if ok:
-            done += 1
-            row.action = None
-            row.attempts = 0
-            row.next_attempt_at = None
-            row.last_error = None
-            if response.follow is not None:
-                apply_follow(row, response.follow)
-                row.refreshed_at = current
-            elif response.status == 404:
-                row.follow_state = "missing"
-            else:
-                row.last_error = response.error
-                logger.warning("stash: follow %s of %s is not Krater's; it ends by itself", row.follow_id, row.url)
-            if action is StashFollowAction.RENEW:
-                row.requested_at = current
-            session.commit()
-            continue
-
-        if response.status == 429:
-            row.last_error = response.error or "rate_limited"
-            row.next_attempt_at = current + retry_after(response)
-            session.commit()
-            logger.info("stash: rate limited; the next run carries on after %s", row.next_attempt_at)
-            return done, retried + 1, None, "rate_limited"
-
-        row.last_error = response.error or (response.body[:500] if response.body else None)
-        if action is StashFollowAction.RENEW and response.status in (413, 422):
-            # Stash won't follow this URL. Nothing to retry; the page says "Not followable".
-            row.action = None
-            row.next_attempt_at = None
-            session.commit()
-            logger.warning("stash refused to follow %s for project %s: %s", row.url, row.project_id, row.last_error)
-            continue
+        # Claim it, and let go of the lock before asking Stash.
+        row_id, follow_id, url, project_id = row.id, row.follow_id, row.url, str(row.project_id)
+        body = follow_request(row, base_url=base_url, patch=patch) if action is StashFollowAction.RENEW else None
         row.attempts += 1
-        row.next_attempt_at = current + backoff(row.attempts)
+        row.next_attempt_at = current + LEASE
+        row.updated_at = current
         session.commit()
-        retried += 1
-        status = response.status
-        if status is not None and 400 <= status < 500:
-            # 401, 403 and anything else unexpected point at the setup, not at this URL.
-            return done, retried, status, f"http_{status}"
-    return done, retried, None, None
+
+        if body is not None:
+            response = client.create_follow(token=token, **body)
+            run.requests += 1
+        elif follow_id is not None:
+            response = client.stop_follow(follow_id, token=token)
+            run.requests += 1
+        else:
+            response = _stop_by_url(client, token, url=url, project_id=project_id, run=run)
+
+        outcome, kind = _settle(
+            session, row_id, action, wanted, response, current, backoff=backoff, retry_after=retry_after
+        )
+        if outcome == "done":
+            run.sent += 1
+        elif outcome == "retry":
+            run.retried += 1
+        if kind is not None:
+            run.stop, run.status = kind, response.status
+            break
+    return run
 
 
-def refresh(
+def _settle(
     session: Session,
-    client: StashClient,
-    token: str,
+    row_id: uuid.UUID,
+    action: StashFollowAction,
+    wanted: bool,
+    response: StashResponse,
+    current: datetime,
     *,
-    limit: int,
-    now: Callable[[], datetime],
-) -> tuple[int, int, int | None, str | None]:
-    """Read back up to `limit` running follows not read for `REFRESH_INTERVAL`. Returns how many were read, how
-    many changed, the HTTP status that should stop the run (`None` when it may go on), and why it stopped."""
+    backoff: Callable[[int], timedelta],
+    retry_after: Callable[[StashResponse], timedelta],
+) -> tuple[str, str | None]:
+    """Write Stash's answer on the row, read fresh. Returns `done`, `refused` or `retry`, and what stops the run."""
+    row = _reread(session, row_id)
+    row.last_status = response.status
+    row.updated_at = current
+    body = response.follow if response.follow is not None and "id" in response.follow else None
+    if action is StashFollowAction.RENEW:
+        ok = response.status in (200, 201) and body is not None
+    else:
+        ok = response.status == 200 or _gone(response)
+    kind = None if ok or response.status in (413, 422) else _kind(response)
+
+    if (row.action, row.wanted) != (action, wanted):
+        # `sync` decided again while Stash answered: its decision stays. Keep Stash's facts, and make sure a follow
+        # Stash just confirmed for a row nobody wants any more gets stopped.
+        if body is not None:
+            apply_follow(row, body)
+            row.refreshed_at = current
+        if not row.wanted and row.action is None and row.follow_id is not None and row.follow_state == "active":
+            row.action, row.attempts, row.next_attempt_at = StashFollowAction.STOP, 0, None
+        session.commit()
+        return ("done" if ok else "retry"), kind
+
+    if ok:
+        row.action, row.attempts, row.next_attempt_at, row.last_error = None, 0, None, None
+        if body is not None:
+            apply_follow(row, body)
+            row.refreshed_at = current
+        elif response.status == 404:
+            row.follow_state = "missing"
+        elif response.status == 403:
+            row.follow_state = "stopped"  # not Krater's to stop, and Krater no longer follows it
+            row.last_error = response.error
+            logger.warning("stash: follow %s of %s is not Krater's; it ends by itself", row.follow_id, row.url)
+        if action is StashFollowAction.RENEW:
+            row.requested_at = current
+        session.commit()
+        return "done", None
+
+    row.last_error = response.error or (response.body[:500] if response.body else None)
+    if action is StashFollowAction.RENEW and response.status in (413, 422):
+        # Stash won't follow this URL. Nothing to retry; the page says "Not followable".
+        row.action, row.attempts, row.next_attempt_at = None, 0, None
+        session.commit()
+        logger.warning("stash refused to follow %s for project %s: %s", row.url, row.project_id, row.last_error)
+        return "refused", None
+    if response.status in (200, 201) and row.attempts >= MAX_EMPTY_ANSWERS:
+        # Stash keeps answering without a follow. Stop asking; the page says "Not followed".
+        row.action, row.attempts, row.next_attempt_at = None, 0, None
+        row.last_error = "no follow in Stash's answer"
+        session.commit()
+        logger.warning("stash answered %s without a follow for %s; Krater stops asking", response.status, row.url)
+        return "retry", None
+    if kind == RATE_LIMITED:
+        # Not the row's fault: wait what Stash asks, and keep the backoff where it was.
+        row.attempts = max(row.attempts - 1, 0)
+        row.next_attempt_at = current + retry_after(response)
+        logger.info("stash: rate limited; the next run carries on after %s", row.next_attempt_at)
+    else:
+        row.next_attempt_at = current + backoff(row.attempts)
+    session.commit()
+    return "retry", kind
+
+
+def refresh(session: Session, client: StashClient, token: str, *, limit: int, now: Callable[[], datetime]) -> FollowRun:
+    """Read back up to `limit` running follows not read for `REFRESH_INTERVAL`, claiming each before the request.
+    Returns how many were read and changed, and why it stopped early."""
+    run = FollowRun()
     seen: set = set()
-    read = changed = 0
-    for _ in range(limit):
+    while run.reads < limit:
         current = now()
         row = next_stale(session, seen, before=current - REFRESH_INTERVAL)
         if row is None:
             session.commit()
             break
         seen.add(row.id)
-        read += 1
-        assert row.follow_id is not None
-        response = client.get_follow(row.follow_id, token=token)
-        if response.status == 429:
-            session.rollback()
-            logger.info("stash: rate limited while reading follows; the next run carries on")
-            return read, changed, None, "rate_limited"
+        row_id, follow_id, previous = row.id, row.follow_id, row.refreshed_at
+        assert follow_id is not None
+        row.refreshed_at = current  # the claim: no other run reads it now
+        session.commit()
+
+        response = client.get_follow(follow_id, token=token)
+        run.reads += 1
+        run.requests += 1
+        row = _reread(session, row_id)
+        if row.follow_id != follow_id:
+            session.commit()  # a renewal replaced the follow meanwhile: this answer is about the old one
+            continue
         before = (row.follow_state, row.archives_count, row.last_archive_id)
-        row.last_status = response.status
+        kind = None
         if response.status == 200 and response.follow is not None:
+            # `last_status` and `last_error` stay those of the last action, so a refused renewal still shows.
             apply_follow(row, response.follow)
-            row.last_error = None
         elif (response.status, response.error) == (404, "not_found"):
             row.follow_state = "missing"  # deleted in Stash; a renewal starts a new one
-            row.last_error = response.error
         else:
-            row.last_error = response.error or (response.body[:500] if response.body else None)
+            kind = _kind(response)
+            if kind == RATE_LIMITED:
+                row.refreshed_at = previous  # not read: the next run reads it
         if (row.follow_state, row.archives_count, row.last_archive_id) != before:
-            changed += 1
-        row.refreshed_at = current
-        row.updated_at = current
+            run.refreshed += 1
         session.commit()
-        status = response.status
-        if status is not None and 400 <= status < 500 and (status, response.error) != (404, "not_found"):
-            return read, changed, status, f"http_{status}"
-    return read, changed, None, None
+        if kind is not None:
+            run.stop, run.status = kind, response.status
+            if kind == RATE_LIMITED:
+                logger.info("stash: rate limited while reading follows; the next run carries on")
+            break
+    return run
 
 
 __all__ = [
+    "CONFIG",
+    "LEASE",
+    "MAX_EMPTY_ANSWERS",
+    "RATE_LIMITED",
     "REFRESH_INTERVAL",
+    "TOKEN",
+    "UNAVAILABLE",
+    "FollowRun",
     "apply_follow",
     "follow_request",
     "next_due",

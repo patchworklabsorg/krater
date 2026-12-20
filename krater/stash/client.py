@@ -26,7 +26,7 @@ ACCESS_RESULTS = frozenset({"readable", "needs_access", "not_checked"})
 class StashResponse:
     """What came back for one request. `status` is `None` when Stash didn't answer (a network error).
     `archive` is the archive object from a 200 or 201 body of an archive request, else `None`; `follow` is the
-    follow object from a 200 or 201 body of a follow request."""
+    follow object (or, for the list, the body with `follows`) from a 200 or 201 body of a follow request."""
 
     status: int | None
     error: str | None = None  # Stash's `error` key, or a description of the network error
@@ -116,6 +116,11 @@ class StashClient:
         """The current state of one follow."""
         return self._send("GET", f"{self._follows_url}/{follow_id}", token)
 
+    def list_follows(self, url: str, *, token: str) -> StashResponse:
+        """Every follow of `url`, by any caller (`follows` in the body). For a stop whose follow id Krater never
+        heard back."""
+        return self._send("GET", self._follows_url, token, params={"url": url})
+
     def stop_follow(self, follow_id: str, *, token: str) -> StashResponse:
         """Stop one follow. 200 answers the stopped follow; 403 `not_owner` and 404 `not_found` say there is
         nothing of Krater's to stop."""
@@ -143,7 +148,9 @@ class StashClient:
         if isinstance(body, dict):
             if isinstance(body.get("error"), str):
                 error = body["error"]
-            if response.status_code in (200, 201) and isinstance(body.get("id"), str):
+            if response.status_code in (200, 201) and (
+                isinstance(body.get("id"), str) or (follow and isinstance(body.get("follows"), list))
+            ):
                 archive = body
         retry_after = None
         header = response.headers.get("Retry-After")

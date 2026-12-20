@@ -765,14 +765,14 @@ def _build_detail_context(
 
     # Reviewers and admins see Stash's copy of each submitted link (`krater.services.stash_archives`). The team
     # sees only the links Stash could not archive because of the link itself: private, or leading nowhere.
-    # The repository's line also says whether Stash follows it, with its count of copies and timeline
+    # Below them, each follow of the repository once, with its count of copies and timeline
     # (`krater.services.stash_follows`).
     archives: list[stash_archives.ArchiveDisplay] = []
-    follows: dict[str, stash_follows.FollowDisplay] = {}
+    follows: list[stash_follows.FollowDisplay] = []
     stash_problems: list[stash_archives.ArchiveDisplay] = []
     if actor.is_reviewer or actor.is_admin:
         archives = [stash_archives.display(row) for row in stash_archives.for_project(session, project)]
-        follows = stash_follows.by_url(session, project)
+        follows = stash_follows.lines(session, project)
     if is_team:
         stash_problems = stash_archives.problems_for_team(session, project)
 

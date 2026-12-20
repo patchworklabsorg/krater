@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -284,14 +285,171 @@ def test_display_reads_each_state(db_session: Session, member: Actor, reviewer: 
     assert shown() == ("Not followable", "bad")
 
 
-def test_by_url_keys_the_page_lines_by_url_and_leaves_out_a_dropped_follow(
+def test_lines_lists_each_follow_once_and_leaves_out_a_dropped_follow(
     db_session: Session, member: Actor, reviewer: Actor, weave
 ) -> None:
     project = _approved(db_session, member, reviewer, weave)
     project.repo_url = NEW_REPO
     stash_follows.sync(db_session, project)  # the first follow never reached Stash: dropped
 
-    shown = stash_follows.by_url(db_session, project)
+    shown = stash_follows.lines(db_session, project)
 
-    assert list(shown) == [NEW_REPO]
-    assert shown[NEW_REPO].label == "Follow pending"
+    assert [(line.url, line.label) for line in shown] == [(NEW_REPO, "Follow pending")]
+
+
+# --------------------------------------------------------------------------------------------------
+# An open draft, normalized URLs, the archive limit
+# --------------------------------------------------------------------------------------------------
+
+
+def test_a_repository_changed_in_an_open_draft_is_not_followed_until_it_is_submitted(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    _sent(db_session, project)
+    projects.start_amendment(db_session, member, project=project)
+    projects.update_draft(db_session, member, project=project, repo_url=NEW_REPO)
+
+    project_updates.post(db_session, member, project=project, body="Moved the code.")
+    stash_follows.sync(db_session, project)  # as a review does
+
+    assert _state(db_session, project) == [(REPO, True, RENEW)]
+
+    projects.update_draft(db_session, member, project=project, repo_url="")
+    stash_follows.sync(db_session, project)
+    assert _state(db_session, project) == [(REPO, True, RENEW)]
+
+
+def test_an_open_draft_keeps_the_follow_until_the_project_ends(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    _sent(db_session, project)
+    projects.start_amendment(db_session, member, project=project)
+
+    projects.withdraw(db_session, member, project=project)
+
+    assert _state(db_session, project) == [(REPO, False, STOP)]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        f"{REPO}/",
+        "HTTPS://GitHub.com/someone/rover",
+        f"{REPO}?utm_source=slack",
+        f"{REPO}#readme",
+        "https://github.com:443/someone/rover",
+    ],
+)
+def test_a_url_stash_reads_as_the_same_does_not_move_the_follow(
+    db_session: Session, member: Actor, reviewer: Actor, weave, other: str
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    _sent(db_session, project)
+    assert stash_follows.normalized(other) == stash_follows.normalized(REPO)
+
+    project.repo_url = other
+    stash_follows.sync(db_session, project)
+
+    assert _state(db_session, project) == [(REPO, True, None)]
+
+
+def test_normalized_keeps_the_path_case_and_sorts_the_query() -> None:
+    assert stash_follows.normalized("https://GitHub.com/Someone/Rover?b=2&a=1&fbclid=x") == (
+        "https://github.com/Someone/Rover?a=1&b=2"
+    )
+    assert stash_follows.normalized("https://example.com") == "https://example.com/"
+
+
+def test_a_follow_stopped_at_the_archive_limit_is_not_renewed(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    row = _sent(db_session, project, state="stopped")
+    row.stop_reason = "archive_limit"
+    row.archives_count = 100
+    db_session.flush()
+
+    project_updates.post(db_session, member, project=project, body="Still going.")
+    stash_follows.sync(db_session, project)
+
+    assert _state(db_session, project) == [(REPO, True, None)]
+    line = stash_follows.display(row)
+    assert line is not None and (line.label, line.archives_count) == ("Archive limit reached", 100)
+
+    # A new repository link is a new follow.
+    project.repo_url = NEW_REPO
+    stash_follows.sync(db_session, project)
+    assert _state(db_session, project) == [(REPO, False, STOP), (NEW_REPO, True, RENEW)]
+
+
+def test_a_refused_renewal_of_a_running_follow_reads_as_not_followable(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    row = _sent(db_session, project)
+    row.last_status = 422
+
+    line = stash_follows.display(row)
+
+    assert line is not None and line.label == "Not followable"
+
+
+def test_stopping_a_follow_whose_start_got_no_answer_looks_it_up(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    [row] = _rows(db_session, project)
+    row.attempts = 1  # a request went out; no answer yet, or the answer was lost
+
+    projects.withdraw(db_session, member, project=project)
+
+    assert _state(db_session, project) == [(REPO, False, STOP)]
+    assert row.follow_id is None
+
+
+def test_a_refused_url_stays_refused_until_the_link_changes(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    [row] = _rows(db_session, project)
+    row.action, row.last_status = None, 422  # what the worker leaves after Stash refused the URL
+    db_session.flush()
+
+    project_updates.post(db_session, member, project=project, body="Still going.")
+    stash_follows.sync(db_session, project)
+
+    assert _state(db_session, project) == [(REPO, True, None)]
+    line = stash_follows.display(row)
+    assert line is not None and line.label == "Not followable"
+
+    project.repo_url = NEW_REPO
+    stash_follows.sync(db_session, project)
+    assert _state(db_session, project) == [(REPO, False, None), (NEW_REPO, True, RENEW)]
+
+
+def test_a_restarted_follow_reads_as_pending_until_stash_confirms_it(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    row = _sent(db_session, project, state="ended")
+
+    stash_follows.sync(db_session, project)
+
+    line = stash_follows.display(row)
+    assert row.action is RENEW
+    assert line is not None and line.label == "Follow pending"
+
+
+def test_any_reviewer_edit_restarts_a_follow_stash_ended(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    _sent(db_session, project, state="ended")
+    revision = application_edits.target_revision(db_session, project)
+    posted = {**application_edits.values_of(project, revision), "title": "Rover, the second"}
+
+    application_edits.edit(db_session, reviewer, project, posted=posted, reason="A clearer title.")
+
+    assert _state(db_session, project) == [(REPO, True, RENEW)]

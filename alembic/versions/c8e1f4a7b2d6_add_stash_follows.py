@@ -48,6 +48,7 @@ def upgrade() -> None:
         ),
         sa.Column("follow_id", sa.String(length=64), nullable=True),
         sa.Column("follow_state", sa.String(length=32), nullable=True),
+        sa.Column("stop_reason", sa.String(length=32), nullable=True),
         sa.Column("ends_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("archives_count", sa.Integer(), server_default="0", nullable=False),
         sa.Column("last_archive_id", sa.String(length=64), nullable=True),

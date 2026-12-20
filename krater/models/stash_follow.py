@@ -45,9 +45,11 @@ class StashFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         pg_enum(StashFollowAction, name="stash_follow_action"), nullable=True
     )
     # What Stash said about the follow: its id (`fol_...`), its state (`active`, `stopped`, `ended`, or Krater's own
-    # `missing` when Stash answers 404), its end time, how many archives it made, and its timeline page.
+    # `missing` when Stash answers 404), why Stash stopped it (`requested`, `ended`, `archive_limit`), its end time,
+    # how many archives it made, and its timeline page.
     follow_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     follow_state: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    stop_reason: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     archives_count: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     last_archive_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
@@ -55,7 +57,8 @@ class StashFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # When Stash last accepted a `renew`, and when the worker last read the follow back.
     requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     refreshed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    # Failed attempts at the current `action`, for the backoff. `None` means "send it on the next run".
+    # Requests for the current `action` that Stash hasn't confirmed: the worker counts one before it asks, so a
+    # request on its way counts too. For the backoff. `next_attempt_at` `None` means "send it on the next run".
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # The HTTP status of the last request (`None`: none yet, or no answer).
@@ -66,8 +69,8 @@ class StashFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     @property
     def refused(self) -> bool:
-        """Whether Stash refused the URL for good (422 or 413), so there is no follow and none is on its way."""
-        return self.follow_id is None and self.action is None and self.last_status in (413, 422)
+        """Whether Stash refused the last request for good (422 or 413), and nothing else is on its way."""
+        return self.action is None and self.last_status in (413, 422)
 
     def __repr__(self) -> str:
         action = self.action.value if self.action is not None else None

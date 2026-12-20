@@ -206,3 +206,21 @@ def test_the_team_does_not_see_the_follow(client: TestClient, db_session: Sessio
     assert response.status_code == 200
     assert "Followed" not in response.text
     assert TIMELINE not in response.text
+
+
+def test_a_follow_shows_once_even_without_an_archive_line_of_its_url(
+    client: TestClient, db_session: Session, login_as, approved_project
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB), title="Rover", repo_url=REPO)
+    _followed(db_session, project, archives_count=2)
+    for row in stash_archives.for_project(db_session, project):
+        db_session.delete(row)  # no archive line for the followed URL
+    db_session.flush()
+
+    response = client.get(f"/projects/{project.id}")
+
+    assert "Archived copies" in response.text
+    assert response.text.count("Followed</span>") == 1
+    assert "2 copies" in response.text
+    assert "Repo, followed" in response.text

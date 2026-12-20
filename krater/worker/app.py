@@ -888,6 +888,9 @@ def _stash_archive() -> None:
         if result is not None and result.stopped and result.stopped != "rate_limited":
             # Nothing gets through until someone fixes the setup, so count it towards the alert like a crash.
             _report_failure("stash", _STASH_STOPPED.get(result.stopped, _STASH_STOPPED_HTTP).format(result.stopped))
+        elif result is not None and result.follows_stopped and result.follows_stopped != "unavailable":
+            # The archives went on, but the follows wait on the setup.
+            _report_failure("stash", _STASH_STOPPED_HTTP.format(result.follows_stopped))
         if result is not None and (
             result.archived
             or result.retried

@@ -266,8 +266,8 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
     if _LINK_FIELDS & set(changed):
         # A new link in an answer is archived like a submitted one, so reviewers keep a copy of what they point at.
         stash_archives.sync_project(session, project, revision)
-    if "repo_url" in changed:
-        stash_follows.sync(session, project)  # follow the fixed repository link instead
+    # A fixed repository link moves the follow; any edit restarts a follow Stash stopped or ended.
+    stash_follows.sync(session, project)
     return Edited(revision=revision, fields=changed, draft_fields=draft_fields, approved_fields=approved_fields)
 
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectStatus, StashArchive, StashFollow, StashFollowAction
@@ -21,7 +22,7 @@ from krater.services.actor import Actor
 from krater.stash import StashClient
 from krater.stash import follows as follows_module
 from krater.stash import sender as sender_module
-from krater.stash.follows import REFRESH_INTERVAL, follow_request
+from krater.stash.follows import LEASE, MAX_EMPTY_ANSWERS, REFRESH_INTERVAL, follow_request
 from krater.stash.sender import deliver
 from krater.weave import StubWeaveClient
 from krater.weave.stub import STUB_STASH_TOKEN
@@ -60,18 +61,34 @@ class FakeStash:
         self.post_answer: tuple[int | None, str | None] = (201, None)
         self.delete_answer: tuple[int | None, str | None] | None = None
         self.get_answer: tuple[int, str | None] | None = None
+        self.post_stop_reason: str | None = None  # Stash keeps a follow stopped at its archive limit
+        self.post_body: dict | None = None  # answer every POST with this body instead
+        self.during: Callable[[httpx.Request], None] | None = None  # runs while Stash "works" on a request
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.during is not None:
+            self.during(request)
         follow_id = request.url.path.rsplit("/", 1)[-1]
+        if request.url.path == "/api/v1/archives":
+            # The archive API works: a follow problem must not hold it up.
+            archive = {"id": "arc_1", "status": "queued", "url": REPO, "page_url": f"{STASH_URL}/archives/1"}
+            return httpx.Response(201, json=archive)
+        if request.method == "GET" and follow_id == "follows":
+            return httpx.Response(200, json={"follows": list(self.follows.values())})
         if request.method == "POST":
             status, error = self.post_answer
             if status is None:
                 raise httpx.ConnectError("no route")
             if error is not None or status >= 300:
-                return httpx.Response(status, json={"error": error})
+                return httpx.Response(status, json={"error": error} if error else None)
+            if self.post_body is not None:
+                return httpx.Response(status, json=self.post_body)
             body = self.follows.setdefault("fol_1", follow_body("fol_1"))
-            body["state"] = "active"
+            if self.post_stop_reason is not None:
+                body["state"], body["stop_reason"] = "stopped", self.post_stop_reason
+            else:
+                body["state"], body["stop_reason"] = "active", None
             return httpx.Response(status, json=body)
         if request.method == "DELETE":
             if self.delete_answer is not None:
@@ -290,7 +307,11 @@ def test_a_token_problem_retries_later_and_stops_the_run(
 
     result = _deliver(db_session, client, weave_stub)
 
-    assert result.stopped == f"http_{status}"
+    if status == 401:
+        assert (result.stopped, result.follows_stopped) == ("http_401", None)
+    else:
+        # A follow setup problem stops only the follows: the archives still go.
+        assert (result.stopped, result.follows_stopped) == (None, "http_403")
     assert (row.action, row.attempts) == (StashFollowAction.RENEW, 1)
     assert weave_stub.stash_token_invalidations == invalidations
     assert "check KRATER_STASH_URL" in caplog.text
@@ -329,7 +350,7 @@ def test_a_stop_deletes_the_follow(
     assert shown is not None and shown.label == "Follow stopped"
 
 
-@pytest.mark.parametrize(("status", "error", "state"), [(403, "not_owner", "active"), (404, "not_found", "missing")])
+@pytest.mark.parametrize(("status", "error", "state"), [(403, "not_owner", "stopped"), (404, "not_found", "missing")])
 def test_a_stop_with_nothing_of_kraters_to_stop_is_done(
     db_session: Session,
     stash: FakeStash,
@@ -349,15 +370,15 @@ def test_a_stop_with_nothing_of_kraters_to_stop_is_done(
     assert (row.action, row.follow_state, row.last_status, row.attempts) == (None, state, status, 0)
 
 
-def test_a_bare_404_on_a_stop_is_the_setup_and_is_retried(
+def test_a_bare_404_on_a_stop_waits_quietly(
     db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
 ) -> None:
     row = add_follow(**_active(wanted=False, action=StashFollowAction.STOP))
-    stash.delete_answer = (404, None)  # a wrong KRATER_STASH_URL, not Stash's answer
+    stash.delete_answer = (404, None)  # no JSON error: not Stash's not_found
 
     result = _deliver(db_session, client, weave_stub)
 
-    assert result.stopped == "http_404"
+    assert (result.stopped, result.follows_stopped) == (None, "unavailable")
     assert (row.action, row.attempts) == (StashFollowAction.STOP, 1)
 
 
@@ -431,3 +452,209 @@ def test_a_429_while_reading_follows_leaves_them_for_the_next_run(
     assert result.stopped == "rate_limited"
     db_session.refresh(row)
     assert row.refreshed_at == NOW
+
+
+# --------------------------------------------------------------------------------------------------
+# A follow problem never holds up the archives; the budget counts every request
+# --------------------------------------------------------------------------------------------------
+
+
+def _archive_row(db_session: Session, row: StashFollow) -> StashArchive:
+    archive = StashArchive(project_id=row.project_id, url=REPO, source="repo_url")
+    db_session.add(archive)
+    db_session.flush()
+    return archive
+
+
+@pytest.mark.parametrize(
+    ("answer", "stopped"), [((404, None), "unavailable"), ((403, "insufficient_scope"), "http_403")]
+)
+def test_the_archives_go_when_the_follows_cannot(
+    db_session: Session,
+    stash: FakeStash,
+    client: StashClient,
+    weave_stub: StubWeaveClient,
+    add_follow,
+    answer,
+    stopped,
+) -> None:
+    row = add_follow()
+    archive = _archive_row(db_session, row)
+    stash.post_answer = answer  # a bare 404: a Stash that has no follow API yet
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert (result.stopped, result.follows_stopped, result.archived) == (None, stopped, 1)
+    assert archive.archive_id is not None
+    assert (row.action, row.attempts, row.next_attempt_at) == (
+        StashFollowAction.RENEW,
+        1,
+        NOW + timedelta(seconds=30),
+    )
+
+
+def test_a_refused_follow_request_counts_towards_the_budget(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    _archive_row(db_session, row)
+    stash.post_answer = (422, "invalid")
+
+    result = _deliver(db_session, client, weave_stub, limit=1)
+
+    assert result.archived == 0
+    assert [r.url.path for r in stash.requests] == ["/api/v1/follows"]
+
+
+def test_a_success_without_a_follow_is_retried_then_given_up(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    stash.post_body = {"ok": True}  # not the contract
+
+    at = NOW
+    for _ in range(MAX_EMPTY_ANSWERS):
+        assert row.action is StashFollowAction.RENEW
+        _deliver(db_session, client, weave_stub, at=at)
+        at += timedelta(hours=2)
+
+    assert len(stash.of("POST")) == MAX_EMPTY_ANSWERS
+    assert (row.action, row.follow_id) == (None, None)
+    shown = stash_follows.display(row)
+    assert shown is not None and shown.label == "Not followed"
+
+
+# --------------------------------------------------------------------------------------------------
+# The row is free while Stash answers; a newer decision wins
+# --------------------------------------------------------------------------------------------------
+
+
+def test_the_claim_is_committed_before_stash_is_asked(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    seen: list[tuple] = []
+
+    def during(request: httpx.Request) -> None:
+        # The worker's transaction is over while Stash works: the row is free, with the claim on it.
+        fresh = db_session.scalars(
+            sa.select(StashFollow).where(StashFollow.id == row.id).execution_options(populate_existing=True)
+        ).one()
+        seen.append((fresh.attempts, fresh.next_attempt_at))
+
+    stash.during = during
+
+    _deliver(db_session, client, weave_stub)
+
+    assert seen == [(1, NOW + LEASE)]
+    assert row.action is None
+
+
+def test_a_withdrawal_while_the_start_is_on_its_way_stops_the_new_follow(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    project = db_session.get(Project, row.project_id)
+    assert project is not None
+
+    def during(request: httpx.Request) -> None:
+        if request.method == "POST":
+            project.status = ProjectStatus.WITHDRAWN
+            stash_follows.sync(db_session, project)
+            db_session.commit()
+
+    stash.during = during
+
+    _deliver(db_session, client, weave_stub)
+
+    # The start's answer came back for a row nobody wants: Krater keeps the id and stops it, in the same run.
+    assert (row.follow_id, row.wanted) == ("fol_1", False)
+    assert [r.method for r in stash.requests] == ["POST", "DELETE"]
+    assert (row.action, row.follow_state) == (None, "stopped")
+
+
+def test_a_renewal_while_the_stop_is_on_its_way_keeps_the_renewal(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow(**_active(wanted=False, action=StashFollowAction.STOP))
+    project = db_session.get(Project, row.project_id)
+    assert project is not None
+
+    def during(request: httpx.Request) -> None:
+        if request.method == "DELETE":
+            stash_follows.sync(db_session, project, renew=True)
+            db_session.commit()
+
+    stash.during = during
+
+    _deliver(db_session, client, weave_stub, limit=1)
+
+    assert (row.wanted, row.action, row.follow_state) == (True, StashFollowAction.RENEW, "stopped")
+
+
+# --------------------------------------------------------------------------------------------------
+# Never stop a follow a wanted row holds; find a follow Krater never heard back about
+# --------------------------------------------------------------------------------------------------
+
+
+def test_a_stop_is_not_sent_for_a_follow_a_wanted_row_holds(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    old = add_follow(**_active(wanted=False, action=StashFollowAction.STOP))
+    db_session.add(
+        StashFollow(project_id=old.project_id, url=f"{REPO}-2", wanted=True, follow_id="fol_1", follow_state="active")
+    )
+    db_session.flush()
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert stash.of("DELETE") == []
+    assert (old.action, result.follows_sent) == (None, 0)
+
+
+def test_a_stop_without_a_follow_id_finds_kraters_follow_by_url(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    project_id = str(row.project_id)
+    stash.follows["fol_1"] = {**follow_body("fol_1"), "reference": {"project": project_id}}
+    stash.follows["fol_2"] = {**follow_body("fol_2"), "reference": {"project": "another"}}
+    stash.follows["fol_3"] = {**follow_body("fol_3"), "reference": {"project": project_id}, "state": "ended"}
+
+    result = _deliver(db_session, client, weave_stub)
+
+    [listed] = stash.of("GET")
+    assert listed.url.params["url"] == REPO
+    assert [str(r.url) for r in stash.of("DELETE")] == [f"{STASH_URL}/api/v1/follows/fol_1"]
+    assert result.follows_sent == 1
+    assert (row.action, row.follow_id, row.follow_state) == (None, "fol_1", "stopped")
+
+
+def test_a_lookup_skips_a_follow_that_is_not_kraters(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    stash.follows["fol_1"] = {**follow_body("fol_1"), "reference": {"project": str(row.project_id)}}
+    stash.delete_answer = (403, "not_owner")
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert (result.follows_sent, row.action, row.follow_id) == (1, None, None)
+
+
+# --------------------------------------------------------------------------------------------------
+# The archive limit
+# --------------------------------------------------------------------------------------------------
+
+
+def test_a_renewal_answered_with_a_follow_at_its_archive_limit_keeps_the_reason(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow
+) -> None:
+    row = add_follow()
+    stash.post_stop_reason = "archive_limit"
+
+    _deliver(db_session, client, weave_stub)
+
+    assert (row.action, row.follow_state, row.stop_reason) == (None, "stopped", "archive_limit")
+    shown = stash_follows.display(row)
+    assert shown is not None and shown.label == "Archive limit reached"
