@@ -8,6 +8,7 @@ conversions), calling the service, and turning its domain errors into the right 
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
@@ -129,14 +130,24 @@ def _access_refusal(stash_access: AccessChecker, url: str | None) -> repo_access
     return repo_access.refusal(url, stash_access.result(url))
 
 
+def _url_key(url: str | None) -> str:
+    """A short hash of a link: the session cookie holds this, not the link (a link can be 2048 characters)."""
+    return hashlib.sha256((url or "").encode()).hexdigest()[:16]
+
+
 def _remember_refusal(request: Request, project: Project, refusal: repo_access.Refusal) -> None:
-    request.session[_REPO_REFUSAL_KEY] = {"project": str(project.id), "url": refusal.url, **refusal.errors}
+    request.session[_REPO_REFUSAL_KEY] = {"project": str(project.id), "url": _url_key(refusal.url), **refusal.errors}
 
 
 def _remembered_refusal(request: Request, project: Project) -> dict[str, str]:
-    """The field error a "Save and submit for review" left for this project, once, while the link is unchanged."""
+    """The field error a "Save and submit for review" left for this project, once, while the link is unchanged.
+    Every edit page takes it out of the session, so a refusal that was never shown cannot show later."""
     saved = request.session.pop(_REPO_REFUSAL_KEY, None)
-    if not isinstance(saved, dict) or saved.get("project") != str(project.id) or saved.get("url") != project.repo_url:
+    if (
+        not isinstance(saved, dict)
+        or saved.get("project") != str(project.id)
+        or saved.get("url") != _url_key(project.repo_url)
+    ):
         return {}
     message = saved.get("repo_url")
     return {"repo_url": message} if isinstance(message, str) else {}
@@ -505,6 +516,7 @@ def edit_draft_form(
     if draft is None:
         return _redirect_to_project(project.id)
     errors = None
+    refusal_errors = _remembered_refusal(request, project)
     if request.query_params.get("check") and draft.kind is not RevisionKind.COMPLETION:
         # After "Save and submit for review" was refused: mark what stops the draft from being submitted. The box is
         # unticked again either way, so it's marked only when it was the one thing missing. A repository Stash
@@ -512,7 +524,7 @@ def edit_draft_form(
         errors = project_service.application_errors(project, draft)
         if set(errors) != {"criteria_read"}:
             errors.pop("criteria_read", None)
-        errors |= _remembered_refusal(request, project)
+        errors |= refusal_errors
     context = _edit_context(db_session, weave_client, store, actor, project, draft, errors=errors)
     return templates.TemplateResponse(request, "projects/edit.html", context)
 
