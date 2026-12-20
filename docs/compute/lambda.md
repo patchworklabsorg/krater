@@ -126,6 +126,26 @@ One `gpu_1x_rtx6000` in `us-south-2`, launched and terminated by `LambdaClient` 
 - **Terminate:** `terminating` for about a minute, then `terminated`; `GET /instances/{id}` still answers with
   `terminated`, and the list leaves it out.
 
+## End to end through Krater (2026-12-20)
+
+A local Krater (this branch, stub Weave, fake storage) rented through its own scheduler, with the runner reaching it
+over a public tunnel. Three jobs on `gpu_1x_rtx6000` in `us-south-2`, about $0.22 of billed time in all:
+
+- **Cancel:** the job's machine was terminated and confirmed gone on the next pass.
+- **A job, start to finish** (`python:3.12-slim`): cloud-init pulled the image and started the container, the runner
+  fetched itself, started (about 3 minutes after the launch), reported the Quadro RTX 6000 in its metrics from inside
+  the container, exited 0, and Krater terminated the machine. Krater's accrual ran from `active` to destroyed, as
+  Lambda bills.
+- **A VM restart** (`POST /instance-operations/restart` while the job ran): Docker started the container again, the
+  runner reported its second start ("Resuming"), and the job finished with exit 0. Lambda kept reporting the machine
+  `active` throughout, so only the runner tells Krater that a machine restarted.
+- **An image needs curl, wget or Python**, as on Vast: plain `ubuntu:24.04` started but couldn't fetch the runner,
+  and the machine waited until Krater ended it. (On Lambda the VM itself has curl, so a later change could fetch the
+  runner on the host and mount it in, lifting that rule there.)
+- Not covered: checkpoint and output uploads to real storage (the test used fake storage, so the runner retried its
+  log uploads for about five minutes before exiting), a preempted or unhealthy machine, and CPU-only types (none had
+  capacity).
+
 ## Still open (a live machine answers these)
 
 1. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
