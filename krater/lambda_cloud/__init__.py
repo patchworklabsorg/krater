@@ -4,8 +4,8 @@ which Python can't import (`lambda` is a keyword); the provider's name in settin
 Nothing outside this package knows Lambda's URLs or wire shapes. Only Krater's worker calls `get_lambda_client`: the
 account's API key (`KRATER_LAMBDA_API_KEY_FILE`) never reaches the portal or a member's machine.
 
-Not registered as a provider yet: a later package registers Lambda with its launch (cloud-init) and capabilities, and
-it stays off until `KRATER_COMPUTE_PROVIDERS` names it.
+Registered as the provider `lambda` (`krater.providers`), with its launch in `krater.lambda_cloud.launch`; off until
+`KRATER_COMPUTE_PROVIDERS` names it.
 """
 
 from __future__ import annotations

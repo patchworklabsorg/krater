@@ -151,8 +151,8 @@ class Settings(BaseSettings):
     # key.
     # Lambda launches need exactly one of the account's SSH keys, by name (`lambda_ssh_key_name`); nothing logs in
     # with it. `lambda_regions` limits the regions Krater rents in (empty: any). `fake` serves an in-memory Lambda
-    # (`krater.lambda_cloud.fake.FakeLambda`) and nothing at all in production. Lambda isn't a registered provider yet,
-    # so none of this is used until KRATER_COMPUTE_PROVIDERS can name it.
+    # (`krater.lambda_cloud.fake.FakeLambda`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS
+    # names `lambda`.
     lambda_mode: Literal["fake", "live"] = "fake"
     lambda_api_url: str = "https://cloud.lambda.com"
     lambda_api_key_file: str = ""

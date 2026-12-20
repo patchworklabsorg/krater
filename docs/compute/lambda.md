@@ -2,8 +2,8 @@
 
 Lambda's GPU cloud (formerly Lambda Labs) rents whole VMs with 1 to 8 NVIDIA GPUs, on demand, at fixed prices. It is
 the second provider Krater is being set up for, beside Vast. `krater/lambda_cloud/` has the client and its fake
-(not `krater/lambda/`: `lambda` is a Python keyword). Lambda isn't a registered provider yet. A later package
-registers it with its launch, and it stays off until `KRATER_COMPUTE_PROVIDERS` names it.
+(not `krater/lambda/`: `lambda` is a Python keyword), and `krater/lambda_cloud/launch.py` the cloud-init script that
+starts a job. Lambda is registered as the provider `lambda`, and stays off until `KRATER_COMPUTE_PROVIDERS` names it.
 
 Facts below were read on 2026-12-19 from Lambda's API reference
 ([docs.lambda.com/api/cloud](https://docs.lambda.com/api/cloud), its
@@ -73,13 +73,14 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
 
 - **No self-stop.** Vast's runner stops its own machine through Vast's API when Krater has been gone too long. On
   Lambda the only way to stop billing is a terminate through the API, and the account key must never be on a member's
-  machine. So until Lambda's IAM can give a machine a key that can only terminate itself (open below), Lambda
-  registers without `self_stop`: **while Krater is down, Lambda machines keep billing until Krater comes back or an
+  machine. Lambda's IAM can limit a key to terminating, but only for a whole workspace (below), so Lambda registers
+  without `self_stop`: **while Krater is down, Lambda machines keep billing until Krater comes back or an
   admin terminates them in Lambda's console.** The compute guards (stop switch, caps, alerts) still apply.
 - **No boxes and no limit orders.** No stop and start means no paused boxes, and no bids means no limit orders. Lambda
   registers with `on_demand` only.
-- **Launch pacing.** One launch every 12 seconds: a pass that starts several Lambda jobs gets 429s after the first. The
-  registration package paces launches (or lets the 429 push the rest to the next pass).
+- **Launch pacing.** One launch every 12 seconds: the client waits out the gap before a second launch, so a pass
+  that starts several Lambda jobs takes a little longer. A 429 on a launch anyway is a refusal (Lambda made nothing):
+  the job goes back to the queue, keeping its place.
 - **SSH and the firewall.** Lambda opens port 22 to everyone by default and requires an SSH key at launch. Krater's
   key is the account's own; nothing logs in with it. Closing 22 is a change to the account's global firewall ruleset:
   Adam's call.
@@ -105,10 +106,29 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
   are attached at launch and can't be removed ([firewalls](https://docs.lambda.com/products/firewalls/)). The runner
   only dials out, so Krater needs no inbound port.
 
+## Seen on a live machine (2026-12-20)
+
+One `gpu_1x_rtx6000` in `us-south-2`, launched and terminated by `LambdaClient` (about $0.07):
+
+- **Instance types the account sees:** `gpu_1x_rtx6000` "RTX 6000 (24 GB)" $0.69, `gpu_1x_a6000` "A6000 (48 GB)",
+  `gpu_1x_a100` "A100 (40 GB PCIe)", `gpu_1x_h100_pcie`, `gpu_1x_h100_sxm5` "H100 (80 GB SXM5)", `gpu_8x_v100`,
+  multi-GPU A100, A6000 and H100 types, `gpu_1x_gh200` (arm64), and **CPU-only types** `cpu_4x_general` (4 vCPU,
+  16 GiB, $0.20/h, `gpu_description` "N/A"). Few types had capacity at once; regions included `us-south-2`,
+  `us-south-3`, `us-southeast-1`.
+- **Boot:** `booting` to `active` in about 5.7 minutes. Cloud-init ran the user data as root before Lambda reported
+  `active`.
+- **Image:** Ubuntu **24.04.4** (not the 22.04 the docs say), x86_64, NVIDIA driver **580.105.08** (CUDA 13.0),
+  Docker 29.2.1, NVIDIA Container Toolkit 1.18.1 through CDI (`docker info` lists no `nvidia` runtime, but
+  `docker run --gpus all` works). The `ubuntu` user isn't in the `docker` group (root's cloud-init is). Disk 495 GB
+  on `/`; 14 vCPUs and 54 GiB for this type.
+- **User data** is kept root-only (0600) under `/var/lib/cloud/instance/`, delivered on a config disk; there is **no
+  metadata service** (169.254.169.254 times out from the VM and from a container).
+- **Terminate:** `terminating` for about a minute, then `terminated`; `GET /instances/{id}` still answers with
+  `terminated`, and the list leaves it out.
+
 ## Still open (a live machine answers these)
 
-1. The driver version (so the newest CUDA a job may ask for; `IMAGE_CUDA` stays 12.4 until then).
-2. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
+1. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
    page on suspending instances, which the API spec doesn't show: check whether suspend exists.
-3. The real instance-type names, `gpu_description` strings and regions the account sees.
-4. The account's quota.
+2. Whether the `gpu_description` strings of types not seen yet (B200, A100 SXM4) match the forms above.
+3. The account's quota.
