@@ -1,7 +1,7 @@
 """add per-provider compute settings and the price multiplier
 
 Revision ID: b3e8d1f4a7c2
-Revises: e6a2c9d4f1b8
+Revises: c8e2f4a6b9d3
 Create Date: 2026-11-26 21:00:00.000000
 
 `compute_provider_settings` holds what an admin sets for one provider: its own stop switch, the multiplier its prices
@@ -20,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b3e8d1f4a7c2"
-down_revision: str | Sequence[str] | None = "e6a2c9d4f1b8"
+down_revision: str | Sequence[str] | None = "c8e2f4a6b9d3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
