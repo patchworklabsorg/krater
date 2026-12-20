@@ -9,6 +9,8 @@ import httpx
 import pytest
 
 from krater import providers
+from krater.lambda_cloud.fake import FakeLambda
+from krater.lambda_cloud.types import LaunchRequest
 from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer, cpu_offer
 from krater.vast.client import VastClient
 from krater.vast.fake import API_HOST, FakeVast
@@ -77,6 +79,64 @@ def _cloud() -> Harness:
     )
 
 
-@pytest.fixture(params=["vast", "cloud"])
+#: Lambda's capabilities as the plan gives them: on demand only, nothing else until its launch package.
+LAMBDA_CAPABILITIES = providers.Capabilities(
+    on_demand=True,
+    interruptible=False,
+    bids=False,
+    outbid_pauses=False,
+    stop_start=False,
+    ssh=False,
+    self_stop=False,
+    charges=False,
+    search_quota=False,
+)
+
+
+def _lambda_request(launch: providers.Launch) -> LaunchRequest:
+    # A stand-in for the launch package's cloud-init: the runner's environment rides in the user data.
+    return LaunchRequest(label=launch.label, user_data=f"#cloud-config\n# {launch.bootstrap[:20]} {launch.env}\n")
+
+
+def _lambda() -> Harness:
+    fake = FakeLambda()
+    state = {"lose_create": False, "time_out": False}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if state["time_out"]:
+            raise httpx.ReadTimeout("timed out", request=request)
+        response = fake.handle(request)
+        if state["lose_create"] and request.url.path.endswith("/instance-operations/launch"):
+            state["lose_create"] = False
+            raise httpx.ReadTimeout("the answer never came", request=request)  # Lambda launched it anyway
+        return response
+
+    client = fake.client(transport=httpx.MockTransport(handle))
+
+    def time_out() -> None:
+        state.update(time_out=True)
+        client.forget_catalog()  # else a search answers from the last minute's instance types
+
+    info = providers.ProviderInfo(
+        name="contract-lambda",
+        title="Lambda",
+        capabilities=LAMBDA_CAPABILITIES,
+        self_stop_method=None,
+        client=lambda settings: client,
+        create_request=_lambda_request,
+        machine_is_host=False,
+    )
+    return Harness(
+        info=info,
+        client=client,
+        missing_id="ffffffffffffffffffffffffffffffff",
+        lose_next_create=lambda: state.update(lose_create=True),
+        time_out=time_out,
+        set_unknown_status=fake.set_status,
+        answers_offline=frozenset({"stop_instance", "start_instance", "charges", "account_credit"}),
+    )
+
+
+@pytest.fixture(params=["vast", "lambda", "cloud"])
 def harness(request) -> Harness:
-    return {"vast": _vast, "cloud": _cloud}[request.param]()
+    return {"vast": _vast, "lambda": _lambda, "cloud": _cloud}[request.param]()

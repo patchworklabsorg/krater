@@ -64,6 +64,9 @@ MODELS: tuple[GpuModel, ...] = (
     GpuModel("H100 NVL", 94),
     GpuModel("H100", 80, variants=("H100 PCIE", "H100 SXM", "H100 NVL")),
     GpuModel("H200", 141),
+    GpuModel("B200", 180),
+    GpuModel("B300", 288),
+    GpuModel("Q RTX 6000", 24, aliases=("Quadro RTX 6000",)),
 )
 
 

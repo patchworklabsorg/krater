@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     # with a live provider key can't rent by accident.
     compute_mode: Literal["off", "vast"] = "off"
     # The providers Krater Compute rents from, by name (`krater.providers`), for running several at once:
-    # `["vast", "azure"]` (JSON) or `vast,azure`. Each job names one (`ComputeJob.provider`). Empty means
+    # `["vast", "lambda"]` (JSON) or `vast,lambda`. Each job names one (`ComputeJob.provider`). Empty means
     # `KRATER_COMPUTE_MODE` decides: `vast` is `["vast"]`, `off` none. Setting both differently refuses to start.
     compute_providers: Annotated[list[str], NoDecode] = []
     # Every instance Krater rents is labelled `<prefix><job>-<attempt>`. The scheduler destroys any instance on the
@@ -147,6 +147,18 @@ class Settings(BaseSettings):
     vast_api_key_file: str = ""
     vast_api_key: str = ""
     vast_timeout_seconds: float = 30.0
+    # Lambda's GPU cloud, for Krater Compute (docs/compute/lambda.md). Like Vast's key, only the worker reads the API
+    # key.
+    # Lambda launches need exactly one of the account's SSH keys, by name (`lambda_ssh_key_name`); nothing logs in
+    # with it. `lambda_regions` limits the regions Krater rents in (empty: any). `fake` serves an in-memory Lambda
+    # (`krater.lambda_cloud.fake.FakeLambda`) and nothing at all in production. Lambda isn't a registered provider yet,
+    # so none of this is used until KRATER_COMPUTE_PROVIDERS can name it.
+    lambda_mode: Literal["fake", "live"] = "fake"
+    lambda_api_url: str = "https://cloud.lambda.com"
+    lambda_api_key_file: str = ""
+    lambda_ssh_key_name: str = ""
+    lambda_regions: Annotated[list[str], NoDecode] = []
+    lambda_timeout_seconds: float = 30.0
     # Project secrets (an HF_TOKEN a job needs) are stored encrypted with these Fernet keys
     # (`krater.services.project_secrets`): a file of one key per line, newest first, so a key can be rotated. Keep it
     # apart from the database and KRATER_SECRET_KEY. Without a key, project secrets are switched off.
@@ -248,7 +260,7 @@ class Settings(BaseSettings):
         """Whether Krater Compute runs, with any provider."""
         return bool(self.compute_provider_names)
 
-    @field_validator("compute_providers", mode="before")
+    @field_validator("compute_providers", "lambda_regions", mode="before")
     @classmethod
     def _split_providers(cls, value: object) -> object:
         if isinstance(value, str):
@@ -307,6 +319,10 @@ class Settings(BaseSettings):
                 raise ValueError("KRATER_PRICING_MODE cannot be 'fake' when KRATER_ENV=production")
             if "vast" in self.compute_provider_names and self.vast_mode != "live":
                 raise ValueError("KRATER_VAST_MODE must be 'live' when Krater Compute rents from Vast in production")
+            if "lambda" in self.compute_provider_names and self.lambda_mode != "live":
+                raise ValueError(
+                    "KRATER_LAMBDA_MODE must be 'live' when Krater Compute rents from Lambda in production"
+                )
             if self.compute_on and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
                 # The scheduler destroys unknown instances with its prefix: two Kraters on one Vast account with the
                 # same prefix would destroy each other's machines.

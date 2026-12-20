@@ -39,7 +39,7 @@ Anything not checked against a provider's own system is marked **unverified**.
   - `ProviderRequestFailedError`: refused. Its `may_have_happened` tells the scheduler to settle a create by its label instead of trying again.
 
   Vast's errors subclass them.
-- **The registry.** `KRATER_COMPUTE_PROVIDERS` lists the providers in use, as JSON (`["vast", "azure"]`) or with
+- **The registry.** `KRATER_COMPUTE_PROVIDERS` lists the providers in use, as JSON (`["vast", "lambda"]`) or with
   commas; the older `KRATER_COMPUTE_MODE=vast` still works and means `["vast"]` (setting both to different things
   refuses to start). `providers.enabled(settings)` lists them in that order, `providers.info(name)` finds one by name,
   `providers.client_for(name, settings)` builds its client, and `Settings.compute_on` is true when any is enabled.
@@ -56,7 +56,8 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 
 The contract kit (`tests/providers/contract.py`) is the definition of done for a provider's code: one suite its fake
 and client must pass, which reads its capabilities and skips what they turn off. `tests/providers/test_contract.py`
-runs it against Vast (the real `VastClient` against `FakeVast`) and `FakeCloud`.
+runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`) and
+`FakeCloud`.
 
 1. **A package of its own** (`krater/<provider>/`), the only code that knows its URLs and wire shapes. Its errors
    subclass `krater.providers.errors`. Its credentials are read only by the worker, from a file setting like

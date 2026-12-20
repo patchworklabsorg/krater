@@ -1,0 +1,98 @@
+# Lambda: what Krater Compute will rely on
+
+Lambda's GPU cloud (formerly Lambda Labs) rents whole VMs with 1 to 8 NVIDIA GPUs, on demand, at fixed prices. It is
+the second provider Krater is being set up for, beside Vast. `krater/lambda_cloud/` has the client and its fake
+(not `krater/lambda/`: `lambda` is a Python keyword). Lambda isn't a registered provider yet. A later package
+registers it with its launch, and it stays off until `KRATER_COMPUTE_PROVIDERS` names it.
+
+Facts below were read on 2026-12-19 from Lambda's API reference
+([docs.lambda.com/api/cloud](https://docs.lambda.com/api/cloud), its
+[OpenAPI spec](https://docs.lambda.com/api/cloud/spec.json)), the
+[on-demand docs](https://docs.lambda.com/public-cloud/on-demand/), the
+[billing page](https://docs.lambda.com/public-cloud/on-demand/billing/) and [pricing](https://lambda.com/pricing).
+Lambda moved from lambda.ai and lambdalabs.com to lambda.com; the old API hosts are listed as deprecated.
+
+## The API
+
+| Item | Fact |
+| --- | --- |
+| Base URL | `https://cloud.lambda.com/api/v1/...` (`cloud.lambda.ai` and `cloud.lambdalabs.com` are deprecated) |
+| Auth | `Authorization: Bearer <API key>` (Basic with the key as user name also works) |
+| Answers | `{"data": ...}`; errors `{"error": {"code", "message", "suggestion"}}`. Branch on `code` |
+| Rate limits | About **1 request a second**; launches **1 every 12 seconds** (5 a minute). A 429 is `global/rate-limited` with `Retry-After`. Lambda says the limits aren't part of the API contract |
+| Instance types | `GET /instance-types`: a map from type name to `{instance_type, regions_with_capacity_available}`. `instance_type` has `price_cents_per_hour` (integer cents, the whole machine), `gpu_description` ("A100 (40 GB SXM4)"), `specs` (`vcpus`, `memory_gib`, `storage_gib`, `gpus`) and `architecture` (`x86_64` or `arm64`) |
+| Launch | `POST /instance-operations/launch`: `region_name`, `instance_type_name` and `ssh_key_names` are required, and **exactly one SSH key** must be named. Also `name` (at most 64 characters), `tags` (`[{key, value}]`, the `lambda-ai-` prefix is reserved), `user_data` (plain-text cloud-init, at most 1 MB), `image` (`{id}` or `{family}`; default the latest Lambda Stack), `firewall_rulesets` (`[{id}]`, same region), `file_system_names`. One machine per launch. Answers `{instance_ids: [...]}` |
+| Terminate | `POST /instance-operations/terminate` with `{instance_ids}`; answers `terminated_instances` (status `terminating`) |
+| Restart | `POST /instance-operations/restart` with `{instance_ids}` |
+| Instances | `GET /instances` (without paging parameters, every instance at once, oldest first), `GET /instances/{id}` (404 `global/object-does-not-exist` when unknown), `POST /instances/{id}` to rename or retag |
+| Statuses | `booting`, `active`, `unhealthy`, `terminating`, `terminated`, `preempted` (the spec gives no meaning for each) |
+| Errors Krater branches on | 400 `instance-operations/launch/insufficient-capacity`, 400 `global/quota-exceeded`, 400 `global/invalid-parameters`, 401 `global/invalid-api-key`, 403 `global/account-inactive`, 404 `global/object-does-not-exist`, 429 `global/rate-limited` |
+| Not there | **No stop, start or suspend** (only launch, restart and terminate); **no spot or interruptible** rental; **no usage, charges or credit-balance API** (`GET /account` has only `id` and `name`). Searched the whole spec |
+
+Also in the API, unused so far: SSH keys, images by region, filesystems, firewall rules and rulesets, and IAM
+(identities, roles, API keys per identity, workspaces).
+
+## Billing and prices
+
+- **Per minute**, from the moment a launched machine passes its health checks until it's terminated, "regardless if
+  they're actively being used". There is no stopped state that stops billing.
+- **Data in and out is free.** The root disk comes with the type (`storage_gib`), billed in the hourly price.
+  Filesystems are extra (per GiB-month); Krater uses none.
+- Published on-demand prices per GPU-hour (2026-12-19): A10 $1.29, RTX A6000 $1.09, Quadro RTX 6000 $0.69, A100
+  40 GB $1.99, A100 80 GB (8×) $3.19, H100 PCIe $3.79, H100 SXM $4.69–$4.89, B200 $7.69–$7.99, B300 $9.50, GH200
+  $2.59 (arm64), V100 (8×) $0.79. Multi-GPU types cost the per-GPU price times the GPUs. No CPU-only types.
+
+## How the client uses it (`krater/lambda_cloud/`)
+
+- **Offers** are instance types in regions with capacity now: id `<type>@<region>`, no `machine_id`
+  (`machine_is_host` off: one bad VM doesn't ban a type in a region). The price is the whole machine's, on demand
+  only (an interruptible search finds nothing). Disk and transfer cost nothing extra, so the transfer cap never
+  filters Lambda out. A type's disk must be at least the job's `disk_gb`. `arm64` types (GH200) are left out: the
+  runner and most members' images are amd64. One instance-types answer serves searches for a minute.
+- **GPU names** come from `gpu_description` and the GPU count, not from type names (which the docs don't list):
+  "A100 (40 GB SXM4)" is `A100 SXM4`, "H100 (80 GB SXM5)" `H100 SXM`, "RTX 6000 (24 GB)" `Q RTX 6000`. A description
+  Krater can't name leaves its type out, with one warning in the log. The catalog gained `B200`, `B300` and
+  `Q RTX 6000` for Lambda.
+- **Labels:** Krater's label is the instance's `name` and a `krater-label` tag. A launch whose answer is lost is found
+  by label on the next pass. Labels longer than 64 characters are refused before Lambda sees them.
+- **Statuses:** `booting` is provisioning (not billed yet); `active` is running; `unhealthy` is interrupted (the
+  scheduler waits, and its heartbeat timeout ends the machine if it doesn't recover); `preempted` is gone (the job
+  queues again); an unknown status is provisioning. **A terminating or terminated machine is gone:** `show_instance`
+  is `None` and listings leave it out, as Vast's destroyed instances vanish. Billing ends at terminate, so this hides
+  nothing that still bills.
+- **Destroy** reads the machine first, and is `False` for one already gone or terminating; otherwise it terminates.
+- `stop_instance`, `start_instance` and `change_bid` refuse without asking Lambda; `charges` is `[]` and
+  `account_credit` `None`.
+- **Errors:** a 429 is `LambdaRateLimitedError` with `Retry-After`; a 5xx or timeout is unavailable; no capacity and
+  over quota set `unavailable`, so the offer sits out for a while.
+- **Settings:** `KRATER_LAMBDA_MODE` (`fake` or `live`; the fake is refused in production once Lambda is a provider
+  there), `KRATER_LAMBDA_API_KEY_FILE` (read by the worker only, re-read every pass), `KRATER_LAMBDA_SSH_KEY_NAME`
+  (the account's key every launch names), `KRATER_LAMBDA_REGIONS` (empty: any region), `KRATER_LAMBDA_API_URL`.
+
+## What Lambda's limits mean for Krater
+
+- **No self-stop.** Vast's runner stops its own machine through Vast's API when Krater has been gone too long. On
+  Lambda the only way to stop billing is a terminate through the API, and the account key must never be on a member's
+  machine. So until Lambda's IAM can give a machine a key that can only terminate itself (open below), Lambda
+  registers without `self_stop`: **while Krater is down, Lambda machines keep billing until Krater comes back or an
+  admin terminates them in Lambda's console.** The compute guards (stop switch, caps, alerts) still apply.
+- **No boxes and no limit orders.** No stop and start means no paused boxes, and no bids means no limit orders. Lambda
+  registers with `on_demand` only.
+- **Launch pacing.** One launch every 12 seconds: a pass that starts several Lambda jobs gets 429s after the first. The
+  registration package paces launches (or lets the 429 push the rest to the next pass).
+- **SSH and the firewall.** Lambda opens port 22 to everyone by default and requires an SSH key at launch. Krater's
+  key is the account's own; nothing logs in with it. Closing 22 is a change to the account's global firewall ruleset:
+  Adam's call.
+
+## Still open (for Adam, before Lambda is registered)
+
+1. Whether the default image (Lambda Stack, Ubuntu 22.04) has **Docker and the NVIDIA Container Toolkit**, and its
+   **NVIDIA driver** (so the CUDA it runs). Krater assumes CUDA 12.4 at most until then (`IMAGE_CUDA`); the image
+   pages didn't load.
+2. Whether `unhealthy` machines are billed, and what `preempted` means for an on-demand machine.
+3. Whether an API key can be limited (IAM roles) to terminating one instance, for a self-stop.
+4. Whether a shutdown from inside the VM stops billing (the billing page says only terminate does).
+5. The instance-type names and regions the account sees (`GET /instance-types` with the real key), and whether the
+   real `gpu_description` strings match the forms above.
+6. The account's quota, and the SSH key name to register (`KRATER_LAMBDA_SSH_KEY_NAME`).
+7. Whether to close port 22 in the global firewall ruleset.

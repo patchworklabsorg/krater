@@ -55,6 +55,9 @@ class Harness:
     set_unknown_status: Callable[[str, str], None] | None = None
     #: Have the provider bill an instance; required with `capabilities.charges`.
     add_charge: Callable[[str], None] | None = None
+    #: Calls the provider answers without asking it, so a timeout can't reach them: Lambda has no charges or credit
+    #: API, and refuses to stop or start a machine (it can only terminate one).
+    answers_offline: frozenset[str] = frozenset()
     #: Ids of the instances made in this test, for cleanup and the charges check.
     made: list[str] = field(default_factory=list)
 
@@ -186,6 +189,14 @@ def test_contract_a_timeout_is_provider_unavailable(harness: Harness) -> None:
     for name, call in _calls(harness, instance_id).items():
         if name == "list_ssh_keys" and not harness.info.capabilities.ssh:
             continue  # a provider without SSH may answer from nothing
+        if name in harness.answers_offline:
+            try:
+                call()  # answered without the provider: the timeout can't reach it
+            except ProviderUnavailableError as exc:
+                pytest.fail(f"{name} is in answers_offline but asked the provider: {exc}")
+            except ProviderError:
+                pass  # refusing (a provider that can't stop machines) is fine
+            continue
         with pytest.raises(ProviderUnavailableError):
             call()
         # The scheduler catches nothing else: anything raised must be one of the neutral errors.

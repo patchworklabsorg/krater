@@ -8,7 +8,7 @@ from pathlib import Path
 KRATER = Path(__file__).resolve().parents[2] / "krater"
 
 #: Provider packages, and the one file outside each that may import it: the registration in `krater.providers`.
-PROVIDER_PACKAGES = ("krater.vast", "krater.azure", "krater.ospool")
+PROVIDER_PACKAGES = ("krater.vast", "krater.lambda_cloud", "krater.ospool")
 REGISTRATION = KRATER / "providers" / "__init__.py"
 #: Modules of a provider package that aren't the compute provider: OSG's usage accounting, which the OSPool grants
 #: import reads (`krater.services.ospool_grants`).
