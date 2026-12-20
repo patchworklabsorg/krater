@@ -88,7 +88,7 @@ def _trim(url: str) -> str:
     return url
 
 
-def _archivable(url: str) -> bool:
+def archivable(url: str) -> bool:
     """An absolute http(s) URL Stash can take. A link with a user name or password in it is left out: Stash would
     keep the secret in its note and its copy."""
     try:
@@ -111,7 +111,7 @@ def urls_in_text(text: str) -> list[str]:
     found: list[str] = []
     for match in _URL_IN_TEXT.finditer(text or ""):
         url = _trim(match.group(0))
-        if _archivable(url) and url not in found:
+        if archivable(url) and url not in found:
             found.append(url)
     return found
 
@@ -390,6 +390,7 @@ __all__ = [
     "SOURCE_REPO",
     "SOURCE_UPDATE",
     "TEXT_SOURCES",
+    "archivable",
     "ArchiveDisplay",
     "backfill",
     "cancel_pending",

@@ -8,7 +8,7 @@ Krater is the Project Ganymede portal (Patchwork Labs): proposal review, compute
 members' compute on Vast.ai (Krater Compute), and a public gallery. **Read `docs/SPEC.md` before changing behavior.** Integration contracts live in
 `docs/weave-integration.md` (sign-in and roles), `docs/compute/` (renting machines and enforcing budgets),
 `docs/quilt-integration.md` (submission and budget events to Quilt) and `docs/stash-integration.md` (archiving each
-submitted link in Stash).
+submitted link in Stash, and following an approved project's repository there).
 
 ## Stack
 
@@ -43,7 +43,7 @@ krater/
   services/        domain logic (framework-free): approval_policy, projects, budget, audit, users
   weave/           WeaveClient protocol: OIDC sign-in, directory API, role mapping, dev stub
   quilt/           Quilt patch API client and the outbox sender (the only code that knows Quilt's URLs)
-  stash/           Stash archive API client and its sender (the only code that knows Stash's URLs)
+  stash/           Stash archive and follow API client and their senders (the only code that knows Stash's URLs)
   providers/       the compute-provider seam: capabilities, protocol, errors, registry (docs/compute/providers.md)
   vast/            Vast.ai client and its in-memory fake (the only code that knows Vast's URLs; worker only)
   lambda_cloud/    Lambda's GPU cloud: client, fake, cloud-init launch (docs/compute/lambda.md; worker only)
@@ -95,6 +95,9 @@ tests/             mirrors krater/ layout
   Stash from a request, and never fail a submission because Stash is down (`docs/stash-integration.md`). The one
   exception is the repository access check at submit (`krater.services.repo_access`, `krater.stash.access`): one
   short call, before the project row is locked, that fails open.
+- **Follows go through `stash_follows`.** A service that changes a project's status or repository link, or posts an
+  update or an amendment, calls `krater.services.stash_follows.sync` in the same transaction; it writes what Stash
+  should do on the `stash_follows` row, and the worker tells Stash later.
 - **Funding waits for verification** (`krater.services.clearance`): a team member is cleared only with Weave's ID
   verification (`verification_status: "verified"`; for a minor Weave passes it only with the guardian's consent and the
   guardian on the call, so `guardian_verified` isn't needed) and a directory record.

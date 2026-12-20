@@ -30,7 +30,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
-from krater.services import budget, grants, projects, stash_archives, teams
+from krater.services import budget, grants, projects, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 
@@ -99,6 +99,7 @@ def post(session: Session, actor: Actor, *, project: Project, body: str) -> Proj
     update = _new_update(session, actor, project, body=body)
     session.flush()
     stash_archives.sync_update(session, update)
+    stash_follows.sync(session, project, renew=True)  # the team still works on it: keep following the repository
     return update
 
 

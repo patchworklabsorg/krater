@@ -27,7 +27,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import AuditEvent, Project, ProjectRevision, RevisionKind, RevisionOutcome
-from krater.services import audit, quilt_events, reviewer_notes, stash_archives
+from krater.services import audit, quilt_events, reviewer_notes, stash_archives, stash_follows
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.projects import (
@@ -266,6 +266,8 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
     if _LINK_FIELDS & set(changed):
         # A new link in an answer is archived like a submitted one, so reviewers keep a copy of what they point at.
         stash_archives.sync_project(session, project, revision)
+    # A fixed repository link moves the follow; any edit restarts a follow Stash stopped or ended.
+    stash_follows.sync(session, project)
     return Edited(revision=revision, fields=changed, draft_fields=draft_fields, approved_fields=approved_fields)
 
 

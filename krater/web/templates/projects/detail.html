@@ -290,7 +290,7 @@
       </ul>
     </div>
   {% endif %}
-  {% if stash_archives %}
+  {% if stash_archives or stash_follows %}
     {# Reviewers only: Stash's copy of each submitted link, as it was when it was submitted. #}
     <h3 class="archives__title">Archived copies</h3>
     <ul class="archives">
@@ -304,6 +304,18 @@
             <span>{{ archive.url }}</span>
           {% endif %}
           {% if archive.detail %}<span class="archives__detail">{{ archive.detail }}</span>{% endif %}
+        </li>
+      {% endfor %}
+      {% for follow in stash_follows %}
+        {# Stash archives the repository again on a schedule while the team works on the project. #}
+        <li>
+          <span class="badge badge--{{ follow.tone }}">{{ follow.label }}</span>
+          <span class="archives__source">Repo, followed</span>
+          <span>{{ follow.url }}</span>
+          <span class="archives__follow">
+            <span>{{ follow.archives_count }} {{ "copy" if follow.archives_count == 1 else "copies" }}</span>
+            {% if follow.timeline_url %}<a href="{{ follow.timeline_url }}">Timeline</a>{% endif %}
+          </span>
         </li>
       {% endfor %}
     </ul>

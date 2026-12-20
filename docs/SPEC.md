@@ -191,7 +191,8 @@ answer, or what a funder needs to read while the project waits on them. Maintain
 - **A record:** a change needs a reason, which the team reads. Each save writes a `reviewer_edit_application`
   `AuditEvent` with every changed field's old and new value, so the audit log is the revision's history; the project
   page lists the edits under the revision (who, when, which answers, why), and the project's channel is told. A title
-  change goes to Quilt, and new links in the answers to Stash.
+  change goes to Quilt, and new links in the answers to Stash. A new repository link on an approved project moves
+  Stash's follow to it.
 - **Reviews stand:** an edit while the revision is in review doesn't reset the approvals already given. Reviewers see
   it in the channel and can say so there.
 

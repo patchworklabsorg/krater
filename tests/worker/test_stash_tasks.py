@@ -80,7 +80,29 @@ def test_a_run_stopped_by_the_setup_counts_towards_the_alert(stopped: str, says:
     assert says in message
 
 
-@pytest.mark.parametrize("result", [DeliveryResult(archived=3), DeliveryResult(stopped="rate_limited", retried=1)])
+def test_follows_stopped_by_the_setup_count_towards_the_alert_while_the_archives_go_on() -> None:
+    result = DeliveryResult(archived=2, follows_stopped="http_403")
+    with (
+        patch("krater.worker.app.stash_sender.run", return_value=result),
+        patch("krater.worker.app.get_weave_client"),
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app._report_failure") as mock_report,
+    ):
+        stash_archive.func(timestamp=1)
+
+    [(key, message)] = [call.args for call in mock_report.call_args_list]
+    assert (key, "Stash answered http_403" in message) == ("stash", True)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        DeliveryResult(archived=3),
+        DeliveryResult(stopped="rate_limited", retried=1),
+        # A Stash without the follow API: the follows wait quietly, no alert storm.
+        DeliveryResult(archived=1, follows_retried=1, follows_stopped="unavailable"),
+    ],
+)
 def test_a_normal_run_reports_nothing(result: DeliveryResult) -> None:
     with (
         patch("krater.worker.app.stash_sender.run", return_value=result),
