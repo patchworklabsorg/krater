@@ -3,6 +3,8 @@
 `krater/compute/scheduler.py` is the only code that rents or destroys Vast machines. The worker runs one pass a
 minute (`compute_schedule`), under a procrastinate lock so passes never overlap, and only with
 `KRATER_COMPUTE_MODE=vast` and a usable Vast client. In production `vast` requires `KRATER_VAST_MODE=live`.
+With several providers in `KRATER_COMPUTE_PROVIDERS` it runs `run_all`, one watch and start step per provider after
+the shared steps (`docs/compute/providers.md` "A scheduler pass per provider").
 
 ## A pass
 
@@ -63,7 +65,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    - job finished (cancelled, failed, succeeded) → machine destroyed;
    - a running batch job whose runner reports GPU use under 5% for `job_idle_warn_minutes` (per project, default 30;
      0 is off) → one `compute_job_idle` audit event, posted in the project's channel. Warn only: nothing stops. It
-     warns again only after the GPU has been busy in between.
+     warns again only after the GPU has been busy in between. Never for a CPU-only job: it has no GPU, and its
+     runner sends no `gpu_util` (without `nvidia-smi` the runner reports no GPU use rather than 0%).
 5. **Notify endings.** Every batch job that finished since the last pass gets one `compute_job_ended` audit event
    (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
    member aren't posted; a job that ended over an hour ago (a backlog after downtime) is marked and skipped.
@@ -76,7 +79,10 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    place) waits too, with no search. For each other job, search offers for its shape (GPU models or minimum VRAM, GPU
    count, disk, the reliability floor), price every offer at full hourly cost (the bid, min bid plus the margin, or
    `dph_base` on demand, plus disk), and take the cheapest at or under the target (several GPU models: best
-   performance per dollar). After `max_wait_minutes` the job does what the member chose: keep waiting, accept up to
+   performance per dollar; a CPU-only job, with no GPU score, always takes the cheapest). A CPU-only job's search asks
+   for `num_gpus = 0` with its `cpu_cores` and `memory_gb` as minimums (a GPU job's minimums go in its search too),
+   its instance row's `gpu_name` is `CPU`, and its reasons say "Renting 8 cores at ..." rather than a GPU model. After
+   `max_wait_minutes` the job does what the member chose: keep waiting, accept up to
    its max price, switch to on demand up to its max price, or cancel.
 
    Searches are paced (`search_pacing.py`), because Vast counts their rows against a daily quota
@@ -151,7 +157,8 @@ It writes a `limits_changed` event, and an audit event when an admin makes the c
 
 A job whose image says its CUDA version (`docs/compute/images.md`) only takes offers with `cuda_max_good` at least
 its major version (`offers.shape_query(min_cuda_major=...)`), so a CUDA 13 image isn't put on a host whose driver
-only runs 12.
+only runs 12. A CPU-only job has no driver to match: submit stores no `min_cuda_major` for it, and its search sends
+no CUDA filter. Live price checks and Krater's GPU price history skip CPU-only jobs too.
 
 ### Checkpoints overdue
 
@@ -166,6 +173,29 @@ mentioning the submitter. The job page uses the same rule (`compute_files.checkp
 Off by default. With the organization limit "Credit reserve" above 0 hours, a job doesn't rent while the provider
 account's credit, read in the last 2 hours, wouldn't cover that many hours of every machine Krater holds plus the new
 one. With no fresh reading nothing is held back: a wrong or missing reading mustn't stop all compute.
+
+### Per-provider settings
+
+Admins set three things for each provider on `/admin/compute` under **Providers**
+(`krater.services.provider_settings`, the `compute_provider_settings` table; no row means the defaults). Each change
+needs a reason and writes an `AuditEvent`.
+
+- **Its own stop switch**, with the global switch's two modes. A stopped provider's pass rents nothing and stops its
+  machines (saving first for a regular stop). The global stop switch still stops everything.
+- **The price multiplier** (basis points, 10000 = 1.00×, from 0.01× to 10×). Every offer passes through
+  `krater.providers.pricing.budget_offer` as it arrives, so a job's target and max, the project's hourly cap, the budget
+  hold, spend, and the prices members see are all the multiplied price: at 0.2× a machine the provider charges
+  $1.00/h costs the budget $0.20/h. The search asks the provider for its own prices, so a job's limit and the transfer
+  cap are divided back (rounded up) before they're sent (`offers.shape_query`). A rental keeps the multiplier it was
+  rented at (`compute_instances.price_multiplier_bp`), and the hourly correction multiplies the provider's charges by
+  it (`charged_microusd` stays what was charged). A provider that takes bids (Vast) stays at 1.00×: its bids, bid
+  raises and outbid checks are in its own dollars.
+- **Its own transfer price cap**, in place of the global one; blank uses the global cap. It is compared with the
+  multiplied price.
+
+The organization's daily and monthly spending caps and the credit reserve count the provider's own prices, since they
+protect real money: spend snapshots keep `list_spend_cents` where it differs from the budget estimate, and
+`compute_halt` reads that. Project budgets and a job's spend cap count the multiplied price.
 
 ### Out of credit
 

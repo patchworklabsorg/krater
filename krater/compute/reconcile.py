@@ -40,17 +40,17 @@ from krater.models import (
     Project,
     SpendReconciliation,
 )
-from krater.providers import ComputeProvider
+from krater.providers import ComputeProvider, pricing
+from krater.providers.money import usd_to_microusd
 from krater.services import audit, budget, compute_settings
 from krater.services.compute_jobs import AUDIT_TRANSFER_WARNING
-from krater.vast import usd_to_microusd
 
 logger = logging.getLogger(__name__)
 
 AUDIT_RECONCILE_MISMATCH = "compute_reconcile_mismatch"
 AUDIT_UNKNOWN_CHARGES = "compute_unknown_charges"
-#: Vast's charge item types for data into (`bwd`, "download") and out of (`bwu`, "upload") the machine.
-TRANSFER_ITEM_TYPES = frozenset({"bwd", "bwu"})
+#: Charge items for data into and out of the machine (Vast's `bwd` and `bwu`).
+TRANSFER_KINDS = frozenset({"transfer_in", "transfer_out"})
 #: Instances destroyed longer ago than this are settled and no longer checked.
 SETTLED_AFTER = timedelta(days=3)
 #: Differences under a cent are Vast's $0.001 rounding, never worth an alert.
@@ -64,11 +64,22 @@ class ReconcileResult:
     unknown_sources: list[str] = field(default_factory=list)
 
 
-def run(session: Session, client: ComputeProvider, settings: Settings, *, now: datetime) -> ReconcileResult:
-    """One reconciliation. Commits; run it under the scheduler's lock, since both write instance estimates."""
+def run(
+    session: Session,
+    client: ComputeProvider,
+    settings: Settings,
+    *,
+    now: datetime,
+    provider: str | None = None,
+) -> ReconcileResult:
+    """One reconciliation of `provider`'s machines (by default the first enabled provider) against `client`'s
+    charges. Commits; run it under the scheduler's lock, since both write instance estimates."""
     result = ReconcileResult()
     # The provider's charges cover only its own machines.
-    ours = ComputeInstance.provider == settings.compute_mode
+    info = providers.info(provider) if provider is not None else providers.active(settings)
+    name = info.name if info is not None else (provider or settings.compute_mode)
+    title = info.title if info is not None else name
+    ours = ComputeInstance.provider == name
     rows = list(
         session.scalars(
             sa.select(ComputeInstance).where(
@@ -93,13 +104,13 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
             charge.amount
         )
         transfer_by_instance[charge.instance_id] = transfer_by_instance.get(charge.instance_id, 0) + sum(
-            usd_to_microusd(item.amount) for item in charge.items if item.type in TRANSFER_ITEM_TYPES
+            usd_to_microusd(item.amount) for item in charge.items if item.kind in TRANSFER_KINDS
         )
         items = items_by_instance.setdefault(charge.instance_id, {})
         for item in charge.items:
             items[item.type] = items.get(item.type, 0) + usd_to_microusd(item.amount)
         labels[charge.instance_id] = charge.label
-    rows.extend(_adopt_unconfirmed(session, labels, ours, provider=_title(settings), now=now))
+    rows.extend(_adopt_unconfirmed(session, labels, ours, provider=title, now=now))
 
     known = set(
         session.scalars(
@@ -124,11 +135,14 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
 
     by_project: dict[uuid.UUID, list[tuple[ComputeInstance, int, int]]] = {}
     for row in rows:
-        actual = actual_by_instance.get(row.provider_instance_id)
-        if actual is None:
+        charged = actual_by_instance.get(row.provider_instance_id)
+        if charged is None:
             continue  # nothing charged yet (just created): keep the estimate
         estimate = row.accrued_microusd
-        row.charged_microusd = actual
+        # The provider's own figures stay as charged; the budget's is the charge times the rental's multiplier, like
+        # the estimate it replaces (`krater.providers.pricing`).
+        actual = pricing.multiply_microusd(charged, row.price_multiplier_bp)
+        row.charged_microusd = charged
         row.transfer_charged_microusd = transfer_by_instance.get(row.provider_instance_id, 0)
         row.charged_items = items_by_instance.get(row.provider_instance_id) or None
         row.charged_at = now
@@ -197,11 +211,6 @@ def run(session: Session, client: ComputeProvider, settings: Settings, *, now: d
     spend.record_snapshots(session, set(by_project), now=now, allow_lower=True)
     session.commit()
     return result
-
-
-def _title(settings: Settings) -> str:
-    info = providers.active(settings)
-    return info.title if info else settings.compute_mode
 
 
 def _adopt_unconfirmed(

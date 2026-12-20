@@ -18,6 +18,12 @@ from krater.providers.errors import (
     ProviderUnavailableError,
 )
 
+#: Vast's error code for an offer it can't rent out now.
+NO_SUCH_ASK = "no_such_ask"
+#: Vast's 400 for an offer whose GPU someone else already rents ("error 400/3763: GPU conflict: requesting already
+#: rented gpus {205411}", seen live 2026-11-19): the offer was still listed, so the next pass asked for it again.
+GPU_CONFLICT = "gpu conflict"
+
 
 class VastError(ProviderError):
     """Base class for every error raised by `krater.vast`."""
@@ -53,6 +59,16 @@ class VastRequestFailedError(VastError, ProviderRequestFailedError):
     def may_have_happened(self) -> bool:
         # A 200 that says `success: false`: Vast has rented the machine anyway (staging, 2026-10-11).
         return self.status_code is not None and 200 <= self.status_code < 300
+
+    @property
+    def unavailable(self) -> bool:
+        # Vast's create reference gives this as 410 `no_such_ask`, and as 404 `invalid_args` with "no_such_ask" in the
+        # message; live, it also answers a 400 "GPU conflict" when the offer's GPU is already rented. Any of them
+        # counts.
+        said = str(self)
+        return (
+            self.status_code == 410 or self.error == NO_SUCH_ASK or NO_SUCH_ASK in said or GPU_CONFLICT in said.lower()
+        )
 
 
 class VastRedirectError(VastRequestFailedError):

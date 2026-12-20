@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 #: Sentinel used as the default `secret_key`. Production must override it (and, either way, production
 #: requires at least `MIN_SECRET_KEY_LENGTH` characters -- see `_validate_production_safety`).
@@ -75,6 +76,10 @@ class Settings(BaseSettings):
     # Krater still runs proposals, review, budgets, Slack, the gallery and Quilt events. Off by default, so a developer
     # with a live provider key can't rent by accident.
     compute_mode: Literal["off", "vast"] = "off"
+    # The providers Krater Compute rents from, by name (`krater.providers`), for running several at once:
+    # `["vast", "lambda"]` (JSON) or `vast,lambda`. Each job names one (`ComputeJob.provider`). Empty means
+    # `KRATER_COMPUTE_MODE` decides: `vast` is `["vast"]`, `off` none. Setting both differently refuses to start.
+    compute_providers: Annotated[list[str], NoDecode] = []
     # Every instance Krater rents is labelled `<prefix><job>-<attempt>`. The scheduler destroys any instance on the
     # account with this prefix that it has no record of, so give each Krater (staging, production) sharing a Vast
     # account its own prefix, and never start another tool's labels with it.
@@ -142,6 +147,18 @@ class Settings(BaseSettings):
     vast_api_key_file: str = ""
     vast_api_key: str = ""
     vast_timeout_seconds: float = 30.0
+    # Lambda's GPU cloud, for Krater Compute (docs/compute/lambda.md). Like Vast's key, only the worker reads the API
+    # key.
+    # Lambda launches need exactly one of the account's SSH keys, by name (`lambda_ssh_key_name`); nothing logs in
+    # with it. `lambda_regions` limits the regions Krater rents in (empty: any). `fake` serves an in-memory Lambda
+    # (`krater.lambda_cloud.fake.FakeLambda`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS
+    # names `lambda`.
+    lambda_mode: Literal["fake", "live"] = "fake"
+    lambda_api_url: str = "https://cloud.lambda.com"
+    lambda_api_key_file: str = ""
+    lambda_ssh_key_name: str = ""
+    lambda_regions: Annotated[list[str], NoDecode] = []
+    lambda_timeout_seconds: float = 30.0
     # Project secrets (an HF_TOKEN a job needs) are stored encrypted with these Fernet keys
     # (`krater.services.project_secrets`): a file of one key per line, newest first, so a key can be rotated. Keep it
     # apart from the database and KRATER_SECRET_KEY. Without a key, project secrets are switched off.
@@ -232,9 +249,46 @@ class Settings(BaseSettings):
     ospool_usage_import_cron: str = "41 8 * * *"  # daily; OSG's accounting is about a day behind
 
     @property
+    def compute_provider_names(self) -> tuple[str, ...]:
+        """The providers Krater Compute rents from, in the order configured (`krater.providers.enabled`)."""
+        if self.compute_providers:
+            return tuple(self.compute_providers)
+        return () if self.compute_mode == "off" else (self.compute_mode,)
+
+    @property
     def compute_on(self) -> bool:
         """Whether Krater Compute runs, with any provider."""
-        return self.compute_mode != "off"
+        return bool(self.compute_provider_names)
+
+    @field_validator("compute_providers", "lambda_regions", mode="before")
+    @classmethod
+    def _split_providers(cls, value: object) -> object:
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith("["):
+                return json.loads(text)
+            return [part.strip() for part in text.split(",") if part.strip()]
+        return value
+
+    @field_validator("compute_providers")
+    @classmethod
+    def _providers_are_names(cls, value: list[str]) -> list[str]:
+        names = [name.strip().lower() for name in value]
+        if "off" in names:
+            raise ValueError("KRATER_COMPUTE_PROVIDERS lists providers; leave it empty for none")
+        if len(set(names)) != len(names):
+            raise ValueError("KRATER_COMPUTE_PROVIDERS names a provider twice")
+        return names
+
+    @model_validator(mode="after")
+    def _mode_agrees_with_providers(self) -> Settings:
+        # The old single-provider switch still works; set alongside the list, they must say the same thing.
+        if self.compute_providers and self.compute_mode != "off" and self.compute_providers != [self.compute_mode]:
+            raise ValueError(
+                f"KRATER_COMPUTE_MODE={self.compute_mode!r} and KRATER_COMPUTE_PROVIDERS={self.compute_providers!r} "
+                "disagree: set only KRATER_COMPUTE_PROVIDERS"
+            )
+        return self
 
     @property
     def budget_warn_percents(self) -> tuple[int, ...]:
@@ -263,8 +317,12 @@ class Settings(BaseSettings):
             if self.pricing_mode == "fake":
                 # Even with compute off: the budget estimator's GPU prices come from the public catalog.
                 raise ValueError("KRATER_PRICING_MODE cannot be 'fake' when KRATER_ENV=production")
-            if self.compute_mode == "vast" and self.vast_mode != "live":
-                raise ValueError("KRATER_VAST_MODE must be 'live' when KRATER_COMPUTE_MODE=vast in production")
+            if "vast" in self.compute_provider_names and self.vast_mode != "live":
+                raise ValueError("KRATER_VAST_MODE must be 'live' when Krater Compute rents from Vast in production")
+            if "lambda" in self.compute_provider_names and self.lambda_mode != "live":
+                raise ValueError(
+                    "KRATER_LAMBDA_MODE must be 'live' when Krater Compute rents from Lambda in production"
+                )
             if self.compute_on and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
                 # The scheduler destroys unknown instances with its prefix: two Kraters on one Vast account with the
                 # same prefix would destroy each other's machines.

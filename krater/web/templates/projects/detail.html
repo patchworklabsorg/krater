@@ -136,11 +136,11 @@
     <p class="residency-line">Krater couldn't reach Weave to check the team's US residency.</p>
   {% elif team_residency.all_residents %}
     <p class="residency-line"><span class="badge badge--good">US residents</span> Every team member is a verified
-      US resident in Weave.</p>
+      US resident in Weave{% if residency_names_ospool %}, so this project can be sent to the OSPool{% endif %}.</p>
   {% else %}
     <div class="residency-line">
-      <p><span class="badge badge--info">Not all US residents</span> These team members are not verified US
-        residents in Weave:</p>
+      <p><span class="badge badge--info">Not all US residents</span>{% if residency_names_ospool %} The OSPool is open
+        only to US residents.{% endif %} These team members are not verified US residents in Weave:</p>
       <ul>
         {% for member in team_residency.others %}
           <li>{{ member.label }}: {{ member.reason }}</li>
@@ -503,7 +503,8 @@
       <strong>Submit completion for review</strong>.
       <a href="/help/using-krater#finishing-completion-and-the-gallery">About completion</a>
     {% elif status == "approved" and ospool_grant %}
-      run your work on the partner's machines (see <strong>Partner grant</strong>); Krater adds no budget to this
+      {% if ospool_named %}run your work on the OSPool (see <strong>OSPool grant</strong>){% else %}run your work on the partner's
+      machines (see <strong>Partner grant</strong>){% endif %}; Krater adds no budget to this
       project. <strong>Start amendment</strong> to change the application. Finished? <strong>Start completion</strong>
       to write it up for the gallery.
     {% elif status == "approved" %}

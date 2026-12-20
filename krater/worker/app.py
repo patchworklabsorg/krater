@@ -22,7 +22,7 @@ from krater.compute import search_quota as compute_search_quota
 from krater.compute import ssh_reach as compute_ssh_reach
 from krater.compute import storage_cleanup as compute_storage
 from krater.compute.search_pacing import SearchPacer
-from krater.config import get_settings
+from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
 from krater.models import Project, ProjectRevision
 from krater.ospool.accounting import get_accounting_client
@@ -46,10 +46,14 @@ from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
 from krater.storage import StorageError, get_compute_store, get_object_store
-from krater.vast import get_vast_client
 from krater.weave import WeaveUnavailableError, get_weave_client
 
 logger = logging.getLogger(__name__)
+
+
+def _price_client(settings: Settings) -> providers.ComputeProvider | None:
+    """The client price history and live prices search: Vast's, whether or not compute runs on it."""
+    return providers.client_for("vast", settings)
 
 
 def _psycopg_conninfo(database_url: str) -> str:
@@ -229,7 +233,7 @@ PRICE_HISTORY_SEARCH_PAUSE_SECONDS = 2.0
 def price_history_record(timestamp: int) -> None:
     """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history."""
     settings = get_settings()
-    client = get_vast_client()
+    client = _price_client(settings)
     if client is None:
         return
     session = get_sessionmaker()()
@@ -278,26 +282,28 @@ COMPUTE_SCHEDULER_LOCK = "compute_scheduler"
 @app.periodic(cron="* * * * *")
 @app.task(name="compute_schedule", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock=COMPUTE_SCHEDULER_LOCK)
 def compute_schedule(timestamp: int) -> None:
-    """One Krater Compute scheduler pass (`krater.compute.scheduler`). Only with a provider in
-    `KRATER_COMPUTE_MODE` and a usable client for it; otherwise nothing is rented or destroyed."""
+    """One Krater Compute scheduler pass (`krater.compute.scheduler`) over every enabled provider with a usable
+    client; with none, nothing is rented or destroyed. One provider runs `run_pass`, as before there could be more."""
     settings = get_settings()
-    client = providers.get_provider(settings)
-    if client is None:
+    several = len(settings.compute_provider_names) > 1
+    client = None if several else providers.get_provider(settings)
+    if not several and client is None:
         return
     session = get_sessionmaker()()
     try:
-        result = compute_scheduler.run_pass(
-            session,
-            client,
-            settings,
-            now=max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
-            runner_sha256=compute_launch.runner_sha256(settings.compute_runner_binary_path),
-            weave_client=get_weave_client(),
-            pacer=SEARCH_PACER,
-            network=NETWORK_CHECK,
-            ssh_check=SSH_CHECK,
-            registry=get_registry(),
-        )
+        common = {
+            "now": max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
+            "runner_sha256": compute_launch.runner_sha256(settings.compute_runner_binary_path),
+            "weave_client": get_weave_client(),
+            "pacer": SEARCH_PACER,
+            "network": NETWORK_CHECK,
+            "ssh_check": SSH_CHECK,
+            "registry": get_registry(),
+        }
+        if several:
+            result = compute_scheduler.run_all(session, settings, **common)
+        else:
+            result = compute_scheduler.run_pass(session, client, settings, **common)
         if result.errors:
             _report_failure("compute_schedule", _pass_errors(result))
         if result.rented or result.destroyed or result.swept or result.errors:
@@ -327,37 +333,44 @@ def compute_schedule(timestamp: int) -> None:
 @app.periodic(cron="7 * * * *")
 @app.task(name="compute_reconcile", lock=COMPUTE_SCHEDULER_LOCK)
 def compute_reconcile(timestamp: int) -> None:
-    """Hourly: replace Krater Compute's spend estimate with Vast's own charges (`krater.compute.reconcile`). Shares
-    the scheduler's lock, since both write instance estimates."""
+    """Hourly: replace Krater Compute's spend estimate with each provider's own charges (`krater.compute.reconcile`),
+    for every enabled provider that reports them, and read each one's credit. Shares the scheduler's lock, since both
+    write instance estimates."""
     del timestamp
     settings = get_settings()
-    provider = providers.active(settings)
-    if provider is None or not provider.capabilities.charges:
-        return  # without the provider's charges, Krater's estimate is the spend
-    client = provider.client(settings)
-    if client is None:
-        return
+    for provider in providers.enabled(settings):
+        if not provider.capabilities.charges:
+            continue  # without the provider's charges, Krater's estimate is the spend (no credit read, as before)
+        client = provider.client(settings)
+        if client is None:
+            continue
+        _reconcile_one(provider, client, settings)
+
+
+def _reconcile_one(provider: providers.ProviderInfo, client, settings: Settings) -> None:
     session = get_sessionmaker()()
     try:
-        result = compute_reconciler.run(session, client, settings, now=datetime.now(UTC))
-        logger.info(
-            "krater compute_reconcile: %d projects, %d alerts, %d unknown sources",
-            result.projects,
-            result.alerts,
-            len(result.unknown_sources),
-        )
-    except Exception as exc:
-        logger.exception("krater.compute_reconcile failed")
-        session.rollback()
-        _report_failure("compute_reconcile", _failure(exc))
-    try:
-        # The account's credit, for the low credit alert and the admin overview. Its own step: a failure here
-        # mustn't count as a failed reconciliation, and the last reading stays on the page.
-        compute_watch.record_credit(session, provider.name, client.account_credit(), now=datetime.now(UTC))
-        session.commit()
-    except Exception:
-        logger.exception("krater.compute_reconcile: reading the account's credit failed")
-        session.rollback()
+        try:
+            result = compute_reconciler.run(session, client, settings, now=datetime.now(UTC), provider=provider.name)
+            logger.info(
+                "krater compute_reconcile %s: %d projects, %d alerts, %d unknown sources",
+                provider.name,
+                result.projects,
+                result.alerts,
+                len(result.unknown_sources),
+            )
+        except Exception as exc:
+            logger.exception("krater.compute_reconcile failed for %s", provider.name)
+            session.rollback()
+            _report_failure("compute_reconcile", _failure(exc))
+        try:
+            # The account's credit, for the low credit alert and the admin overview. Its own step: a failure here
+            # mustn't count as a failed reconciliation, and the last reading stays on the page.
+            compute_watch.record_credit(session, provider.name, client.account_credit(), now=datetime.now(UTC))
+            session.commit()
+        except Exception:
+            logger.exception("krater.compute_reconcile: reading %s's credit failed", provider.name)
+            session.rollback()
     finally:
         session.close()
 
@@ -910,7 +923,7 @@ def stash_archive_now() -> None:
 def live_quote(key: str) -> None:
     """Search Vast once for a job shape a member asked to estimate (`krater.services.live_prices`). Fails soft: the
     page then says the check didn't happen."""
-    client = get_vast_client()
+    client = _price_client(get_settings())
     if client is None:
         return
     session = get_sessionmaker()()
@@ -943,7 +956,7 @@ LIVE_TABLE_LOCK = "live_table"
 def live_table() -> None:
     """Refresh the job form's "Cheapest now" column (`krater.services.live_prices.check_table`), committing each row
     as it's searched so the page fills in. Fails soft: the page then shows the hourly prices only."""
-    client = get_vast_client()
+    client = _price_client(get_settings())
     if client is None:
         return
     session = get_sessionmaker()()

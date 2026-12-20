@@ -1,0 +1,297 @@
+"""A scheduler run over several providers (`scheduler.run_all`): Vast (FakeVast) and `FakeCloud` enabled together.
+Each provider's jobs rent only from it, each pass touches only its own machines, one provider failing or out of
+credit holds only itself, and what's kept per account (credit, search quota) is kept per provider."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+import sqlalchemy as sa
+
+from krater import providers
+from krater.compute import reconcile, scheduler, search_quota
+from krater.config import get_settings
+from krater.models import ComputeEvent, ComputeInstance, ComputeInstanceState, ComputeJobState, ComputeOutbid
+from krater.providers import Phase
+from krater.providers.testing import FakeCloud, cloud_offer, register_fake_cloud
+from krater.providers.types import SearchQuota
+from krater.services import compute_halt, compute_watch, provider_settings
+from tests.compute.conftest import current_weave
+from tests.compute.test_scheduler import NOW, RUNNER_SHA, SETTINGS, _instance, _submit
+
+RUN_SETTINGS = SETTINGS.model_copy(update={"compute_mode": "off", "compute_providers": ["vast", "cloud"]})
+
+
+@pytest.fixture
+def cloud(monkeypatch) -> FakeCloud:
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    register_fake_cloud()
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
+    return FakeCloud()
+
+
+def _run(db_session, client, cloud, now=NOW, settings=RUN_SETTINGS) -> scheduler.PassResult:
+    return scheduler.run_all(
+        db_session,
+        settings,
+        now=now,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        clients={"vast": client, "cloud": cloud},
+    )
+
+
+def _on_cloud(db_session, member, project, **overrides):  # noqa: F811
+    return _submit(db_session, member, project, provider="cloud", on_outbid=ComputeOutbid.MOVE, **overrides)
+
+
+def _on_vast(db_session, member, project, **overrides):  # noqa: F811
+    return _submit(db_session, member, project, provider="vast", **overrides)
+
+
+def _events(db_session, job) -> list[ComputeEvent]:
+    return list(db_session.scalars(sa.select(ComputeEvent).where(ComputeEvent.job_id == job.id)))
+
+
+def _cloud_running(db_session, cloud, job, now):
+    """The cloud machine of `job` runs, as the next pass sees it."""
+    row = _instance(db_session, job)
+    cloud.set_phase(row.provider_instance_id, Phase.RUNNING)
+    return row
+
+
+# -- Renting ---------------------------------------------------------------------------------------------------
+
+
+def test_each_providers_jobs_rent_only_from_it(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+
+    result = _run(db_session, client, cloud)
+
+    vast_row, cloud_row = _instance(db_session, on_vast), _instance(db_session, on_cloud)
+    assert (vast_row.provider, cloud_row.provider) == ("vast", "cloud")
+    assert vast_row.provider_instance_id in fake.instances
+    assert list(cloud.instances) == [cloud_row.provider_instance_id]
+    assert cloud_row.provider_offer_id == "c-1" and cloud_row.provider_machine_id == "size-c-1"
+    assert sorted(result.rented) == sorted([vast_row.label, cloud_row.label])
+    assert all(q.gpu_names == ("RTX 3060",) for q in cloud.queries)
+
+
+def test_a_pass_never_touches_the_other_providers_machines(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_cloud = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    row = _cloud_running(db_session, cloud, on_cloud, NOW)
+
+    # Vast lists nothing of the cloud's, and the cloud nothing of Vast's: neither is swept or lost.
+    result = _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+
+    assert result.swept == [] and result.destroyed == []
+    assert row.state is ComputeInstanceState.RUNNING and on_cloud.state is ComputeJobState.RUNNING
+
+
+def test_one_provider_down_doesnt_stop_the_other(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+    cloud.failing.add("list_instances")
+
+    result = _run(db_session, client, cloud)
+
+    assert on_vast.state is ComputeJobState.STARTING
+    assert result.errors == 1 and result.problems[0].startswith("Fake Cloud: watching its machines")
+    # Its starts still run: the cloud's search and create work, only its listing failed.
+    assert on_cloud.state is ComputeJobState.STARTING
+
+
+def test_a_job_whose_provider_is_off_waits_and_says_so(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_cloud = _on_cloud(db_session, member, project)
+
+    vast_only = RUN_SETTINGS.model_copy(update={"compute_providers": ["vast"]})
+    _run(db_session, client, cloud, settings=vast_only)
+
+    assert on_cloud.state is ComputeJobState.QUEUED
+    assert on_cloud.state_reason == "Waiting: Krater Compute isn't running on Fake Cloud right now."
+    assert cloud.instances == {}
+
+
+def test_a_provider_without_a_client_is_skipped(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+
+    scheduler.run_all(
+        db_session,
+        RUN_SETTINGS,
+        now=NOW,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        clients={"vast": client, "cloud": None},
+    )
+
+    assert on_vast.state is ComputeJobState.STARTING
+    assert "isn't running on Fake Cloud" in on_cloud.state_reason
+
+
+# -- Halts ---------------------------------------------------------------------------------------------------
+
+
+def test_a_stopped_provider_stops_only_its_own(db_session, admin, member, project, client, fake, cloud) -> None:  # noqa: F811
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    cloud_row = _cloud_running(db_session, cloud, on_cloud, NOW)
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+
+    provider_settings.pause(
+        db_session, admin, "cloud", reason="Odd bills", now=NOW + timedelta(minutes=2), mode=compute_halt.STOP_EMERGENCY
+    )
+    queued_vast = _on_vast(db_session, member, project, name="later")
+    _run(db_session, client, cloud, NOW + timedelta(minutes=3))
+
+    assert cloud_row.state is ComputeInstanceState.DESTROYED and cloud.instances == {}
+    assert on_cloud.state is ComputeJobState.QUEUED and "stopped Krater Compute on Fake Cloud" in on_cloud.state_reason
+    assert on_vast.state is ComputeJobState.STARTING and _instance(db_session, on_vast).is_live
+    assert queued_vast.state is ComputeJobState.STARTING
+    # A provider's own stop isn't the global halt.
+    assert compute_halt.current(db_session) is None
+
+
+def test_the_global_stop_holds_every_provider(db_session, admin, member, project, client, fake, cloud) -> None:  # noqa: F811
+    compute_halt.pause(db_session, admin, reason="Everything", now=NOW - timedelta(minutes=1))
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+
+    _run(db_session, client, cloud)
+
+    assert on_vast.state is ComputeJobState.QUEUED and on_cloud.state is ComputeJobState.QUEUED
+    assert on_vast.state_reason == on_cloud.state_reason and on_vast.state_reason.startswith("Waiting:")
+    assert fake.instances == {} and cloud.instances == {}
+
+
+def test_each_providers_stop_mode_is_its_own(db_session, admin, client, cloud) -> None:  # noqa: F811
+    provider_settings.pause(db_session, admin, "cloud", reason="Now", now=NOW, mode=compute_halt.STOP_EMERGENCY)
+    assert not compute_halt.saves_first(db_session, provider="cloud")
+    assert compute_halt.saves_first(db_session, provider="vast")
+
+
+# -- What the provider says about a machine ---------------------------------------------------------------------
+
+
+def test_a_machine_the_provider_ended_is_cleaned_up_and_the_job_requeued(
+    db_session, member, project, client, fake, cloud
+) -> None:  # noqa: F811
+    job = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    row = _cloud_running(db_session, cloud, job, NOW)
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+
+    cloud.set_phase(row.provider_instance_id, Phase.GONE, status_msg="Spot VM evicted")
+    _run(db_session, client, cloud, NOW + timedelta(minutes=2))
+
+    assert row.state is ComputeInstanceState.DESTROYED and row.destroy_reason == scheduler.ENDED_BY_PROVIDER
+    assert job.state in (ComputeJobState.QUEUED, ComputeJobState.STARTING)
+    events = _events(db_session, job)
+    assert "gone" in [e.kind for e in events] and any("Spot VM evicted" in e.message for e in events)
+
+
+def test_a_moving_price_is_billed_and_over_the_max_the_job_moves(
+    db_session, member, project, client, fake, cloud
+) -> None:  # noqa: F811
+    job = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    row = _cloud_running(db_session, cloud, job, NOW)
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+    first_rate = row.gpu_microusd
+
+    cloud.set_price(row.provider_instance_id, "0.04")
+    _run(db_session, client, cloud, NOW + timedelta(minutes=2))
+    assert row.gpu_microusd == 40_000 != first_rate and row.state is ComputeInstanceState.RUNNING
+
+    cloud.set_price(row.provider_instance_id, "0.20")  # over the job's $0.10/h max
+    _run(db_session, client, cloud, NOW + timedelta(minutes=3))
+    assert row.state is ComputeInstanceState.DESTROYED and row.destroy_reason == scheduler.PRICE_OVER_MAX
+    assert "over the job's max" in (job.state_reason or "") or job.state is ComputeJobState.STARTING
+    assert [e.kind for e in _events(db_session, job)].count("price_changed") == 2
+
+
+# -- Bans -----------------------------------------------------------------------------------------------------
+
+
+def _fail_on_host(db_session, row, reason, *, at):
+    row.state = ComputeInstanceState.DESTROYED
+    row.destroy_reason = reason
+    row.destroy_requested_at = at
+    db_session.flush()
+
+
+def test_a_cloud_size_that_failed_isnt_banned(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    first = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    _fail_on_host(db_session, _instance(db_session, first), scheduler.HOST_FAILED, at=NOW)
+    cloud.instances.clear()
+    second = _on_cloud(db_session, member, project, name="second")
+
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+
+    # The same size is another machine on a cloud: the next job rents it.
+    assert _instance(db_session, second).provider_offer_id == "c-1"
+
+
+def test_an_offer_the_cloud_cant_start_is_kept_out_a_while(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    cloud.offers = [cloud_offer("c-1"), cloud_offer("c-2", spot="0.035")]
+    cloud.unavailable.add("c-1")
+    job = _on_cloud(db_session, member, project)
+
+    _run(db_session, client, cloud)
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+
+    rows = list(db_session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == job.id)))
+    assert [r.provider_offer_id for r in rows if r.destroy_reason == scheduler.UNAVAILABLE] == ["c-1"]
+    assert _instance(db_session, job).provider_offer_id == "c-2"
+
+
+# -- Credit and quota per provider --------------------------------------------------------------------------
+
+
+def test_one_provider_out_of_credit_holds_only_its_own_queue(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    compute_watch.record_credit(db_session, "vast", Decimal("50"), now=NOW - timedelta(minutes=10))
+    compute_watch.record_credit(db_session, "cloud", Decimal("0"), now=NOW - timedelta(minutes=1))
+    cloud.credit = Decimal("0")
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+
+    _run(db_session, client, cloud)
+
+    assert on_cloud.state is ComputeJobState.QUEUED and "Fake Cloud account is out of credit" in on_cloud.state_reason
+    assert on_vast.state is ComputeJobState.STARTING
+    # The cloud's newer reading doesn't hide Vast's.
+    assert compute_watch.latest_credit(db_session, "vast").credit_microusd == 50_000_000
+    assert compute_watch.latest_credit(db_session, "cloud").credit_microusd == 0
+
+
+def test_search_quota_is_kept_per_provider(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    reset = NOW + timedelta(hours=12)
+    cloud.search_quota = SearchQuota(limit=100, remaining=90, reset_at=reset)
+    _on_vast(db_session, member, project)
+
+    _run(db_session, client, cloud)
+
+    assert search_quota.latest(db_session, "cloud").remaining_rows == 90
+    vast_quota = search_quota.latest(db_session, "vast")
+    assert vast_quota is None or vast_quota.limit_rows != 100
+
+
+def test_reconcile_reads_only_its_providers_machines(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    job = _on_cloud(db_session, member, project)
+    _run(db_session, client, cloud)
+    row = _cloud_running(db_session, cloud, job, NOW)
+    _run(db_session, client, cloud, NOW + timedelta(minutes=1))
+    cloud.add_charge(row.provider_instance_id, "0.25")
+
+    reconcile.run(db_session, client, RUN_SETTINGS, now=NOW + timedelta(minutes=5), provider="vast")
+    assert row.charged_microusd is None  # Vast's charges don't cover the cloud's machine
+
+    reconcile.run(db_session, cloud, RUN_SETTINGS, now=NOW + timedelta(minutes=6), provider="cloud")
+    assert row.charged_microusd == 250_000

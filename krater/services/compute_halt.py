@@ -33,8 +33,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJob, ComputeJobState, ComputeSettings, SpendSnapshot
+from krater.models import ComputeJob, ComputeJobState, ComputeProviderSettings, ComputeSettings, SpendSnapshot
 from krater.models.compute_settings import GLOBAL_ID
+from krater.providers import ProviderInfo
 from krater.services import audit, compute_settings
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -44,6 +45,12 @@ AUDIT_RESUME = "compute_resumed"
 
 #: What members read while an admin has stopped compute. The admin's own reason is for admins only.
 PAUSED_REASON = "an admin has stopped Krater Compute for now"
+
+
+def provider_paused_reason(title: str) -> str:
+    """What members read while an admin has stopped one provider."""
+    return f"an admin has stopped Krater Compute on {title} for now"
+
 
 #: The stop switch's modes (`ComputeSettings.paused_mode`).
 STOP_REGULAR = "regular"
@@ -110,10 +117,16 @@ def month_start(now: datetime) -> datetime:
     return day_start(now).replace(day=1)
 
 
-def _totals_at(session: Session, at: datetime | None) -> dict[uuid.UUID, int]:
-    """Each project's cumulative spend as of `at` (its latest snapshot then), or now for `None`."""
+def _totals_at(session: Session, at: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
+    """Each project's cumulative spend as of `at` (its latest snapshot then), or now for `None`. `listed`: at the
+    providers' own prices, before any price multiplier."""
+    spent = (
+        sa.func.coalesce(SpendSnapshot.list_spend_cents, SpendSnapshot.estimated_spend_cents)
+        if listed
+        else SpendSnapshot.estimated_spend_cents
+    )
     stmt = (
-        sa.select(SpendSnapshot.project_id, SpendSnapshot.estimated_spend_cents)
+        sa.select(SpendSnapshot.project_id, spent)
         .ext(distinct_on(SpendSnapshot.project_id))
         .order_by(SpendSnapshot.project_id, SpendSnapshot.taken_at.desc())
     )
@@ -122,13 +135,14 @@ def _totals_at(session: Session, at: datetime | None) -> dict[uuid.UUID, int]:
     return {project_id: int(cents) for project_id, cents in session.execute(stmt)}
 
 
-def spend_since(session: Session, since: datetime | None) -> dict[uuid.UUID, int]:
+def spend_since(session: Session, since: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
     """Each project's spend since `since` (all time for `None`), in cents: its total now less its total then. A
-    project whose total fell (the reconciliation lowered it to Vast's charges) counts as 0, never less."""
-    now_totals = _totals_at(session, None)
+    project whose total fell (the reconciliation lowered it to Vast's charges) counts as 0, never less. `listed`: at
+    the providers' own prices, which the organization's caps count since they guard real money."""
+    now_totals = _totals_at(session, None, listed=listed)
     if since is None:
         return now_totals
-    then = _totals_at(session, since)
+    then = _totals_at(session, since, listed=listed)
     return {project_id: max(0, total - then.get(project_id, 0)) for project_id, total in now_totals.items()}
 
 
@@ -154,17 +168,24 @@ def cap_statuses(session: Session, now: datetime) -> list[CapStatus]:
         ("daily", limits.org_daily_cap_cents, today, today + timedelta(days=1)),
         ("monthly", limits.org_monthly_cap_cents, month, next_month),
     ):
-        spent = sum(spend_since(session, since).values()) if cap > 0 else 0
+        spent = sum(spend_since(session, since, listed=True).values()) if cap > 0 else 0
         statuses.append(CapStatus(label, cap, spent, resets))
     return statuses
 
 
-def halt_reason(session: Session, now: datetime) -> str | None:
+def _provider_row(session: Session, provider: str | None) -> ComputeProviderSettings | None:
+    return session.get(ComputeProviderSettings, provider) if provider is not None else None
+
+
+def halt_reason(session: Session, now: datetime, *, provider: ProviderInfo | None = None) -> str | None:
     """Why compute is stopped right now, as members read it, or `None` while it runs. The stop switch first, then
-    the spending caps."""
+    `provider`'s own stop switch (`krater.services.provider_settings`), then the spending caps."""
     row = _row(session)
     if row.paused_at is not None:
         return PAUSED_REASON
+    own = _provider_row(session, provider.name if provider is not None else None)
+    if own is not None and own.paused_at is not None:
+        return provider_paused_reason(provider.title)
     for status in cap_statuses(session, now):
         if status.reached:
             when = (
@@ -179,11 +200,14 @@ def halt_reason(session: Session, now: datetime) -> str | None:
     return None
 
 
-def saves_first(session: Session) -> bool:
+def saves_first(session: Session, *, provider: str | None = None) -> bool:
     """Whether the halt in force lets running machines save their work before they stop: every halt but an
-    emergency stop (or a stop from before stops had modes)."""
+    emergency stop (or a stop from before stops had modes), the global switch's or `provider`'s own."""
     row = _row(session)
-    return row.paused_at is None or row.paused_mode == STOP_REGULAR
+    if row.paused_at is not None:
+        return row.paused_mode == STOP_REGULAR
+    own = _provider_row(session, provider)
+    return own is None or own.paused_at is None or own.paused_mode == STOP_REGULAR
 
 
 def record(session: Session, reason: str | None, *, now: datetime) -> bool:
@@ -246,6 +270,7 @@ __all__ = [
     "end_halt",
     "halt_reason",
     "month_start",
+    "provider_paused_reason",
     "pause",
     "record",
     "saves_first",

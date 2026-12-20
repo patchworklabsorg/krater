@@ -39,7 +39,12 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         sa.Index("ix_compute_jobs_state_queued_at", "state", "queued_at"),
         sa.CheckConstraint("target_microusd > 0 AND target_microusd <= max_microusd", name="prices"),
-        sa.CheckConstraint("num_gpus >= 1 AND disk_gb >= 1 AND max_runtime_minutes >= 1", name="shape"),
+        # `num_gpus = 0` is a CPU-only job, which must give its cores (a NULL would pass a plain `cpu_cores >= 1`).
+        sa.CheckConstraint(
+            "num_gpus >= 0 AND disk_gb >= 1 AND max_runtime_minutes >= 1"
+            " AND (num_gpus >= 1 OR (cpu_cores IS NOT NULL AND cpu_cores >= 1))",
+            name="job_shape",
+        ),
     )
 
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -48,13 +53,19 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     submitter_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
     kind: Mapped[ComputeJobKind] = mapped_column(pg_enum(ComputeJobKind, name="compute_job_kind"), nullable=False)
     name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    # The provider the job runs on (`krater.providers`), chosen at submit. Every job from before the choice is Vast's.
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False, default="vast", server_default="vast")
 
     image: Mapped[str] = mapped_column(sa.String(500), nullable=False)
     command: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     # Allowed Vast GPU model names (empty = any model with at least `min_gpu_ram_gb`).
     gpu_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     min_gpu_ram_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # 0: a CPU-only job (no GPU; `gpu_names` empty), on a provider with `ProviderInfo.cpu_only`.
     num_gpus: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1)
+    # CPU cores: required for a CPU-only job, an optional minimum for a GPU job. Memory: an optional minimum, GB.
+    cpu_cores: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    memory_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     disk_gb: Mapped[int] = mapped_column(sa.Integer, nullable=False)
 
     # Start when an offer's full hourly cost is at or under the target; never pay more than the max.
@@ -130,6 +141,16 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return self.state in ACTIVE_JOB_STATES
 
     @property
+    def cpu_only(self) -> bool:
+        """A job with no GPU (`num_gpus = 0`), which says its cores instead (docs/compute/multi-cloud.md 4.9)."""
+        return self.num_gpus == 0
+
+    @property
+    def cores_text(self) -> str:
+        """Says "8 cores": what events, reasons and pages say for a CPU-only job's machine instead of a GPU name."""
+        return cores_text(self.cpu_cores or 0)
+
+    @property
     def is_limit_order(self) -> bool:
         """One price (target = max) that holds its machine when outbid: what the forms and the CLI call a limit
         order."""
@@ -181,6 +202,11 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The GPU price per hour Krater rented at (the bid for interruptible), the disk per hour, and their sum.
     gpu_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
     disk_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    # The provider's price multiplier when Krater rented it (`ComputeProviderSettings.price_multiplier_bp`): every
+    # rate and accrual on this row is the provider's own price times it, so it is what the budget pays. A later change
+    # to the setting moves new rentals only. `krater.compute.spend.list_microusd` turns a figure back into the
+    # provider's own price.
+    price_multiplier_bp: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=10_000, server_default="10000")
     # The host's prices for data into the machine (Vast's `inet_down_cost`: the image pull, datasets, checkpoint
     # restores) and out of it (`inet_up_cost`: checkpoints, outputs), in micro-dollars per GB, and what Vast had
     # charged for transfer at the last hourly reconciliation. Billed per GB on top of the hourly cost.
@@ -337,3 +363,8 @@ class ComputeEvent(UUIDPrimaryKeyMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ComputeEvent {self.kind} job={self.job_id}>"
+
+
+def cores_text(cores: int) -> str:
+    """Says "1 core" or "8 cores"."""
+    return f"{cores} core" + ("" if cores == 1 else "s")

@@ -29,6 +29,8 @@ class GpuPriceSample(UUIDPrimaryKeyMixin, Base):
     )
 
     sampled_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    # The provider whose market this samples. Every sample so far is Vast's.
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False, default="vast", server_default="vast")
     gpu_name: Mapped[str] = mapped_column(sa.String(64), nullable=False)
     rental_type: Mapped[str] = mapped_column(sa.String(16), nullable=False)
     num_gpus: Mapped[int] = mapped_column(sa.Integer, nullable=False)

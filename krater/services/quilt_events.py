@@ -289,17 +289,19 @@ def sync_project(session: Session, project: Project) -> None:
         .order_by(SpendSnapshot.taken_at.desc())
         .limit(1)
     ).first()
-    # Compared with Quilt's total: `spend.recorded` can only raise it, `spend.corrected` (with a reason) lowers it.
-    if spend is not None and spend.estimated_spend_cents > replay.spend_high_cents:
+    # Quilt hears only cash spend (`SpendSnapshot.cash_cents`): a cloud's credits count against the budget but aren't
+    # Patchwork's money. Compared with Quilt's total: `spend.recorded` can only raise it, `spend.corrected` (with a
+    # reason) lowers it.
+    if spend is not None and spend.cash_cents > replay.spend_high_cents:
         _enqueue(
             session,
             event_uuid=event_id("spend", spend.id),
             type=SPEND_RECORDED,
             external_id=external_id,
-            data={"external_id": external_id, "spent_cents_total": spend.estimated_spend_cents},
+            data={"external_id": external_id, "spent_cents_total": spend.cash_cents},
             occurred_at=spend.taken_at,
         )
-    elif spend is not None and spend.estimated_spend_cents < replay.spend_high_cents:
+    elif spend is not None and spend.cash_cents < replay.spend_high_cents:
         _enqueue(
             session,
             event_uuid=event_id("spend", spend.id),
@@ -307,7 +309,7 @@ def sync_project(session: Session, project: Project) -> None:
             external_id=external_id,
             data={
                 "external_id": external_id,
-                "spent_cents_total": spend.estimated_spend_cents,
+                "spent_cents_total": spend.cash_cents,
                 "reason": SPEND_CORRECTION_REASON,
             },
             occurred_at=spend.taken_at,

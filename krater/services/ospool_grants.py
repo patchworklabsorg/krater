@@ -45,10 +45,6 @@ logger = logging.getLogger(__name__)
 
 AUDIT_RECORD = "admin_record_ospool_grant"
 AUDIT_VALUATION = "admin_change_ospool_valuation"
-#: What the project's Slack channel is told for each. Its team reads it, so it never names OSPool (docs/SPEC.md
-#: "OSPool grants"). The audit log keeps the actions above.
-SLACK_RECORD = "admin_record_partner_grant"
-SLACK_VALUATION = "admin_change_partner_grant_valuation"
 #: `OspoolUsageDay.rate_source` for the grant's own price.
 SOURCE_ADMIN = "admin"
 #: How many recent days each import reads again, since OSG corrects them.
@@ -63,6 +59,22 @@ AccountingClient = LiveAccounting | FakeAccounting
 
 def for_project(session: Session, project: Project) -> OspoolGrant | None:
     return session.scalar(sa.select(OspoolGrant).where(OspoolGrant.project_id == project.id))
+
+
+def names_ospool(actor: Actor | None, project: Project) -> bool:
+    """Whether `actor` may read the OSPool's name on `project`, given it has a grant: its team (and people invited to
+    it), reviewers and admins may (docs/SPEC.md "OSPool grants"). `None` is a post to the project's own Slack
+    channel, which only they read. Help guides aren't per project, so they stay admin-only (`help_docs`)."""
+    if actor is None:
+        return True
+    return actor.is_admin or actor.is_reviewer or teams.has_conflict(project, actor.user.id)
+
+
+def named_for(session: Session, project: Project, actor: Actor | None) -> bool:
+    """Whether what `actor` sees of `project` names the OSPool: only a project with a recorded grant, and only to
+    those `names_ospool` allows. Admins see the name on their own pages whatever the project. Everywhere else says
+    "partner"."""
+    return for_project(session, project) is not None and names_ospool(actor, project)
 
 
 def project_ids_with_grants(session: Session, project_ids: list) -> set:
@@ -460,12 +472,12 @@ def rate_text(grant: OspoolGrant) -> str:
 __all__ = [
     "AUDIT_RECORD",
     "AUDIT_VALUATION",
-    "SLACK_RECORD",
-    "SLACK_VALUATION",
     "REIMPORT_DAYS",
     "SOURCE_ADMIN",
     "Summary",
     "all_grants",
+    "named_for",
+    "names_ospool",
     "for_project",
     "import_all",
     "import_usage",

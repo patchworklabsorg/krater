@@ -1,7 +1,8 @@
 """Choosing an offer for a job: full hourly cost, the bid, and the ranking.
 
-Full hourly cost is the GPU price (the bid for an interruptible rental, `dph_base` on demand) plus the job's disk at
-the host's storage price. It is what the target, the max price and the project's hourly cap are all compared with.
+Full hourly cost is the GPU price (the bid for an interruptible rental, the on-demand price otherwise) plus the job's
+disk at the host's storage price. It is what the target, the max price and the project's hourly cap are all compared
+with.
 
 Data transfer is billed per GB on top of it, at the host's own prices. No host above the transfer price cap is ever
 chosen. The ranking adds, at each host, what the job's data would cost (the member's estimate, plus the image pull
@@ -15,7 +16,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
-from krater.vast import Offer, OfferQuery, RentalType, microusd_to_usd, usd_to_microusd
+from krater.providers import pricing
+from krater.providers.money import microusd_to_usd, usd_to_microusd
+from krater.providers.types import Offer, OfferQuery, RentalType
 
 #: Bids are sent with this many decimal places (Vast takes dollars per hour as a JSON number).
 BID_QUANTUM = Decimal("0.0001")
@@ -115,9 +118,20 @@ def shape_query(
     max_price_microusd: int | None = None,
     order_by_price: bool = False,
     min_cuda_major: int | None = None,
+    multiplier_bp: int = pricing.ONE_BP,
+    min_cpu_cores: int | None = None,
+    min_memory_gb: int | None = None,
 ) -> OfferQuery:
     """The search for a job's shape: what the scheduler rents from, and what a live price check asks Vast for, so the
-    two can't drift. A box needs a direct port for SSH."""
+    two can't drift. A box needs a direct port for SSH.
+
+    `max_price_microusd` and `transfer_cap_microusd_per_gb` are what the budget pays; the provider filters on its own
+    prices, so they are sent divided back by the provider's multiplier (rounded up, so the filter never drops an offer
+    that is within them once multiplied). The offers that come back are multiplied and checked again."""
+    if max_price_microusd is not None:
+        max_price_microusd = pricing.list_ceiling(max_price_microusd, multiplier_bp)
+    if transfer_cap_microusd_per_gb is not None:
+        transfer_cap_microusd_per_gb = pricing.list_ceiling(transfer_cap_microusd_per_gb, multiplier_bp)
     return OfferQuery(
         rental_type=rental_type,
         gpu_names=gpu_names,
@@ -130,20 +144,23 @@ def shape_query(
         max_price_microusd=max_price_microusd,
         max_transfer_microusd_per_gb=transfer_cap_microusd_per_gb,
         order_by_price=order_by_price,
-        # Only hosts whose driver supports the image's CUDA major version (`krater.services.image_checks`).
-        min_cuda=float(min_cuda_major) if min_cuda_major else None,
+        # Only hosts whose driver supports the image's CUDA major version (`krater.services.image_checks`); a
+        # CPU-only machine has no driver to ask.
+        min_cuda=float(min_cuda_major) if min_cuda_major and num_gpus > 0 else None,
+        min_cpu_cores=min_cpu_cores,
+        min_memory_gb=min_memory_gb,
     )
 
 
 def bid_for(offer: Offer, *, margin_percent: int, max_gpu: Decimal) -> Decimal | None:
     """The offer's minimum bid plus the margin, rounded up to `BID_QUANTUM`, and never above `max_gpu`. `None` when
     even the minimum bid is over `max_gpu`."""
-    if offer.min_bid is None:
+    if offer.interruptible_price is None:
         return None
-    bid = (offer.min_bid * (100 + margin_percent) / 100).quantize(BID_QUANTUM, rounding=ROUND_CEILING)
+    bid = (offer.interruptible_price * (100 + margin_percent) / 100).quantize(BID_QUANTUM, rounding=ROUND_CEILING)
     if bid > max_gpu:
         bid = max_gpu.quantize(BID_QUANTUM, rounding=ROUND_FLOOR)
-    if bid < offer.min_bid:
+    if bid < offer.interruptible_price:
         return None
     return bid
 
@@ -171,20 +188,18 @@ def price(
         gpu_microusd = usd_to_microusd(bid)
     else:
         bid = None
-        gpu_microusd = usd_to_microusd(offer.dph_base)
+        gpu_microusd = usd_to_microusd(offer.on_demand_price)
     choice = Choice(offer, rental_type, bid, gpu_microusd, disk_microusd)
     return choice if choice.full_microusd <= max_microusd else None
 
 
 def _perf_per_dollar(choice: Choice, transfer: Transfer) -> float:
-    # Vast reports deep-learning performance per dollar of its own dph_total; turn it back into performance and
-    # divide by what Krater would actually pay, the expected transfer included.
+    # The provider's performance score divided by what Krater would actually pay, the expected transfer included.
     offer = choice.offer
     paid = choice.full_microusd + transfer.hourly_microusd(choice)
-    if not offer.dlperf_per_dphtotal or paid <= 0:
+    if not offer.perf or paid <= 0:
         return 0.0
-    dlperf = offer.dlperf_per_dphtotal * float(offer.dph_total)
-    return dlperf / paid
+    return offer.perf / paid
 
 
 def _transfer_tiebreak(offer: Offer) -> int:

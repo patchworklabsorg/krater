@@ -54,7 +54,10 @@ def home(
                 for project in my_projects
                 if (
                     label := funding_holds.approval_label(
-                        project, verification_held=project.id in held, ospool=project.id in ospool
+                        project,
+                        verification_held=project.id in held,
+                        ospool=project.id in ospool,
+                        ospool_named=ospool_grants.names_ospool(actor, project),
                     )
                 )
             },

@@ -70,6 +70,8 @@ type fakeKrater struct {
 	onBeat func()
 	// The stored workspace notes.txt when the runner confirmed a save.
 	wsAtSync string
+	// The lifecycle /start answers with (nil: none, as an older Krater).
+	lifecycle map[string]any
 
 	mu         sync.Mutex
 	objects    map[string][]byte // "area/name" -> content
@@ -146,7 +148,7 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		f.writeJSON(w, map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
 			"kind": kind, "ssh_keys": f.sshKeys, "heartbeat_seconds": 1, "checkpoint_sync_seconds": syncSeconds,
 			"log_sync_seconds": f.logSyncSeconds, "secrets": f.secrets, "inputs": f.inputs,
-			"smoke_seconds": f.smokeSeconds})
+			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle})
 	case path == "/runner/v1/heartbeat":
 		f.heartbeats = append(f.heartbeats, body)
 		if f.onBeat != nil {

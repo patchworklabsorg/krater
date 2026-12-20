@@ -28,9 +28,9 @@ from sqlalchemy.orm import Session
 from krater.compute.offers import within_transfer_cap
 from krater.models import GpuOfferObservation, GpuPriceSample
 from krater.providers import ComputeProvider, ProviderError, ProviderRateLimitedError
+from krater.providers.money import usd_to_microusd
+from krater.providers.types import SEARCH_RESULT_CAP, Offer, OfferQuery, RentalType
 from krater.services import compute_settings
-from krater.vast import Offer, OfferQuery, RentalType, usd_to_microusd
-from krater.vast.types import SEARCH_RESULT_CAP
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,7 @@ def record(
     now: datetime,
     pause_seconds: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
+    provider: str = "vast",
 ) -> RecordResult:
     """Search and write one sample per (GPU model, rental type), `pause_seconds` apart. One model failing is logged
     and skipped; a rate limit, or Vast's search quota falling under `QUOTA_RESERVE`, stops the run (the next run
@@ -136,6 +137,7 @@ def record(
         session.add(
             GpuPriceSample(
                 sampled_at=now,
+                provider=provider,
                 gpu_name=gpu_name,
                 rental_type=rental_type,
                 num_gpus=1,

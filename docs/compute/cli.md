@@ -27,6 +27,7 @@ krater logs <job>                      # what the command printed (the end of it
 krater logs <job> -f                   # keep printing until the job is finished (--interval 5)
 krater wait <job>                      # block until it's finished; handy in scripts
 krater cancel <job>
+krater submit <project> --name prep --image python:3.12 --command "python prep.py" --cpu-only --cores 8 --memory 32 --limit 0.05
 krater submit <project> --name notebook --image ubuntu:24.04 --box --gpu "RTX 3060" --limit 0.08
 krater ssh <job> -- -L 8888:localhost:8888
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
@@ -41,6 +42,11 @@ the tokens (best effort: it says so if Weave couldn't be reached) and deletes th
 `krater secrets set` reads the value from standard input or asks for it without echoing, so it never lands in your
 shell history (with input redirected, such as `< file` or `< NUL`, it reads that instead of waiting at a prompt).
 Every command takes `--json`, which prints Krater's answer unchanged (full ids, every row).
+
+`--cpu-only --cores N` asks for a machine with no GPU (`num_gpus: 0` and `cpu_cores`), on a provider that has them;
+the CLI refuses it with `--gpu`, `--min-vram` or `--gpus`. `--memory GB` asks for at least that much memory. On a GPU
+job, `--cores` and `--memory` are minimums. A job file takes them as `cpu-only = true`, `cores = 8`, `memory = 32`.
+Without a price, `--cpu-only` explains the price options without the GPU price table.
 
 ### Naming projects and jobs
 
@@ -111,6 +117,9 @@ submit.
 - `krater init [FOLDER]` (`krater_cli.init`) writes the starter job from the package's `starter/` folder, a copy of
   `examples/starter` (dot files stored without the dot); `tests/test_cli.py` fails if the two differ. It works
   without signing in, refuses to overwrite files unless `--force`, and puts `--project` into `job.toml`.
+- `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
+  provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
+  providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.

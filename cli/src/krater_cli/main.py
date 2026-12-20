@@ -141,6 +141,13 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gpu", action="append", default=[], help="a GPU model you accept (repeatable)")
     parser.add_argument("--min-vram", type=int, help="or: any GPU with at least this many GB")
     parser.add_argument("--gpus", type=int, help="GPUs on the machine (default 1)")
+    parser.add_argument(
+        "--cpu-only",
+        action="store_true",
+        help="a machine with no GPU, on a provider that has them (with --cores; not with --gpu, --min-vram or --gpus)",
+    )
+    parser.add_argument("--cores", type=int, help="CPU cores: required with --cpu-only, else a minimum")
+    parser.add_argument("--memory", type=int, metavar="GB", help="at least this much memory, GB")
     parser.add_argument("--disk", type=int, help="GB (default 32)")
     # Not `required=True`: without a price Krater shows what an hour costs now, which is what a member needs to pick.
     parser.add_argument(
@@ -165,6 +172,11 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         help="when outbid for a while: move to another machine, or hold this one (default: hold with --limit)",
     )
     parser.add_argument("--max-runtime", type=int, help="minutes (default 480)")
+    parser.add_argument(
+        "--provider",
+        metavar="NAME",
+        help="where it runs, when the project may use more than one provider (the job form lists them; e.g. vast)",
+    )
     parser.add_argument(
         "--max-spend",
         type=_spend,
@@ -609,7 +621,14 @@ def _connect(command: list[str]) -> int:
 
 
 def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str], None]) -> None:
-    """`submit` without --target and --max: what an hour costs now, and what the two options mean."""
+    """`submit` without --target and --max: what an hour costs now, and what the two options mean. Krater's price
+    table is GPUs only, so a CPU-only job gets just the explanation."""
+    if getattr(args, "cpu_only", False):
+        say(
+            "Give a price in USD per hour for the whole machine (cores, memory and disk), e.g. --limit 0.05, or "
+            "--target with --max. `krater submit --estimate` shows what it would cost at most."
+        )
+        return
     rental = "ondemand" if args.on_demand else "bid"
     prices = [p for p in krater.get("/prices")["prices"] if p["rental"] == rental]
     wanted = [g.lower() for g in args.gpu]
@@ -730,6 +749,14 @@ def _queue(
                 "before it started. Leave out --max-spend, or set a shorter --max-runtime to limit what it can cost.",
                 status=1,
             )
+        if body.get("provider") and job.get("provider", "vast") != body["provider"]:
+            # A Krater from before providers per job ignores the field and runs it on its one provider.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                f"This Krater doesn't take --provider yet, so it queued the job on its own provider; it was "
+                f"cancelled before it started. Leave out --provider {body['provider']}.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -784,6 +811,23 @@ def _job_price(job: dict, *, long: bool = False) -> str:
     return f"{_money(job['target_usd_per_hour'])}/{_money(job['max_usd_per_hour'])}"
 
 
+def _cpu_only_conflict(args: argparse.Namespace) -> str | None:
+    """Why `--cpu-only` can't go with the GPU options given (before `_fill_defaults`, so `--gpus` is only ever the
+    member's own), or `None`."""
+    if not getattr(args, "cpu_only", False):
+        return None
+    given = [
+        option
+        for option, value in (("--gpu", args.gpu), ("--min-vram", args.min_vram), ("--gpus", args.gpus))
+        if value not in (None, [])
+    ]
+    if given:
+        return f"--cpu-only is a machine with no GPU: leave out {', '.join(given)}."
+    if args.cores is None:
+        return "--cpu-only needs --cores: how many CPU cores the job needs."
+    return None
+
+
 def _fill_defaults(args: argparse.Namespace) -> None:
     for dest, default in SUBMIT_DEFAULTS.items():
         if getattr(args, dest) is None:
@@ -806,7 +850,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         "kind": "box" if args.box else "job",
         "gpu_names": args.gpu,
         "min_gpu_ram_gb": args.min_vram,
-        "num_gpus": args.gpus,
+        # `--gpus` defaults to 1 (`SUBMIT_DEFAULTS`), so CPU only says 0 itself.
+        "num_gpus": 0 if getattr(args, "cpu_only", False) else args.gpus,
         "disk_gb": args.disk,
         **prices,
         "interruptible": not args.on_demand,
@@ -818,6 +863,10 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["max_wait_minutes"], body["on_max_wait"] = args.expires, "cancel"
     if args.on_outbid is not None:
         body["on_outbid"] = args.on_outbid
+    if getattr(args, "cores", None) is not None:
+        body["cpu_cores"] = args.cores
+    if getattr(args, "memory", None) is not None:
+        body["memory_gb"] = args.memory
     if args.data_in is not None:
         body["data_in_gb"] = args.data_in
     if args.data_out is not None:
@@ -826,6 +875,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["checkpoint_upload_minutes"] = args.checkpoint_upload
     if getattr(args, "max_spend", None) is not None:
         body["max_spend_cents"] = args.max_spend
+    if getattr(args, "provider", None):
+        body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
     return body
@@ -924,6 +975,9 @@ def _run_here(
     except jobfile.JobFileError as exc:
         say(str(exc))
         return 2
+    if (conflict := _cpu_only_conflict(args)) is not None:
+        say(conflict)
+        return 2
     _fill_defaults(args)
     try:
         found = _apply_code(args, code_given)
@@ -1000,7 +1054,7 @@ def _run_here(
             f"{checkpoints} has files from an earlier run, which a first attempt on Krater wouldn't have. "
             "--resumed tries the resume path with them; delete them for a fresh start."
         )
-    if args.gpus and not args.local_gpu:
+    if args.gpus and not args.local_gpu and not args.cpu_only:
         say("Running without a GPU (--local-gpu gives it this computer's NVIDIA GPUs).")
     run_spec = local.LocalRun(
         image=body["image"],
@@ -1132,6 +1186,9 @@ def run(
             sweep_table = jobfile.apply(jobfile.load(args.file), args, args.submit_parser) if args.file else {}
         except jobfile.JobFileError as exc:
             say(str(exc))
+            return 2
+        if (conflict := _cpu_only_conflict(args)) is not None:
+            say(conflict)
             return 2
         _fill_defaults(args)
         try:

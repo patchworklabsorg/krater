@@ -19,10 +19,13 @@
 //
 // The runner is not the container's main process: the bootstrap shell is, and it waits forever after the runner
 // returns, because Vast restarts a container whose main process exits (and keeps billing). Only Krater ends a machine,
-// except that after hours without an answer from Krater the runner stops it (selfstop.go).
+// except that after hours without an answer from Krater the runner stops it (selfstop.go). Where the provider frees
+// the machine when the job's process ends (a batch slot), /start says `lifecycle.on_exit: "exit"`: the runner then
+// returns the job's exit code after the final upload, the bootstrap doesn't wait, and the self-stop switch is off.
 //
-// It holds one secret, the instance's runner token ($KRATER_JOB_TOKEN), which works for this instance only. Storage
-// is reached only through presigned URLs Krater hands out for this job.
+// It holds one secret, the instance's runner token ($KRATER_JOB_TOKEN, or the file $KRATER_JOB_TOKEN_FILE names where
+// the provider can't put it in the environment), which works for this instance only. Storage is reached only through
+// presigned URLs Krater hands out for this job.
 package main
 
 import (
@@ -68,6 +71,8 @@ type Config struct {
 	SelfStop *SelfStop
 	// The machine's resource use, uploaded beside the job (metrics.go); nil in tests that don't need it.
 	Metrics *Metrics
+	// Called with Krater's answer to /start, before anything else is done with it; optional.
+	OnStart func(*StartInfo)
 }
 
 func configFromEnv() (Config, error) {
@@ -82,8 +87,20 @@ func configFromEnv() (Config, error) {
 		ProcNet:        "/proc/net",
 		SecretsProfile: "/etc/profile.d/krater-secrets.sh",
 	}
+	// A file wins over the variable: a provider that can't put the token in the environment (where every process on
+	// the machine could read it, or its job list shows it) delivers it as a file instead.
+	if path := os.Getenv("KRATER_JOB_TOKEN_FILE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return cfg, fmt.Errorf("can't read the runner token from KRATER_JOB_TOKEN_FILE: %w", err)
+		}
+		cfg.Token = strings.TrimSpace(string(data))
+		if cfg.Token == "" {
+			return cfg, fmt.Errorf("KRATER_JOB_TOKEN_FILE (%s) is empty", path)
+		}
+	}
 	if cfg.RunnerURL == "" || cfg.Token == "" {
-		return cfg, errors.New("KRATER_RUNNER_URL and KRATER_JOB_TOKEN must be set")
+		return cfg, errors.New("KRATER_RUNNER_URL and KRATER_JOB_TOKEN (or KRATER_JOB_TOKEN_FILE) must be set")
 	}
 	return cfg, nil
 }
@@ -92,22 +109,45 @@ func configFromEnv() (Config, error) {
 // directories), so Krater ends the job at once instead of waiting for a heartbeat deadline.
 const SetupFailed = 125
 
+// mkdirAll is os.MkdirAll; tests replace it to refuse a path as a non-root user would be refused.
+var mkdirAll = os.MkdirAll
+
 // usableDir makes `dir` and returns it or, when the image's user may not create it (a non-root USER can't make
-// /krater), the same name under `fallbackBase`.
-func usableDir(dir, fallbackBase string) (string, error) {
-	err := os.MkdirAll(dir, 0o755)
+// /krater), the same name under the first of `fallbackBases` where it can be made.
+func usableDir(dir string, fallbackBases ...string) (string, error) {
+	err := mkdirAll(dir, 0o755)
 	if err == nil {
 		return dir, nil
 	}
 	if !errors.Is(err, fs.ErrPermission) {
 		return "", err
 	}
-	alt := filepath.Join(fallbackBase, "krater", filepath.Base(dir))
-	if err := os.MkdirAll(alt, 0o755); err != nil {
-		return "", fmt.Errorf("can't create %s or %s: %w", dir, alt, err)
+	tried := []string{dir}
+	for _, base := range fallbackBases {
+		alt := filepath.Join(base, "krater", filepath.Base(dir))
+		if err = mkdirAll(alt, 0o755); err == nil {
+			logf("this user can't create %s; using %s", dir, alt)
+			return alt, nil
+		}
+		tried = append(tried, alt)
 	}
-	logf("this user can't create %s; using %s", dir, alt)
-	return alt, nil
+	return "", fmt.Errorf("can't create %s: %w", strings.Join(tried, " or "), err)
+}
+
+// fallbackBases is where usableDir looks when the user can't make a directory: HTCondor's scratch directory for the
+// job when there is one (it is the job's own, and HTCondor cleans it up), then the temp directory.
+func fallbackBases() []string {
+	if scratch := os.Getenv("_CONDOR_SCRATCH_DIR"); scratch != "" {
+		return []string{scratch, os.TempDir()}
+	}
+	return []string{os.TempDir()}
+}
+
+// stateDir is where the runner keeps its own state ($KRATER_STATE_DIR, /krater/state by default). On a fresh slot
+// (an HTCondor job evicted and run again elsewhere) it is empty: the runner then restores from storage, as a later
+// attempt on another machine does.
+func stateDir() (string, error) {
+	return usableDir(envOr("KRATER_STATE_DIR", "/krater/state"), fallbackBases()...)
 }
 
 func envOr(name, fallback string) string {
@@ -123,10 +163,10 @@ func main() {
 	cfg, err := configFromEnv()
 	if err != nil {
 		logf("%v", err)
-		return
+		os.Exit(SetupFailed)
 	}
 	cfg.SelfStop = NewSelfStop(&http.Client{Timeout: 60 * time.Second})
-	if dir, err := usableDir(envOr("KRATER_STATE_DIR", "/krater/state"), os.TempDir()); err != nil {
+	if dir, err := stateDir(); err != nil {
 		logf("nowhere to keep the self-stop settings: %v", err)
 	} else {
 		cfg.StateDir = dir
@@ -145,17 +185,32 @@ func main() {
 	netSample = net.Sample
 	gpus := NewGPUs()
 	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
-	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), nvidiaSMI)
+	os.Exit(runAndFinish(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(),
+		nvidiaSMI, func() { select {} }))
+}
+
+// runAndFinish runs the job, then returns its exit code where /start said the provider frees the machine when the
+// runner exits, and otherwise calls `wait` (forever, in main) so the dead-man switch stays up: if Krater never comes
+// to end this machine, it stops itself.
+func runAndFinish(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool),
+	wait func()) int {
+	var info *StartInfo
+	cfg.OnStart = func(i *StartInfo) { info = i }
+	code, err := Run(ctx, cfg, apiHTTP, storageHTTP, gpu)
 	if err != nil {
 		logf("%v", err)
 	}
-	if cfg.SelfStop.Fired() {
+	switch {
+	case cfg.SelfStop.Fired():
 		logf("done; the machine is stopping itself")
-	} else {
+	case info.ExitsWhenDone():
+		logf("done (exit code %d); exiting, and the provider frees this machine", code)
+		return code
+	default:
 		logf("done (exit code %d); Krater stops this machine", code)
 	}
-	// Stay up for the dead-man switch: if Krater never comes to end this machine, it stops itself.
-	select {}
+	wait()
+	return code
 }
 
 // Run does the whole job and returns the command's exit code. `api` and `storage` are separate clients: storage
@@ -211,6 +266,9 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		return -1, fmt.Errorf("could not start: %w", err)
 	}
 	logf("job %s, attempt %d, resumed=%v", info.JobID, info.Attempt, info.Resumed)
+	if cfg.OnStart != nil {
+		cfg.OnStart(info)
+	}
 	cfg.SelfStop.Configure(info)
 	if cfg.Metrics != nil {
 		// Until Krater refuses the token: after the job ends too, while the machine waits to be destroyed.
@@ -218,7 +276,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 	}
 
 	for _, dir := range []*string{&cfg.CheckpointDir, &cfg.OutputDir} {
-		usable, err := usableDir(*dir, os.TempDir())
+		usable, err := usableDir(*dir, fallbackBases()...)
 		if err != nil {
 			_ = api.Exit(ctx, SetupFailed)
 			return SetupFailed, err
@@ -268,7 +326,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		} else {
 			logf("installed %d SSH keys", len(info.SSHKeys))
 		}
-		workspaceDir, err := usableDir(cfg.WorkspaceDir, os.TempDir())
+		workspaceDir, err := usableDir(cfg.WorkspaceDir, fallbackBases()...)
 		if err != nil {
 			_ = api.Exit(ctx, SetupFailed)
 			return SetupFailed, err
@@ -295,7 +353,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	logDir := cfg.LogDir
 	if logDir == "" {
-		logDir = filepath.Join(os.TempDir(), "krater-logs")
+		logDir = filepath.Join(fallbackBases()[0], "krater-logs")
 	}
 	var logs *Syncer
 	if out, err := newLogFile(logDir, info.Attempt, LogMaxBytes); err != nil {
@@ -456,7 +514,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 func boxLog(cfg Config, info *StartInfo, api *API, storageHTTP *http.Client) (*Syncer, func()) {
 	logDir := cfg.LogDir
 	if logDir == "" {
-		logDir = filepath.Join(os.TempDir(), "krater-logs")
+		logDir = filepath.Join(fallbackBases()[0], "krater-logs")
 	}
 	out, err := newLogFile(logDir, info.Attempt, LogMaxBytes)
 	if err != nil {
@@ -593,7 +651,7 @@ func seconds(n, fallback int) time.Duration {
 // restoreInputs copies the project inputs the job asked for into cfg.InputDir. On failure it tells Krater the job
 // couldn't start and returns SetupFailed.
 func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Client) (int, error) {
-	dir, err := usableDir(cfg.InputDir, os.TempDir())
+	dir, err := usableDir(cfg.InputDir, fallbackBases()...)
 	if err == nil {
 		cfg.InputDir = dir
 		var n int

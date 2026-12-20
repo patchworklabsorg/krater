@@ -37,7 +37,7 @@ def test_the_cron_follows_the_interval(compute_on, minutes: int, cron: str) -> N
 
 def test_price_history_record_does_nothing_without_a_vast_client() -> None:
     with (
-        patch("krater.worker.app.get_vast_client", return_value=None),
+        patch("krater.worker.app._price_client", return_value=None),
         patch("krater.worker.app.price_history") as mock_history,
         patch("krater.worker.app.get_sessionmaker") as mock_sessionmaker,
     ):
@@ -49,7 +49,7 @@ def test_price_history_record_does_nothing_without_a_vast_client() -> None:
 
 def test_price_history_record_records_and_commits() -> None:
     with (
-        patch("krater.worker.app.get_vast_client") as mock_client,
+        patch("krater.worker.app._price_client") as mock_client,
         patch("krater.worker.app.price_history") as mock_history,
         patch("krater.worker.app.compute_search_quota") as mock_quota,
         patch("krater.worker.app.get_sessionmaker") as mock_sessionmaker,

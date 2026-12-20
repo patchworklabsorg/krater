@@ -31,7 +31,7 @@ Anything not checked against a provider's own system is marked **unverified**.
   - charges;
   - account SSH keys.
 
-  `krater.vast.VastClient` implements it.
+  `krater.vast.VastClient` implements it. The shapes they take and return are in `krater.providers.types`.
 - **Neutral errors** (`krater.providers.errors`). The scheduler, the reconciler and the price history catch only these:
   - `ProviderUnavailableError`: retry later.
   - `ProviderRateLimitedError`.
@@ -39,36 +39,62 @@ Anything not checked against a provider's own system is marked **unverified**.
   - `ProviderRequestFailedError`: refused. Its `may_have_happened` tells the scheduler to settle a create by its label instead of trying again.
 
   Vast's errors subclass them.
-- **The registry.** `KRATER_COMPUTE_MODE` names the provider (`off` for none). `providers.active(settings)` and
-  `providers.get_provider(settings)` are how the worker and the portal find it; `Settings.compute_on` replaces the old
-  `compute_mode == "vast"` checks.
+- **The registry.** `KRATER_COMPUTE_PROVIDERS` lists the providers in use, as JSON (`["vast", "lambda"]`) or with
+  commas; the older `KRATER_COMPUTE_MODE=vast` still works and means `["vast"]` (setting both to different things
+  refuses to start). `providers.enabled(settings)` lists them in that order, `providers.info(name)` finds one by name,
+  `providers.client_for(name, settings)` builds its client, and `Settings.compute_on` is true when any is enabled.
+  `providers.active(settings)` is the first enabled one, for the parts that still run one provider at a time (see
+  "Several providers" below).
 - **`compute_instances.provider`.** Every rental records its provider. A scheduler pass watches, settles and
   reconciles only its own provider's rows, and the provider's instance id is unique per provider.
-- **Job validation** (`krater.services.compute_jobs`) refuses whatever the active provider can't do, with a message
+- **Job validation** (`krater.services.compute_jobs`) refuses whatever the job's provider can't do, with a message
   naming the provider ("Vast.ai has no interruptible machines.").
 
 Vast behaves exactly as before: the full suite passes unchanged apart from the worker tests' patch target.
 
 ### Adding a provider
 
+The contract kit (`tests/providers/contract.py`) is the definition of done for a provider's code: one suite its fake
+and client must pass, which reads its capabilities and skips what they turn off. `tests/providers/test_contract.py`
+runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`) and
+`FakeCloud`.
+
 1. **A package of its own** (`krater/<provider>/`), the only code that knows its URLs and wire shapes. Its errors
    subclass `krater.providers.errors`. Its credentials are read only by the worker, from a file setting like
-   `KRATER_VAST_API_KEY_FILE`.
+   `KRATER_VAST_API_KEY_FILE`. `tests/providers/test_import_boundary.py` keeps everything else out of it.
 2. **A fake** that serves the provider's API to its real client in tests, the way `FakeVast` is an
    `httpx.MockTransport`. Copy the behaviours that cost money to get wrong.
-3. **A client implementing `ComputeProvider`.** It needs:
-   - instances labelled at create, and listable by label prefix (the lost-create settle and the sweep depend on it);
-   - `show_instance` answering `None` once an instance is gone;
-   - each instance's neutral `phase` (`krater.providers.Phase`: provisioning, running, interrupted, stopped, gone),
-     plus `stopping` for a machine still running after a stop, and its raw `status` for display. Map only what the
-     provider can tell apart: Vast shows an outbid machine and a self-stopped one alike, so both are `stopped`.
-4. **Register it** (`providers.register(ProviderInfo(...))`) with honest capabilities, its `title` (members read it
-   in reasons and events), a `create_request` that turns Krater's neutral `Launch` (image, disk, label, bootstrap
-   script, box or job, bid, environment) into its own create (EC2 user data, a GCE startup script, an HTCondor submit
-   file), and a `self_stop_method` (`vast_api`, `shutdown`, or `None` with `capabilities.self_stop` off). Add its name
-   to `Settings.compute_mode`.
-5. **Run the scheduler suite against its fake.** Then do a paid round on staging as [README.md](README.md#paid-checks)
-   describes before production.
+3. **A client implementing `ComputeProvider`**, and a **registration** (`providers.register(ProviderInfo(...))`) with
+   honest capabilities, its `title` (members read it in reasons and events), a `create_request` that turns Krater's
+   neutral `Launch` (image, disk, label, bootstrap script, box or job, bid, environment) into its own create (EC2 user
+   data, a GCE startup script, an HTCondor submit file), and a `self_stop_method` (`vast_api`, `shutdown`,
+   `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
+   as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
+   is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
+   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. Add its name to `Settings.compute_mode`.
+4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
+   `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
+   against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
+   call out, set a status of the provider's own that Krater has never seen (when the fake has its own statuses), and
+   bill an instance (with `charges`). The kit checks:
+   - a create is listed by its label, and a create whose answer was lost is still found by label (the scheduler's
+     lost-create settle and the sweep depend on it);
+   - `show_instance` answers `None` after a confirmed destroy, and destroying twice is safe (the second answers
+     `False`);
+   - every instance has a `Phase` (`krater.providers.Phase`: provisioning, running, interrupted, stopped, gone) and a
+     `stopping` flag, and a status the provider has never shown maps to a phase rather than raising. Map only what the
+     provider can tell apart: Vast shows an outbid machine and a self-stopped one alike, so both are `stopped`;
+   - a timeout is `ProviderUnavailableError` on every call (`list_ssh_keys` excepted for a provider without SSH, which
+     may answer from nothing), and calls on a machine the account lacks (`change_bid` included) raise nothing but
+     `krater.providers.errors` subclasses (the scheduler catches nothing else);
+   - offers carry a canonical GPU name (`krater.providers.gpus`, and one of `ProviderInfo.gpu_names` when it lists
+     them) and no negative price;
+   - the runner's token is in neither the create request's repr nor any log line;
+   - with `charges`: the charges name the instances Krater made;
+   - with `cpu_only`: a CPU-only search (`num_gpus = 0`, minimum cores and memory) finds only CPU-only machines.
+5. **Run the scheduler suite against its fake** (`krater.providers.testing.FakeCloud` shows the shape a fake needs for
+   `scheduler.run_all`). Then do a paid round on staging as [README.md](README.md#paid-checks) describes before
+   production.
 
 ### Done on `claude/provider-neutral` (2026-10-14)
 
@@ -83,18 +109,97 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
   `vast_api_url` fields are still sent for runners already on machines (docs/compute/runner.md).
 - **Members' reasons and events** name the provider from `ProviderInfo.title`.
 
+### Neutral shapes (2026-11-26)
+
+- **`krater.providers.types`** holds the shapes every provider's calls take and return: `Offer`, `Instance`,
+  `Charge` and `ChargeItem`, `OfferQuery`, `SearchQuota`, `RentalType`. Money helpers (`usd_to_microusd`,
+  `microusd_to_usd`) are in `krater.providers.money`. The scheduler, offer ranking, live prices, price history and
+  reconcile read only these fields:
+  - `Offer`: `on_demand_price`, `interruptible_price` (the minimum bid, or the provider's own spot price),
+    `disk_price_gb_month`, transfer prices in and out per GB, `perf` (a performance score in the provider's own unit),
+    `location`, `fixed_hourly` (a public IP, say), and the GPU model, count and memory.
+  - `Instance`: `phase`, `stopping`, `status`, the SSH endpoint, `started_at`, `current_hourly` (a price that moves
+    while it runs) and `going_price` (Vast's `min_bid`, kept as evidence on a "paused" event).
+    `status_detail()` is what a "paused" event records.
+  - `ChargeItem.kind` is `gpu`, `disk`, `transfer_in`, `transfer_out` or `other`. Its `type` keeps the provider's own
+    word, which `compute_instances.charged_items` stores.
+  - `OfferQuery.cache_key()` is what pacing and a pass's shared searches key on.
+- **A provider subclasses them** to keep its own fields. `krater.vast.Offer` adds `dph_base`, `min_bid`,
+  `cuda_max_good` ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
+  `OfferQuery` into Vast's search body.
+- **`ProviderRequestFailedError.unavailable`** says the offer can't be rented now. Vast sets it for 410,
+  `no_such_ask` and "GPU conflict"; the scheduler reads only the flag.
+- **Only a provider's own package imports it,** apart from the registration in `krater.providers`
+  (`tests/providers/test_import_boundary.py`). Price history and live prices reach Vast through
+  `providers.client_for("vast", settings)`. `krater.ospool.accounting`, the grants' usage import, isn't a provider.
+
+### Several providers (2026-11-26)
+
+- **Each job names its provider** (`compute_jobs.provider`, `vast` for every job from before). The member picks it on
+  the job form, in the API (`provider` in the submit body) or with `krater submit --provider`; with only one provider
+  the project may use, the form shows no choice and the field may be left out. "Run again", `krater rerun` and job
+  files carry it.
+- **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
+  project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
+  on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
+  says why a project may not use it. Submit refuses a provider the project may not use with that reason.
+- `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
+  (`title_for`); `title` is what admins see.
+
 ### Still Vast-shaped (to change with the second provider)
 
-- **The shapes in `krater.vast.types`.** `Offer`, `Instance` and `Charge` still carry Vast's fields (`dph_base`,
-  `min_bid`, `storage_cost`, `actual_status` ...), and the scheduler and offer ranking read some of them. Move the
-  neutral parts (GPU model and count, GPU memory, prices, disk, reliability, location, label, phase, SSH endpoint) to
-  `krater.providers`, and keep the parsing in each provider's package.
-- **One provider at a time.** `KRATER_COMPUTE_MODE` names one provider. Running two at once needs a `provider` column
-  on jobs (backfilled `vast`), validation against the job's provider, a scheduler pass per active provider, and
-  `KRATER_COMPUTE_MODE` taking a list. Rentals already record their provider.
-- **Search quota and price history.** The table is `vast_search_quota`, `/pricing/history` samples Vast's market,
-  and the public catalog behind the budget estimator is SkyPilot's Vast CSV. The admin compute page and the pricing
-  pages say "Vast" for these.
+- **Price history and live prices.** `/pricing/history` samples only Vast's market (`gpu_price_samples.provider` is
+  there for later), live quotes on the job form are Vast's only, and the public catalog behind the budget estimator is
+  SkyPilot's Vast CSV. The admin compute page and the pricing pages say "Vast" for these.
+
+### A scheduler pass per provider (2026-11-26)
+
+- With more than one enabled provider the worker runs `scheduler.run_all`: the shared steps once (accrual, budgets,
+  the global halt, orphans and endings), then for each provider with a client its own watch and start steps, each
+  touching only its own machines and starting only its own jobs. A `ProviderError` in one provider's step is noted
+  ("{title}: {what}") and the others go on. A queued job whose provider is off or has no client waits with "Krater
+  Compute isn't running on {title} right now." With one provider the worker still runs `run_pass`, as before.
+- **Per provider:** the stop switch (a provider's own stop isn't recorded in the global halt, so queued jobs get no
+  time back after it), the credit reading (`latest_credit(session, provider)`; out of credit holds only that
+  provider's queue, and the ops alerts name each account), the search quota (`provider_search_quota`, keyed by
+  provider; `vast_search_quota` is no longer written) and the hourly reconciliation (`reconcile.run(...,
+  provider=)`, for each provider whose capabilities include charges).
+- **What a provider says about a machine:** `Phase.GONE` (the provider ended it, as a cloud's spot eviction) destroys
+  the row with `ENDED_BY_PROVIDER` and requeues the job. A `current_hourly` that moved updates the rate (event
+  `price_changed`); over the job's max it destroys with `PRICE_OVER_MAX` and requeues.
+- **`ProviderInfo.machine_is_host`** (true for Vast): a cloud's machine id is a size in a region, not one host, so
+  with it false the scheduler bans no machine for host failures; the short "can't rent this now" window still applies.
+- **Funding (2026-11-26).** `ProviderInfo.funding` is `cash` (Vast), `credits` or `free`. Snapshots keep the cash
+  part (`spend_snapshots.cash_spend_cents`, null when it is the whole), and Quilt hears only that
+  (docs/quilt-integration.md); an unregistered provider's rows count as cash. A `free` provider's offers are priced
+  at 0 as they arrive (`pricing.free_offer`), so its rentals accrue and hold nothing; its starts skip the budget and
+  credit-reserve checks and are limited by `max_concurrent_per_project` (none set: no limit beyond the project's
+  machines at once), and the budget stop leaves its jobs alone.
+- `krater.providers.testing.FakeCloud` is a small in-memory provider for tests of several providers at once
+  (`tests/compute/test_several_providers.py`).
+
+### The runner's lifecycle (2026-11-26)
+
+- `ProviderInfo.ends_on_exit` (false for Vast): the provider frees the machine when the job's process ends. Then the
+  bootstrap doesn't wait (`launch.bootstrap_script(..., wait=False)`), `/start` says `lifecycle: {"on_exit": "exit"}`,
+  and the runner returns the job's exit code after its final upload, with the self-stop switch off. It is on
+  `ProviderInfo` rather than `Capabilities`: it says how a machine ends, not what Krater can offer members.
+- A third self-stop method, `flag_file` (`{"method": "flag_file", "path": "/krater/selfstop/stop"}`): the runner writes
+  the file once and a helper on the host ends the machine. `ProviderInfo` refuses a method the runner doesn't know.
+- The runner reads its token from `KRATER_JOB_TOKEN_FILE` when set (for a provider that can't put it in the
+  environment), and falls back to `$_CONDOR_SCRATCH_DIR/krater` before `/tmp/krater` for its directories.
+- `vast_instance_id` and `vast_api_url` go only to Vast machines. Details in [runner.md](runner.md).
+
+### CPU-only jobs (2026-11-27)
+
+- `ProviderInfo.cpu_only` (false for Vast): the provider rents machines with no GPU, so a job with `num_gpus = 0` (and
+  its `cpu_cores`) may run on it. Submit refuses a CPU-only job for any other provider, naming it. A `ProviderInfo`
+  flag for the same reason as `ends_on_exit`.
+- `OfferQuery.min_cpu_cores` and `min_memory_gb` carry a job's minimums; `num_gpus = 0` asks for CPU-only machines,
+  which the provider returns with `num_gpus = 0`, `gpu_name` `krater.providers.gpus.CPU` and `Offer.cpu_cores` (and
+  `memory_gb` when it knows). Vast's `query_body` maps the minimums to `cpu_cores_effective` and `cpu_ram` (not yet
+  checked against the live API) and raises on a `num_gpus = 0` query.
+- The contract kit checks a `cpu_only` provider's CPU-only search finds only CPU-only machines with enough cores.
 
 ## Generic clouds: AWS and GCP
 

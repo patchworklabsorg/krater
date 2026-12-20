@@ -24,6 +24,16 @@ def ceiling_cents(session: Session, project: Project) -> int:
     return int(total or 0)
 
 
+def latest_snapshot(session: Session, project: Project) -> SpendSnapshot | None:
+    """The project's latest spend snapshot, or `None` before any spend."""
+    return session.scalars(
+        sa.select(SpendSnapshot)
+        .where(SpendSnapshot.project_id == project.id)
+        .order_by(SpendSnapshot.taken_at.desc())
+        .limit(1)
+    ).first()
+
+
 def latest_spend_cents(session: Session, project: Project) -> int:
     """The project's most recent estimated spend, or 0 if no `SpendSnapshot` has been taken yet."""
     latest = session.scalar(

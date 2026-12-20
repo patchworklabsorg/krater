@@ -62,7 +62,10 @@ def record_credit(session: Session, provider: str, credit_usd: Decimal | None, *
     session.flush()
 
 
-def latest_credit(session: Session) -> ProviderAccount | None:
+def latest_credit(session: Session, provider: str | None = None) -> ProviderAccount | None:
+    """`provider`'s latest credit reading, or with `None` the newest of any provider's (the admin overview)."""
+    if provider is not None:
+        return session.get(ProviderAccount, provider)
     return session.scalar(sa.select(ProviderAccount).order_by(ProviderAccount.observed_at.desc()).limit(1))
 
 

@@ -27,6 +27,7 @@ from krater.compute import runner_api
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeEscalation, ComputeEvent, ComputeJob, ComputeJobKind, ComputeOutbid, Project, User
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, get_registry
 from krater.services import (
     boxes,
@@ -58,7 +59,6 @@ from krater.services.errors import (
 )
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.storage import StorageError, get_compute_store
-from krater.vast import microusd_to_usd, usd_to_microusd
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.worker.app import slack_post_project_update
@@ -159,11 +159,14 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "project_id": str(job.project_id),
         "name": job.name,
         "kind": job.kind.value,
+        "provider": job.provider,
         "state": job.state.value,
         "state_reason": job.state_reason,
         "image": job.image,
         "gpu_names": list(job.gpu_names),
         "num_gpus": job.num_gpus,
+        "cpu_cores": job.cpu_cores,
+        "memory_gb": job.memory_gb,
         "disk_gb": job.disk_gb,
         "data_in_gb": job.data_in_gb,
         "data_out_gb": job.data_out_gb,
@@ -257,6 +260,8 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "gpu_names": list(job.gpu_names),
         "min_gpu_ram_gb": job.min_gpu_ram_gb,
         "num_gpus": job.num_gpus,
+        "cpu_cores": job.cpu_cores,
+        "memory_gb": job.memory_gb,
         "disk_gb": job.disk_gb,
         "interruptible": job.interruptible,
         "max_wait_minutes": job.max_wait_minutes,
@@ -266,6 +271,7 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "data_in_gb": job.data_in_gb,
         "data_out_gb": job.data_out_gb,
         "inputs": list(job.input_names or []),
+        "provider": job.provider,
     }
     if job.smoke_minutes:
         body["smoke_minutes"] = job.smoke_minutes
@@ -326,6 +332,8 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         gpu_names=tuple(gpus),
         min_gpu_ram_gb=_int(body, "min_gpu_ram_gb", None),
         num_gpus=_int(body, "num_gpus", 1),
+        cpu_cores=_int(body, "cpu_cores", None),
+        memory_gb=_int(body, "memory_gb", None),
         disk_gb=_int(body, "disk_gb", 32),
         target_microusd=target,
         max_microusd=high,
@@ -340,8 +348,19 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         smoke_minutes=_int(body, "smoke_minutes", None),
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
+        provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _provider(body: dict) -> str | None:
+    """The `provider` a submit names (`None`: the only one the project may use)."""
+    value = body.get("provider")
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > 32:
+        raise ValidationFailed({"provider": 'Give the provider name, like "vast".'})
+    return value.strip().lower()
 
 
 def _workspace_spec(body: dict, session: Session | None, project: Project | None) -> dict:

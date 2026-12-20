@@ -9,12 +9,15 @@ needs). It holds:
   estimate as the spend.
 - `ComputeProvider`: the calls the scheduler, the reconciler and the price history make. A provider's package (like
   `krater.vast`) implements them and is the only code that knows that provider's URLs and wire shapes.
-- The registry: `KRATER_COMPUTE_MODE` names the provider in use (`off` for none). Like the Vast key, a provider's
+- The registry: `KRATER_COMPUTE_PROVIDERS` (or the older `KRATER_COMPUTE_MODE`) names the providers in use, and
+  each job names its own (`ComputeJob.provider`). Like the Vast key, a provider's
   credentials are read only by the worker.
 
 Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
-request, and the runner's self-stop method. The shapes the calls return (`Offer`, `Instance`, `Charge`) still carry
-Vast's fields in `krater.vast.types`; docs/compute/providers.md lists what changes with a second provider.
+request, the runner's self-stop method, and the shapes the calls take and return (`krater.providers.types`: `Offer`,
+`Instance`, `Charge`, `OfferQuery`, `SearchQuota`; money helpers in `krater.providers.money`). Only a provider's own
+package imports it (`krater.vast`), apart from the registration below; docs/compute/providers.md lists what changes
+with a second provider.
 """
 
 from __future__ import annotations
@@ -37,9 +40,13 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.vast import Charge, CreateInstance, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
 
 __all__ = [
+    "FUNDING_CASH",
+    "FUNDING_CREDITS",
+    "FUNDING_FREE",
+    "FUNDING_KINDS",
     "Capabilities",
     "ComputeProvider",
     "Launch",
@@ -51,7 +58,11 @@ __all__ = [
     "ProviderSearchQuotaError",
     "ProviderUnavailableError",
     "active",
+    "client_for",
+    "enabled",
     "get_provider",
+    "info",
+    "not_cash",
     "register",
     "registered",
 ]
@@ -100,7 +111,9 @@ class ComputeProvider(Protocol):
 
     def search_offers(self, query: OfferQuery) -> list[Offer]: ...
 
-    def create_instance(self, offer_id: str, request: CreateInstance) -> str: ...
+    def create_instance(self, offer_id: str, request: Any) -> str:
+        """Rent `offer_id` with the provider's own create request (`ProviderInfo.create_request`)."""
+        ...
 
     def show_instance(self, instance_id: str) -> Instance | None: ...
 
@@ -135,19 +148,61 @@ class ProviderInfo:
     title: str
     capabilities: Capabilities
     #: How the runner stops its own machine when Krater is gone (`StartInfo.self_stop`, docs/compute/runner.md):
-    #: `vast_api` (Vast's API with the container's own key) or `shutdown` (a cloud VM whose shutdown behaviour is
-    #: stop). `None` with `capabilities.self_stop` off.
+    #: `vast_api` (Vast's API with the container's own key), `shutdown` (a cloud VM whose shutdown behaviour is
+    #: stop) or `flag_file` (the runner writes a file, and a helper on the host ends the machine). `None` with
+    #: `capabilities.self_stop` off.
     self_stop_method: str | None
     #: The worker's client for these settings, or `None` when Krater has no usable account with the provider. Called
     #: on every pass, so a rotated credential takes effect without a restart; cache inside if building is costly.
     client: Callable[[Settings], ComputeProvider | None]
     #: The provider's create request for a `Launch` (`krater.providers.launch`), passed to `create_instance`.
     create_request: Callable[[Launch], Any]
+    #: The GPU models it has, by canonical name (`krater.providers.gpus`). A job naming one it lacks is refused at
+    #: submit. `None` means any name: Vast's market changes too often to list, and its names are the canonical ones.
+    gpu_names: frozenset[str] | None = None
+    #: Why `project` may not use the provider, or `None` when it may: `(session, weave_client, project) -> str | None`.
+    #: Checked at submit, on top of the project's allowed providers. `None`: no gate (Vast).
+    gates: Callable[[Any, Any, Any], str | None] | None = None
+    #: The provider's name for members who see it on `project`: `(session, project) -> str`. `None`: `title`.
+    display_title: Callable[[Any, Any], str] | None = None
+    #: Whether `Offer.machine_id` names one physical host, so a host that failed a job is kept from later ones
+    #: (`Scheduler._bad_machines`). A cloud's VM size in a region isn't one host.
+    machine_is_host: bool = True
+    #: The provider frees the machine when the job's process ends (a batch system's slot), so the runner exits when
+    #: the job is done (`StartInfo.lifecycle`) and the bootstrap doesn't wait. Without it the bootstrap waits forever
+    #: after the runner and Krater destroys the machine: Vast restarts a container whose main process ends. Not a
+    #: `Capabilities` flag: it is how a machine ends, not something Krater offers members.
+    ends_on_exit: bool = False
+    #: It rents machines with no GPU, so a CPU-only job (`num_gpus = 0`) may run on it. A `ProviderInfo` flag, not a
+    #: `Capabilities` one, because Vast lacks it and Vast's tests require it to have every capability.
+    cpu_only: bool = False
+    #: Who pays for its machines (docs/SPEC.md "Budgets"): `cash` (Vast, paid from Patchwork's money, the only spend
+    #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
+    #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
+    funding: str = "cash"
+
+    def title_for(self, session: Any, project: Any) -> str:
+        """What members on `project` call this provider; `title` unless the provider names itself per project."""
+        return self.display_title(session, project) if self.display_title is not None else self.title
 
     def __post_init__(self) -> None:
         # A runner told to self-stop with no method would fall back to Vast's API, the wrong call anywhere else.
         if self.capabilities.self_stop != (self.self_stop_method is not None):
             raise ValueError(f"{self.name}: self_stop_method must be set exactly when capabilities.self_stop is on")
+        if self.self_stop_method is not None and self.self_stop_method not in SELF_STOP_METHODS:
+            raise ValueError(f"{self.name}: self_stop_method must be one of {', '.join(SELF_STOP_METHODS)}")
+        if self.funding not in FUNDING_KINDS:
+            raise ValueError(f"{self.name}: funding must be one of {', '.join(FUNDING_KINDS)}")
+
+
+#: `ProviderInfo.self_stop_method` values, each one the runner knows (`runner/selfstop.go`).
+SELF_STOP_METHODS = ("vast_api", "shutdown", "flag_file")
+
+#: `ProviderInfo.funding` values.
+FUNDING_CASH = "cash"
+FUNDING_CREDITS = "credits"
+FUNDING_FREE = "free"
+FUNDING_KINDS = (FUNDING_CASH, FUNDING_CREDITS, FUNDING_FREE)
 
 
 _REGISTRY: dict[str, ProviderInfo] = {}
@@ -163,14 +218,40 @@ def registered() -> dict[str, ProviderInfo]:
     return dict(_REGISTRY)
 
 
+def info(name: str) -> ProviderInfo | None:
+    """The registered provider called `name`, or `None`."""
+    return _REGISTRY.get(name)
+
+
+def enabled(settings: Settings) -> list[ProviderInfo]:
+    """The providers Krater Compute rents from (`Settings.compute_provider_names`), in the order configured. An unknown
+    name is a configuration error."""
+    found = []
+    for name in settings.compute_provider_names:
+        if name not in _REGISTRY:
+            raise ValueError(f"Krater Compute is set to use {name!r}, which names no registered provider")
+        found.append(_REGISTRY[name])
+    return found
+
+
 def active(settings: Settings) -> ProviderInfo | None:
-    """The provider `KRATER_COMPUTE_MODE` selects, or `None` when compute is off."""
-    if settings.compute_mode == "off":
-        return None
-    try:
-        return _REGISTRY[settings.compute_mode]
-    except KeyError:
-        raise ValueError(f"KRATER_COMPUTE_MODE={settings.compute_mode!r} names no registered provider") from None
+    """The first enabled provider, or `None` when compute is off. The scheduler, the reconciler and the runner's
+    `/start` still work one provider at a time (docs/compute/providers.md, "Several providers"); each job names its own
+    (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
+    found = enabled(settings)
+    return found[0] if found else None
+
+
+def not_cash() -> list[str]:
+    """Registered providers whose spend isn't Patchwork's cash (`funding` other than `cash`). A row whose provider
+    isn't registered counts as cash: real money until shown otherwise."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding != FUNDING_CASH)
+
+
+def client_for(name: str, settings: Settings) -> ComputeProvider | None:
+    """The worker's client for the registered provider `name`, whether or not it's the active one (price history and
+    live prices read Vast's market even with compute off)."""
+    return _REGISTRY[name].client(settings)
 
 
 def get_provider(settings: Settings) -> ComputeProvider | None:
@@ -214,5 +295,51 @@ register(
         self_stop_method="vast_api",
         client=_vast_client,
         create_request=_vast_create_request,
+    )
+)
+
+
+def _lambda_client(settings: Settings) -> ComputeProvider | None:
+    # Imported here: `krater.lambda_cloud` builds on this package's errors.
+    from krater.lambda_cloud import get_lambda_client
+
+    del settings  # get_lambda_client reads the same settings
+    return get_lambda_client()
+
+
+def _lambda_create_request(launch: Launch) -> Any:
+    from krater.lambda_cloud.launch import create_request
+
+    return create_request(launch)
+
+
+#: Lambda's GPU cloud (docs/compute/lambda.md): whole VMs on demand at fixed prices, nothing else. No stop and start
+#: (so no boxes), no bids, no spot, no usage API, and no self-stop: a key that can terminate one machine can terminate
+#: them all, and a shutdown from inside keeps billing, so Krater's own reaper and caps end its machines. Paid from
+#: Lambda's credit grant, not cash.
+register(
+    ProviderInfo(
+        name="lambda",
+        title="Lambda",
+        capabilities=Capabilities(
+            on_demand=True,
+            interruptible=False,
+            bids=False,
+            outbid_pauses=False,
+            stop_start=False,
+            ssh=False,
+            self_stop=False,
+            charges=False,
+            search_quota=False,
+        ),
+        self_stop_method=None,
+        client=_lambda_client,
+        create_request=_lambda_create_request,
+        gpu_names=frozenset(
+            {"A10", "A100 PCIE", "A100 SXM4", "RTX A6000", "Q RTX 6000", "H100 PCIE", "H100 SXM", "Tesla V100", "B200"}
+        ),
+        machine_is_host=False,
+        cpu_only=True,
+        funding="credits",
     )
 )

@@ -48,7 +48,7 @@ def admin_overview(
         for project in all_projects
         if (
             label := funding_holds.approval_label(
-                project, verification_held=project.id in held_ids, ospool=project.id in ospool_ids
+                project, verification_held=project.id in held_ids, ospool=project.id in ospool_ids, ospool_named=True
             )
         )
     }

@@ -25,6 +25,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute.offers import bytes_cost_microusd
 from krater.models import (
     ComputeInstance,
@@ -34,6 +35,7 @@ from krater.models import (
     SpendSnapshot,
     SpendSource,
 )
+from krater.providers import pricing
 from krater.services import budget, quilt_events
 
 MICROUSD_PER_CENT = 10_000
@@ -52,6 +54,14 @@ BILLING_STATES = (
 def ceil_div(numerator: int, denominator: int) -> int:
     """`numerator / denominator` rounded up, in integers: money never goes through a float."""
     return -(-numerator // denominator)
+
+
+def list_microusd(instance: ComputeInstance, microusd: int | None = None) -> int:
+    """`microusd` of `instance`'s (its accrued cost when not given) at the provider's own price: every figure on the
+    row is the provider's price times the multiplier it was rented at. The organization's caps and the credit reserve
+    guard real money, so they read this."""
+    amount = instance.accrued_microusd if microusd is None else microusd
+    return pricing.list_microusd(amount, instance.price_multiplier_bp)
 
 
 def hourly_rate_microusd(instance: ComputeInstance) -> int:
@@ -161,21 +171,68 @@ def project_compute_spend_cents(session: Session, project: Project) -> int:
     return ceil_div(int(total or 0), MICROUSD_PER_CENT)
 
 
+def project_cash_spend_cents(session: Session, project: Project) -> int:
+    """The project's compute spend paid in cash: every machine except those of providers funded otherwise
+    (`providers.not_cash`), rounded up once. Quilt is told only this."""
+    stmt = (
+        sa.select(sa.func.coalesce(sa.func.sum(ComputeInstance.accrued_microusd), 0))
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .where(ComputeJob.project_id == project.id)
+    )
+    other = providers.not_cash()
+    if other:
+        stmt = stmt.where(ComputeInstance.provider.not_in(other))
+    return ceil_div(int(session.scalar(stmt) or 0), MICROUSD_PER_CENT)
+
+
+def project_list_spend_cents(session: Session, project: Project) -> int:
+    """The project's compute spend at the providers' own prices (`list_microusd`), rounded up once."""
+    total = session.scalar(
+        sa.select(
+            sa.func.coalesce(
+                sa.func.sum(
+                    # Half up, as `pricing.list_microusd` rounds each figure.
+                    (ComputeInstance.accrued_microusd * 20_000 + ComputeInstance.price_multiplier_bp)
+                    / (2 * ComputeInstance.price_multiplier_bp)
+                ),
+                0,
+            )
+        )
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .where(ComputeJob.project_id == project.id)
+    )
+    return ceil_div(int(total or 0), MICROUSD_PER_CENT)
+
+
 def record_snapshots(
     session: Session, project_ids: set[uuid.UUID], *, now: datetime, allow_lower: bool = False
 ) -> None:
     """Write a `vast_estimate` snapshot for each project whose compute spend changed from its latest snapshot, and
     queue the matching Quilt event. Only a rise, unless `allow_lower` (reconciliation, after finished machines' final
-    charges came in under the estimate)."""
+    charges came in under the estimate). A snapshot is also written when only the cash part moved (a credits
+    machine's correction and a cash machine's rise in one pass), so Quilt's figure stays right."""
     for project_id in sorted(project_ids):
         project = session.get(Project, project_id)
         total = project_compute_spend_cents(session, project)
-        latest = budget.latest_spend_cents(session, project)
-        if total == latest or (total < latest and not allow_lower):
+        cash = project_cash_spend_cents(session, project)
+        latest = budget.latest_snapshot(session, project)
+        latest_total = latest.estimated_spend_cents if latest is not None else 0
+        latest_cash = latest.cash_cents if latest is not None else 0
+        if total < latest_total and not allow_lower:
             continue
+        if total == latest_total and (cash == latest_cash or (cash < latest_cash and not allow_lower)):
+            continue
+        listed = project_list_spend_cents(session, project)
         session.add(
             SpendSnapshot(
-                project_id=project.id, estimated_spend_cents=total, source=SpendSource.VAST_ESTIMATE, taken_at=now
+                project_id=project.id,
+                estimated_spend_cents=total,
+                # Kept only where a multiplier makes it differ, so the caps read it (`compute_halt`).
+                list_spend_cents=listed if listed != total else None,
+                # Kept only where credits spend makes it differ: what Quilt is told (`quilt_events`).
+                cash_spend_cents=cash if cash != total else None,
+                source=SpendSource.VAST_ESTIMATE,
+                taken_at=now,
             )
         )
         session.flush()

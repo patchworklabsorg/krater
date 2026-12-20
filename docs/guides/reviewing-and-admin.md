@@ -249,6 +249,18 @@ on from their last checkpoint later) and stops every running box. **Stop and sav
 checkpoints and each box its /workspace, for up to the box sync deadline; **Emergency stop** doesn't wait. **Turn compute back on** undoes it; queued
 jobs get the stopped time back on their max wait. See the [compute runbook](compute-runbook.md) for when to use it.
 
+Under **Providers**, each provider has its own stop switch and two settings, each saved with a reason:
+
+- **Price multiplier.** What the provider's prices count at against project budgets. At 0.2 a machine the provider
+  charges $1.00/h costs a budget $0.20/h, for credits Krater got free, so teams use them. New rentals use it; a
+  running machine keeps the multiplier it was rented at. Vast stays at 1, because its bids are in its own dollars.
+  The organization's spending caps and the credit reserve still count the provider's own prices.
+- **Data transfer price cap.** Replaces the global cap for that provider; blank uses the global one.
+
+With more than one provider on, members choose one per job. A project's own compute settings page has a
+**Providers** section: leave it on "Every enabled provider", or tick the ones its jobs may use. Jobs already queued
+or running keep theirs.
+
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
 
 ## Watching compute
@@ -270,8 +282,9 @@ The page also shows Vast's daily search quota and any hourly spend check that di
   are verified US residents. Tick the projects and the fields to include, and download a PDF to send. It never
   includes emails, Patchwork IDs, demographics or secrets, names members under 18 as the gallery setting says, asks
   Weave again on each download, and is audited.
-- **Partner grants** let a partner fund a project's compute instead of Krater's budget. Signed in as an admin, Help
-  lists the guides for both.
+- **Partner grants** let a partner fund a project's compute instead of Krater's budget. On a project with one, its
+  team and reviewers see the partner named on the project's page and in its Slack channels. Signed in as an admin,
+  Help lists the guides for both.
 
 ## Alerts
 

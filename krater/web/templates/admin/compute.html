@@ -138,6 +138,78 @@
   {% endif %}
 </section>
 
+<section class="card" id="providers" aria-labelledby="providers-title">
+  <h2 id="providers-title">Providers</h2>
+  <p>
+    Each provider's own stop switch, the multiplier its prices count at against project budgets, and its own data
+    transfer price cap. At 0.2× a machine the provider charges $1.00/h for costs a budget $0.20/h: for credits Krater
+    got free. New rentals use these; a running machine keeps the multiplier it was rented at. The organization's
+    spending caps and the credit reserve count the provider's own prices.
+  </p>
+  {% for row in provider_rows %}
+    <div class="provider-settings" id="provider-{{ row.name }}">
+      <h3>{{ row.title }}{% if not row.enabled %} <span class="badge badge--info">not in use here</span>{% endif %}</h3>
+      {% if row.settings.paused %}
+        <p class="budget-banner" role="status">
+          <strong>{{ row.title }} is stopped</strong> by an admin since
+          {{ row.settings.paused_at.strftime("%Y-%m-%d %H:%M UTC") }}{% if row.settings.paused_mode == "emergency" %},
+          an emergency stop{% endif %}: {{ row.settings.paused_reason }}
+        </p>
+        <form method="post" action="/admin/compute/providers/{{ row.name }}/start" class="form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="field">
+            <label for="start-{{ row.name }}-reason">Reason for turning it back on (required)</label>
+            <textarea id="start-{{ row.name }}-reason" name="reason" rows="2"></textarea>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="button button--primary">Turn {{ row.title }} back on</button>
+            {% if row.settings.paused_mode == "regular" %}
+              <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger">Emergency stop: don't wait for saves</button>
+            {% endif %}
+          </div>
+        </form>
+      {% endif %}
+      <form method="post" action="/admin/compute/providers/{{ row.name }}" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-grid">
+          <div class="field">
+            <label for="{{ row.name }}-multiplier">Price multiplier</label>
+            <input type="text" inputmode="decimal" id="{{ row.name }}-multiplier" name="price_multiplier" value="{{ row.multiplier }}">
+            <p class="field-hint">{% if row.bids %}{{ row.title }} takes bids in its own dollars, so this stays 1.{% else %}From 0.01 to 10. 1 counts its own price.{% endif %}</p>
+            {% if row.errors.price_multiplier %}<p class="field-error">{{ row.errors.price_multiplier }}</p>{% endif %}
+          </div>
+          <div class="field">
+            <label for="{{ row.name }}-transfer-cap">Data transfer price cap (USD per TB)</label>
+            <input type="text" inputmode="decimal" id="{{ row.name }}-transfer-cap" name="transfer_cap" value="{{ row.transfer_cap }}" placeholder="{{ global_transfer_cap }}">
+            <p class="field-hint">Blank uses the global cap (${{ global_transfer_cap }} per TB). Compared with the multiplied price.</p>
+            {% if row.errors.transfer_cap %}<p class="field-error">{{ row.errors.transfer_cap }}</p>{% endif %}
+          </div>
+          {% if row.free %}
+            <div class="field">
+              <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-max-concurrent" name="max_concurrent" value="{{ row.max_concurrent }}">
+              <p class="field-hint">{{ row.title }} bills nothing, so this is what rations it. Blank: no limit beyond the project's machines at once.</p>
+              {% if row.errors.max_concurrent %}<p class="field-error">{{ row.errors.max_concurrent }}</p>{% endif %}
+            </div>
+          {% endif %}
+        </div>
+        <div class="field">
+          <label for="{{ row.name }}-reason">Reason (required)</label>
+          <textarea id="{{ row.name }}-reason" name="reason" rows="2">{{ row.reason }}</textarea>
+          {% if row.errors.reason %}<p class="field-error">{{ row.errors.reason }}</p>{% endif %}
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="button button--primary">Save {{ row.title }}</button>
+          {% if not row.settings.paused %}
+            <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="regular" class="button">Stop {{ row.title }} and save</button>
+            <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger">Emergency stop {{ row.title }}</button>
+          {% endif %}
+        </div>
+      </form>
+    </div>
+  {% endfor %}
+</section>
+
 <section class="card form-card" id="limits" aria-labelledby="limits-title">
   <h2 id="limits-title">Organization limits</h2>
   <p>

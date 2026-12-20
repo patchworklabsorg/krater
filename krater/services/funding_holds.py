@@ -68,21 +68,24 @@ def parse(value: str | None) -> FundingHold | None:
         raise ValidationFailed({"funding_hold": "Choose one of the holds."}) from None
 
 
-#: An approved project the OSPool funds outside Krater (`krater.services.ospool_grants`): shown, never a hold.
-#: Shown on the status badge, which never names the partner (docs/SPEC.md "OSPool grants"). Admins see the name on
-#: their own pages (the admin index's grant list, Share with OSPool).
+#: An approved project the OSPool funds outside Krater (`krater.services.ospool_grants`): shown, never a hold. The
+#: status badge names the OSPool only to those `ospool_grants.names_ospool` allows (docs/SPEC.md "OSPool grants");
+#: anyone else reads "Partner grant".
 OSPOOL = "Partner grant"
+OSPOOL_NAMED = "OSPool"
 
 
-def approval_label(project: Project, *, verification_held: bool, ospool: bool = False) -> str | None:
-    """What an approved project waits on, or how it's funded, for its status badge: "OSPool" when `ospool` (it has an
-    OSPool grant), else its funding hold, else "Awaiting verification" when `verification_held` (its budget is held
-    for the team's verification, or Weave hasn't cleared the team), else `None`. `None` too for a project that isn't
-    approved and open."""
+def approval_label(
+    project: Project, *, verification_held: bool, ospool: bool = False, ospool_named: bool = False
+) -> str | None:
+    """What an approved project waits on, or how it's funded, for its status badge. When `ospool` (it has an OSPool
+    grant): "OSPool" if `ospool_named` (the viewer may read the name), else "Partner grant". Otherwise its funding
+    hold, else "Awaiting verification" when `verification_held` (its budget is held for the team's verification, or
+    Weave hasn't cleared the team), else `None`. `None` too for a project that isn't approved and open."""
     if project.status not in HOLDABLE_STATUSES:
         return None
     if ospool:
-        return OSPOOL
+        return OSPOOL_NAMED if ospool_named else OSPOOL
     if project.funding_hold is not None:
         return LABELS[project.funding_hold]
     return AWAITING_VERIFICATION if verification_held else None
@@ -146,6 +149,7 @@ __all__ = [
     "AWAITING_VERIFICATION",
     "HOLDABLE_STATUSES",
     "OSPOOL",
+    "OSPOOL_NAMED",
     "approval_label",
     "AUDIT_CLEAR",
     "AUDIT_SET",

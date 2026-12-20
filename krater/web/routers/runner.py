@@ -78,7 +78,7 @@ def start(
         db_session.rollback()
         return _deny(exc)
     db_session.commit()
-    return {**info.__dict__, "ssh_keys": list(info.ssh_keys)}
+    return info.wire()
 
 
 @router.post("/heartbeat")

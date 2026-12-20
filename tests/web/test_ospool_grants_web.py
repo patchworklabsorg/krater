@@ -12,7 +12,8 @@ from krater.models import AuditEvent, ComputeSettings, OspoolGrant
 from krater.ospool.accounting import FakeAccounting
 from krater.services import budget, compute_settings, grants, ospool_grants, projects
 from krater.services.actor import Actor
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.web.conftest import actor_for
 from tests.web.test_application_form import _seed_price
 
 NAME = "PatchworkLabs_Ganymede01"
@@ -77,7 +78,7 @@ def test_an_admin_records_a_grant_and_the_page_reports_it(
 
     page = client.get(f"/projects/{project.id}").text
     assert "OSPool grant recorded." in page
-    assert "Approved · Partner grant" in page
+    assert "Approved · OSPool" in page
     assert NAME in page
     assert "$9.96" in page  # 4 GPU-hours at $2.49
     assert "$15.96" in page  # and 1,000 CPU-only core-hours at $0.006
@@ -88,17 +89,21 @@ def test_an_admin_records_a_grant_and_the_page_reports_it(
     admin_page = client.get("/admin").text
     assert "OSPool grants" in admin_page
     assert NAME in admin_page
-    assert "Approved · Partner grant" in admin_page
+    assert "Approved · OSPool" in admin_page
 
+    # On a project with a grant its team and reviewers read the name too (docs/SPEC.md "OSPool grants").
     login_as(MEMBER_SUB)
     team_page = client.get(f"/projects/{project.id}").text
-    assert "Partner grant" in team_page
+    assert "OSPool grant" in team_page and "Approved · OSPool" in team_page
+    assert "Partner grant" not in team_page
     assert "$9.96" in team_page
-    # The team never sees OSPool or OSG named.
-    assert "OSPool" not in team_page and "OSG" not in team_page
+    assert "OSG&#39;s public accounting" in team_page
     home = client.get("/").text
-    assert "Approved · Partner grant" in home
-    assert "OSPool" not in home
+    assert "Approved · OSPool" in home
+    login_as(REVIEWER_SUB)
+    reviewer_page = client.get(f"/projects/{project.id}").text
+    assert "OSPool grant" in reviewer_page and "Approved · OSPool" in reviewer_page
+    assert "so this project can be sent to the OSPool" in reviewer_page
 
 
 def test_a_reviewer_cant_record_one(client, login_as, submitted_project, db_session, weave_stub):
@@ -217,10 +222,10 @@ def test_the_pdf_leaves_ospool_usage_out_of_a_project_without_a_grant() -> None:
     ]
 
 
-def test_the_projects_slack_channel_never_names_ospool(
+def test_the_projects_slack_channel_names_its_grant(
     client: TestClient, login_as, submitted_project, db_session: Session, weave_stub, monkeypatch
 ):
-    # The team reads the channel.
+    # Only the team and reviewers read the channel, and the project now has a grant.
     posts: list[dict] = []
     monkeypatch.setattr(
         "krater.web.routers.projects.slack_post_admin_override.defer", lambda **kwargs: posts.append(kwargs)
@@ -239,10 +244,8 @@ def test_the_projects_slack_channel_never_names_ospool(
     )
     assert response.status_code == 303
 
-    assert [post["action"] for post in posts] == [ospool_grants.SLACK_RECORD, ospool_grants.SLACK_VALUATION]
-    for post in posts:
-        assert "ospool" not in f"{post['action']} {post['extra']}".lower()
-    # The audit log keeps the real action names.
+    assert [post["action"] for post in posts] == [ospool_grants.AUDIT_RECORD, ospool_grants.AUDIT_VALUATION]
+    assert posts[0]["extra"].startswith(f"OSPool project {NAME}, usage from 2026-11-01")
     assert db_session.scalar(sa.select(AuditEvent).where(AuditEvent.action == ospool_grants.AUDIT_RECORD)) is not None
 
 
@@ -271,3 +274,25 @@ def test_a_partner_funded_projects_pages_offer_no_krater_budget(
     assert response.status_code == 303
     assert budget.ceiling_cents(db_session, project) == 0
     assert grants.pending(db_session, project) is None
+
+
+def test_without_a_grant_only_an_admin_reads_the_name(client: TestClient, login_as, submitted_project, weave_stub):
+    weave_stub.set_us_resident(MEMBER_SUB, True)
+    project = submitted_project(login_as(MEMBER_SUB), title="Rover")
+
+    assert "OSPool" not in client.get(f"/projects/{project.id}").text
+    login_as(REVIEWER_SUB)
+    reviewer_page = client.get(f"/projects/{project.id}").text
+    assert "US residents" in reviewer_page and "OSPool" not in reviewer_page
+    login_as(ADMIN_SUB)
+    assert "so this project can be sent to the OSPool" in client.get(f"/projects/{project.id}").text
+
+
+def test_names_ospool_is_the_team_reviewers_and_admins(db_session: Session, submitted_project, login_as):
+    project = submitted_project(login_as(MEMBER_SUB))
+    for sub in (MEMBER_SUB, REVIEWER_SUB, ADMIN_SUB):
+        assert ospool_grants.names_ospool(actor_for(login_as(sub)), project), sub
+    assert not ospool_grants.names_ospool(actor_for(login_as(OTHER_MEMBER_SUB)), project)
+    assert ospool_grants.names_ospool(None, project)
+    # No grant, so nothing names it.
+    assert not ospool_grants.named_for(db_session, project, actor_for(login_as(MEMBER_SUB)))

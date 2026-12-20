@@ -38,3 +38,10 @@ class ProviderRequestFailedError(ProviderError):
         """Whether the provider may have done it anyway: for a create, the next pass looks for the machine by its
         label instead of trying again."""
         return False
+
+    @property
+    def unavailable(self) -> bool:
+        """Whether this offer can't be rented now (taken by someone else, no capacity, over a quota). The scheduler
+        keeps the machine out of the next searches for a while instead of asking for it every pass. Each provider
+        decides from its own answers."""
+        return False

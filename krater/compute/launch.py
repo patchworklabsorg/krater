@@ -9,7 +9,8 @@ file that becomes the runner only once complete: on staging (2026-11-12) a host'
 the second hung for ten minutes, past the runner start deadline. Then a job's shell waits forever, whatever
 happened: Vast restarts a container whose main process ends, which would rerun the job and keep billing (spike,
 2026-10-11), so only Krater ends a machine, by destroying it. If the runner never starts, the scheduler's start
-deadline does.
+deadline does. A provider that frees the machine when the job's process ends (`Capabilities.ends_on_exit`, a batch
+slot) gets no wait: the shell ends with the runner's exit code.
 """
 
 from __future__ import annotations
@@ -57,6 +58,12 @@ _JOB_TAIL = r"""[ "$OK" = 1 ] && "$R"
 echo "krater: waiting for Krater to stop this machine"
 while :; do sleep 3600; done"""
 
+#: A job where the provider frees the machine when the process ends: the shell becomes the runner, so the job's exit
+#: code is the runner's. A runner that couldn't be fetched fails the job at once.
+_EXIT_TAIL = r"""[ "$OK" = 1 ] && exec "$R"
+echo "krater: Krater's runner couldn't be fetched; ending the job"
+exit 1"""
+
 #: A box: the provider's own init is the main process (it runs sshd), and this runs as its startup script, so the
 #: runner goes in the background and the script returns.
 _BOX_TAIL = r"""[ "$OK" = 1 ] && nohup "$R" >>/var/log/krater-runner.log 2>&1 &
@@ -68,10 +75,14 @@ def _check_sha(runner_sha256: str) -> None:
         raise ValueError("runner_sha256 must be a lowercase hex sha256")
 
 
-def bootstrap_script(runner_sha256: str, *, box: bool = False) -> str:
+def bootstrap_script(runner_sha256: str, *, box: bool = False, wait: bool = True) -> str:
+    """`wait=False` for a provider that frees the machine when the job's process ends (`Capabilities.ends_on_exit`);
+    a box's script returns either way, since the provider's init is the main process."""
     _check_sha(runner_sha256)
     fetch = _FETCH.replace("__PATH__", RUNNER_PATH).replace("__SHA256__", runner_sha256)
-    return fetch + (_BOX_TAIL if box else _JOB_TAIL)
+    if box:
+        return fetch + _BOX_TAIL
+    return fetch + (_JOB_TAIL if wait else _EXIT_TAIL)
 
 
 def launch_for(
@@ -82,15 +93,17 @@ def launch_for(
     env: dict[str, str],
     runner_sha256: str,
     image: str | None = None,
+    wait: bool = True,
 ) -> Launch:
     """What to start for a job or a box; the provider decides how (`ProviderInfo.create_request`). `image` is the
-    reference to pull when it isn't `job.image` (the same image pinned by digest)."""
+    reference to pull when it isn't `job.image` (the same image pinned by digest). `wait=False` where the provider
+    frees the machine when the job's process ends (`bootstrap_script`)."""
     box = job.kind is ComputeJobKind.BOX
     return Launch(
         image=image or job.image,
         disk_gb=job.disk_gb,
         label=label,
-        bootstrap=bootstrap_script(runner_sha256, box=box),
+        bootstrap=bootstrap_script(runner_sha256, box=box, wait=wait),
         box=box,
         bid_price=bid_price,
         env=env,

@@ -37,6 +37,17 @@ destroyed; a box is an SSH workspace stopped when idle, whose `/workspace` is sa
 continue in a later box, browse and download. The organization's Vast key never leaves the worker. Production
 runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [compute/README.md](compute/README.md) pass.
 
+Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
+the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
+project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
+members.
+
+A job may be CPU only (added Nov 27, 2026): no GPU (`num_gpus = 0`), with the CPU cores it needs (1 to 512) and,
+optionally, at least so much memory. Only a provider with CPU-only machines (`ProviderInfo.cpu_only`) runs one; Vast
+has none, so submit refuses a CPU-only job for Vast, naming it. The job form offers the choice only when a provider
+the project may use has CPU-only machines, so a Vast-only Krater looks as before. A GPU job may give cores and memory
+as minimums too.
+
 **Core capabilities**
 
 - Proposal submission, with drafts and resubmission after rejection
@@ -458,6 +469,15 @@ Uploads use presigned URLs, and only objects from approved completion revisions 
 - **Spend** is Krater's live estimate from the price each machine was actually rented at (disk from create, GPU only
   while running), corrected every hour from Vast's own charges. A correction downwards reaches Quilt as
   `spend.corrected`.
+- **Price multiplier** (added Nov 26, 2026). An admin can set, per provider, the multiple of its own price a budget
+  pays: at 0.2× a $1.00/h machine costs the budget $0.20/h. A rental keeps the multiplier it was rented at. Budgets,
+  holds, a job's target and max, and its spend cap count the multiplied price; the organization's spending caps and
+  the credit reserve count the provider's own. Vast takes bids, so it stays at 1.00×.
+- **Who pays** (added Nov 26, 2026). Each provider is funded by `cash` (Vast), `credits` (a cloud's credits) or is
+  `free` (nothing billed). Cash and credits spend both count against the budget: the ceiling, the warnings and the
+  stop read the total. Quilt hears only the cash part. A free provider's machines accrue nothing and hold no budget, so
+  they start with no budget left and the budget stop leaves them running; an admin's limit on one project's jobs at
+  once there (`max_concurrent_per_project`, under **Providers** on `/admin/compute`) rations them.
 - **Enforcement** (details in [compute/scheduler.md](compute/scheduler.md)): Krater only rents within the project's
   hourly cap and remaining budget (holding a job's expected cost), warns the project channel at 80% of the ceiling and
   again at 95% (a final warning to save work), and stops and destroys the project's machines one minute before it
@@ -611,9 +631,12 @@ values the usage at what renting the GPU would have cost.
   aren't counted twice. Days imported before Krater read the CPU-only part are read again from the start, once.
 - **Display.** The project shows *Approved · Partner grant*. Its page has a *Partner grant* card (totals, worth, the
   last 30 days with usage, when it was last read), seen by anyone who can see the project.
-- **Not named outside admin pages.** What members and reviewers see (the badge, the card, the project's Slack
-  channel, the residency line, the review queue and the public Help guides) says "partner" and never OSPool or OSG. Admin pages, the audit log, the funder packet and the two OSPool guides on Help
-  (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
+- **Named only on a granted project.** On a project with a recorded grant, its team (and people invited to it),
+  reviewers and admins read "OSPool": the badge ("Approved · OSPool"), the grant card, the residency line and the
+  posts in the project's Slack channels. `ospool_grants.names_ospool` decides, in one place. Everywhere else it says
+  "partner", or nothing: other projects (the residency line names the OSPool to admins only), the review queue's
+  residency filter, and the public Help guides. Admin pages, the audit log, the funder packet and the two OSPool
+  guides on Help (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
   packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
 
 ## Admin overrides

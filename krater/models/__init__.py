@@ -8,7 +8,7 @@ from krater.models.budget_entry import BudgetEntry
 from krater.models.compute_job import ComputeEvent, ComputeInstance, ComputeJob, SpendReconciliation
 from krater.models.compute_market import ComputeWaitSample, GpuOfferObservation, ImageSize
 from krater.models.compute_metric import ComputeMetric
-from krater.models.compute_settings import ComputeSettings, ProjectComputeSettings
+from krater.models.compute_settings import ComputeProviderSettings, ComputeSettings, ProjectComputeSettings
 from krater.models.compute_watch import ProviderAccount, StorageUsage
 from krater.models.compute_workspace import ComputeWorkspace
 from krater.models.enums import (
@@ -52,7 +52,7 @@ from krater.models.ssh_key import UserSshKey
 from krater.models.stash_archive import StashArchive
 from krater.models.storage_reservation import StorageReservation
 from krater.models.user import User
-from krater.models.vast_search_quota import VastSearchQuota
+from krater.models.vast_search_quota import ProviderSearchQuota, VastSearchQuota
 
 __all__ = [
     "AdminBoxAccess",
@@ -72,6 +72,7 @@ __all__ = [
     "ComputeJobKind",
     "ComputeJobState",
     "ComputeMetric",
+    "ComputeProviderSettings",
     "ComputeSettings",
     "GalleryMinorNames",
     "GpuPrice",
@@ -117,6 +118,7 @@ __all__ = [
     "StorageReservation",
     "StorageUsage",
     "User",
+    "ProviderSearchQuota",
     "VastSearchQuota",
     "WorkerHeartbeat",
     "UserSshKey",

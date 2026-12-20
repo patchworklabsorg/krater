@@ -22,11 +22,11 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings, get_settings
 from krater.models import ComputeEscalation, ComputeJob, ComputeJobKind, Project, User
+from krater.providers.money import usd_to_microusd
 from krater.services import compute_jobs, users
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import DomainError
 from krater.services.launch_rules import hourly_cap_cents
-from krater.vast import usd_to_microusd
 from krater.weave import WeaveClient, get_weave_client
 
 
