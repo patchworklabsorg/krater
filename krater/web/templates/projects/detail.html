@@ -503,7 +503,8 @@
       <strong>Submit completion for review</strong>.
       <a href="/help/using-krater#finishing-completion-and-the-gallery">About completion</a>
     {% elif status == "approved" and ospool_grant %}
-      run your work on the partner's machines (see <strong>Partner grant</strong>); Krater adds no budget to this
+      {% if ospool_named %}run your work on the OSPool (see <strong>OSPool grant</strong>){% else %}run your work on the partner's
+      machines (see <strong>Partner grant</strong>){% endif %}; Krater adds no budget to this
       project. <strong>Start amendment</strong> to change the application. Finished? <strong>Start completion</strong>
       to write it up for the gallery.
     {% elif status == "approved" %}
