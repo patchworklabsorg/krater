@@ -9,7 +9,7 @@ conversions), calling the service, and turning its domain errors into the right 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -42,6 +42,7 @@ from krater.services import (
     people,
     pricing,
     project_updates,
+    repo_access,
     residency,
     reviewer_notes,
     slack_membership,
@@ -65,6 +66,7 @@ from krater.services.errors import (
 )
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.slack import get_slack_client
+from krater.stash.access import AccessChecker
 from krater.storage import ObjectStore, get_object_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.weave import links as weave_links
@@ -92,6 +94,19 @@ from krater.worker.app import (
 router = APIRouter()
 
 Weave = Annotated[WeaveClient, Depends(get_weave_client)]
+
+
+def get_stash_access(weave_client: Weave) -> Iterator[AccessChecker]:
+    """The repository access check for one request (`krater.stash.access`). It asks Stash only when a submission
+    carries a GitHub repository link. Tests override it."""
+    checker = AccessChecker(get_settings(), weave_client)
+    try:
+        yield checker
+    finally:
+        checker.close()
+
+
+StashAccess = Annotated[AccessChecker, Depends(get_stash_access)]
 
 _TERMINAL_STATUSES = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
 
@@ -305,6 +320,7 @@ async def create_project(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
+    stash_access: StashAccess,
 ):
     form = await request.form()
     fill = _fill_from_action(str(form.get("form_action", "save")))
@@ -344,7 +360,15 @@ async def create_project(
     db_session.commit()
     if submitting:
         return _submit_application(
-            request, db_session, actor, weave_client, store, project, criteria_read=criteria_read, saved=True
+            request,
+            db_session,
+            actor,
+            weave_client,
+            store,
+            stash_access,
+            project,
+            criteria_read=criteria_read,
+            saved=True,
         )
     flash(request, _DRAFT_SAVED, "success")
     return RedirectResponse(f"/projects/{project.id}", status_code=303)
@@ -463,6 +487,7 @@ async def update_draft(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
+    stash_access: StashAccess,
 ):
     project, draft = _editable(request, db_session, actor, project_id)
     if draft is None:
@@ -536,7 +561,15 @@ async def update_draft(
     db_session.commit()
     if submitting:
         return _submit_application(
-            request, db_session, actor, weave_client, store, project, criteria_read=criteria_read, saved=True
+            request,
+            db_session,
+            actor,
+            weave_client,
+            store,
+            stash_access,
+            project,
+            criteria_read=criteria_read,
+            saved=True,
         )
     flash(request, _DRAFT_SAVED, "success")
     return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
@@ -814,14 +847,16 @@ def _submit_application(
     actor: Actor,
     weave_client: WeaveClient,
     store: ObjectStore,
+    stash_access: AccessChecker,
     project: Project,
     *,
     criteria_read: bool,
     saved: bool = False,
 ):
     """Submit the project's proposal or amendment draft for review, with every check the submit button has: Slack
-    membership, the application's answers and the criteria box (`project_service.submit`), then Weave's demographics.
-    `saved` says "Save and submit for review" has just saved and committed the draft, so a refusal says it's kept."""
+    membership, the application's answers and the criteria box (`project_service.submit`), a GitHub repository Stash
+    can read (`repo_access`), then Weave's demographics. `saved` says "Save and submit for review" has just saved and
+    committed the draft, so a refusal says it's kept."""
     membership_error = _enforce_slack_membership(db_session, actor)
     if membership_error is not None:
         db_session.rollback()
@@ -837,24 +872,33 @@ def _submit_application(
         demographics.require_answered(weave_client, actor.user)
     except (DemographicsRequired, DemographicsCheckUnavailable) as exc:
         demographics_error = exc
+    # Ask Stash whether it can read the GitHub repository, also before the lock. It fails open: only a clear
+    # `needs_access` refuses.
+    refusal = repo_access.check(project, stash_access.result)
 
     try:
         project_service.submit(db_session, actor, project=project, criteria_read=criteria_read)
+        if refusal is not None:
+            raise ValidationFailed(refusal.errors)
     except ValidationFailed as exc:
         db_session.rollback()
+        errors = exc.errors | (refusal.errors if refusal is not None else {})
         if saved:
             flash(request, _SAVED_NOT_SUBMITTED, "info")
-        if set(exc.errors) == {"criteria_read"}:
+        if refusal is not None:
+            flash(request, refusal.message, "error")
+        if set(errors) == {"criteria_read"}:
             # Every answer is there: only the Submission Criteria box was left unticked.
-            flash(request, exc.errors["criteria_read"], "error")
-        else:
+            flash(request, errors["criteria_read"], "error")
+        elif set(errors) - set(refusal.errors if refusal is not None else {}):
             flash(request, "Some answers are missing or too long. They're marked below.", "error")
         if saved:
             # The edits are committed, so redirect (a reload can't post the form again, which for a new proposal
-            # would make a second one); the edit page marks the same answers (`check`).
+            # would make a second one); the edit page marks the same answers (`check`), and the message above names
+            # a repository Stash can't read.
             return RedirectResponse(f"/projects/{project.id}/edit?check=1", status_code=303)
         context = _edit_context(
-            db_session, weave_client, store, actor, project, project.current_revision, errors=exc.errors
+            db_session, weave_client, store, actor, project, project.current_revision, errors=errors
         )
         return templates.TemplateResponse(request, "projects/edit.html", context, status_code=422)
     except InvalidState as exc:
@@ -894,11 +938,12 @@ def submit_project(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
+    stash_access: StashAccess,
     criteria_read: Annotated[str, Form()] = "",
 ):
     project = _get_visible_project(db_session, actor, project_id)
     return _submit_application(
-        request, db_session, actor, weave_client, store, project, criteria_read=criteria_read == "yes"
+        request, db_session, actor, weave_client, store, stash_access, project, criteria_read=criteria_read == "yes"
     )
 
 
@@ -910,6 +955,7 @@ def submit_completion(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
+    stash_access: StashAccess,
 ):
     project = _get_visible_project(db_session, actor, project_id)
 
@@ -919,13 +965,21 @@ def submit_completion(
         flash(request, membership_error, "error")
         return _redirect_to_project(project.id)
 
+    # Before `submit_completion` locks the project row, as for an application.
+    refusal = repo_access.check(project, stash_access.result)
     try:
         project_service.submit_completion(db_session, actor, project=project)
+        if refusal is not None:
+            raise ValidationFailed(refusal.errors)
     except ValidationFailed as exc:
         db_session.rollback()
-        flash(request, "Some answers are missing or too long. They're marked below.", "error")
+        errors = exc.errors | (refusal.errors if refusal is not None else {})
+        if refusal is not None:
+            flash(request, refusal.message, "error")
+        if set(errors) - set(refusal.errors if refusal is not None else {}):
+            flash(request, "Some answers are missing or too long. They're marked below.", "error")
         context = _edit_context(
-            db_session, weave_client, store, actor, project, project.current_revision, errors=exc.errors
+            db_session, weave_client, store, actor, project, project.current_revision, errors=errors
         )
         return templates.TemplateResponse(request, "projects/edit.html", context, status_code=422)
     except InvalidState as exc:

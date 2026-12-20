@@ -33,6 +33,7 @@ from krater.models import (
     StashArchive,
     StashArchiveState,
 )
+from krater.services import repo_access
 
 SOURCE_REPO = "repo_url"
 SOURCE_DEMO = "demo_url"
@@ -365,8 +366,25 @@ def problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay
             continue
         line = display(row)
         if line.problem_code in _TEAM_HINTS:
-            shown.append(replace(line, detail=_TEAM_HINTS[line.problem_code]))
+            shown.append(replace(line, detail=_team_hint(row)))
     return shown
+
+
+#: The GitHub account Stash reads private repositories with (Stash's `docs/deploy.md`).
+_GITHUB_BOT = "pwlbot"
+
+_PRIVATE_REPO_HINT = (
+    f"Stash can't read this repository. If it is private, invite {_GITHUB_BOT} (https://github.com/{_GITHUB_BOT}) "
+    "to it with read access, or make it public, then send it again."
+)
+
+
+def _team_hint(row: StashArchive) -> str:
+    """The team's sentence for a problem it can fix. A private GitHub repository gets the pwlbot invitation, but
+    only when Stash has a GitHub token: its own hint then names pwlbot (Stash's `docs/api.md`)."""
+    if row.problem_code == "not_public" and repo_access.is_github(row.url) and _GITHUB_BOT in (row.problem_hint or ""):
+        return _PRIVATE_REPO_HINT
+    return _TEAM_HINTS[row.problem_code]
 
 
 __all__ = [

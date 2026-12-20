@@ -91,7 +91,9 @@ tests/             mirrors krater/ layout
   calls `krater.services.quilt_events.sync_project` in the same transaction. Never post to Quilt from a request.
 - **Archives go through `stash_archives`.** A service that submits a revision calls
   `krater.services.stash_archives.sync_project` in the same transaction, and the worker asks Stash later. Never call
-  Stash from a request, and never fail a submission because Stash is down (`docs/stash-integration.md`).
+  Stash from a request, and never fail a submission because Stash is down (`docs/stash-integration.md`). The one
+  exception is the repository access check at submit (`krater.services.repo_access`, `krater.stash.access`): one
+  short call, before the project row is locked, that fails open.
 - **Funding waits for verification** (`krater.services.clearance`): a team member is cleared only with Weave's ID
   verification (`verification_status: "verified"`; for a minor Weave passes it only with the guardian's consent and the
   guardian on the call, so `guardian_verified` isn't needed) and a directory record.

@@ -251,6 +251,32 @@ def test_problems_for_team_keeps_only_what_the_member_can_fix(db_session: Sessio
     )
 
 
+def test_a_private_github_repository_asks_the_team_to_invite_pwlbot(db_session: Session, member: Actor) -> None:
+    other = "https://docs.example.com/slides"
+    project = _project(db_session, member, repo_url=REPO, links=[other])
+    projects.submit(db_session, member, project=project)
+    rows = _rows(db_session, project)
+    for row in rows:
+        row.state = StashArchiveState.ARCHIVED
+        row.archive_status = "partial"
+        row.problem_code = "not_public"
+        row.problem_hint = "This needs a sign-in. For a GitHub repository, invite pwlbot with read access."
+
+    shown = {line.url: line.detail for line in stash_archives.problems_for_team(db_session, project)}
+
+    assert shown[REPO] == (
+        "Stash can't read this repository. If it is private, invite pwlbot (https://github.com/pwlbot) to it with "
+        "read access, or make it public, then send it again."
+    )
+    # Another link keeps the old sentence: pwlbot can't help there.
+    assert shown[other] == "This link needs a sign-in or a share. Make it public, or send a public URL."
+
+    # A Stash without a GitHub token doesn't name pwlbot, and Krater doesn't either.
+    rows[0].problem_hint = "This link needs a sign-in. Make it public."
+    shown = {line.url: line.detail for line in stash_archives.problems_for_team(db_session, project)}
+    assert shown[REPO] == "This link needs a sign-in or a share. Make it public, or send a public URL."
+
+
 def test_problems_for_team_ignores_a_link_the_project_no_longer_submits_and_an_archive_still_running(
     db_session: Session, member: Actor
 ) -> None:

@@ -218,6 +218,10 @@ class Settings(BaseSettings):
     # this is set.
     stash_url: str = ""
     stash_timeout_seconds: float = 10.0
+    # The timeout of the repository access check at submit (krater.stash.access). It runs in a member's request;
+    # Stash answers in about 10 seconds at most (it may first accept pwlbot's pending invitation). When it runs out,
+    # Krater takes the link unchecked.
+    stash_access_timeout_seconds: float = 10.0
     # The most archive requests, and the most status reads, one worker run makes: at most 60 requests a run, under
     # Stash's limit of 120 a minute per token, with room for a kicked run beside the periodic one.
     stash_batch_size: int = 30

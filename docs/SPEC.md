@@ -197,6 +197,17 @@ answer.
 - A record without the field does not block. Krater logs a warning, the same choice as a record without `minor`.
 - Saving a draft and submitting a completion are not gated. Details: [weave-integration.md](weave-integration.md#demographics-gate).
 
+**Repository access check.** Stash archives a private GitHub repository through pwlbot, Patchwork Labs' GitHub
+account. On submit of a proposal, an amendment or a completion whose repository link (`repo_url`) is on GitHub,
+Krater asks Stash once whether it can read the repository.
+
+- If Stash answers `needs_access` (GitHub says the repository is private to pwlbot, or doesn't exist), the submission
+  is refused with an error on the repository field: "Krater can't read this repository. If it is private, invite
+  pwlbot (https://github.com/pwlbot) to it with read access, then submit again. If not, check the URL." The draft
+  stays as it was. When Stash has no GitHub token, the message doesn't name pwlbot.
+- It fails open: when Stash isn't set up, can't be reached, times out or answers anything else, the link is taken.
+- Saving a draft is not checked. Details: [stash-integration.md](stash-integration.md#the-access-check-at-submit).
+
 ## Data model
 
 Postgres. All money is stored as **integer cents** (`*_cents`). Names are suggestions; refine during implementation.
@@ -289,7 +300,7 @@ is asked again on every submission, and when it was ticked is kept on the revisi
 ## Proposal & review workflow
 
 1. **Draft.** The team fills in the application (see "The application"). They can save and come back later.
-2. **Submit.** Krater runs the Slack membership check and the demographics gate, freezes the draft into revision N, sets `pending_review`, creates
+2. **Submit.** Krater runs the Slack membership check, the repository access check and the demographics gate, freezes the draft into revision N, sets `pending_review`, creates
    the project's private Slack channel if it doesn't exist yet, invites the submitter and all current reviewers
    (every active user Weave's directory lists with the `reviewer` role), posts the review message with Approve/Reject
    buttons in the project's reviewers-only channel (created the same way), tells the team's channel it's in review,
