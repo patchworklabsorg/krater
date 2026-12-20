@@ -33,29 +33,6 @@ uv run ruff check . && uv run ruff format --check .
 docker compose up --build                 # full stack: portal, worker, db, storage
 ```
 
-## Layout
-
-```
-krater/
-  config.py        Settings (pydantic-settings, env vars prefixed KRATER_)
-  db.py            engine, session factory, Base
-  models/          SQLAlchemy models, one module per aggregate
-  services/        domain logic (framework-free): approval_policy, projects, budget, audit, users
-  weave/           WeaveClient protocol: OIDC sign-in, directory API, role mapping, dev stub
-  quilt/           Quilt patch API client and the outbox sender (the only code that knows Quilt's URLs)
-  stash/           Stash archive API client and its sender (the only code that knows Stash's URLs)
-  providers/       the compute-provider seam: capabilities, protocol, errors, registry (docs/compute/providers.md)
-  vast/            Vast.ai client and its in-memory fake (the only code that knows Vast's URLs; worker only)
-  compute/         Krater Compute: scheduler, spend, reconciliation, runner API, launch (docs/compute/)
-  pricing/         the public GPU price catalog behind /pricing and the budget estimator
-  web/             FastAPI app factory, routers, deps (current user, authz), templates/, static/
-  worker/          procrastinate app + tasks
-runner/            the Go runner Krater starts on each rented machine (docs/compute/runner.md)
-cli/               the `krater` command members run (its own package; docs/compute/cli.md)
-alembic/           migrations
-tests/             mirrors krater/ layout
-```
-
 ## Conventions
 
 - **Services own the rules.** Routers parse input, call a service, render. Services take a `Session` plus an explicit
