@@ -146,6 +146,15 @@ over a public tunnel. Three jobs on `gpu_1x_rtx6000` in `us-south-2`, about $0.2
   log uploads for about five minutes before exiting), a preempted or unhealthy machine, and CPU-only types (none had
   capacity).
 
+## Where it's on
+
+- **Staging** rents on Vast and Lambda since 2026-12-20 (patchworklabsorg/infra#120): `compute.lambda` in infra's
+  `modules/krater` sets `KRATER_COMPUTE_PROVIDERS=vast,lambda`, `KRATER_LAMBDA_MODE=live` and
+  `KRATER_LAMBDA_SSH_KEY_NAME=krater-staging`, and gives only the worker `KRATER_LAMBDA_API_KEY`. The Lambda account
+  holds the public half of `krater-staging` and nobody holds the private half. Labels use staging's `krater-staging-`
+  prefix.
+- **Production** rents on Vast only.
+
 ## Still open (a live machine answers these)
 
 1. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
