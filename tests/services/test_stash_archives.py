@@ -353,7 +353,7 @@ def test_urls_in_text_reads_plain_and_markdown_links() -> None:
     ]
 
 
-def test_a_submission_archives_its_other_links_and_the_links_in_its_answers(db_session: Session, member: Actor) -> None:
+def test_a_submission_archives_its_fields_and_the_links_in_its_write_up(db_session: Session, member: Actor) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.update_draft(
         db_session,
@@ -362,18 +362,20 @@ def test_a_submission_archives_its_other_links_and_the_links_in_its_answers(db_s
         links=[SLIDES, f"  {PAPER} ", SLIDES],
         write_up=f"A rover. Code at {REPO} and the paper at {PAPER}; data from https://data.example.org/set.",
         training_data="See https://huggingface.co/datasets/rover.",
+        experience="I made https://github.com/someone/earlier-project before.",
+        summary="A rover, see https://rover.example.org.",
     )
     assert project.current_revision.links == [SLIDES, PAPER]
 
     projects.submit(db_session, member, project=project)
 
-    # The fields first, then the answers in the form's order; a URL already archived isn't asked for twice.
+    # The fields first, then the write-up; a URL already archived isn't asked for twice. The links in the other
+    # answers (past experience, a dataset, the summary) are not the project's, so they get no archive.
     assert _links(db_session, project) == [
         ("repo_url", REPO),
         ("links", SLIDES),
         ("links", PAPER),
         ("write_up", "https://data.example.org/set"),
-        ("training_data", "https://huggingface.co/datasets/rover"),
     ]
 
 

@@ -2,11 +2,12 @@
 
 Krater archives every link a team gives it: the project's repository (`Project.repo_url`), the demo of a completion
 (`ProjectRevision.demo_url`), the revision's other links (`ProjectRevision.links`: slides, a paper, a video), each
-http(s) link written in the revision's answers (the write-up and the rest of `TEXT_SOURCES`), and each link in a
-progress update. `sync_project` and `sync_update` write one `stash_archives` row per project and URL, in the
-caller's transaction, so a row exists exactly when the submission or update that carries the URL commits. The
-worker asks Stash later (`krater.stash.sender`); a member's request never waits on Stash, and a submission never
-fails because Stash is down. See `docs/stash-integration.md`.
+http(s) link written in the revision's write-up (`TEXT_SOURCES`), and each link in a progress update. The other
+answers (the summary, the team's past experience and the rest) are left out: their links point at earlier work and
+outside sources, not at the project. `sync_project` and `sync_update` write one `stash_archives` row per project and
+URL, in the caller's transaction, so a row exists exactly when the submission or update that carries the URL
+commits. The worker asks Stash later (`krater.stash.sender`); a member's request never waits on Stash, and a
+submission never fails because Stash is down. See `docs/stash-integration.md`.
 
 Because they only add rows for URLs the project hasn't got yet, calling them again changes nothing, and a
 resubmission with the same link adds nothing (Stash is idempotent on the same submission and URL anyway). That
@@ -38,16 +39,10 @@ SOURCE_REPO = "repo_url"
 SOURCE_DEMO = "demo_url"
 SOURCE_LINKS = "links"
 SOURCE_UPDATE = "update"
-#: The revision's written answers whose links are archived too, in the order the form asks them.
-TEXT_SOURCES = (
-    "summary",
-    "experience",
-    "write_up",
-    "affiliation_detail",
-    "compute_use",
-    "training_data",
-    "open_source_obstacles",
-)
+#: The revision's written answers whose links are archived too. Only the write-up describes the project itself; the
+#: other answers link to a member's earlier work, a contest, a dataset and the like, which are not what the team
+#: submits. Their labels stay in `SOURCE_LABELS` for the rows Krater added before.
+TEXT_SOURCES = ("write_up",)
 
 #: What the project page calls each source, for reviewers.
 SOURCE_LABELS = {
@@ -143,7 +138,7 @@ def latest_submitted_revision(project: Project) -> ProjectRevision | None:
 
 def submission_urls(project: Project, revision: ProjectRevision | None = None) -> list[Link]:
     """The `(source, url, revision)` links of a submitted revision, the current one unless `revision` is given: the
-    repository link, the demo link of a completion, the other links, then the links written in its answers. A
+    repository link, the demo link of a completion, the other links, then the links written in its write-up. A
     draft's links wait until it is submitted, so a reviewer sees archives of what was actually sent in."""
     if revision is None:
         revision = project.current_revision

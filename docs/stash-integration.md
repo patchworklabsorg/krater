@@ -2,8 +2,8 @@
 
 Stash ([patchworklabsorg/stash](https://github.com/patchworklabsorg/stash)) is the Patchwork Labs archive. It takes a
 URL and keeps a durable copy of what was at that URL: a web page, a repository, a document, a video. Krater asks Stash
-to archive every link a team gives it (the repository, the demo, slides and other links, the links in the answers and
-in progress updates), so a reviewer can see what was submitted after the member changes or deletes it.
+to archive every link of the project a team gives it (the repository, the demo, slides and other links, the links in
+the write-up and in progress updates), so a reviewer can see what was submitted after the member changes or deletes it.
 
 The contract is Stash's `docs/api.md`. The `stash` scope is a Weave `client_credentials` scope on the Krater app.
 
@@ -55,14 +55,14 @@ Code map:
 
 ## What Krater sends
 
-Krater archives every link of a submission, and every link of a progress update:
+Krater archives the project's links in a submission, and every link of a progress update:
 
 | Source | Where the link is | When |
 | --- | --- | --- |
 | `repo_url` | `projects.repo_url` | The first submission that carries it: a proposal, a resubmission after changes, an amendment, a completion |
 | `demo_url` | `project_revisions.demo_url` of a completion revision | When the completion is submitted |
 | `links` | `project_revisions.links`: the form's "Other links" (slides, a paper, a video), one per line, 10 at most | The first submission that carries it. They carry to the next draft, as the other answers do |
-| `write_up`, `summary`, `experience`, `affiliation_detail`, `compute_use`, `training_data`, `open_source_obstacles` | Each absolute `http(s)` link written in that answer, plain or Markdown | The first submission that carries it |
+| `write_up` | Each absolute `http(s)` link written in the write-up, plain or Markdown | The first submission that carries it |
 | `update` | Each link in a progress update's text or a top-up's reason | When the update is posted |
 
 The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user name or password in it
@@ -70,6 +70,10 @@ The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user na
 revision or one update (`stash_archives.MAX_TEXT_LINKS`), so a write-up full of citations can't flood Stash. A link
 is archived once per project: the first source that carries it names the row. Relative links, such as the images
 Krater hosts for a write-up, are Krater's own and get no copy.
+
+The links in the other answers (`summary`, `experience`, `affiliation_detail`, `compute_use`, `training_data`,
+`open_source_obstacles`) get no archive: they point at a member's earlier projects, a contest, a dataset and other
+outside sources, not at the project. Rows Krater added for them before this rule stay, with their archives.
 
 A draft's links wait until the draft is submitted, so a reviewer sees archives of what was actually sent in. A
 resubmission with a new link adds a row; the old row and its archive stay. When a project is withdrawn,
