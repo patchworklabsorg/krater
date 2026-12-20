@@ -148,7 +148,7 @@ class Settings(BaseSettings):
     vast_api_key: str = ""
     vast_timeout_seconds: float = 30.0
     # Lambda's GPU cloud, for Krater Compute (docs/compute/lambda.md). Like Vast's key, only the worker reads the API
-    # key.
+    # key: from `lambda_api_key_file`, or else `lambda_api_key` (how a deploy that writes the worker's env passes it).
     # Lambda launches need exactly one of the account's SSH keys, by name (`lambda_ssh_key_name`); nothing logs in
     # with it. `lambda_regions` limits the regions Krater rents in (empty: any). `fake` serves an in-memory Lambda
     # (`krater.lambda_cloud.fake.FakeLambda`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS
@@ -156,6 +156,7 @@ class Settings(BaseSettings):
     lambda_mode: Literal["fake", "live"] = "fake"
     lambda_api_url: str = "https://cloud.lambda.com"
     lambda_api_key_file: str = ""
+    lambda_api_key: str = ""
     lambda_ssh_key_name: str = ""
     lambda_regions: Annotated[list[str], NoDecode] = []
     lambda_timeout_seconds: float = 30.0

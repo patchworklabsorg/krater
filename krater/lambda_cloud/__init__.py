@@ -42,13 +42,13 @@ __all__ = [
 
 
 def _read_api_key(settings: Settings) -> str:
-    if not settings.lambda_api_key_file:
-        return ""
-    try:
-        return Path(settings.lambda_api_key_file).read_text(encoding="utf-8").strip()
-    except OSError:
-        logger.warning("krater.lambda: could not read KRATER_LAMBDA_API_KEY_FILE")
-        return ""
+    if settings.lambda_api_key_file:
+        try:
+            return Path(settings.lambda_api_key_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            logger.warning("krater.lambda: could not read KRATER_LAMBDA_API_KEY_FILE")
+            return ""
+    return settings.lambda_api_key.strip()
 
 
 def _live(settings: Settings, api_key: str) -> LambdaClient:

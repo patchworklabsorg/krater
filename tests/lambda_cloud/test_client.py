@@ -403,6 +403,18 @@ def test_live_mode_needs_a_key_file_and_an_ssh_key_name(tmp_path) -> None:
     assert build_lambda_client(Settings(lambda_mode="live", lambda_ssh_key_name="krater")) is None
 
 
+def test_the_key_may_come_from_the_environment_and_the_file_wins(tmp_path) -> None:
+    client = build_lambda_client(Settings(lambda_mode="live", lambda_api_key=" env-key\n", lambda_ssh_key_name="k"))
+    assert client is not None and client._api_key == "env-key"
+
+    path = tmp_path / "lambda_api_key"
+    path.write_text("file-key\n", encoding="utf-8")
+    client = build_lambda_client(
+        Settings(lambda_mode="live", lambda_api_key_file=str(path), lambda_api_key="env-key", lambda_ssh_key_name="k")
+    )
+    assert client is not None and client._api_key == "file-key"
+
+
 def test_the_fake_is_never_built_in_production() -> None:
     settings = Settings(lambda_mode="fake")
     object.__setattr__(settings, "env", "production")
