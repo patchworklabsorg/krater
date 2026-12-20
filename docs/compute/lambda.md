@@ -84,15 +84,31 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
   key is the account's own; nothing logs in with it. Closing 22 is a change to the account's global firewall ruleset:
   Adam's call.
 
-## Still open (for Adam, before Lambda is registered)
+## Answered from Lambda's docs (2026-12-19)
 
-1. Whether the default image (Lambda Stack, Ubuntu 22.04) has **Docker and the NVIDIA Container Toolkit**, and its
-   **NVIDIA driver** (so the CUDA it runs). Krater assumes CUDA 12.4 at most until then (`IMAGE_CUDA`); the image
-   pages didn't load.
-2. Whether `unhealthy` machines are billed, and what `preempted` means for an on-demand machine.
-3. Whether an API key can be limited (IAM roles) to terminating one instance, for a self-stop.
-4. Whether a shutdown from inside the VM stops billing (the billing page says only terminate does).
-5. The instance-type names and regions the account sees (`GET /instance-types` with the real key), and whether the
-   real `gpu_description` strings match the forms above.
-6. The account's quota, and the SSH key name to register (`KRATER_LAMBDA_SSH_KEY_NAME`).
-7. Whether to close port 22 in the global firewall ruleset.
+- **Image.** Lambda Stack (Ubuntu 22.04 by default; a 24.04 image exists) includes the NVIDIA driver, CUDA, Docker
+  and the NVIDIA Container Toolkit, so GPU containers run with no setup
+  ([base images](https://docs.lambda.com/products/instances/base-images/),
+  [Lambda Stack](https://lambda.com/lambda-stack-deep-learning-software): CUDA toolkit 12.8, container toolkit
+  1.18.1). The driver version isn't published: a live machine answers it.
+- **Shutdown doesn't stop billing.** Lambda says `sudo shutdown` leaves the machine billed; only terminate ends it
+  ([terminating](https://docs.lambda.com/products/instances/terminating-instance/)). So a self-stop has to terminate
+  through the API.
+- **Key scoping.** IAM roles are per action but scoped to a whole workspace ("Instance Terminate: can terminate
+  instances in the specified workspace"); nothing limits a key to one instance
+  ([IAM](https://docs.lambda.com/public-cloud/iam/), [roles](https://docs.lambda.com/public-cloud/predefined-roles/)).
+  A terminate-only key on a member's machine could end every Krater machine, so Lambda stays without `self_stop`;
+  Krater's own reaper and the spend cap are the guard.
+- **Quota.** New accounts can launch a limited number of instances, raised automatically as invoices are paid
+  ([on-demand](https://docs.lambda.com/public-cloud/on-demand/)). The number isn't published.
+- **Firewall.** Inbound ICMP and TCP 22 only, by default. Global rules cover a whole workspace; per-instance rulesets
+  are attached at launch and can't be removed ([firewalls](https://docs.lambda.com/products/firewalls/)). The runner
+  only dials out, so Krater needs no inbound port.
+
+## Still open (a live machine answers these)
+
+1. The driver version (so the newest CUDA a job may ask for; `IMAGE_CUDA` stays 12.4 until then).
+2. Whether `unhealthy` is billed, and what `preempted` means on demand (not documented). Lambda's docs also have a
+   page on suspending instances, which the API spec doesn't show: check whether suspend exists.
+3. The real instance-type names, `gpu_description` strings and regions the account sees.
+4. The account's quota.
