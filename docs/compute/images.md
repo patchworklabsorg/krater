@@ -95,19 +95,21 @@ digest.
      serves every project.
   3. Asks for the copy without a login, as a machine does. A copy that can't be pulled (a new ghcr.io package is
      private) is a failed try: renting a machine for it would cost money for nothing.
-  4. Only when a provider that runs SIF files is enabled: `apptainer build --arch amd64 <work>/image.sif
+  4. Only when a job on a provider that runs SIF files asked for it (`image_imports.needs_sif`; such a job on a ready
+     copy without a SIF sends the import back to pending): `apptainer build --arch amd64 <work>/image.sif
      docker://<the copy>`, then uploads the SIF to the compute bucket as `images/<digest hex>.sif`, with its sha256
      and size on the import. `images/` is outside `projects/`, so the cleanup of abandoned job uploads never touches
      it. `--arch amd64` builds for Krater's machines whatever the build host is.
 
   Any error is a failed try, kept as the import's `error`; a try the worker never finished counts too. After three
-  tries the import fails and the worker raises an admin alert with the error.
+  tries the import fails and the worker opens an admin alert (`image_import`, at the first failure) with the error.
 - **The scheduler.** A job whose import is pending stays queued ("Waiting: Krater is copying its image into Patchwork's
   registry."), before any search, and its max wait starts only once the copy is ready. One whose import failed fails,
   telling the member an admin has the reason: a tool's output can name hosts a member shouldn't learn about. Once the
   copy is ready the machine is launched with it, pinned (`compute_instances.image_pinned`), and `image_digest` is the
-  digest the job was queued with: a tag the member moves later changes nothing. With imports turned off again, a job
-  still waiting for a copy runs its image as named.
+  digest the job was queued with: a tag the member moves later changes nothing. A job on a provider that runs SIF files
+  waits until the import has its SIF. With imports turned off again, a Docker provider's job still waiting for a copy
+  runs its image as named, and a SIF provider's job fails.
 
 Where the member's image still runs as named, with imports on: a job whose digest the registry couldn't say (a job for
 a SIF provider is refused instead), and a job from the shell submitter (`krater.compute.submit`), which asks no
@@ -139,6 +141,10 @@ local registry needed `APPTAINER_NOHTTPS=1`, which ghcr.io doesn't.
   per image path, and machines pull without a login. Until an admin makes a package public, its imports fail with
   "can't be pulled without a login", and a new job tries again.
 - Give the worker the tools, the login and the disk above.
+- Run the `images` queue where outbound traffic to private, link-local and metadata addresses is blocked (a firewall
+  or an egress proxy). Krater checks the source registry's host before `crane` runs, but `crane` resolves the name
+  again and follows a registry's redirects to any host, so a member's registry could make the worker send requests
+  inside Krater's network. The digest check keeps what comes back out of the copy; the requests still go out.
 
 ### Not built yet (#132 follow-ups)
 
