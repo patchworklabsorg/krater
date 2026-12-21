@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -177,22 +180,116 @@ func TestARestoreIntoAJailStaysInside(t *testing.T) {
 
 func TestAJailedWalkIsBounded(t *testing.T) {
 	jail, base, _ := jailed(t)
-	oldEntries, oldDepth := jailMaxEntries, jailMaxDepth
-	defer func() { jailMaxEntries, jailMaxDepth = oldEntries, oldDepth }()
-	jailMaxDepth = 3
+	lower(t, &jailMaxDepth, 3)
 	must(t, os.MkdirAll(filepath.Join(base, "a/b/c/d/e"), 0o755))
 	deepest := 0
-	must(t, jail.WalkDir(base, func(path string, _ fs.DirEntry, err error) error {
+	err := jail.WalkDir(base, func(path string, _ fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(base, path)
 		deepest = max(deepest, strings.Count(rel, "/")+1)
 		return err
-	}))
+	})
+	if !errors.Is(err, errPartWalked) {
+		t.Errorf("got %v, want errPartWalked", err)
+	}
 	if deepest != 3 {
 		t.Errorf("went %d deep, want 3", deepest)
 	}
-	jailMaxEntries = 2
-	err := jail.WalkDir(base, func(string, fs.DirEntry, error) error { return nil })
-	if !errors.Is(err, errTooManyEntries) {
-		t.Errorf("got %v, want errTooManyEntries", err)
+}
+
+func TestAJailOpensNoLinkToItsOwnFiles(t *testing.T) {
+	jail, base, _ := jailed(t)
+	must(t, os.Mkdir(filepath.Join(base, "inputs"), 0o755))
+	must(t, os.WriteFile(filepath.Join(base, "inputs", "real"), []byte("x"), 0o600))
+	must(t, os.Symlink("../inputs/real", filepath.Join(base, "checkpoints", "link")))
+	if file, err := jail.Open(filepath.Join(base, "checkpoints", "link")); err == nil {
+		file.Close()
+		t.Error("opened a link that stays inside")
+	}
+	// Swapped between the look and the open.
+	info, err := jail.root.Lstat("checkpoints/link")
+	must(t, err)
+	if _, err := jail.openSame("checkpoints/link", info); !errors.Is(err, errSwapped) {
+		t.Errorf("a swapped file: %v", err)
+	}
+}
+
+// lower sets a limit for one test.
+func lower(t *testing.T, limit *int, to int) {
+	was := *limit
+	*limit = to
+	t.Cleanup(func() { *limit = was })
+}
+
+func TestAPushPastTheLimitsSavesWhatItCanAndSaysSo(t *testing.T) {
+	for what, limit := range map[string]struct {
+		of *int
+		to int
+	}{
+		"entries": {&jailMaxEntries, 4}, "names": {&jailMaxPathBytes, 100}, "one name": {&jailMaxPath, 60}, "depth": {&jailMaxDepth, 1},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newFakeKrater(t)
+			s, dir, _ := jailedSyncer(t, f)
+			must(t, os.MkdirAll(filepath.Join(dir, "z", "deep"), 0o755))
+			must(t, os.WriteFile(filepath.Join(dir, "a.pt"), []byte("x"), 0o644))
+			for _, name := range []string{"1", "2", "deep/3", strings.Repeat("n", 60)} {
+				must(t, os.WriteFile(filepath.Join(dir, "z", name), []byte("x"), 0o644))
+			}
+			lower(t, limit.of, limit.to)
+			n, err := s.Push(context.Background())
+			if !errors.Is(err, errPartWalked) || n == 0 || n != len(f.objects) || n >= 5 {
+				t.Errorf("pushed %d (stored %v), %v", n, keys(f.objects), err)
+			}
+		})
+	}
+}
+
+func TestARetryDoesNotRepeatAPartWalk(t *testing.T) {
+	tries := 0
+	err := retry(context.Background(), time.Minute, func() error { tries++; return fmt.Errorf("x: %w", errPartWalked) })
+	if tries != 1 || err == nil {
+		t.Errorf("%d tries, %v", tries, err)
+	}
+}
+
+func TestAPushStopsWithItsContext(t *testing.T) {
+	f := newFakeKrater(t)
+	s, dir, _ := jailedSyncer(t, f)
+	must(t, os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o644))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Push(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestAFilesNameCannotForgeALogLine(t *testing.T) {
+	f := newFakeKrater(t)
+	s, dir, _ := jailedSyncer(t, f)
+	for i := range maxFailureLines + 5 {
+		must(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d\nFORGED", i)), []byte("x"), 0o200)) // can't be read
+	}
+	var out bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(previous)
+	_, err := s.Push(context.Background())
+	if lines := strings.Count(out.String(), "\n"); lines != maxFailureLines+1 || err == nil || strings.Contains(err.Error(), "\n") {
+		t.Errorf("%d lines, %v:\n%s", lines, err, out.String())
+	}
+}
+
+func TestAJobCannotFillTheRunnersMemoryWithOldNames(t *testing.T) {
+	f := newFakeKrater(t)
+	s, dir, _ := jailedSyncer(t, f)
+	for i := range 5 {
+		name := filepath.Join(dir, fmt.Sprint(i))
+		must(t, os.WriteFile(name, []byte("x"), 0o644))
+		_, err := s.Push(context.Background())
+		must(t, err)
+		must(t, os.Remove(name))
+	}
+	if len(s.uploaded) != 1 {
+		t.Errorf("keeps %v", s.uploaded)
 	}
 }

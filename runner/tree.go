@@ -42,14 +42,18 @@ func (osTree) WalkDir(dir string, fn fs.WalkDirFunc) error { return filepath.Wal
 // Limits on what the runner looks at in a job's folder: a job could otherwise keep the runner walking, or make it
 // hold millions of names in memory. Variables so that tests can lower them.
 var (
-	jailMaxEntries = 200_000
-	jailMaxDepth   = 64
+	jailMaxEntries   = 200_000
+	jailMaxDepth     = 64
+	jailMaxPath      = 1024     // of one path below the job's folder: storage takes no longer name
+	jailMaxPathBytes = 48 << 20 // of all paths together: they are what a caller keeps in memory
 )
 
 var (
-	errNotRegular     = errors.New("not a regular file")
-	errOutsideJail    = errors.New("outside the job's folder")
-	errTooManyEntries = errors.New("too many files in the job's folder")
+	errNotRegular  = errors.New("not a regular file")
+	errSwapped     = errors.New("it is a link, or changed while the runner looked")
+	errOutsideJail = errors.New("outside the job's folder")
+	// errPartWalked is a walk's error when it visited what the limits allow and left the rest out.
+	errPartWalked = errors.New("not all files of the job's folder can be saved")
 )
 
 // jailTree keeps every file call inside the folder it was opened on. The folder is held open (os.Root, which uses
@@ -101,19 +105,32 @@ func (t *jailTree) Stat(path string) (fs.FileInfo, error) {
 	return t.root.Lstat(rel)
 }
 
-// Open doesn't wait for a FIFO's writer (O_NONBLOCK), and checks what it opened, not what the name was before.
+// Open doesn't wait for a FIFO's writer (O_NONBLOCK), and checks what it opened, not what the name was before. os.Root
+// follows a link that stays inside the folder, whatever the flags say, so openSame compares.
 func (t *jailTree) Open(path string) (*os.File, error) {
 	rel, err := t.rel(path)
 	if err != nil {
 		return nil, err
 	}
-	f, err := t.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	info, err := t.root.Lstat(rel)
 	if err != nil {
 		return nil, err
 	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = &fs.PathError{Op: "open", Path: rel, Err: errNotRegular}
+	if !info.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "open", Path: rel, Err: errNotRegular}
+	}
+	return t.openSame(rel, info)
+}
+
+// openSame opens what `info`, from an Lstat, describes, and nothing else that has the name by now.
+func (t *jailTree) openSame(rel string, info fs.FileInfo) (*os.File, error) {
+	f, err := t.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err == nil && !os.SameFile(info, opened) {
+		err = &fs.PathError{Op: "open", Path: rel, Err: errSwapped}
 	}
 	if err != nil {
 		f.Close()
@@ -122,7 +139,8 @@ func (t *jailTree) Open(path string) (*os.File, error) {
 	return f, nil
 }
 
-// Create never writes through something already there: it removes the name first, then insists on making the file.
+// Create never writes through something already there: it removes the name first, then insists on making the file
+// (O_EXCL also refuses a link).
 func (t *jailTree) Create(path string) (*os.File, error) {
 	rel, err := t.rel(path)
 	if err != nil {
@@ -131,7 +149,7 @@ func (t *jailTree) Create(path string) (*os.File, error) {
 	if err := t.root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	return t.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+	return t.root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 }
 
 func (t *jailTree) MkdirAll(dir string) error {
@@ -162,56 +180,67 @@ func (t *jailTree) Remove(path string) error {
 	return t.root.Remove(rel)
 }
 
-// WalkDir visits `dir` and what is in it, by absolute path, as filepath.WalkDir does. It never enters a link, reads
-// each folder in pieces, skips folders deeper than jailMaxDepth, and gives up past jailMaxEntries entries.
+// WalkDir visits `dir` and what is in it, by absolute path, as filepath.WalkDir does. It never enters a link and reads
+// each folder in pieces. What is past the limits above it leaves out, and then returns errPartWalked after the rest.
 func (t *jailTree) WalkDir(dir string, fn fs.WalkDirFunc) error {
 	rel, err := t.rel(dir)
 	if err != nil {
 		return err
 	}
-	seen := 0
-	err = t.walk(rel, 0, &seen, fn)
+	w := &jailWalk{t: t, fn: fn}
+	err = w.folder(rel, 0)
 	if errors.Is(err, fs.SkipAll) || errors.Is(err, fs.SkipDir) {
 		return nil
+	}
+	if err == nil && w.skipped > 0 {
+		err = fmt.Errorf("%w: %d are too deep or have too long a name", errPartWalked, w.skipped)
 	}
 	return err
 }
 
-func (t *jailTree) walk(rel string, depth int, seen *int, fn fs.WalkDirFunc) error {
-	path := filepath.Join(t.base, rel)
-	info, err := t.root.Lstat(rel)
+type jailWalk struct {
+	t                       *jailTree
+	fn                      fs.WalkDirFunc
+	seen, skipped, pathSize int
+}
+
+func (w *jailWalk) folder(rel string, depth int) error {
+	path := filepath.Join(w.t.base, rel)
+	info, err := w.t.root.Lstat(rel)
 	if err != nil {
-		return fn(path, nil, err)
+		return w.fn(path, nil, err)
 	}
 	if !info.IsDir() {
 		return nil // the folder was swapped for something else
 	}
-	if err := fn(path, fs.FileInfoToDirEntry(info), nil); err != nil {
+	if err := w.fn(path, fs.FileInfoToDirEntry(info), nil); err != nil {
 		return err
 	}
-	// O_NOFOLLOW: a folder swapped for a link since the Lstat is refused, not entered.
-	f, err := t.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	f, err := w.t.openSame(rel, info)
 	if err != nil {
-		return fn(path, fs.FileInfoToDirEntry(info), err)
+		return w.fn(path, fs.FileInfoToDirEntry(info), err)
 	}
 	defer f.Close()
 	for {
 		entries, readErr := f.ReadDir(1024)
 		for _, entry := range entries {
-			if *seen++; *seen > jailMaxEntries {
-				return errTooManyEntries
-			}
 			child := filepath.Join(rel, entry.Name())
+			w.seen++
+			w.pathSize += len(child)
+			if w.seen > jailMaxEntries || w.pathSize > jailMaxPathBytes {
+				return fmt.Errorf("%w: there are more than the runner looks at (%d, with short names)", errPartWalked, jailMaxEntries)
+			}
+			if len(child) > jailMaxPath || (entry.IsDir() && depth+1 > jailMaxDepth) {
+				w.skipped++
+				continue
+			}
 			if entry.IsDir() {
-				if depth+1 > jailMaxDepth {
-					continue
-				}
-				err = t.walk(child, depth+1, seen, fn)
+				err = w.folder(child, depth+1)
 				if errors.Is(err, fs.SkipDir) {
 					err = nil // only that folder
 				}
 			} else {
-				err = fn(filepath.Join(t.base, child), jailEntry{entry, t, child}, nil)
+				err = w.fn(filepath.Join(w.t.base, child), jailEntry{entry, w.t, child}, nil)
 			}
 			if err != nil {
 				return err
@@ -221,7 +250,7 @@ func (t *jailTree) walk(rel string, depth int, seen *int, fn fs.WalkDirFunc) err
 			return nil
 		}
 		if readErr != nil {
-			return fn(path, fs.FileInfoToDirEntry(info), readErr)
+			return w.fn(path, fs.FileInfoToDirEntry(info), readErr)
 		}
 	}
 }

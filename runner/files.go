@@ -130,7 +130,7 @@ func (s *Syncer) restoreFiles(ctx context.Context, files []RemoteFile, onlyMissi
 	for i, err := range s.downloadAll(ctx, targets) {
 		if err != nil {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("restoring %s: %w", names[i], err)
+				firstErr = fmt.Errorf("restoring %s: %w", quoted(names[i]), err)
 			}
 			continue
 		}
@@ -254,7 +254,11 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	var names []string
 	stamps := map[string]fileStamp{}
-	err := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
+	still := map[string]fileStamp{} // of `uploaded`, what is still there
+	walkErr := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -278,15 +282,21 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			return nil
 		}
 		stamp := stampOf(info)
-		if prev, ok := s.uploaded[name]; ok && prev == stamp {
-			return nil
+		if prev, ok := s.uploaded[name]; ok {
+			still[name] = prev
+			if prev == stamp {
+				return nil
+			}
 		}
 		names = append(names, name)
 		stamps[name] = stamp
 		return nil
 	})
-	if err != nil {
-		return 0, err
+	if walkErr != nil && !errors.Is(walkErr, errPartWalked) {
+		return 0, walkErr
+	}
+	if s.Files != nil {
+		s.uploaded = still // a job could otherwise fill the runner's memory with names it used once
 	}
 	sort.Strings(names)
 	todo := make([]pendingUpload, 0, len(names))
@@ -295,7 +305,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		todo = append(todo, pendingUpload{name, local, stamps[name].size})
 	}
 	errs, _ := s.uploadAll(ctx, todo, nil)
-	pushed := 0
+	pushed, failed := 0, 0
 	var firstErr error
 	for i, name := range names {
 		if err := errs[i]; vanished(err) {
@@ -304,20 +314,44 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			// Keep going: one refused file (the project's storage quota, say) mustn't stop the others.
 			if ctx.Err() == nil {
 				// Not when the caller cancelled it (the command ended mid-sync): the final push uploads it again.
-				logf("uploading %s failed: %v", name, err)
+				if failed++; failed <= maxFailureLines {
+					logf("uploading %s failed: %v", quoted(name), oneLine(err))
+				}
 			}
 			if firstErr == nil {
-				firstErr = fmt.Errorf("uploading %s: %w", name, err)
+				firstErr = fmt.Errorf("uploading %s: %w", quoted(name), oneLine(err))
 			}
 			continue
 		}
 		s.uploaded[name] = stamps[name]
 		pushed++
 	}
+	if failed > maxFailureLines {
+		logf("uploading %d more %s files failed", failed-maxFailureLines, s.Area)
+	}
 	if pushed > 0 {
 		s.saveStamps()
 	}
+	if firstErr == nil {
+		firstErr = walkErr // what the walk left out stays unsaved; the rest is up
+	}
 	return pushed, firstErr
+}
+
+// maxFailureLines bounds what one push writes to the log about files that failed.
+const maxFailureLines = 10
+
+// quoted is a file's name for a line of the log: a job picks the names, and one with a line break could pass for a line
+// of the runner's own.
+func quoted(name string) string { return fmt.Sprintf("%q", truncate(name, 200)) }
+
+// oneLine drops the path from a file error, for the same reason.
+func oneLine(err error) error {
+	var file *fs.PathError
+	if errors.As(err, &file) {
+		return fmt.Errorf("%s: %w", file.Op, file.Err)
+	}
+	return err
 }
 
 // loadStamps reads the stamps a Syncer with StampPath saved (on an earlier start on this machine); none without.

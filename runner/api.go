@@ -269,7 +269,7 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 			return nil
 		}
 		var denied *ErrDenied
-		if errors.As(err, &denied) || time.Now().After(end) {
+		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end) {
 			return err
 		}
 		logf("%v; retrying in %s", err, wait)

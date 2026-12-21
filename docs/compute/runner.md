@@ -64,8 +64,9 @@ On a rented machine the runner and the command share one container, so a link in
 the job's own files. On a provider that runs SIF files the runner is outside the sandbox, and the job can write to the
 folder the runner syncs. There every file call goes through a `jailTree` (`runner/tree.go`): it holds the job's folder
 open and reaches each file relative to it (Go's `os.Root`), so a link, a `..` path or a swap while the runner looks
-never leads outside. It opens regular files only, never waits on a FIFO, and looks at no more than 200,000 entries and
-64 folders deep.
+never leads outside. It opens regular files only (no link at all), and never waits on a FIFO. It looks at no more than
+200,000 files and folders, 48 MB of names, 64 folders deep and names of 1,024 bytes; what is past that isn't saved, and
+the job's log says so.
 
 ## When the job is done
 
