@@ -68,7 +68,7 @@ from krater.providers import (
     pricing,
 )
 from krater.providers.money import microusd_to_usd, usd_to_microusd
-from krater.providers.types import Instance, Offer, RentalType
+from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, RentalType
 from krater.registry import Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
@@ -185,6 +185,12 @@ PRICE_OVER_MAX = "price over the job's max"
 #: back in the queue, for another machine if there is one, and fails at MAX_SLOW_FETCHES.
 FETCH_TOO_SLOW = "image download too slow"
 MAX_SLOW_FETCHES = 2
+#: Where machines download the job's image themselves (`Scheduler.downloads`): the attempts in a row that may end after
+#: the machine took the job up but before the runner started. Then the job fails: its image may be damaged, or take
+#: longer to download than the machines are free, and each attempt downloads it again.
+MAX_UNSTARTED_ENDS = 4
+#: The `destroy_reason`s that count towards it (not the ones that Krater or the member chose).
+_UNSTARTED_REASONS = (ENDED_BY_PROVIDER, FETCH_TOO_SLOW, HOST_FAILED, RUNNER_NOT_STARTED)
 #: The reasons whose job goes back in the queue once the machine is confirmed gone.
 _REQUEUE_REASONS = (MOVED_BY_MEMBER, HALTED, ENDED_BY_PROVIDER, PRICE_OVER_MAX, FETCH_TOO_SLOW)
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
@@ -311,6 +317,11 @@ def _span(minutes: int) -> str:
     if minutes < 90:
         return f"{minutes} minutes"
     return f"{minutes / 60:g} hours"
+
+
+def _site(machine_id: str | None) -> str:
+    """The site of a machine id `<site>/<machine>` (partner compute); any other id is its own site."""
+    return (machine_id or "").partition("/")[0]
 
 
 def _requeue(session: Session, job: ComputeJob, reason: str, *, now: datetime) -> None:
@@ -726,6 +737,10 @@ class Scheduler:
             )
         row.last_seen_at = self.now
         row.last_provider_status = seen.status
+        if self.downloads and seen.phase is Phase.PROVISIONING and row.runner_starts > 0:
+            # The runner's own word wins over the machine's: a machine that says it's still starting must not hold off
+            # the job's runtime and spend caps.
+            seen = replace(seen, phase=Phase.RUNNING, fetching=False)
         self._record_ssh(row, seen)
 
         if row.destroy_requested_at is not None:
@@ -804,7 +819,9 @@ class Scheduler:
             self._give_up_on_host(row, job, seen)
             return
         if row.state is ComputeInstanceState.PROVISIONING and seen.phase is not Phase.RUNNING and seen.fetching:
-            if self.now - row.created_at >= self.provider.fetch_limit:
+            if not self._still_active(job):
+                self._destroy(row, f"job {job.state.value}")  # cancelled since this pass read it
+            elif self.now - row.created_at >= self.provider.fetch_limit:
                 self._fetch_too_slow(row, job)
             else:
                 job.state_reason = "Downloading the image."
@@ -984,6 +1001,8 @@ class Scheduler:
             now=self.now,
             instance=row,
         )
+        if self._never_starts(row, job, seen.status_msg or "the machine ended"):
+            return
         if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
             _requeue(
                 self.session,
@@ -1015,6 +1034,8 @@ class Scheduler:
         _event(
             self.session, job, "ending", f"Ending the machine: {why}.{note.get(saved, '')}", now=self.now, instance=row
         )
+        if self._never_starts(row, job, "the machine's free time ended"):
+            return True
         if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
             _requeue(
                 self.session,
@@ -1022,6 +1043,46 @@ class Scheduler:
                 f"{why[:1].upper()}{why[1:]}. Waiting for another machine; it resumes from its last checkpoint.",
                 now=self.now,
             )
+        return True
+
+    @property
+    def downloads(self) -> bool:
+        """Whether this provider's machines download a job's image themselves and say so (`Instance.fetching`)."""
+        return self.provider.fetch_limit > PROVISION_TIMEOUT
+
+    def _since_it_ran(self, row: ComputeInstance, job: ComputeJob) -> list[ComputeInstance]:
+        """`job`'s attempts before `row` and after the last one whose runner started, newest first."""
+        found = []
+        for each in sorted(job.instances, key=lambda one: one.attempt, reverse=True):
+            if each.attempt >= row.attempt:
+                continue
+            if each.runner_starts > 0:
+                break
+            found.append(each)
+        return found
+
+    def _never_starts(self, row: ComputeInstance, job: ComputeJob, why: str) -> bool:
+        """Fail `job`, and end `row`, when too many attempts in a row ended before the runner started. An attempt that
+        no machine took up doesn't count: nothing was downloaded, so it says nothing about the job. `why` is how this
+        one ended, in words a member may read."""
+        if not self.downloads or row.runner_starts > 0 or row.last_provider_status == NOT_TAKEN_UP:
+            return False
+        ends = 1 + sum(
+            each.destroy_reason in _UNSTARTED_REASONS and each.last_provider_status != NOT_TAKEN_UP
+            for each in self._since_it_ran(row, job)
+        )
+        if ends < MAX_UNSTARTED_ENDS or not self._still_active(job):
+            return False
+        # Finished first: if the destroy isn't confirmed, the next pass retries it for the finished job.
+        _finish(
+            job,
+            ComputeJobState.FAILED,
+            f"{ends} machines in a row ended before the job could start. The last time, {why}. A smaller image starts "
+            "faster; if the image is small, ask an admin to check it.",
+            now=self.now,
+        )
+        _event(self.session, job, "never_started", job.state_reason, now=self.now, instance=row)
+        self._destroy(row, ENDED_BY_PROVIDER)
         return True
 
     def _price_moved(self, row: ComputeInstance, job: ComputeJob, hourly: Decimal) -> bool:
@@ -1352,21 +1413,34 @@ class Scheduler:
                 now=self.now,
             )
 
-    def _slow_machines(self, job: ComputeJob) -> set[str]:
-        """The machines that took too long to download `job`'s image."""
+    def _by_preference(self, job: ComputeJob, found: list[Offer]) -> list[list[Offer]]:
+        """`found` in the order to try it. A machine that took too long to download an image, `job`'s at any time or
+        any job's in the last BAD_HOST_WINDOW, comes last: it could take each new job for hours. The other machines of
+        its site come before it, since they may share its link, and other sites first."""
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
-            ComputeInstance.job_id == job.id,
             ComputeInstance.destroy_reason == FETCH_TOO_SLOW,
             ComputeInstance.provider_machine_id.is_not(None),
+            sa.or_(
+                ComputeInstance.job_id == job.id,
+                ComputeInstance.destroy_requested_at >= self.now - BAD_HOST_WINDOW,
+            ),
         )
-        return set(self.session.scalars(stmt))
+        slow = set(self.session.scalars(stmt))
+        if not slow:
+            return [found]
+        sites = {_site(machine) for machine in slow}
+        return [
+            [offer for offer in found if _site(offer.machine_id) not in sites],
+            [offer for offer in found if offer.machine_id not in slow],
+            found,
+        ]
 
     def _fetch_too_slow(self, row: ComputeInstance, job: ComputeJob) -> None:
         """The machine still downloads the image at the provider's limit. That may be its link, so the job gets one
         more try; a second slow download says the image is too big for these machines."""
         limit = _span(int(self.provider.fetch_limit.total_seconds() // 60))
-        tries = 1 + sum(each.destroy_reason == FETCH_TOO_SLOW for each in job.instances if each.id != row.id)
+        tries = 1 + sum(each.destroy_reason == FETCH_TOO_SLOW for each in self._since_it_ran(row, job))
         _event(
             self.session,
             job,
@@ -2120,23 +2194,24 @@ class Scheduler:
         failed = self._failed_machines(job) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
-        slow = self._slow_machines(job)
-        if slow:  # another machine if there is one, else the same again
-            found = [offer for offer in found if offer.machine_id not in slow] or found
         digest, _ = self._image_for(job)
         transfer = _transfer(job, market.image_bytes(self.session, self.registry, job.image, digest, now=self.now))
-        choice = offers.choose(
-            found,
-            rental_type=rental_type,
-            disk_gb=job.disk_gb,
-            margin_percent=self._bid_margin(policy),
-            limit_microusd=limit,
-            max_microusd=min(job.max_microusd, cap_microusd),
-            several_models=_several_models(job),
-            exclude=taken,
-            transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
-            transfer=transfer,
-        )
+        choice = None
+        for pool in self._by_preference(job, found):
+            choice = offers.choose(
+                pool,
+                rental_type=rental_type,
+                disk_gb=job.disk_gb,
+                margin_percent=self._bid_margin(policy),
+                limit_microusd=limit,
+                max_microusd=min(job.max_microusd, cap_microusd),
+                several_models=_several_models(job),
+                exclude=taken,
+                transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
+                transfer=transfer,
+            )
+            if choice is not None:
+                break
         if choice is None:
             low = offers.cheapest(
                 [o for o in found if o.id not in taken],

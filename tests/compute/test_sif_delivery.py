@@ -3,14 +3,24 @@ a machine gets the time to download it (docs/compute/partner.md "The job's image
 
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
 
 from krater.compute import scheduler, sif
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ImageImport, PartnerAssignment
+from krater.models import (
+    ComputeEvent,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobState,
+    ImageImport,
+    PartnerAssignment,
+)
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
 from krater.partner import agent
 from krater.storage import StorageUnavailableError
@@ -251,3 +261,322 @@ def test_only_partner_compute_has_the_longer_limit() -> None:
     limits = {info.name: info.fetch_limit for info in providers.registered().values()}
     assert limits.pop("partner") == 3 * HOUR
     assert set(limits.values()) == {scheduler.PROVISION_TIMEOUT}
+
+
+# -- A download that never gets the job to run -------------------------------------------------------------------------
+
+
+def test_a_job_the_agent_lost_is_moved_at_once_but_not_after_one_poll(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job, first = _started(db_session, member, project, always)
+    _download(db_session, sites, client, first, NOW + MINUTE, NOW + HOUR)
+    poll(db_session, sites, NOW + HOUR, jobs=report(first, "starting"))
+
+    poll(db_session, sites, NOW + HOUR + MINUTE)
+    _run(db_session, client, NOW + HOUR + MINUTE)
+    assert job.state is ComputeJobState.STARTING
+    poll(db_session, sites, NOW + HOUR + 1.5 * MINUTE, jobs=report(first, "starting"))  # it was one late answer
+    poll(db_session, sites, NOW + HOUR + 2 * MINUTE)
+    late = NOW + HOUR + 3 * MINUTE
+    answer = poll(db_session, sites, late)
+    assert answer["jobs"] == []
+    lost = _instance(db_session, job)
+    _run(db_session, client, late)
+
+    assert lost.destroy_reason == scheduler.ENDED_BY_PROVIDER and job.is_active
+    # Reported after all: the agent is told to stop it.
+    assert poll(db_session, sites, late + MINUTE, jobs=report(first, "starting"))["stop"] == [first["jobs"][0]["id"]]
+
+
+def test_two_polls_in_quick_succession_dont_lose_a_job(db_session, member, project, always) -> None:
+    sites, _, _ = always
+    _, first = _started(db_session, member, project, always)
+    at = NOW + MINUTE
+    poll(db_session, sites, at, jobs=report(first, "starting"))
+
+    for seconds in (5, 10, 15):
+        answer = poll(db_session, sites, at + timedelta(seconds=seconds))
+
+    assert len(answer["jobs"]) == 1
+
+
+def test_a_lost_running_job_moves_too(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job, first = _started(db_session, member, project, always)
+    poll(db_session, sites, NOW + MINUTE, jobs=report(first, "running"))
+    _run(db_session, client, NOW + MINUTE)
+    for minute in (2, 3):
+        poll(db_session, sites, NOW + minute * MINUTE)
+    lost = _instance(db_session, job)
+
+    _run(db_session, client, NOW + 3 * MINUTE)
+
+    assert lost.destroy_reason == scheduler.ENDED_BY_PROVIDER and job.is_active
+
+
+def test_slow_downloads_count_only_since_the_job_last_ran(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job, _ = _started(db_session, member, project, always)
+    old = _instance(db_session, job)
+    old.state, old.destroy_reason, old.destroyed_at = ComputeInstanceState.DESTROYED, scheduler.FETCH_TOO_SLOW, NOW
+    client.destroy_instance(old.provider_instance_id)
+    scheduler._requeue(db_session, job, "slow", now=NOW)
+    poll(db_session, sites, NOW + MINUTE)
+    # It ran on the second machine, and moved.
+    _run(db_session, client, NOW + MINUTE)
+    ran = _instance(db_session, job)
+    assert ran.id != old.id
+    ran.runner_starts = 1
+    ran.state, ran.destroy_reason, ran.destroyed_at = (
+        ComputeInstanceState.DESTROYED,
+        scheduler.ENDED_BY_PROVIDER,
+        NOW,
+    )
+    client.destroy_instance(ran.provider_instance_id)
+    scheduler._requeue(db_session, job, "moved", now=NOW)
+
+    start = NOW + 2 * MINUTE
+    poll(db_session, sites, start)
+    _run(db_session, client, start)
+    third = _instance(db_session, job)
+    given = poll(db_session, sites, start + MINUTE)
+    poll(db_session, sites, start + 3 * HOUR, jobs=report(given, "starting"))
+    _run(db_session, client, start + 3 * HOUR)
+
+    assert third.destroy_reason == scheduler.FETCH_TOO_SLOW
+    assert job.state is not ComputeJobState.FAILED  # it gets its second try
+
+
+def _end(db_session, sites, client, job, at, how) -> None:
+    """The job's attempt on `m-1` (one GPU), started at `at`, ends before its runner starts."""
+    poll(db_session, sites, at, gpus=1)
+    _run(db_session, client, at)
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+    given = poll(db_session, sites, at + MINUTE, gpus=1)
+    poll(db_session, sites, at + MINUTE, gpus=1, jobs=report(given, how))
+    _run(db_session, client, at + MINUTE)
+
+
+def test_a_job_whose_machines_keep_giving_it_back_fails(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+
+    for attempt in range(scheduler.MAX_UNSTARTED_ENDS):
+        assert job.state is ComputeJobState.QUEUED
+        _end(db_session, sites, client, job, NOW + 5 * attempt * MINUTE, "interrupted")
+
+    assert job.state is ComputeJobState.FAILED and len(job.instances) == scheduler.MAX_UNSTARTED_ENDS == 4
+    assert "4 machines in a row" in job.state_reason and "gave the job back" in job.state_reason
+
+
+def test_attempts_that_ran_dont_count_towards_that(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+
+    for attempt in range(7):
+        _end(db_session, sites, client, job, NOW + 5 * attempt * MINUTE, "interrupted")
+        if attempt == 2:
+            _instance(db_session, job).runner_starts = 1
+            db_session.flush()
+        assert job.state is (ComputeJobState.FAILED if attempt == 6 else ComputeJobState.QUEUED)
+
+
+def test_a_download_longer_than_the_window_fails_after_a_few_days(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, _, client = partner  # open 06:00 to 14:00 UTC
+    from tests.partner.support import price
+
+    job = _sif_job(db_session, member, project)
+    for day in range(scheduler.MAX_UNSTARTED_ENDS):
+        start = NOW + timedelta(days=day)
+        price(db_session, start - MINUTE)
+        poll(db_session, sites, start)
+        _run(db_session, client, start)
+        assert job.state is ComputeJobState.STARTING, job.state_reason
+        given = poll(db_session, sites, start + MINUTE)
+        poll(db_session, sites, start + timedelta(minutes=115), jobs=report(given, "starting"))
+        _run(db_session, client, start + timedelta(minutes=115))
+        poll(db_session, sites, start + timedelta(hours=3))  # stopped it
+
+    assert job.state is ComputeJobState.FAILED
+    assert "free time ended" in job.state_reason
+
+
+def test_a_machine_taken_back_before_the_agent_took_the_job_up_doesnt_count(
+    db_session,
+    member,
+    project,
+    always,
+) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+
+    for attempt in range(scheduler.MAX_UNSTARTED_ENDS + 2):
+        at = NOW + 5 * attempt * MINUTE
+        poll(db_session, sites, at)
+        _run(db_session, client, at)
+        assert job.state is ComputeJobState.STARTING, job.state_reason
+        poll(db_session, sites, at + MINUTE, available=False)
+        _run(db_session, client, at + MINUTE)
+        assert job.state is ComputeJobState.QUEUED
+
+    # One that was downloading counts as the first.
+    at += 5 * MINUTE
+    poll(db_session, sites, at)
+    _run(db_session, client, at)
+    given = poll(db_session, sites, at + MINUTE)
+    poll(db_session, sites, at + MINUTE, jobs=report(given, "starting"), available=False)
+    _run(db_session, client, at + MINUTE)
+    assert job.state is ComputeJobState.QUEUED
+
+
+# -- Which machine next ------------------------------------------------------------------------------------------------
+
+
+def _mark_slow(db_session, job, *, machine=None, at=NOW) -> None:
+    row = _instance(db_session, job)
+    row.state, row.destroy_reason = ComputeInstanceState.DESTROYED, scheduler.FETCH_TOO_SLOW
+    row.destroy_requested_at = row.destroyed_at = at
+    if machine is not None:
+        row.provider_machine_id = machine
+    db_session.flush()
+
+
+def test_a_slow_machine_comes_last_for_every_job_for_a_while(db_session, member, project, always) -> None:
+    sites, _, client = always
+    slow, first = _started(db_session, member, project, always)
+    _mark_slow(db_session, slow)
+    client.destroy_instance(first["jobs"][0]["id"])
+    scheduler._finish(slow, ComputeJobState.FAILED, "slow", now=NOW)
+    poll(db_session, sites, NOW + MINUTE)
+    poll(db_session, sites, NOW + MINUTE, machine="m-9", gpus=1)
+
+    other = _job(db_session, member, project)
+    _run(db_session, client, NOW + MINUTE)
+    assert _instance(db_session, other).provider_machine_id.endswith("/m-9")
+
+    third = _job(db_session, member, project)  # only the slow machine has a GPU left
+    _run(db_session, client, NOW + MINUTE)
+    assert _instance(db_session, third).provider_machine_id.endswith("/m-1")
+
+
+def test_a_retry_prefers_another_site(db_session, member, project, always) -> None:
+    from krater.partner.sites import parse
+    from tests.partner.support import TOKEN, site_entry
+
+    every = [{"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "start": "00:00", "end": "00:00"}]
+    token = "another-agent-token-for-tests"
+    sites = parse(
+        {
+            "sites": [
+                site_entry(windows=every),
+                site_entry(code="PTN-7777", windows=every, token_sha256=hashlib.sha256(token.encode()).hexdigest()),
+            ]
+        }
+    )
+    client = make_client(db_session, sites, Clock(NOW))
+    job = _sif_job(db_session, member, project)
+    poll(db_session, sites, NOW, token=TOKEN)
+    _run(db_session, client, NOW)
+    client.destroy_instance(_instance(db_session, job).provider_instance_id)
+    _mark_slow(db_session, job)
+    scheduler._requeue(db_session, job, "slow", now=NOW)
+    for machine in ("a-1", "m-2", "z-1"):
+        poll(db_session, sites, NOW + MINUTE, machine=machine, token=TOKEN)
+    poll(db_session, sites, NOW + MINUTE, machine="m-5", token=token)
+
+    _run(db_session, client, NOW + MINUTE)
+
+    assert _instance(db_session, job).provider_machine_id == "PTN-7777/m-5"
+
+
+# -- What the machine says can't switch off Krater's own limits --------------------------------------------------------
+
+
+@pytest.mark.parametrize("ran", [False, True])
+def test_a_started_runner_counts_as_running_whatever_the_phase(db_session, member, project, always, ran) -> None:
+    sites, _, client = always
+    job, first = _started(db_session, member, project, always, max_runtime_minutes=60)
+    row = _instance(db_session, job)
+    if ran:
+        poll(db_session, sites, NOW + MINUTE, jobs=report(first, "running"))
+        _run(db_session, client, NOW + MINUTE)
+    row.runner_starts, row.runner_started_at = 1, NOW + MINUTE
+
+    now = NOW + 2 * MINUTE
+    while now < NOW + 80 * MINUTE and job.is_active:
+        row.last_heartbeat_at = now
+        poll(db_session, sites, now, jobs=report(first, "starting"))
+        _run(db_session, client, now)
+        if now == NOW + 2 * MINUTE:
+            assert job.state is ComputeJobState.RUNNING and row.state is ComputeInstanceState.RUNNING
+        now += 4 * MINUTE
+
+    assert job.state is ComputeJobState.FAILED and "max runtime of 60 minutes" in job.state_reason
+
+
+def test_starting_after_running_gets_no_new_link(db_session, member, project, always) -> None:
+    sites, _, _ = always
+    _, first = _started(db_session, member, project, always)
+    poll(db_session, sites, NOW + MINUTE, jobs=report(first, "running"))
+
+    [given] = poll(db_session, sites, NOW + 2 * MINUTE, jobs=report(first, "starting"))["jobs"]
+
+    assert given["sif"]["url"] is None
+
+
+def test_the_runners_checksum_is_the_current_one_until_the_job_runs(db_session, member, project, always) -> None:
+    sites, _, _ = always
+    _, first = _started(db_session, member, project, always)
+
+    [after] = poll(db_session, sites, NOW + MINUTE, jobs=report(first, "starting"), runner_sha256="e" * 64)["jobs"]
+    assert after["runner_sha256"] == "e" * 64  # a deploy during the download
+    [running] = poll(db_session, sites, NOW + 2 * MINUTE, jobs=report(first, "running"), runner_sha256="f" * 64)["jobs"]
+    assert running["runner_sha256"] == "e" * 64
+
+
+@pytest.mark.parametrize("after", [4 * MINUTE, 3 * HOUR])
+def test_a_members_cancel_during_the_download_keeps_its_reason(
+    db_session,
+    member,
+    project,
+    always,
+    monkeypatch,
+    after,
+) -> None:
+    sites, _, client = always
+    job, first = _started(db_session, member, project, always)
+    row = _instance(db_session, job)
+    if after == 3 * HOUR:
+        db_session.add(_copy_as_slow(row))
+        db_session.flush()
+        db_session.expire(job, ["instances"])
+    poll(db_session, sites, NOW + after, jobs=report(first, "starting"))
+
+    # The cancel lands after the pass read the job, before it acts on it.
+    def cancelled_meanwhile(self, *args):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return False
+
+    monkeypatch.setattr(scheduler.Scheduler, "_ending", cancelled_meanwhile)
+    _run(db_session, client, NOW + after)
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+
+
+def _copy_as_slow(row) -> ComputeInstance:
+    """An earlier attempt of `row`'s job whose download was too slow."""
+    names = {
+        column.key
+        for column in sa.inspect(ComputeInstance).column_attrs
+        if column.key not in ("id", "attempt", "label", "provider_instance_id", "runner_token_hash")
+    }
+    copy = ComputeInstance(**{name: getattr(row, name) for name in names})
+    copy.attempt, copy.label, copy.provider_instance_id = 0, f"{row.label}-old", str(uuid.uuid4())
+    copy.state, copy.destroy_reason, copy.destroyed_at = ComputeInstanceState.DESTROYED, scheduler.FETCH_TOO_SLOW, NOW
+    return copy

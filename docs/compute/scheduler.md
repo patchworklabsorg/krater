@@ -54,7 +54,9 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
      in its place and the machine kept from every job for an hour (`UNAVAILABLE`, `UNAVAILABLE_WINDOW`);
    - never running within 30 minutes → job failed (check the image), machine destroyed; a machine that says it's
      still downloading the image has the provider's `fetch_limit` instead (3 hours on partner compute), and the job gets
-     one more try;
+     one more try. There, a job also fails after 4 attempts in a row that ended before its runner started
+     (`MAX_UNSTARTED_ENDS`), and a machine whose download was too slow comes last for every job for 6 hours
+     ([partner.md](partner.md#the-jobs-image));
    - running, but Krater's runner hasn't reported within the runner start deadline (`runner_start_minutes`, default
      10) → the machine is destroyed and the job requeued onto another (`RUNNER_NOT_STARTED`; on staging, 2026-11-12, a
      host's download of the runner was cut short and then hung). It counts towards `MAX_HOST_FAILURES` with the host

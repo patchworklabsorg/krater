@@ -84,6 +84,10 @@ class Offer:
         return gpu + self.disk_hourly(disk_gb) + self.fixed_hourly
 
 
+#: `Instance.status` of a machine that hasn't begun on its job yet: a partner's agent hasn't reported it.
+NOT_TAKEN_UP = "assigned"
+
+
 @dataclass(frozen=True, kw_only=True)
 class Instance:
     """One of the account's machines, as the provider reports it now."""

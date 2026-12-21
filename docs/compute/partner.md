@@ -132,7 +132,7 @@ live site.
     (`Instance.ends_at`). A project whose box sync deadline is longer gets only these 30 minutes on partner compute;
     its checkpoints must upload in that time;
   - the partner takes the machine back (the agent says `available: false`, or reports the job `interrupted`);
-  - the agent stops polling for 5 minutes;
+  - the agent stops polling for 5 minutes, or no longer reports the job;
   - no site is live any more (every site ended, or the sites file can't be read when the worker starts).
 - **GPUs and disk.** An ended job's GPUs stay held until the agent's next poll no longer reports it, so a new job never
   shares a GPU with one still stopping. A job the agent hasn't picked up yet counts against
@@ -195,10 +195,16 @@ The request:
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
-- A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took it back).
+- A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
+  it back, or the agent couldn't start it).
   The last two are final: Krater ignores a later `starting` or `running` for the same job.
 - Report a job until all its processes are gone, also after `stop` and after `exited`: its GPUs stay held until the
   first poll without it. An agent that stops reporting a job too soon lets another job start on the same GPUs.
+- When two polls in a row leave out a job that the agent has reported, 60 seconds or more after its last report, Krater
+  counts the job as lost: it ends it and queues it again. So the agent keeps its list of jobs on disk, and reads it
+  before the first poll after a restart.
+- A job that was `running` stays running for Krater, also when the agent says `starting` again. The same goes for a
+  job whose runner has reported to Krater: the machine's word never holds off a job's runtime or spend cap.
 
 The answer:
 
@@ -236,13 +242,22 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
   not either. Only the machine that has the live job gets it. No storage key ever goes to a machine.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
-- `runner_sha256` is the checksum of the runner, which the agent gets from `KRATER_RUNNER_URL`.
+- `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from `KRATER_RUNNER_URL`.
+  A deploy during the download changes it. So the agent gets the runner after the image, just before the job starts,
+  and checks it against the latest answer. If they differ, it polls again and gets the runner again.
 
 **Time to download.** The agent reports `starting` while it downloads, and the member sees "Downloading the image."
 A machine then has 3 hours from the assignment until the job runs (`ProviderInfo.fetch_limit`), not the usual 30
-minutes. After that Krater queues the job once more, for another machine if there is one, and fails it when the
-second download is also too slow. Neither the job's runtime nor its notional cost starts before it runs, but it holds
+minutes. After that Krater queues the job once more, and fails it when the second download is also too slow. An attempt
+that ran starts this count again. Neither the job's runtime nor its notional cost starts before it runs, but it holds
 its budget. A machine that stops polling is still lost after 5 minutes, and the end of the site's window still wins.
+
+- **A slow machine comes last.** For 6 hours after a download that was too slow, every job prefers another site, then
+  another machine of that site. It still gets the slow machine when nothing else is free.
+- **Other endings before the start.** Krater fails a job after 4 attempts in a row (`MAX_UNSTARTED_ENDS`) that ended
+  after the agent had reported the job but before the runner started: the window closed, the partner took the machine
+  back, or the machine gave the job back or lost it. The job's reason names the last one. An attempt that the agent
+  never reported doesn't count, and an attempt that ran starts the count again.
 
 ## Usage
 

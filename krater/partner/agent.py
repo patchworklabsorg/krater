@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater.models import PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_PHASES, ENDING_PHASES
+from krater.partner.client import AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
+#: How long after its last report a job that the agent leaves out of its polls counts as lost, at the earliest.
+LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
 #: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
 SIF_URL_SECONDS = 300
 #: The furthest `stop_by` while Krater doesn't know when the partner is busy (its portal just started, say). Each poll
@@ -148,9 +150,17 @@ def parse(body: dict[str, Any]) -> Poll:
 
 
 def poll(
-    session: Session, sites: Sites, token: str, body: dict[str, Any], *, store: ObjectStore, now: datetime
+    session: Session,
+    sites: Sites,
+    token: str,
+    body: dict[str, Any],
+    *,
+    store: ObjectStore,
+    now: datetime,
+    runner_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Record what the agent says and answer with the machine's work. `store` holds the jobs' SIF files. Raises
+    """Record what the agent says and answer with the machine's work. `store` holds the jobs' SIF files, and
+    `runner_sha256` is the checksum of the runner Krater serves now (`None`: keep the assignment's). Raises
     `NotAllowed` for a token of no live site, `ValidationFailed` for a body Krater can't read."""
     site = sites.for_token(token)
     if site is None:
@@ -162,6 +172,7 @@ def poll(
     if closes is not None and not known:
         closes = min(closes, now + UNKNOWN_STOP)
     machine = _machine(session, site.code, report, now)
+    previous_poll = machine.last_seen_at
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
@@ -207,6 +218,10 @@ def poll(
             row.agent_phase = "interrupted"
         if item.detail and item.phase in ENDING_PHASES:
             logger.info("krater.partner: %s: %s %s: %s", site.code, row.label, item.phase, item.detail)
+    for row in live.values():
+        if row.id not in reported and row.agent_phase not in ENDING_PHASES and _lost(row, previous_poll, now):
+            row.agent_phase = LOST if report.available else "interrupted"
+            logger.warning("krater.partner: %s: the agent no longer reports %s", site.code, row.label)
     jobs = []
     for row in live.values():
         if not report.available or row.agent_phase in ENDING_PHASES:
@@ -214,6 +229,9 @@ def poll(
             if row.id in reported:
                 stop.append(str(row.id))
             continue
+        if runner_sha256 is not None and row.running_at is None and row.launch.get("runner_sha256") != runner_sha256:
+            # A deploy since the assignment: only the new runner can be downloaded.
+            row.launch = {**row.launch, "runner_sha256": runner_sha256}
         job = {
             "id": str(row.id),
             "label": row.label,
@@ -236,6 +254,14 @@ def poll(
     }
 
 
+def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> bool:
+    """Whether the agent had `row`'s job and lost it: this poll and the one before leave it out, and its last report is
+    `LOST_AFTER` old. One poll without it may be a mistake. The agent can't start it again, since the job's environment
+    was sent once."""
+    seen = row.agent_seen_at
+    return seen is not None and seen < previous_poll and now - seen >= LOST_AFTER
+
+
 def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime) -> dict[str, Any] | None:
     """The job's image as the agent gets it: what to check the file against, and until the job runs a link to it.
 
@@ -245,7 +271,7 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime) -> dict[str,
     if key is None:
         return None
     url = None
-    if row.agent_phase != "running":
+    if row.running_at is None:  # not `agent_phase`: a job that ran and says `starting` again has its image
         try:
             url = store.presign_download(key, expires=SIF_URL_SECONDS)
         except Exception as exc:  # noqa: BLE001 - the poll also says what to stop: storage must not break it

@@ -218,6 +218,8 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   [images.md](images.md#one-image-for-every-provider).
 - `Instance.fetching` and `ProviderInfo.fetch_limit`: a machine that says it's downloading the image gets this long to
   run the job (30 minutes by default, 3 hours on partner compute). At the limit the job is tried once more, then fails.
+  A provider with a longer limit than the default also gets the other rules for such downloads (`Scheduler.downloads`).
+  Its `Instance.status` is `NOT_TAKEN_UP` until the machine begins on the job.
 
 ### Partner compute (2026-12-21)
 

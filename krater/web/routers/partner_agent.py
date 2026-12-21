@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.partner.agent import poll as agent_poll
@@ -48,7 +49,15 @@ def poll(
     except SitesError:
         return JSONResponse({"error": "Partner compute isn't set up here."}, status_code=503)
     try:
-        answer = agent_poll(db_session, sites, _token(request), body, store=get_compute_store(), now=datetime.now(UTC))
+        answer = agent_poll(
+            db_session,
+            sites,
+            _token(request),
+            body,
+            store=get_compute_store(),
+            now=datetime.now(UTC),
+            runner_sha256=runner_sha256(settings.compute_runner_binary_path),
+        )
     except NotAllowed as exc:
         return JSONResponse({"error": exc.message}, status_code=403)
     except ValidationFailed as exc:
