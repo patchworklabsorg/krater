@@ -215,6 +215,11 @@ class Registry(Protocol):
 
     def image_size(self, image: str) -> int: ...
 
+    def check_host(self, image: str) -> None:
+        """Raise `UnsafeHostError` when `image`'s registry is a host Krater must not reach, without asking it anything:
+        for a tool that fetches the image itself (`krater.compute.image_import`)."""
+        ...
+
 
 Resolver = Callable[[str], list[str]]
 
@@ -289,6 +294,9 @@ class LiveRegistry:
 
     def close(self) -> None:
         self._http.close()
+
+    def check_host(self, image: str) -> None:
+        _require_public(f"https://{parse_reference(image).api_host}/v2/", self._resolve)
 
     # --- requests -------------------------------------------------------------------------------------------------
 
@@ -616,7 +624,14 @@ class FakeRegistry:
         self.details: dict[str, ImageDetails] = {}
         self.fail: str | None = None
         self.missing: set[str] = set()
+        #: Registry hosts `check_host` refuses.
+        self.unsafe: set[str] = set()
         self.calls: list[tuple[str, str]] = []
+
+    def check_host(self, image: str) -> None:
+        host = parse_reference(image).registry
+        if host in self.unsafe:
+            raise UnsafeHostError(f"{host} isn't a public address, so Krater won't connect to it.")
 
     def add(self, image: str, details: ImageDetails) -> None:
         self.digests[image] = details.digest
@@ -648,6 +663,8 @@ class FakeRegistry:
         self.calls.append(("size", image))
         if self.fail:
             raise RegistryError(self.fail)
+        if image in self.missing:
+            raise ImageUnavailable(f"No such image: {image}.")
         if image not in self.details:
             raise RegistryError(f"No such image: {image}.")
         return self.details[image].size_bytes
@@ -658,7 +675,7 @@ _scheduler: LiveRegistry | None = None
 
 
 def get_registry() -> Registry:
-    """The registry client the portal uses (a FastAPI dependency; tests override it)."""
+    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it)."""
     global _live
     if _live is None:
         _live = LiveRegistry()
