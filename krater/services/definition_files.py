@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from dataclasses import asdict
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -64,7 +65,7 @@ def submit(
             raise InvalidState("Submit the project's proposal first: reviewers can't see a draft.")
         raise InvalidState(f"A {project.status.value} project can't submit definition files.")
     content, note = definition_text.clean(content), note.strip()
-    definition_text.check(content)
+    hints = definition_text.check(content)
     if len(note) > MAX_NOTE_CHARS or "\x00" in note:
         raise ValidationFailed({"note": f"Write up to {MAX_NOTE_CHARS:,} characters of plain text."})
     definition_build.lock_project(session, project.id)
@@ -80,6 +81,7 @@ def submit(
         version=max((each.version for each in versions), default=0) + 1,
         content=content,
         content_sha256=digest,
+        hints=[asdict(hint) for hint in hints],
         note=note or None,
         state=DEFINITION_PENDING,
         submitted_by_id=actor.user.id,
@@ -103,11 +105,14 @@ def can_decide(actor: Actor, definition: DefinitionFile) -> bool:
 def decide(
     session: Session, actor: Actor, *, definition: DefinitionFile, approve: bool, reason: str, now: datetime
 ) -> None:
-    """Approve or refuse a waiting version, with the reason the team sees."""
+    """Approve or refuse a waiting version, with the reason the team sees. Nobody approves a text that Krater's rules of
+    today refuse."""
     _require_enabled()
     if not can_decide(actor, definition):
         raise NotAllowed("A reviewer or an admin who isn't on the project's team decides about its definition files.")
     reason = _reason(reason)
+    if approve:
+        definition_text.require_accepted(definition.content)
     definition_build.lock_project(session, definition.project_id)
     session.refresh(definition, with_for_update=True)
     if definition.state != DEFINITION_PENDING:

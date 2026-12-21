@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
@@ -52,6 +52,8 @@ class DefinitionFile(UUIDPrimaryKeyMixin, Base):
     content: Mapped[str] = mapped_column(sa.Text, nullable=False)
     # Of `content` as UTF-8: what was reviewed, and what the build machine checks before it builds.
     content_sha256: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    # What the reviewer should look at, found at submit (`definition_text.check`): each {"line", "message"}.
+    hints: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     note: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     state: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=DEFINITION_PENDING)
     submitted_by_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
@@ -104,7 +106,8 @@ class DefinitionBuild(UUIDPrimaryKeyMixin, Base):
         UUID(as_uuid=True), sa.ForeignKey("definition_files.id"), nullable=False, index=True
     )
     state: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=BUILD_WAITING)
-    # The build machine's ticket (`krater.compute.definition_build`): only its hash, gone once the ticket ends.
+    # The build machine's ticket (`krater.compute.definition_build`): only its hash, gone when the build fails. After
+    # the upload it opens nothing, and stays so that Krater can answer a repeated `complete`.
     ticket_hash: Mapped[str | None] = mapped_column(sa.String(64), nullable=True, unique=True)
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     # The builder's own name for the machine, for one that Krater started.

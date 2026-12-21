@@ -13,11 +13,13 @@ this module can't read, it refuses.
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from krater.registry import DOCKER_HUB, RegistryError, parse_reference
-from krater.services.errors import ValidationFailed
+from krater.services.errors import InvalidState, ValidationFailed
 
 MAX_BYTES = 64 * 1024
 MAX_LINE_CHARS = 1000
@@ -69,10 +71,37 @@ _HINTS = tuple(
 )
 
 
+#: The hint pass reads each line a fixed number of times. These are for a text that is slow all the same, because the
+#: portal reads it in a request: processor time for all of it, and how many hints a person can use.
+HINT_SECONDS = 1.0
+MAX_HINTS = 200
+TOO_COMPLEX = "is where Krater's check stopped: the file is too complex to check. Read it with care from here on"
+
+
 @dataclass(frozen=True)
 class Hint:
     line: int
     message: str
+
+
+class _Hints:
+    """The hints found so far, each once, until the budget ends."""
+
+    def __init__(self) -> None:
+        self.found: dict[Hint, None] = {}
+        self.over = False
+        self._ends = time.thread_time() + HINT_SECONDS
+
+    def add(self, line: int, message: str) -> None:
+        if not self.stopped(line):
+            self.found[Hint(line, message)] = None
+
+    def stopped(self, line: int) -> bool:
+        """Whether the budget is over. The first time, says so on `line`."""
+        if not self.over and (len(self.found) >= MAX_HINTS or time.thread_time() > self._ends):
+            self.over = True
+            self.found[Hint(line, TOO_COMPLEX)] = None
+        return self.over
 
 
 def _refuse(message: str, line: int | None = None) -> ValidationFailed:
@@ -98,14 +127,33 @@ def check(content: str) -> list[Hint]:
     for number, line in enumerate(before, start=1):
         if line.strip() and not line.strip().startswith("#"):
             raise _refuse('Only comments can come before "Bootstrap:".', number)
-    hints: list[Hint] = []
+    hints = _Hints()
     stages: set[str] = set()
     first = len(before) + 1
     for start, end in zip(starts, [*starts[1:], len(content)], strict=True):
         lines = content[start:end].split("\n")[:-1]
         _check_stage(lines, first, stages, hints)
         first += len(lines)
-    return hints
+    found = list(hints.found)
+    # One hint: the page marks each of these lines.
+    if (number := next((at for at, line in enumerate(content.split("\n"), start=1) if right_to_left(line)), 0)) > 0:
+        found.append(Hint(number, "has right-to-left text. The page shows such text from left to right, as stored"))
+    return sorted(found, key=lambda hint: hint.line)
+
+
+def require_accepted(content: str) -> None:
+    """Raises `InvalidState` when `check` refuses a text that Krater stored before: a rule can be newer than it."""
+    try:
+        check(content)
+    except ValidationFailed as exc:
+        message = f"Krater's rules refuse this text today: {exc.errors['content']} Ask the team for a new version."
+        raise InvalidState(message) from None
+
+
+def right_to_left(line: str) -> bool:
+    """Whether `line` has a letter or digit that a browser would show from right to left, and with it the order of the
+    signs around it."""
+    return not line.isascii() and any(unicodedata.bidirectional(char) in ("R", "AL", "AN") for char in line)
 
 
 def _check_characters(content: str) -> None:
@@ -125,29 +173,28 @@ def _check_characters(content: str) -> None:
         raise _refuse("{{ ... }} variables aren't supported: write the value into the file.", number)
 
 
-def _check_stage(lines: list[str], first: int, stages: set[str], hints: list[Hint]) -> None:
+def _check_stage(lines: list[str], first: int, stages: set[str], hints: _Hints) -> None:
     header: dict[str, str] = {}
     where: dict[str, int] = {}  # the line of each header, so that a message points at the right one
     section: str | None = None
+    body: list[tuple[int, str]] = []  # the numbered lines of a section with commands
     for number, line in enumerate(lines, start=first):
         words = line.split()
         if words and words[0].startswith("%"):
             if section is None:
                 _check_header(header, where, stages, hints)
+            _read_commands(body, hints)
+            body = []
             section = _section(line, number, stages)
         elif section is None:
             _read_header(line, number, header, where)
-        elif line.strip().startswith("#"):
-            continue
         elif section == "files":
-            if words:
+            if words and not words[0].startswith("#"):
                 _check_files_line(words, number)
-                hints.append(Hint(number, "copies files from another stage: check how that stage got them"))
+                hints.add(number, "copies files from another stage: check how that stage got them")
         elif section not in ("help", "labels"):
-            command = _joined(lines, number - first)
-            hint = next((message for patterns, message in _HINTS if _in_order(patterns, command)), None)
-            if hint is not None:
-                hints.append(Hint(number, hint))
+            body.append((number, line))
+    _read_commands(body, hints)
     if section is None:
         _check_header(header, where, stages, hints)
     if "stage" in header:
@@ -159,28 +206,91 @@ def _check_files_line(words: list[str], number: int) -> None:
         raise _refuse("%files takes one or two plain absolute paths on a line, such as /opt/tool /opt/tool.", number)
 
 
-def _joined(lines: list[str], at: int) -> str:
-    """The command that starts on line `at`: with the next lines, while a backslash or a pipe continues it. Empty on a
-    line that only goes on with the one before, so that a command gets one hint."""
-    before = lines[at - 1].strip() if at > 0 else ""
-    if before.endswith(("\\", "|")) and not before.startswith(("#", "%")):  # a comment doesn't go on
-        return ""
-    parts = [lines[at]]
-    while parts[-1].rstrip().endswith(("\\", "|")) and at + 1 < len(lines):
-        at += 1
-        parts.append(lines[at])
-    return " ".join(part.rstrip().removesuffix("\\") for part in parts)
-
-
-def _in_order(patterns: tuple[re.Pattern[str], ...], line: str) -> bool:
-    """Whether `line` has a match of each pattern, each after the one before. Reads the line once."""
+def _read_commands(body: list[tuple[int, str]], hints: _Hints) -> None:
+    """Hints for a section's commands. One walk: each line belongs to exactly one command, so no text makes Krater read
+    a line again for the lines before it. Each pattern is looked for on each line by itself, so that joining can add a
+    hint and never hide one, and then in the whole command, for what a backslash or a pipe spreads over lines."""
     at = 0
+    while at < len(body):
+        if _is_comment(body[at][1]):
+            at += 1
+            continue
+        numbers: list[int] = []
+        starts: list[int] = []  # where in `command` each line starts
+        parts: list[str] = []
+        length = 0
+        goes_on = "\\"
+        while goes_on and at < len(body):
+            number, line = body[at]
+            at += 1
+            if goes_on == "|" and (not line.strip() or _is_comment(line)):
+                continue  # the shell reads on after a pipe, over blank lines and comments
+            if hints.stopped(number):
+                return
+            for patterns, message in _HINTS:
+                if _in_order(patterns, line) is not None:
+                    hints.add(number, message)
+            goes_on = _goes_on(line)
+            numbers.append(number)
+            starts.append(length)
+            # A backslash joins without a space: `cu\` and `rl` is `curl`.
+            parts.append(line.rstrip()[:-1] if goes_on == "\\" else line + " ")
+            length += len(parts[-1])
+        if len(parts) < 2:
+            continue
+        command = "".join(parts)
+        for patterns, message in _HINTS:
+            end = 0
+            while (span := _in_order(patterns, command, end)) is not None:
+                begin, end = span
+                first, last = bisect_right(starts, begin) - 1, bisect_right(starts, end - 1) - 1
+                if first != last:  # else the line has its hint already
+                    hints.add(numbers[first], message)
+                if hints.stopped(numbers[first]):
+                    return
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _goes_on(line: str) -> str:
+    """How the shell goes on from `line` to the next one: a backslash or a pipe at its end, else nothing. Neither counts
+    after a `#` that starts a comment. Quotes are read for one line only: a hint needs no more."""
+    quote, before = "", " "
+    at = 0
+    while at < len(line):
+        char = line[at]
+        if char == "\\" and quote != "'":
+            at += 2
+            before = "x"
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and before in " \t;&|()<>":
+            line = line[:at].rstrip().rstrip("\\")
+            break
+        before = char
+        at += 1
+    line = line.rstrip()
+    if (len(line) - len(line.rstrip("\\"))) % 2:
+        return "\\"
+    return "|" if line.endswith(("|", "|&")) else ""
+
+
+def _in_order(patterns: tuple[re.Pattern[str], ...], text: str, at: int = 0) -> tuple[int, int] | None:
+    """Where `text`, from `at`, has a match of each pattern, each after the one before: from the start of the first to
+    the end of the last. Reads the text once."""
+    begin = None
     for pattern in patterns:
-        found = pattern.search(line, at)
+        found = pattern.search(text, at)
         if found is None:
-            return False
+            return None
+        begin = found.start() if begin is None else begin
         at = found.end()
-    return True
+    return begin, at
 
 
 def _read_header(line: str, number: int, header: dict[str, str], where: dict[str, int]) -> None:
@@ -198,7 +308,7 @@ def _read_header(line: str, number: int, header: dict[str, str], where: dict[str
     header[key], where[key] = value, number
 
 
-def _check_header(header: dict[str, str], where: dict[str, int], stages: set[str], hints: list[Hint]) -> None:
+def _check_header(header: dict[str, str], where: dict[str, int], stages: set[str], hints: _Hints) -> None:
     if header["bootstrap"].lower() != "docker":
         raise _refuse(
             f'"Bootstrap: {header["bootstrap"]}" isn\'t supported. Use "Bootstrap: docker", which starts from an image '
@@ -227,9 +337,9 @@ def _check_header(header: dict[str, str], where: dict[str, int], stages: set[str
             "give each Stage: its own name, of letters, digits, dots, dashes and underscores.", where["stage"]
         )
     if ref.digest is None:
-        hints.append(Hint(line, f"starts from {image} without a digest: a later build can start from another image"))
+        hints.add(line, f"starts from {image} without a digest: a later build can start from another image")
     if ref.registry not in COMMON_REGISTRIES:
-        hints.append(Hint(line, f"starts from an image in a less common registry, {ref.registry}"))
+        hints.add(line, f"starts from an image in a less common registry, {ref.registry}")
 
 
 def _section(line: str, number: int, stages: set[str]) -> str:

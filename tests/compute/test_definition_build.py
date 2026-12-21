@@ -5,9 +5,9 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import io
-import os
 import subprocess
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -20,6 +20,7 @@ from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOA
 from krater.models.image_import import IMPORT_READY
 from krater.registry import FakeRegistry
 from krater.services import (
+    compute_inputs,
     compute_jobs,
     compute_settings,
     compute_watch,
@@ -286,7 +287,7 @@ def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, st
     assert definition_build.authenticate(db_session, ticket, now=NOW) is build
 
 
-def test_an_upload_counts_against_the_projects_quota_with_its_other_sifs(
+def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(
     db_session, admin, member, project, approved, store, builder
 ) -> None:
     quota = compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
@@ -302,14 +303,14 @@ def test_an_upload_counts_against_the_projects_quota_with_its_other_sifs(
         )
     )
     first = _ready(db_session, admin, approved, store, builder, content=SIF.ljust(1000, b"x"))
-    assert sum(sif.stored(db_session, project.id)) == 2000
+    assert (sif.built(db_session, project.id), sif.imported(db_session, project.id)) == ([1000], [1000])
 
     db_session.expire_all()
     build, _ = _start(db_session, admin, approved, store, builder)
-    with pytest.raises(ValidationFailed, match="storage quota"):
-        definition_build.begin_upload(db_session, store, build, 1001, now=NOW)
-    definition_build.begin_upload(db_session, store, build, 1000, now=NOW)
-    definition_build.begin_upload(db_session, store, build, 1000, now=NOW)  # again: its own space isn't counted twice
+    with pytest.raises(ValidationFailed, match="1,000 of them by images built"):
+        definition_build.begin_upload(db_session, store, build, 2001, now=NOW)
+    definition_build.begin_upload(db_session, store, build, 2000, now=NOW)
+    definition_build.begin_upload(db_session, store, build, 2000, now=NOW)  # again: its own space isn't counted twice
     assert first.sif_bytes == 1000
 
 
@@ -356,7 +357,7 @@ def test_a_file_that_isnt_what_it_should_be_fails_and_goes(
     assert definition_build.clean_up(db_session, store) == 0
     assert store.head(definition_build.key_for(build)) is None
     assert definition_build.clean_up(db_session, store) == 0
-    assert sif.stored(db_session, approved.project_id) == []
+    assert sif.built(db_session, approved.project_id) == []
 
 
 def test_a_missing_file_fails(db_session, admin, approved, store, builder) -> None:
@@ -589,17 +590,64 @@ def test_an_admin_on_the_team_or_who_submitted_starts_no_build(
     assert builder.started == [] and not approved.builds
 
 
-def test_every_upload_of_the_project_counts_its_sifs(db_session, admin, project, approved, store, builder) -> None:
-    _ready(db_session, admin, approved, store, builder)
-    assert runner_api.stored_total(db_session, store, project.id, now=NOW) == len(SIF)
-    key, quota = f"projects/{project.id}/inputs/a", 100 + len(SIF)
+def test_built_images_count_for_what_a_member_stores_and_never_for_a_jobs_own_files(
+    db_session, fake, member, admin, project, approved, store, builder
+) -> None:
+    build = _ready(db_session, admin, approved, store, builder)
+    db_session.add(
+        ImageImport(
+            project_id=project.id,
+            source_digest="sha256:" + "d" * 64,
+            source_image="a",
+            state=IMPORT_READY,
+            sif_bytes=5000,
+            created_at=NOW,
+        )
+    )
+    instance = SimpleNamespace(job=_submit(db_session, member, project, approved))
+    quota = compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
+    build.sif_bytes = quota  # the whole quota is one built image
+
+    def member_uploads(size):
+        compute_inputs.begin_upload(db_session, store, member, project=project, name="a", size=size, now=NOW)
+
+    with pytest.raises(ValidationFailed, match=f"{quota} of them images built from definition files"):
+        member_uploads(1)
+    for area in ("outputs", "checkpoints"):
+        runner_api.begin_upload(db_session, store, instance, area, "a", 100, quota_bytes=quota, now=NOW)
+        [answer] = runner_api.begin_uploads(
+            db_session, store, instance, area, [{"name": "b", "size": 100}], quota_bytes=quota, now=NOW
+        )
+        assert "error" not in answer
+    build.sif_bytes = quota - 500
+    member_uploads(100)
     with pytest.raises(ValidationFailed, match="quota"):
-        runner_api.reserve_upload(db_session, store, project.id, key, "a", 101, quota_bytes=quota, now=NOW)
-    runner_api.reserve_upload(db_session, store, project.id, key, "a", 100, quota_bytes=quota, now=NOW)
+        member_uploads(101)
+
     shown = project_files.summary(db_session, store, admin, project)
-    assert (shown.images.files, shown.images.bytes, shown.total.bytes) == (1, len(SIF), len(SIF))
+    assert (shown.images.files, shown.images.bytes) == (2, quota + 4500)
+    assert (shown.imported.bytes, shown.total.bytes) == (5000, quota - 500)
+    build.sif_bytes = len(SIF)
     compute_watch.record_storage(db_session, store, None, now=NOW)
     assert compute_watch.storage_by_project(db_session)[project.id] == len(SIF)
+
+
+def test_a_repeated_complete_is_known_until_the_build_fails(db_session, admin, approved, store, builder) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    assert not definition_build.is_completed(db_session, ticket)
+    _upload(db_session, store, ticket, b"not a SIF")
+    assert definition_build.is_completed(db_session, ticket) and not definition_build.is_completed(db_session, "x")
+    with pytest.raises(NotAllowed):
+        definition_build.authenticate(db_session, ticket, now=NOW)
+    definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert build.state == BUILD_FAILED and not definition_build.is_completed(db_session, ticket)
+
+
+def test_no_build_of_a_text_that_a_newer_rule_refuses(db_session, admin, approved, store, builder) -> None:
+    approved.content += "    " + "x" * 2000 + "\n"
+    with pytest.raises(InvalidState, match="refuse this text today"):
+        _start(db_session, admin, approved, store, builder)
+    assert builder.started == []
 
 
 def test_the_script_can_try_again_with_the_network_checked_each_time(monkeypatch) -> None:
@@ -625,19 +673,36 @@ def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -
         return {"sha256": hashlib.sha256(b"another").hexdigest()}
 
     monkeypatch.setattr(build_machine, "call", call)
-    monkeypatch.setattr(build_machine, "ask_ticket", lambda: "t")
+    monkeypatch.setattr(build_machine, "ask_ticket", lambda word: word)
     with pytest.raises(build_machine.Stop, match="another definition file"):
-        build_machine.upload("https://k", str(tmp_path / "image.sif"), str(tmp_path / "krater.def"))
+        build_machine.upload("https://k", str(tmp_path / "image.sif"), str(tmp_path / "krater.def"), "t")
     assert calls == ["https://k/build/v1/definition"]
 
 
-def test_the_build_cant_print_a_line_that_looks_like_the_scripts(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(build_machine.shutil, "get_terminal_size", lambda: os.terminal_size((40, 24)))
-    said = b"ok\rPaste\n\n\x1b[2J" + b" " * 40 + b"Paste the build ticket: "
+def test_the_script_points_to_the_page_when_the_end_of_an_upload_is_not_sure(monkeypatch, tmp_path) -> None:
+    (tmp_path / "krater.def").write_text("one")
+    (tmp_path / "image.sif").write_bytes(SIF)
+
+    def call(url, ticket, body=None):
+        if url.endswith("complete"):
+            raise build_machine.Stop("Krater didn't answer.")
+        return {"sha256": hashlib.sha256(b"one").hexdigest(), "part_bytes": 100, "parts": ["https://s/1"]}
+
+    prompts = []
+    monkeypatch.setattr(build_machine, "call", call)
+    monkeypatch.setattr(build_machine, "put", lambda url, chunk: "etag")
+    monkeypatch.setattr(build_machine.getpass, "getpass", lambda prompt: prompts.append(prompt) or "ticket")
+    with pytest.raises(build_machine.Stop, match="version's page first"):
+        build_machine.upload("https://k", str(tmp_path / "image.sif"), str(tmp_path / "krater.def"), "ab12cd34")
+    assert prompts[0].startswith("[ab12cd34] Paste the build ticket")
+
+
+def test_the_build_cant_print_a_line_that_looks_like_the_scripts(capsys) -> None:
+    said = b"ok\rPaste\n\n\x1b[2J" + b" " * build_machine.WIDTH + b"Paste the build ticket: "
     build_machine.show(io.BytesIO(said))
     lines = capsys.readouterr().out.split("\n")
     assert lines.pop() == ""
-    assert all(line.startswith("[build] ") and len(line) < 40 for line in lines)
+    assert all(line.startswith("[build] ") and len(line) <= 68 for line in lines)
     assert lines[0] == "[build] okPaste"
 
 

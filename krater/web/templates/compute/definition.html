@@ -64,18 +64,15 @@
   <h2>The file</h2>
   {% if definition.note %}<h3>Note from the team</h3><p class="write-up">{{ definition.note | nl2br }}</p>{% endif %}
   <h3>Look at these lines</h3>
-  {% if refused_now %}
-    <p class="notice notice--warn" role="alert">Krater's rules refuse this text today: {{ refused_now }} Revoke it if it is
-      approved, and ask the team for a new version.</p>
-  {% elif hints %}
-    <ul>{% for hint in hints %}<li>Line {{ hint.line }} {{ hint.message }}.</li>{% endfor %}</ul>
+  {% if definition.hints %}
+    <ul>{% for hint in definition.hints %}<li>Line {{ hint.line }} {{ hint.message }}.</li>{% endfor %}</ul>
   {% else %}
     <p>Krater's check points at nothing.</p>
   {% endif %}
   <p class="muted">The check finds common patterns only. A script can do the same in other words, so read all of it.
     What it downloads can change later: approving covers this text, and each build of it can differ.</p>
   {# Each line in its own row, with a number the text can't imitate: a line that wraps has one number and one band. #}
-  <ol class="log code-lines" tabindex="0" aria-label="The definition file">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ol>
+  <ol class="log code-lines" tabindex="0" aria-label="The definition file">{% for line, right_to_left in lines %}<li{% if right_to_left %} class="right-to-left"{% endif %}>{{ line }}</li>{% endfor %}</ol>
 </section>
 
 {% if can_decide or can_revoke %}

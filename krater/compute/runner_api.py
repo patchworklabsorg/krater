@@ -547,9 +547,10 @@ def reserve_upload(
     *,
     quota_bytes: int,
     now: datetime,
+    with_built: bool = False,
 ) -> dict[str, Any]:
-    """`begin_upload` for any key under the project (a machine's files, or a member's inputs)."""
-    usage = _QuotaUsage.take(session, store, project_id, now=now)
+    """`begin_upload` for any key under the project: a machine's files, or, `with_built`, a member's inputs."""
+    usage = _QuotaUsage.take(session, store, project_id, now=now, with_built=with_built)
     upload = usage.reserve(key, name, size, quota_bytes=quota_bytes)
     session.flush()
     return upload
@@ -558,7 +559,11 @@ def reserve_upload(
 class _QuotaUsage:
     """What a project stores, counting each key at the larger of its stored and reserved size, under the project's
     row lock. `reserve` checks one more upload against the quota and counts it, so a batch checks file N with files
-    1 to N-1 already counted."""
+    1 to N-1 already counted.
+
+    `with_built` also counts the SIFs built from the project's definition files, for what a person chooses to store. A
+    running job's checkpoints and outputs leave them out: its work must not be lost to a build. So a project can store
+    up to twice its quota until built SIFs can be deleted (issue #144)."""
 
     def __init__(
         self,
@@ -568,14 +573,17 @@ class _QuotaUsage:
         usage: dict[str, int],
         reservations: dict[str, StorageReservation],
         now: datetime,
+        built: int,
     ):
         self.session, self.store, self.project_id, self.now = session, store, project_id, now
         self.usage, self.reservations = usage, reservations
-        # The project's SIFs aren't among its files, and take its quota all the same.
-        self.total = sum(usage.values()) + sum(sif.stored(session, project_id))
+        self.built = built
+        self.total = sum(usage.values()) + built
 
     @classmethod
-    def take(cls, session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> _QuotaUsage:
+    def take(
+        cls, session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime, with_built: bool = False
+    ) -> _QuotaUsage:
         session.execute(sa.select(Project.id).where(Project.id == project_id).with_for_update())
         # A reservation that expired before a listing was taken is in that listing if its upload landed, and gone if
         # it didn't. Listings are reused for up to USAGE_CACHE_SECONDS, so one is kept that long past its expiry.
@@ -596,7 +604,8 @@ class _QuotaUsage:
             # Its upload could land after the listing began until its URLs expire, so until then it counts.
             if reservation.expires_at > listed_at:
                 usage[reserved_key] = max(usage.get(reserved_key, 0), reservation.size_bytes)
-        return cls(session, store, project_id, usage, reservations, now)
+        built = sum(sif.built(session, project_id)) if with_built else 0
+        return cls(session, store, project_id, usage, reservations, now, built)
 
     def reserve(self, key: str, name: str, size: int, *, quota_bytes: int) -> dict[str, Any]:
         if not 0 <= size <= MAX_UPLOAD_BYTES:
@@ -604,8 +613,12 @@ class _QuotaUsage:
         current = self.usage.get(key, 0)
         used = self.total - current
         if used + size > quota_bytes:
+            images = f", {self.built} of them images built from definition files" if self.built else ""
             raise ValidationFailed(
-                {"size": f"The project's storage quota of {quota_bytes // 1024**3} GB is full ({used} bytes used)."}
+                {
+                    "size": f"The project's storage quota of {quota_bytes // 1024**3} GB is full "
+                    f"({used} bytes used{images})."
+                }
             )
         reservation = self.reservations.get(key)
         if reservation is None:
@@ -621,8 +634,9 @@ class _QuotaUsage:
 
 
 def stored_total(session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> int:
-    """What the project stores, with its SIFs and the uploads that may still land. Takes the project's row lock."""
-    return _QuotaUsage.take(session, store, project_id, now=now).total
+    """What the project stores, with the SIFs built from its definition files and the uploads that may still land. Takes
+    the project's row lock."""
+    return _QuotaUsage.take(session, store, project_id, now=now, with_built=True).total
 
 
 def _upload_urls(store: ObjectStore, key: str, name: str, size: int) -> dict[str, Any]:

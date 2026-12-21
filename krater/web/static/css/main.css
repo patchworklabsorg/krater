@@ -2192,6 +2192,18 @@ h1 .badge {
   padding: 0 var(--space-3) 0 4.5em;
   counter-increment: line;
   tab-size: 4;
+  /* Every character in its stored order: right-to-left letters would move the signs around them. */
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+.code-lines li.right-to-left {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+.code-lines li.right-to-left::after {
+  margin-left: var(--space-2);
+  color: var(--bad);
+  font-family: var(--font-sans);
+  content: "This line has right-to-left text";
 }
 .code-lines li::before {
   position: absolute;

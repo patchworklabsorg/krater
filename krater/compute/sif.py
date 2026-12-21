@@ -30,12 +30,20 @@ def for_job(job: ComputeJob) -> Sif | None:
     return Sif(key=source.sif_key, sha256=source.sif_sha256, bytes=source.sif_bytes)
 
 
-def stored(session: Session, project_id: uuid.UUID) -> list[int]:
-    """The size of each SIF of the project in storage, with uploads that are still coming. They are under `images/`, so
-    the listing of the project's files (`stored_usage`) doesn't have them, and its storage quota adds them."""
+def built(session: Session, project_id: uuid.UUID) -> list[int]:
+    """The size of each SIF in storage that was built from a definition file of the project, with uploads that are still
+    coming. They are under `images/`, so the listing of the project's files (`stored_usage`) doesn't have them. They
+    count when somebody chooses to store more: a new build, or a member's upload. A running job's uploads never fail
+    because of them (`runner_api._QuotaUsage`)."""
     size = sa.func.coalesce(DefinitionBuild.sif_bytes, DefinitionBuild.upload_bytes)
-    builds = sa.select(size).join(DefinitionFile).where(DefinitionFile.project_id == project_id, size.is_not(None))
-    imports = sa.select(ImageImport.sif_bytes).where(
+    found = sa.select(size).join(DefinitionFile).where(DefinitionFile.project_id == project_id, size.is_not(None))
+    return [int(each) for each in session.scalars(found)]
+
+
+def imported(session: Session, project_id: uuid.UUID) -> list[int]:
+    """The size of each SIF that Krater made from an image of the project's jobs. In no quota: the team doesn't choose
+    them."""
+    found = sa.select(ImageImport.sif_bytes).where(
         ImageImport.project_id == project_id, ImageImport.sif_bytes.is_not(None)
     )
-    return [int(each) for each in session.scalars(sa.union_all(builds, imports))]
+    return [int(each) for each in session.scalars(found)]

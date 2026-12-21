@@ -60,8 +60,10 @@ class ProjectFiles:
     inputs: Tally
     workspaces: list[WorkspaceSummary]
     jobs: list[JobSummary]
-    # Built for its jobs (`krater.compute.sif`): not in the project's folder, but in its quota.
+    # The SIFs its jobs run (`krater.compute.sif`), not in the project's folder. `total` has the ones built from its
+    # definition files, and not the `imported` ones, which are in no quota.
     images: Tally
+    imported: Tally
     # Stored under the project but none of the above (a deleted workspace's leftovers, an unfinished upload's parts).
     other: Tally
 
@@ -84,9 +86,12 @@ def summary(session: Session, store: ObjectStore, actor: Actor, project: Project
             sa.select(ComputeJob).where(ComputeJob.project_id == project.id).order_by(ComputeJob.created_at.desc())
         )
     }
-    total, inputs, images, other = Tally(), Tally(), Tally(), Tally()
-    for size in sif.stored(session, project.id):
+    total, inputs, images, imported, other = Tally(), Tally(), Tally(), Tally(), Tally()
+    for size in sif.built(session, project.id):
         total.add(size)
+        images.add(size)
+    for size in sif.imported(session, project.id):
+        imported.add(size)
         images.add(size)
     ws_tally: dict[uuid.UUID, Tally] = defaultdict(Tally)
     job_tally: dict[uuid.UUID, dict[str, Tally]] = defaultdict(lambda: defaultdict(Tally))
@@ -122,5 +127,6 @@ def summary(session: Session, store: ObjectStore, actor: Actor, project: Project
             if job.id in job_tally
         ],
         images=images,
+        imported=imported,
         other=other,
     )

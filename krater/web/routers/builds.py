@@ -105,7 +105,10 @@ def complete(request: Request, db_session: Db, body: Body):
         definition_build.complete(db_session, get_compute_store(), build, body.get("etags"))
         return {"ok": True}
 
-    return _answer(db_session, request, act)
+    answer = _answer(db_session, request, act)
+    if answer.status_code == status.HTTP_403_FORBIDDEN and definition_build.is_completed(db_session, _ticket(request)):
+        return JSONResponse({"ok": True})  # sent again: the first answer got lost
+    return answer
 
 
 __all__ = ["router", "script"]

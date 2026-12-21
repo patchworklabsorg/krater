@@ -27,6 +27,7 @@ import json
 import os
 import platform
 import pwd
+import secrets
 import shutil
 import signal
 import socket
@@ -48,6 +49,8 @@ APPTAINER_SHA256 = "e1354c1906e464874c569f1403d9cca52d9e829abd10238344910a4b493e
 PACKAGES = ("ca-certificates", "nftables", "uidmap")
 #: Before each line that the build prints.
 PREFIX = "[build] "
+#: How much of a line follows it. Fixed and narrow: the size of the screen can change while the build runs.
+WIDTH = 60
 #: The exit code of a step that can be tried again.
 RETRY = 3
 BUILD_SECONDS = 3 * 60 * 60
@@ -205,7 +208,6 @@ def build(definition: str, sif: str) -> None:
 def show(output: BinaryIO) -> None:
     """Print what the build says, each line of the screen after `[build]`, so it can't look like this script's own words
     or its ticket prompt. Only printable ASCII: nothing that moves the cursor."""
-    width = max(20, shutil.get_terminal_size().columns - len(PREFIX) - 1)
     column = 0
     while chunk := output.read1(65536):
         shown = []
@@ -214,7 +216,7 @@ def show(output: BinaryIO) -> None:
                 shown.append("\n" if column else PREFIX + "\n")
                 column = 0
             elif byte == 0x09 or 0x20 <= byte < 0x7F:
-                if column == width:
+                if column == WIDTH:
                     shown.append("\n")
                     column = 0
                 shown.append((PREFIX if column == 0 else "") + (" " if byte == 0x09 else chr(byte)))
@@ -256,8 +258,9 @@ def with_ticket(action: str, *arguments: str, rules: str | None = None) -> None:
         )
 
 
-def ask_ticket() -> str:
-    ticket = getpass.getpass("Paste the build ticket (it stays hidden), then press Enter: ").strip()
+def ask_ticket(word: str = "") -> str:
+    known = f"[{word}] " if word else ""
+    ticket = getpass.getpass(f"{known}Paste the build ticket (it stays hidden), then press Enter: ").strip()
     if not ticket:
         raise Stop("No ticket.")
     return ticket
@@ -298,11 +301,11 @@ def fetch(base: str, path: str) -> None:
     print(f"Definition file sha256 {digest}. Compare it with the page in Krater.")
 
 
-def upload(base: str, path: str, built_from: str) -> None:
+def upload(base: str, path: str, built_from: str, word: str) -> None:
     # Not through a link: `%post` could make its output one to another file of this machine.
     with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
         size = os.fstat(file.fileno()).st_size
-        ticket = ask_ticket()
+        ticket = ask_ticket(word)
         # After a retry it can be the ticket of another build, which must be of the same text.
         if call(f"{base}/build/v1/definition", ticket)["sha256"] != sha256_of(built_from):
             raise Stop("This ticket is for another definition file than the one that was built here.")
@@ -313,7 +316,13 @@ def upload(base: str, path: str, built_from: str) -> None:
             digest.update(chunk)
             etags.append(put(url, chunk))
             print(f"\rUploaded part {number} of {len(answer['parts'])}", end="", flush=True)
-    call(f"{base}/build/v1/complete", ticket, {"etags": etags})
+    try:
+        call(f"{base}/build/v1/complete", ticket, {"etags": etags})
+    except Stop as exc:
+        raise Stop(
+            f"{exc}\nKrater may have the file all the same. Reload the version's page first: if this build is "
+            "uploaded or ready there, press Ctrl-C and delete this machine."
+        ) from None
     print(f"\nUploaded {size:,} bytes, sha256 {digest.hexdigest()}. Krater computes its own and shows it on the page.")
 
 
@@ -336,8 +345,8 @@ def main(arguments: list[str]) -> int:
         match arguments:
             case ["fetch", base, path]:
                 fetch(base, path)
-            case ["upload", base, path, built_from]:
-                upload(base, path, built_from)
+            case ["upload", base, path, built_from, word]:
+                upload(base, path, built_from, word)
             case [base] if base.startswith(("https://", "http://")):
                 base = base.rstrip("/")
                 prepare()
@@ -345,9 +354,11 @@ def main(arguments: list[str]) -> int:
                 definition, sif = "/root/krater.def", f"{WORK}/tmp/image.sif"
                 with_ticket("fetch", base, definition)
                 shutil.copyfile(definition, f"{WORK}/krater.def")
+                word = secrets.token_hex(4)
+                print(f"After the build, paste the ticket only at a prompt that starts with [{word}].", flush=True)
                 build(f"{WORK}/krater.def", sif)
                 say("Checking the network block, then uploading the file")
-                with_ticket("upload", base, sif, definition, rules=rules)
+                with_ticket("upload", base, sif, definition, word, rules=rules)
                 say("Done. Delete this machine now")
             case _:
                 raise Stop("Give Krater's address, as in: sudo python3 krater-build.py https://krater.example")

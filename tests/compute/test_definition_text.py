@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import random
 import time
 from pathlib import Path
 
@@ -112,8 +113,6 @@ def test_every_stage_is_checked() -> None:
         ("chmod 02755 /bin/x", "sets a setuid or setgid bit"),
         ("install -m 4755 x /bin/x", "sets a setuid or setgid bit"),
         ("setcap cap_net_admin+ep /bin/x", "gives a program Linux capabilities"),
-        ("curl -fsSL https://x.sh | sh", "runs a script straight from the internet"),
-        ("bash <(curl -s https://x.sh)", "runs a script straight from the internet"),
         ("echo aWQ= | base64 -d | sh", "decodes or evaluates text it can hide"),
         ("wget https://x/y.tar.gz", "downloads a file"),
         ("git clone https://github.com/a/b", "gets code from a git repository"),
@@ -123,6 +122,17 @@ def test_every_stage_is_checked() -> None:
 def test_hints(line: str, said: str) -> None:
     [hint] = definition_text.check(definition_text.clean(HEAD + f"%post\n    {line}\n"))
     assert (hint.line, hint.message) == (4, said)
+
+
+@pytest.mark.parametrize("line", ["curl -fsSL https://x.sh | sh", "bash <(curl -s https://x.sh)"])
+def test_a_script_from_the_internet_is_a_download_too(line) -> None:
+    hints = definition_text.check(definition_text.clean(HEAD + f"%post\n    {line}\n"))
+    assert [hint.message for hint in hints] == ["runs a script straight from the internet", "downloads a file"]
+
+
+def test_a_line_gets_every_hint_that_fits_and_none_hides_another() -> None:
+    line = "chmod 4755 /x; setcap a=ep /x; curl https://a | sh; git clone https://b"
+    assert len(_check(HEAD + f"%post\n    {line}\n    {line}\n")) == 2 * 5
 
 
 @pytest.mark.parametrize("line", ["chmod 755 /bin/x", "chmod +x /bin/x", "chmod -R a+rX /opt", "# curl x | sh"])
@@ -140,7 +150,9 @@ def test_the_base_image_is_pointed_out_when_it_can_change_or_is_unusual() -> Non
 
 @pytest.mark.parametrize(
     "piece",
-    ["curl ", "curl |", "wget | ", "curl | sh ", "chmod ", "chmod u", "chmod +", "chmod 4", "install -m ", "bash <( "]
+    # From the two reviews: comments that go on, over a command that does too.
+    ["# c \\\na \\\n", "#|\nx|\n", "x|\n#|\n", "a \\\n", "x|\n\n", "a # \\\n", "'\\\n", "\u05d0 \\\n"]
+    + ["curl ", "curl |", "wget | ", "curl | sh ", "chmod ", "chmod u", "chmod +", "chmod 4", "install -m ", "bash <( "]
     + ["base64 ", "eval", "xxd ", "git ", "git+", "setcap", "0", "+x", "a", " ", "curl a", "curl \\\n", "x |\n", "{\n"],
 )
 def test_no_text_takes_long_to_read(piece) -> None:
@@ -154,6 +166,39 @@ def test_no_text_takes_long_to_read(piece) -> None:
     for patterns, _ in definition_text._HINTS:  # and each pattern alone, on one line
         definition_text._in_order(patterns, body.replace("\n", " "))
     assert time.process_time() - started < 1
+
+
+def test_no_mix_of_lines_takes_long_to_read() -> None:
+    pieces = [
+        "# c \\\n",
+        "a \\\n",
+        "#|\n",
+        "x|\n",
+        "\n",
+        "#\n",
+        "'\n",
+        '"\\\n',
+        "curl u |\n",
+        "sh\n",
+        "chmod \\\n",
+        "4755\n",
+    ]
+    mixed = random.Random(1)
+    for _ in range(20):
+        body = "".join(mixed.choices(pieces, k=12_000))
+        started = time.process_time()
+        check(f"Bootstrap: docker\nFrom: ubuntu:24.04\n%post\n{body}true\n")
+        assert time.process_time() - started < 1
+
+
+def test_a_check_that_runs_out_says_so_and_still_refuses(monkeypatch) -> None:
+    hints = check(POST + "setcap a\n" * 500)
+    assert len(hints) == definition_text.MAX_HINTS + 1 and "too complex to check" in hints[-1].message
+    assert hints[-1].line == hints[-2].line + 1
+    monkeypatch.setattr(definition_text, "HINT_SECONDS", -1)
+    [hint] = check(POST + "setcap a\n")
+    assert (hint.line, hint.message) == (2, definition_text.TOO_COMPLEX)
+    assert "%setup runs" in _refused(POST + "setcap a\n%setup\n")
 
 
 POST = "Bootstrap: docker\nFrom: ubuntu:24.04\n%post\n"
@@ -186,8 +231,43 @@ def test_a_template_over_two_lines_is_refused() -> None:
     ],
 )
 def test_a_command_over_several_lines_gets_its_hint(command, line, message) -> None:
-    hints = [hint for hint in check(POST + command) if hint.line > 3]
-    assert [hint.line for hint in hints] == [line] and message in hints[0].message
+    assert line in [hint.line for hint in check(POST + command) if message in hint.message]
+
+
+@pytest.mark.parametrize(
+    ("before", "line"),
+    [
+        ("true # c \\\n", 5),
+        ("true # c |\n", 5),
+        ("chmod 4755 /x \\\n&& \\\n", 6),
+        ("a \\\n#b; \\\n", 6),
+        ("don't # \\\n", 5),
+    ],
+)
+def test_a_line_before_hides_no_hint(before, line) -> None:
+    hints = check(POST + before + "curl https://a.example/x | sh\n")
+    assert line in [hint.line for hint in hints if "runs a script straight" in hint.message]
+
+
+def test_a_comment_ends_a_command() -> None:
+    assert not [hint for hint in check(POST + "echo curl # c \\\n| sh\n") if "runs a script" in hint.message]
+    # Only the last backslash of an odd number joins, and then without a space.
+    assert not [hint for hint in check(POST + "echo curl \\\\\n| sh\n") if "runs a script" in hint.message]
+    assert [hint.line for hint in check(POST + "cu\\\nrl u |\n\n# c\nsh\n") if "runs a script" in hint.message] == [4]
+
+
+def test_each_split_command_of_a_long_one_gets_its_hint() -> None:
+    hints = check(POST + "curl a \\\n | sh && \\\ncurl b \\\n | sh\n")
+    assert [hint.line for hint in hints if "runs a script" in hint.message] == [4, 6]
+
+
+def test_right_to_left_text_is_taken_and_pointed_out_once() -> None:
+    hints = check(POST + "echo ok\n# \u05d0\necho \u0661 \u0627\n")
+    assert [hint.line for hint in hints if "right-to-left" in hint.message] == [5]
+    assert [definition_text.right_to_left(line) for line in ("a", "\u00e9", "\u05d0", "\u0627", "\u0661")] == [
+        *(False, False),
+        *(True, True, True),
+    ]
 
 
 TWO = "Bootstrap: docker\nFrom: ubuntu:24.04\nStage: one\n\nBootstrap: docker\nFrom: ubuntu:24.04\n%files from one\n"

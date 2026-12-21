@@ -26,7 +26,7 @@ from typing import Protocol
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import runner_api
+from krater.compute import definition_text, runner_api, sif
 from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY
 from krater.models import DefinitionBuild, DefinitionFile, Project
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING, OPEN_BUILD_STATES
@@ -96,8 +96,9 @@ def key_for(build: DefinitionBuild) -> str:
 
 
 def lock_project(session: Session, project_id: uuid.UUID) -> None:
-    """Every change to a definition file or its builds takes the project's row lock first, as uploads and the scheduler
-    do, then the file's, then the build's. One order, so none waits for another in a circle."""
+    """Every change to a definition file or its builds takes the project's row lock first, as uploads do, then the
+    file's, then the build's. The scheduler locks its job before all of these. Nothing here or in
+    `krater.services.definition_files` locks a job, so none waits for another in a circle."""
     session.execute(sa.select(Project.id).where(Project.id == project_id).with_for_update())
 
 
@@ -127,6 +128,7 @@ def start(
         raise NotAllowed("Only an admin can start a build.")
     if not can_start(actor, definition):
         raise NotAllowed("An admin who isn't on the project's team starts its builds.")
+    definition_text.require_accepted(definition.content)
     # Weave and storage first: no row is locked while Krater waits for them.
     funding_holds.require_not_held(definition.project)
     clearance.require_team_cleared(session, weave_client, definition.project)
@@ -229,10 +231,15 @@ def begin_upload(
     project = build.definition.project
     quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
     # Under the project's row lock, so two uploads can't use the same space. Without this build's own earlier try.
-    used = runner_api.stored_total(session, store, project.id, now=now) - (build.upload_bytes or 0)
+    own = build.upload_bytes or 0
+    used = runner_api.stored_total(session, store, project.id, now=now) - own
     if used + size > quota:
+        images = sum(sif.built(session, project.id)) - own
         raise ValidationFailed(
-            {"size": f"The project's storage quota of {quota // 1024**3} GB doesn't have {size:,} bytes free."}
+            {
+                "size": f"The project's storage quota of {quota // 1024**3} GB doesn't have {size:,} bytes free. "
+                f"{used:,} bytes are used, {images:,} of them by images built from definition files."
+            }
         )
     key = key_for(build)
     if build.upload_id is not None:
@@ -260,8 +267,16 @@ def complete(session: Session, store: ObjectStore, build: DefinitionBuild, etags
     if not isinstance(etags, list) or len(etags) != parts:
         raise ValidationFailed({"etags": f"Send the ETag of each of the {parts} parts, in order."})
     runner_api.finish_upload(store, key_for(build), build.upload_id, etags)
-    build.state, build.ticket_hash, build.upload_id = BUILD_UPLOADED, None, None
+    # The hash stays, for `is_completed`. `authenticate` opens only a waiting build.
+    build.state, build.upload_id = BUILD_UPLOADED, None
     session.flush()
+
+
+def is_completed(session: Session, ticket: str) -> bool:
+    """Whether `ticket` was for a build whose file Krater has: the build machine sends `complete` again when it didn't
+    get the answer."""
+    state = session.scalar(sa.select(DefinitionBuild.state).where(DefinitionBuild.ticket_hash == _hash(ticket)))
+    return state in (BUILD_UPLOADED, BUILD_READY)
 
 
 # -- The worker's side ---------------------------------------------------------------------------------------------
@@ -387,6 +402,7 @@ __all__ = [
     "end_expired",
     "fail",
     "get_builder",
+    "is_completed",
     "key_for",
     "lock_project",
     "start",

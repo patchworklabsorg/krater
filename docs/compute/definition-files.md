@@ -36,7 +36,15 @@ answer 404, and a queued job that names a definition file fails. It doesn't depe
 - Every section and header the check doesn't know.
 
 The hints (a base without a digest, a script piped into a shell, a download, setuid bits and more) are common patterns
-only. The approval is a person's reading of the text.
+only. The approval is a person's reading of the text. Krater looks for each pattern on each line, and then in commands
+that go over more lines. It does this once, at submit, and stores the hints. It stops after 1 second of processor time
+or 200 hints, and then says that the file is too complex to check and must be read with care from that line on.
+
+Right-to-left letters and digits are allowed. A browser would move the signs around them, so the page shows every
+character in its stored order and marks each line that has them.
+
+A rule can be newer than a stored version. Nobody can approve or build a version that today's rules refuse. A reviewer
+can still refuse it, or revoke its approval.
 
 ## What an approval covers
 
@@ -59,7 +67,15 @@ header on three routes under `/build/v1/`, and opens nothing else in Krater:
 | `POST complete` | With the ETags. The ticket ends here |
 
 An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
-stores nothing. Every upload of the project, also from its jobs, counts its SIFs, and the Files page shows them.
+stores nothing. A `complete` that is sent again for the same build, because its answer got lost, gets the same answer.
+
+**Quota.** SIFs built from definition files count against the project's storage quota when somebody chooses to store
+more: a new build, or a member's upload of an input. They never stop a running job from saving its checkpoints, outputs
+or workspace. SIFs that Krater converted from a job's Docker image count in no quota, because the team doesn't choose
+them. The Files page shows both.
+
+Limit: a project can store up to its quota in SIFs and its quota again in its jobs' files, and nobody can delete a SIF
+yet. Issue #144 (retention) covers that.
 
 The upload is always multipart. Its URLs stop working when it completes, so nobody can change the file after Krater
 computed its sha256.
@@ -75,13 +91,15 @@ runs on it. As root it:
    NAT, reserved, multicast and cloud metadata addresses, over IPv4 and IPv6;
 3. asks for the ticket and fetches the text;
 4. runs `apptainer build` as a user without rights, in a process namespace of its own, without a terminal, for at most
-   3 hours. Each line of its output starts with `[build]` and has no control characters, so it can't pass for the
-   script's own words. Paste the ticket only at a prompt without `[build]`;
+   3 hours. Each line of its output starts with `[build]`, has at most 60 characters after it and no control
+   characters, so it can't pass for the script's own words. Before the build the script prints a random word. Paste the
+   ticket only at the prompt that starts with that word: `%post` can't know it;
 5. checks that the firewall rules are still exactly those of step 2. If not, it uploads nothing, and says to delete the
    VM and report it;
 6. asks for the ticket again and uploads. It asks again after a mistyped ticket or an outage, with the check of step 5
    before each try. When the ticket ended, a new build of the same version gives another one: the script checks that
-   it is for the text that was built.
+   it is for the text that was built. When the last answer got lost, the script says to look at the version's page
+   first: Krater may have the file already.
 
 The ticket isn't on the machine during the build. It isn't in the command, the shell history or a process's arguments.
 

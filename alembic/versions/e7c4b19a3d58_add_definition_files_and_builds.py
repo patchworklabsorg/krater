@@ -11,6 +11,7 @@ with `KRATER_COMPUTE_DEFINITION_FILES` off (the default) nothing writes them.
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 from alembic import op
 
@@ -28,6 +29,7 @@ def upgrade() -> None:
         sa.Column("version", sa.Integer(), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column("content_sha256", sa.String(length=64), nullable=False),
+        sa.Column("hints", postgresql.JSONB(astext_type=sa.Text()), server_default="[]", nullable=False),
         sa.Column("note", sa.Text(), nullable=True),
         sa.Column("state", sa.String(length=16), nullable=False),
         sa.Column("submitted_by_id", sa.UUID(), nullable=False),

@@ -669,7 +669,8 @@ Who can see them: everyone on the team, and admins. Reviewers see the job but no
 <a id="files"></a>
 Files stay in Krater's storage and count against the project's storage quota (`krater files <project>` shows it).
 Krater keeps no backup of them, so download what you need to keep. When the quota is full, saves of `/workspace` and
-jobs' uploads fail: delete workspaces you no longer need.
+jobs' uploads fail: delete workspaces you no longer need. Files built from your definition files count for new builds and
+for inputs you upload, and never stop a running job's uploads.
 
 **After the project ends** (completed or withdrawn), its checkpoints, outputs, logs and workspaces are deleted 30 days
 later by default. The exact date is posted in the project's channel when it finishes. Download everything you want to

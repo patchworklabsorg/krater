@@ -288,7 +288,8 @@ For an approved [definition file](compute-jobs.md#definition-files) of an approv
 3. Connect with `ssh -a`, so that your SSH agent stays at home. Start `tmux`, so that a lost connection doesn't
    end the build. Paste the command. Paste the ticket when the script asks, never at a line that starts with
    `[build]`: that is the file's own output.
-4. When the build ends, it asks for the ticket again and uploads the file. Within minutes the page shows the file's
+4. When the build ends, it asks for the ticket again and uploads the file. Paste it only if the prompt starts with the
+   word that the script printed before the build. Within minutes the page shows the file's
    sha256, or what is wrong with it.
 5. **Delete the VM**, also after a failure.
 

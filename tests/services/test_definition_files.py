@@ -131,6 +131,15 @@ def test_nobody_decides_about_their_own_projects_file(db_session, member, admin,
     assert definition_files.pending_for(db_session, admin) == [definition]
 
 
+def test_a_text_that_a_newer_rule_refuses_can_only_be_refused(db_session, member, admin, project) -> None:
+    definition = _submit(db_session, member, project)
+    definition.content += "    " + "x" * 2000 + "\n"
+    with pytest.raises(InvalidState, match="refuse this text today"):
+        _decide(db_session, admin, definition)
+    _decide(db_session, admin, definition, approve=False)
+    assert definition.state == "refused"
+
+
 def test_revoking_takes_an_approval_back(db_session, member, admin, project) -> None:
     definition = _submit(db_session, member, project)
     with pytest.raises(InvalidState, match="not approved"):
