@@ -94,4 +94,7 @@ the only code that talks to registries:
   as `localhost` or `*.internal`; it checks the registry, its token server, and every redirect (blobs redirect to a
   CDN) one hop at a time, and never sends the registry's token to a redirect;
 - checks the manifest and config against their digests;
-- caps every answer (1 MB for a manifest, 8 MB for a config) and times out after 10 seconds.
+- caps every answer (1 MB for a manifest, 8 MB for a config), and refuses one that is compressed for the way;
+- ends each question (a digest, an image's details or its size) within 20 seconds in all, with every request, redirect
+  and token it needs. A registry that took 8 seconds or more isn't asked again for five minutes, so the scheduler
+  doesn't wait for it on every pass; until then it counts as a registry that can't be asked.

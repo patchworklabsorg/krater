@@ -3,8 +3,12 @@ with a token), and refusing to reach hosts Krater must not."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import socket
+import threading
+import time
 
 import httpx
 import pytest
@@ -288,3 +292,156 @@ def test_an_oversized_answer_is_refused() -> None:
 
     with pytest.raises(RegistryError, match="too big"):
         LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public).inspect("ghcr.io/me/x:1")
+
+
+# --------------------------------------------------------------------------------------------------
+# The total time limit
+# --------------------------------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _slow_server(head: bytes, rest: bytes):
+    """A server that sends `head`, then `rest` slowly and without end."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def answer(conn: socket.socket) -> None:
+        with conn, contextlib.suppress(OSError):
+            conn.recv(65536)
+            conn.sendall(head)
+            while True:
+                conn.sendall(rest)
+                time.sleep(0.02)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=answer, args=(server.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.getsockname()[1]}/"
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(
+    ("head", "rest"),
+    [(b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"), (b"HTTP/1.1 200 OK\r\n\r\n", b" ")],
+    ids=["headers", "body"],
+)
+def test_a_request_ends_at_its_deadline(monkeypatch, head, rest) -> None:
+    monkeypatch.setattr("krater.registry._require_public", lambda url, resolve: 1)
+    began = time.monotonic()
+    with _slow_server(head, rest) as url, pytest.raises(RegistryError, match="too long"):
+        LiveRegistry()._send("GET", url, headers={}, limit=1000, deadline=began + 0.5)
+    assert time.monotonic() - began < 5
+
+
+ASKING = pytest.mark.parametrize("question", ["resolve_digest", "inspect", "image_size"])
+
+
+@ASKING
+def test_redirects_and_the_token_share_one_limit(monkeypatch, question) -> None:
+    monkeypatch.setattr("krater.registry.ANSWER_SECONDS", 0.5)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        time.sleep(0.2)
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"token": "t"})
+        if "authorization" not in request.headers:
+            return httpx.Response(401, headers={"www-authenticate": 'Bearer realm="https://ghcr.io/token"'})
+        return httpx.Response(307, headers={"location": str(request.url)})
+
+    with pytest.raises(RegistryError, match="too long"):
+        getattr(_registry(handler), question)("ghcr.io/me/x:1")
+    assert len(seen) <= 3
+
+
+@ASKING
+def test_the_caller_stops_waiting_for_a_step_that_cant_be_ended(monkeypatch, question) -> None:
+    monkeypatch.setattr("krater.registry.ANSWER_SECONDS", -0.8)  # the caller waits a second longer
+    free = threading.Event()
+
+    def resolve(host: str) -> list[str]:
+        free.wait(10)
+        return ["8.8.8.8"]
+
+    registry = _registry(lambda request: httpx.Response(500), resolve=resolve)
+    began = time.monotonic()
+    with pytest.raises(RegistryError, match="too long"):
+        getattr(registry, question)("ghcr.io/me/x:1")
+    assert time.monotonic() - began < 5
+    free.set()
+
+
+def test_a_slow_registry_isnt_asked_again_for_a_while(monkeypatch) -> None:
+    monkeypatch.setattr("krater.registry.SLOW_SECONDS", 0.1)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "slow.example.com":
+            time.sleep(0.15)
+        return httpx.Response(200, headers={"docker-content-digest": INDEX_DIGEST})
+
+    registry = _registry(handler)
+    assert registry.resolve_digest("slow.example.com/a/x:1") == INDEX_DIGEST
+    with pytest.raises(RegistryError, match="too slow") as refused:
+        registry.resolve_digest("slow.example.com/b/y:1")  # another image there
+    assert not isinstance(refused.value, ImageUnavailable)  # it says nothing about the image
+    assert registry.resolve_digest("ghcr.io/me/x:1") == INDEX_DIGEST  # another registry
+    assert seen == ["slow.example.com", "ghcr.io"]
+    registry._slow["slow.example.com"] = time.monotonic()  # the pause is over
+    assert registry.resolve_digest("slow.example.com/b/y:1") == INDEX_DIGEST
+
+
+def test_a_registry_that_fails_at_once_is_asked_again() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        return httpx.Response(503)
+
+    registry = _registry(handler)
+    for _ in range(2):
+        with pytest.raises(RegistryError, match="503"):
+            registry.resolve_digest("ghcr.io/me/x:1")
+    assert len(seen) == 2
+
+
+def test_a_hosts_addresses_share_the_time_left() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, headers={"docker-content-digest": INDEX_DIGEST})
+
+    _registry(handler).resolve_digest("one.example.com/me/x:1")
+    _registry(handler, resolve=lambda host: [PUBLIC] * 40).resolve_digest("many.example.com/me/x:1")
+    assert seen[0]["connect"] == seen[0]["read"] == 10
+    assert 0.4 < seen[1]["connect"] <= 0.5
+    assert seen[1]["read"] == 10
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "GZIP, identity", "br", "gzip, gzip"])
+def test_an_answer_in_an_encoding_krater_didnt_ask_for_is_refused_unread(encoding) -> None:
+    class Unread(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("read")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"content-encoding": encoding}, stream=Unread())
+
+    with pytest.raises(RegistryError, match="encoding"):
+        _registry(handler).image_size("ghcr.io/me/x:1")
+
+
+def test_an_encoded_error_still_counts_by_its_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, headers={"content-encoding": "br"}, stream=httpx.ByteStream(b"x"))
+
+    with pytest.raises(ImageUnavailable):
+        _registry(handler).image_size("ghcr.io/me/x:1")

@@ -14,18 +14,22 @@ image's registry for two things, through the Docker Registry HTTP API v2 with an
 An image reference can name any host, and Krater runs where it can reach internal services, so every request (the
 registry, its token server, and every redirect, such as a blob's to a CDN) goes only over HTTPS to a host whose every
 address is public (`_require_public`). Redirects are followed here, one at a time, never by httpx. Responses are
-size-capped and every request has a timeout. Private registries (that need a login) aren't supported: Krater has no
-credentials for them, and neither does the machine.
+size-capped, and each question ends within `ANSWER_SECONDS` in all. Private registries (that need a login) aren't
+supported: Krater has no credentials for them, and neither does the machine.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import json
 import re
 import socket
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -45,7 +49,14 @@ _INDEX_TYPES = {MANIFEST_TYPES[0], MANIFEST_TYPES[1]}
 #: Vast's machines.
 PLATFORM = ("linux", "amd64")
 
+#: For each connection attempt and each read.
 TIMEOUT_SECONDS = 10.0
+#: For one question in all: every request it takes, with their redirects and the token.
+ANSWER_SECONDS = 20.0
+#: A registry that took this long over one question isn't asked again for `SLOW_PAUSE_SECONDS`, so that the scheduler,
+#: which asks on every pass, doesn't wait for it each time.
+SLOW_SECONDS = 8.0
+SLOW_PAUSE_SECONDS = 300.0
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_CONFIG_BYTES = 8 << 20
 MAX_TOKEN_BYTES = 64 << 10
@@ -189,9 +200,10 @@ def _system_resolve(host: str) -> list[str]:
         raise RegistryError(f"{host} doesn't resolve: {exc}") from None
 
 
-def _require_public(url: str, resolve: Resolver) -> None:
+def _require_public(url: str, resolve: Resolver) -> int:
     """Refuse a URL that isn't HTTPS, has odd parts, or whose host has any address that isn't public. (DNS could still
-    change between this check and the connection; that would need control of the registry's DNS.)"""
+    change between this check and the connection; that would need control of the registry's DNS.) Returns how
+    many addresses the host has."""
     parts = urlsplit(url)
     if parts.scheme != "https":
         raise UnsafeHostError(f"Krater only talks to registries over HTTPS, not {parts.scheme or 'no scheme'}.")
@@ -206,6 +218,7 @@ def _require_public(url: str, resolve: Resolver) -> None:
         addresses = [ipaddress.ip_address(each) for each in resolve(host)]
     if not addresses or any(not address.is_global for address in addresses):
         raise UnsafeHostError(f"{host} isn't a public address, so Krater won't connect to it.")
+    return len(addresses)
 
 
 def _bearer_challenge(header: str) -> dict[str, str] | None:
@@ -213,6 +226,11 @@ def _bearer_challenge(header: str) -> dict[str, str] | None:
     if scheme.lower() != "bearer":
         return None
     return {key.lower(): value for key, value in re.findall(r'(\w+)="([^"]*)"', rest)}
+
+
+def _in_time(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise RegistryError("The registry took too long to answer.")
 
 
 class LiveRegistry:
@@ -226,40 +244,113 @@ class LiveRegistry:
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
         self._resolve = resolve
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+        self._timeout = timeout
+        # A connection for each request: `_open` can end only one it saw being made.
+        limits = httpx.Limits(max_keepalive_connections=0)
+        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False, limits=limits)
         self._tokens: dict[tuple[str, str], str] = {}
+        #: Slow registries, and until when (`time.monotonic`) not to ask them.
+        self._slow: dict[str, float] = {}
 
     def close(self) -> None:
         self._http.close()
 
     # --- requests -------------------------------------------------------------------------------------------------
 
-    def _send(self, method: str, url: str, *, headers: dict[str, str], limit: int) -> tuple[httpx.Response, bytes]:
-        """One request, following redirects here (each hop checked), reading at most `limit` bytes of the body."""
-        for _ in range(MAX_REDIRECTS + 1):
-            _require_public(url, self._resolve)
+    def _ask[T](self, ref: ImageRef, question: Callable[[float], T]) -> T:
+        """Answer `question(deadline)` within `ANSWER_SECONDS`. It runs in a thread of its own, so that the
+        caller stops waiting then whatever the request is doing (a name lookup, for one, can't be ended)."""
+        began = time.monotonic()
+        if self._slow.get(ref.api_host, began) > began:
+            raise RegistryError(f"{ref.registry} was too slow a moment ago; Krater will ask it again in a few minutes.")
+        deadline = began + ANSWER_SECONDS
+        answer: Future[T] = Future()
+
+        def work() -> None:
             try:
-                with self._http.stream(method, url, headers=headers) as response:
-                    if response.is_redirect:
-                        location = response.headers.get("location")
-                        if not location:
-                            raise RegistryError("The registry redirected without saying where.")
-                        url = urljoin(url, location)
-                        # A redirect goes to storage (a CDN): don't send the registry's token there.
-                        headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
-                        continue
-                    body = b""
-                    if method != "HEAD":
-                        for chunk in response.iter_bytes():
-                            body += chunk
-                            if len(body) > limit:
-                                raise RegistryError("The registry's answer is too big for Krater to read.")
-                    return response, body
-            except httpx.HTTPError as exc:
-                raise RegistryError(f"Couldn't reach {urlsplit(url).hostname}: {exc}") from None
+                answer.set_result(question(deadline))
+            except BaseException as exc:
+                answer.set_exception(exc)
+
+        threading.Thread(target=work, name="registry", daemon=True).start()
+        try:
+            return answer.result(timeout=ANSWER_SECONDS + 1)  # the requests end themselves at the deadline
+        except TimeoutError:
+            raise RegistryError("The registry took too long to answer.") from None
+        finally:
+            now = time.monotonic()
+            if now - began >= SLOW_SECONDS:
+                slow = {host: until for host, until in self._slow.copy().items() if until > now}
+                self._slow = {**slow, ref.api_host: now + SLOW_PAUSE_SECONDS}
+
+    @contextlib.contextmanager
+    def _open(
+        self, method: str, url: str, headers: dict[str, str], deadline: float, addresses: int
+    ) -> Iterator[httpx.Response]:
+        """One request that ends at `deadline` (`time.monotonic`), when a timer shuts its connection down. Before there
+        is a connection, the host's `addresses` share the time left. The caller checks the time as it reads the body."""
+        sockets: list[socket.socket] = []
+
+        def end() -> None:
+            for each in sockets[-1:]:
+                with contextlib.suppress(OSError):  # it may have ended by itself
+                    socket.socket.shutdown(each, socket.SHUT_RDWR)
+
+        def trace(event: str, info: dict) -> None:
+            if event.endswith(("connect_tcp.complete", "start_tls.complete")):
+                sockets.append(info["return_value"].get_extra_info("socket"))
+                if time.monotonic() >= deadline:  # the timer fired before there was a connection to end
+                    end()
+
+        timer = threading.Timer(max(0.0, deadline - time.monotonic()), end)
+        timer.daemon = True
+        timer.start()
+        share = max(0.0, deadline - time.monotonic()) / addresses
+        timeout = httpx.Timeout(self._timeout, connect=min(self._timeout, share))
+        # As stored, never compressed for the way: a size limit then counts what is really read.
+        headers = {**headers, "Accept-Encoding": "identity"}
+        try:
+            with self._http.stream(
+                method, url, headers=headers, timeout=timeout, extensions={"trace": trace}
+            ) as response:
+                yield response
+        except httpx.HTTPError as exc:
+            _in_time(deadline)
+            raise RegistryError(f"Couldn't reach {urlsplit(url).hostname}: {exc}") from None
+        finally:
+            timer.cancel()
+
+    def _send(
+        self, method: str, url: str, *, headers: dict[str, str], limit: int, deadline: float
+    ) -> tuple[httpx.Response, bytes]:
+        """One request, following redirects here (each hop checked), reading at most `limit` bytes of the body, until
+        `deadline`."""
+        for _ in range(MAX_REDIRECTS + 1):
+            addresses = _require_public(url, self._resolve)
+            _in_time(deadline)
+            with self._open(method, url, headers, deadline, addresses) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise RegistryError("The registry redirected without saying where.")
+                    url = urljoin(url, location)
+                    # A redirect goes to storage (a CDN): don't send the registry's token there.
+                    headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+                    continue
+                body = b""
+                if method != "HEAD" and response.status_code == 200:  # only the status of an error is used
+                    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                        raise RegistryError("The registry's answer is in an encoding Krater didn't ask for.")
+                    for chunk in response.iter_bytes():
+                        _in_time(deadline)
+                        body += chunk
+                        if len(body) > limit:
+                            raise RegistryError("The registry's answer is too big for Krater to read.")
+                _in_time(deadline)  # an answer cut off there can look finished
+                return response, body
         raise RegistryError("The registry redirected too many times.")
 
-    def _token(self, challenge: dict[str, str], ref: ImageRef) -> str:
+    def _token(self, challenge: dict[str, str], ref: ImageRef, deadline: float) -> str:
         realm = challenge.get("realm")
         if not realm:
             raise RegistryError("The registry asked for a login Krater can't do.")
@@ -268,7 +359,7 @@ class LiveRegistry:
         if challenge.get("service"):
             query["service"] = challenge["service"]
         url = realm + ("&" if "?" in realm else "?") + urlencode(query)
-        response, body = self._send("GET", url, headers={}, limit=MAX_TOKEN_BYTES)
+        response, body = self._send("GET", url, headers={}, limit=MAX_TOKEN_BYTES, deadline=deadline)
         if response.status_code in (401, 403):
             raise ImageUnavailable(
                 f"{ref.registry} wouldn't give an anonymous token ({response.status_code}): the image may be private."
@@ -282,7 +373,7 @@ class LiveRegistry:
             raise RegistryError(f"{ref.registry}'s token answer isn't one Krater can read.") from None
 
     def _registry_request(
-        self, method: str, ref: ImageRef, path: str, *, accept: str | None, limit: int
+        self, method: str, ref: ImageRef, path: str, *, accept: str | None, limit: int, deadline: float
     ) -> tuple[httpx.Response, bytes]:
         """A request to the registry's API, getting an anonymous token if it asks for one."""
         url = f"https://{ref.api_host}/v2/{ref.repository}/{path}"
@@ -290,16 +381,16 @@ class LiveRegistry:
         key = (ref.api_host, ref.repository)
         if key in self._tokens:
             headers["Authorization"] = f"Bearer {self._tokens[key]}"
-        response, body = self._send(method, url, headers=headers, limit=limit)
+        response, body = self._send(method, url, headers=headers, limit=limit, deadline=deadline)
         if response.status_code == 401:
             # No token yet, or the one kept from an earlier call has expired (the app keeps one LiveRegistry): get a
             # fresh one and ask once more. A 401 to a fresh token is the registry's answer.
             challenge = _bearer_challenge(response.headers.get("www-authenticate", ""))
             if challenge is None:
                 raise ImageUnavailable(f"{ref.registry} asked for a login Krater can't do: the image may be private.")
-            self._tokens[key] = self._token(challenge, ref)
+            self._tokens[key] = self._token(challenge, ref, deadline)
             headers["Authorization"] = f"Bearer {self._tokens[key]}"
-            response, body = self._send(method, url, headers=headers, limit=limit)
+            response, body = self._send(method, url, headers=headers, limit=limit, deadline=deadline)
         if response.status_code == 404:
             raise ImageUnavailable(f"{ref.registry} has no {ref.repository}:{ref.reference}.")
         if response.status_code in (401, 403):
@@ -316,19 +407,26 @@ class LiveRegistry:
         ref = parse_reference(image)
         if ref.digest:
             return ref.digest
-        accept = ", ".join(MANIFEST_TYPES)
-        response, _ = self._registry_request("HEAD", ref, f"manifests/{ref.reference}", accept=accept, limit=0)
+        return self._ask(ref, lambda deadline: self._digest(ref, deadline))
+
+    def _digest(self, ref: ImageRef, deadline: float) -> str:
+        accept, path = ", ".join(MANIFEST_TYPES), f"manifests/{ref.reference}"
+        response, _ = self._registry_request("HEAD", ref, path, accept=accept, limit=0, deadline=deadline)
         digest = response.headers.get("docker-content-digest", "")
         if _DIGEST_RE.match(digest):
             return digest
         # Some registries don't send the header on HEAD: hash the manifest itself.
-        path = f"manifests/{ref.reference}"
-        _, body = self._registry_request("GET", ref, path, accept=accept, limit=MAX_MANIFEST_BYTES)
+        _, body = self._registry_request("GET", ref, path, accept=accept, limit=MAX_MANIFEST_BYTES, deadline=deadline)
         return "sha256:" + hashlib.sha256(body).hexdigest()
 
-    def _manifest(self, ref: ImageRef, reference: str) -> tuple[str, dict, str]:
+    def _manifest(self, ref: ImageRef, reference: str, deadline: float) -> tuple[str, dict, str]:
         response, body = self._registry_request(
-            "GET", ref, f"manifests/{reference}", accept=", ".join(MANIFEST_TYPES), limit=MAX_MANIFEST_BYTES
+            "GET",
+            ref,
+            f"manifests/{reference}",
+            accept=", ".join(MANIFEST_TYPES),
+            limit=MAX_MANIFEST_BYTES,
+            deadline=deadline,
         )
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         if _DIGEST_RE.match(reference) and digest != reference:
@@ -340,9 +438,9 @@ class LiveRegistry:
         media_type = manifest.get("mediaType") or response.headers.get("content-type", "").split(";")[0]
         return digest, manifest, media_type
 
-    def _platform_manifest(self, ref: ImageRef) -> tuple[str, str | None, dict]:
+    def _platform_manifest(self, ref: ImageRef, deadline: float) -> tuple[str, str | None, dict]:
         """(the digest asked for, the linux/amd64 manifest's digest when that differs, that manifest)."""
-        digest, manifest, media_type = self._manifest(ref, ref.reference)
+        digest, manifest, media_type = self._manifest(ref, ref.reference, deadline)
         platform_digest = None
         if media_type in _INDEX_TYPES or "manifests" in manifest:
             wanted = next(
@@ -363,21 +461,27 @@ class LiveRegistry:
                     f"This image is built only for {', '.join(found) or 'other platforms'}, and Vast's machines are "
                     "linux/amd64. Build it with docker buildx build --platform linux/amd64, then push it again."
                 )
-            platform_digest, manifest, _ = self._manifest(ref, wanted["digest"])
+            platform_digest, manifest, _ = self._manifest(ref, wanted["digest"], deadline)
         return digest, platform_digest, manifest
 
     def image_size(self, image: str) -> int:
         """The linux/amd64 image's compressed size in bytes: the sum of its layers, from the manifest only."""
-        _, _, manifest = self._platform_manifest(parse_reference(image))
+        ref = parse_reference(image)
+        _, _, manifest = self._ask(ref, lambda deadline: self._platform_manifest(ref, deadline))
         return _layers_size(manifest)
 
     def inspect(self, image: str) -> ImageDetails:
         ref = parse_reference(image)
-        digest, platform_digest, manifest = self._platform_manifest(ref)
+        return self._ask(ref, lambda deadline: self._inspect(ref, deadline))
+
+    def _inspect(self, ref: ImageRef, deadline: float) -> ImageDetails:
+        digest, platform_digest, manifest = self._platform_manifest(ref, deadline)
         config_digest = (manifest.get("config") or {}).get("digest", "")
         if not _DIGEST_RE.match(config_digest):
             raise RegistryError("The image's manifest names no config Krater can read.")
-        _, body = self._registry_request("GET", ref, f"blobs/{config_digest}", accept=None, limit=MAX_CONFIG_BYTES)
+        _, body = self._registry_request(
+            "GET", ref, f"blobs/{config_digest}", accept=None, limit=MAX_CONFIG_BYTES, deadline=deadline
+        )
         if "sha256:" + hashlib.sha256(body).hexdigest() != config_digest:
             raise RegistryError("The image's config doesn't match its digest.")
         try:
