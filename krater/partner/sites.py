@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -195,7 +195,33 @@ def _instant(text: object, where: str) -> datetime:
         raise SitesError(f"{where}: {text!r} isn't a date and time") from None
     if value.tzinfo is None:
         raise SitesError(f"{where}: give a UTC offset with {text!r}")
-    return value.astimezone(UTC)
+    if value.year == datetime.max.year:
+        return datetime.max.replace(tzinfo=UTC)  # "until further notice": its last hours don't fit in UTC
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        raise SitesError(f"{where}: {text!r} is too long ago") from None
+
+
+def _list(raw: dict, key: str, code: str) -> list:
+    value = raw.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SitesError(f"{code}: {key} must be a list")
+    return value
+
+
+def _entry(raw: object, index: int) -> Site:
+    """`_site`, whose every failure is a `SitesError`: one entry must never stop the file, and with it every site."""
+    try:
+        return _site(raw, index)
+    except SitesError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - its text may quote the entry, so only its kind is kept
+        code = raw.get("code") if isinstance(raw, dict) else None
+        name = code if isinstance(code, str) and CODE_RE.fullmatch(code) else f"site {index}"
+        raise SitesError(f"{name}: can't read the entry ({type(exc).__name__})") from None
 
 
 def _site(raw: object, index: int) -> Site:
@@ -212,10 +238,10 @@ def _site(raw: object, index: int) -> Site:
         raise SitesError(f"{code}: token_sha256 must be a lowercase hex sha256")
     try:
         zone = ZoneInfo(str(raw.get("timezone", "")))
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a folder of zones
         raise SitesError(f"{code}: unknown timezone {raw.get('timezone')!r}") from None
     windows = []
-    for n, item in enumerate(raw.get("windows") or []):
+    for n, item in enumerate(_list(raw, "windows", code)):
         where = f"{code} window {n}"
         days = item.get("days") if isinstance(item, dict) else None
         if not isinstance(days, list) or not days or any(day not in DAYS for day in days):
@@ -223,7 +249,7 @@ def _site(raw: object, index: int) -> Site:
         start, end = _clock(item.get("start"), where), _clock(item.get("end"), where)
         windows.append(Window(days=frozenset(DAYS.index(day) for day in days), start=start, end=end))
     blackouts = []
-    for n, item in enumerate(raw.get("blackouts") or []):
+    for n, item in enumerate(_list(raw, "blackouts", code)):
         where = f"{code} blackout {n}"
         if not isinstance(item, dict):
             raise SitesError(f"{where}: expected an object")
@@ -248,7 +274,7 @@ def _site(raw: object, index: int) -> Site:
 def parse(data: object) -> Sites:
     if not isinstance(data, dict) or not isinstance(data.get("sites", []), list):
         raise SitesError('the sites file must be {"sites": [...]}')
-    sites = tuple(_site(raw, index) for index, raw in enumerate(data.get("sites", [])))
+    sites = tuple(_entry(raw, index) for index, raw in enumerate(data.get("sites", [])))
     codes = [site.code for site in sites]
     if len(set(codes)) != len(codes):
         raise SitesError("a code is listed twice")
@@ -261,26 +287,49 @@ def parse(data: object) -> Sites:
 def parse_each(data: object, last: Sites) -> Sites:
     """`parse` for a running Krater: a wrong entry affects its own site only. That site keeps its entry from `last`,
     the sites used so far, or isn't live when there is none. An entry that says it ended ends its site whatever else is
-    wrong with it, and a code or token listed twice stays with the first site that has it."""
+    wrong with it.
+
+    A code or token listed twice belongs to the entry that already had both in `last`, wherever it is in the file: a
+    copied token must not hand one site's machines and jobs to another. The other entry is a wrong one, and when `last`
+    can't tell, so are both."""
     if not isinstance(data, dict) or not isinstance(data.get("sites", []), list):
         raise SitesError('the sites file must be {"sites": [...]}')
-    found: dict[str, Site] = {}
+    entries: list[Site] = []
+    ended: set[str] = set()
     for index, raw in enumerate(data.get("sites", [])):
+        code = raw.get("code") if isinstance(raw, dict) else None
+        if isinstance(code, str) and raw.get("ended"):
+            ended.add(code)
         try:
-            site = _site(raw, index)
+            entries.append(_entry(raw, index))
         except SitesError as exc:
             logger.error("krater.partner: %s; the other sites aren't affected", exc)
-            code = raw.get("code") if isinstance(raw, dict) else None
-            site = last.get(code) if isinstance(code, str) else None
-            if site is not None and raw.get("ended"):
-                site = replace(site, ended=True)
-            if site is None:
-                continue
-        if site.code in found or any(site.token_sha256 == other.token_sha256 for other in found.values()):
-            logger.error("krater.partner: %s: its code or token is listed twice; only the first is used", site.code)
-            continue
-        found[site.code] = site
-    return Sites(tuple(found.values()))
+            before = last.get(code) if isinstance(code, str) else None
+            if before is not None:
+                entries.append(before)
+    # Whose each token was: a live site's before an ended one's.
+    owners = {site.token_sha256: site.code for site in sorted(last.sites, key=lambda site: not site.ended)}
+    found = []
+    for code in dict.fromkeys(site.code for site in entries):
+        mine = [site for site in entries if site.code == code]
+        others = {site.token_sha256 for site in entries if site.code != code}
+        candidates = mine
+        if len(mine) > 1:
+            logger.error("krater.partner: %s is listed twice; the other sites aren't affected", code)
+            candidates = [site for site in mine if owners.get(site.token_sha256) == code]
+        site = candidates[0] if len(candidates) == 1 else None
+        if site is not None and site.token_sha256 in others and owners.get(site.token_sha256) != code:
+            logger.error("krater.partner: %s: its token is another site's too; not using this entry", code)
+            site = None
+        if site is None:
+            before = last.get(code)
+            if before is not None and before.token_sha256 not in others:
+                site = before
+        if code in ended:
+            site = replace(site or mine[0], ended=True)
+        if site is not None:
+            found.append(site)
+    return Sites(tuple(found))
 
 
 def load(path: str) -> Sites:
@@ -295,6 +344,8 @@ def _read(path: str) -> object:
         raise SitesError(f"can't read the partner sites file: {exc.strerror}") from None
     except json.JSONDecodeError as exc:
         raise SitesError(f"the partner sites file isn't JSON: line {exc.lineno}") from None
+    except (ValueError, RecursionError):  # not UTF-8, or nested without end
+        raise SitesError("the partner sites file isn't JSON") from None
 
 
 _loaded: tuple[str, float, Sites] | None = None
@@ -330,33 +381,67 @@ def current(path: str) -> Sites:
 class BusyTimes:
     """Busy times from each site's busy source, cached for `BUSY_CACHE`. When a source fails, its last answer is used;
     with none, `known` is false and the caller doesn't start anything there. A failure is not tried again for
-    `BUSY_CACHE` either, so a source that can't be imported doesn't fill the log."""
+    `BUSY_CACHE` either, so a source that can't be imported doesn't fill the log.
+
+    Each site's source is asked once at a time, on a thread of its own, and a caller waits at most `BUSY_TIMEOUT`: a
+    source that hangs must not hold up every other site and provider. While it is being asked, everyone else gets its
+    last answer (or unknown) at once, and one that never returns keeps its one thread and is never asked again."""
 
     def __init__(self, resolve: Callable[[str], BusyFunction] | None = None) -> None:
         self._resolve = resolve or _import_source
+        self._lock = Lock()
         self._cache: dict[str, tuple[datetime, list[Span]]] = {}
         self._failed: dict[str, datetime] = {}
+        self._asking: set[str] = set()
 
     def get(self, site: Site, now: datetime) -> tuple[list[Span], bool]:
         if site.busy_source is None:
             return [], True
-        cached = self._cache.get(site.code)
-        if cached is not None and now - cached[0] < BUSY_CACHE:
-            return cached[1], True
-        failed = self._failed.get(site.code)
-        if failed is not None and now - failed < BUSY_CACHE:
-            return (cached[1], True) if cached is not None else ([], False)
+        thread = Thread(target=self._run, args=(site, now), name="krater-partner-busy", daemon=True)
+        with self._lock:
+            cached, failed = self._cache.get(site.code), self._failed.get(site.code)
+            fresh = cached is not None and now - cached[0] < BUSY_CACHE
+            waiting = failed is not None and now - failed < BUSY_CACHE
+            if fresh or waiting or site.code in self._asking:
+                return self._last(site.code)
+            self._asking.add(site.code)
+            try:
+                thread.start()
+            except RuntimeError:  # the process has no thread left
+                self._asking.discard(site.code)
+                self._failed[site.code] = now
+                logger.exception("krater.partner: %s: can't ask the busy source", site.code)
+                return self._last(site.code)
+        thread.join(BUSY_TIMEOUT.total_seconds())
+        with self._lock:
+            if site.code in self._asking:
+                self._failed[site.code] = now
+                logger.error(
+                    "krater.partner: %s: the busy source gave no answer in %.0f seconds",
+                    site.code,
+                    BUSY_TIMEOUT.total_seconds(),
+                )
+            return self._last(site.code)
+
+    def _last(self, code: str) -> tuple[list[Span], bool]:
+        cached = self._cache.get(code)
+        return (cached[1], True) if cached is not None else ([], False)
+
+    def _run(self, site: Site, now: datetime) -> None:
+        """Ask the source and keep its answer, also one that comes after the caller stopped waiting."""
         try:
-            spans = _in_time(lambda: self._ask(site, now))
+            spans = self._ask(site, now)
         except Exception:  # noqa: BLE001 - a private module may raise anything; it must not stop the pass
             logger.exception("krater.partner: %s: the busy source failed", site.code)
-            self._failed[site.code] = now
-            if cached is not None:
-                return cached[1], True
-            return [], False
-        self._cache[site.code] = (now, spans)
-        self._failed.pop(site.code, None)
-        return spans, True
+            with self._lock:
+                self._failed[site.code] = now
+        else:
+            with self._lock:
+                self._cache[site.code] = (now, spans)
+                self._failed.pop(site.code, None)
+        finally:
+            with self._lock:
+                self._asking.discard(site.code)
 
     def _ask(self, site: Site, now: datetime) -> list[Span]:
         source = self._resolve(site.busy_source)
@@ -365,28 +450,6 @@ class BusyTimes:
             for start, end in source(site.code, now - timedelta(days=1), now + HORIZON)
             if end > start
         ]
-
-
-def _in_time(ask: Callable[[], list[Span]]) -> list[Span]:
-    """`ask`'s answer, within `BUSY_TIMEOUT`: a source that hangs must not hold up every other site and provider. Its
-    thread is left behind; a failed source is asked again only after `BUSY_CACHE`, so they don't pile up fast."""
-    answer: list[list[Span]] = []
-    failure: list[Exception] = []
-
-    def run() -> None:
-        try:
-            answer.append(ask())
-        except Exception as exc:  # noqa: BLE001 - raised again below, in the caller's thread
-            failure.append(exc)
-
-    thread = Thread(target=run, name="krater-partner-busy", daemon=True)
-    thread.start()
-    thread.join(BUSY_TIMEOUT.total_seconds())
-    if failure:
-        raise failure[0]
-    if not answer:
-        raise TimeoutError(f"no answer in {BUSY_TIMEOUT.total_seconds():.0f} seconds")
-    return answer[0]
 
 
 def _utc(value: datetime) -> datetime:

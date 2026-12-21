@@ -34,6 +34,10 @@ it for the windows. Krater reads it again when it changes, so a new window or bl
 file is not JSON, Krater keeps the last good file and logs an error. A wrong entry (also one with an unknown key)
 affects only its own site: that site keeps its last good entry, or is not live if it has none.
 
+Never list a code or a token twice. If you do, the entry that already had both keeps them, wherever it is in the file,
+and the other counts as a wrong entry. When Krater can't tell whose they are, for example after a restart, it uses
+neither. So a copied token never gives one site's machines and jobs to another.
+
 ```json
 {
   "sites": [
@@ -54,12 +58,14 @@ affects only its own site: that site keeps its last good entry, or is not live i
   its `days` at `start`, and ends at `end` on the same day, or on the next day when `end` is at or before `start`.
   Windows that touch are one span.
 - **`blackouts`**: one-off times when the machines are not free, such as the partner's own scheduled use. Each needs
-  a UTC offset.
+  a UTC offset. For "until further notice", give an `end` in the year 9999.
 - **`busy_source`** (optional): `module:function` of a private Python module on the path of both the worker and the
   portal (the portal reads it for the agent's `stop_by`), for example one that
   reads the partner's own calendar. Krater calls `function(code, start, end)` with UTC datetimes, and the
   function returns `(start, end)` pairs of busy times, with time zones. Krater subtracts them like blackouts and keeps
-  each answer for 10 minutes. When the source fails or gives no answer in 15 seconds, Krater uses its last answer, and tries again after 10 minutes.
+  each answer for 10 minutes. When the source fails or gives no answer in 15 seconds, Krater uses its last answer, and
+  tries again after 10 minutes. It asks a site's source one call at a time: one that never returns is not asked again
+  until the portal or worker restarts.
   When it has no answer yet, Krater starts nothing at that site. Keep the module itself out of this repository.
 
 ## Several partners
@@ -77,8 +83,10 @@ notional rates follow each machine's own GPU model, count, memory, CUDA version 
 
 To end a partner, set `"ended": true`. Its token stops working and its jobs move. Leave the entry in the file.
 
-**Which projects.** An admin turns on partner compute for a project as a whole, so the project may run at every live
-site. There is no choice per site yet.
+**Before a second partner goes live, build a choice of sites per project.** There is none yet. An admin turns on
+partner compute for a project as a whole, so every project that already has it may run at a new site too, as soon as
+the site's entry is in the file and its first machine polls. No further step asks anyone. Until that choice exists,
+keep one live site: leave a second one out of the sites file, or give it no `windows`, so that it gets no jobs.
 
 **To add a new type of partner** (machines that run Docker, a batch scheduler, a cloud account): register another
 provider with its own `ProviderInfo` flags and its own client ([providers.md](providers.md)). `runs_sif`, `ends_on_exit`
@@ -172,13 +180,15 @@ The request:
 ```
 
 - `machine` is an opaque id the agent chooses. Never use a host name.
-- Every GPU of a machine is one model.
+- Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
+  its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took it back).
   The last two are final: Krater ignores a later `starting` or `running` for the same job.
-- Report a job until its process has stopped, also after `stop`: its GPUs stay held until then.
+- Report a job until all its processes are gone, also after `stop` and after `exited`: its GPUs stay held until the
+  first poll without it. An agent that stops reporting a job too soon lets another job start on the same GPUs.
 
 The answer:
 
@@ -194,6 +204,8 @@ The answer:
 - `jobs` is the work Krater gives the machine now. `env` holds the runner's token. It comes with every answer until
   the agent first reports the job, and then Krater drops its copy.
   The same job comes back in each answer until it ends: start a job only once, by its `id`.
+- `gpu_indexes` are positions in the `gpus` list of the same machine's poll, from 0. They are not the driver's GPU
+  numbers: the agent maps each position to a physical GPU by its UUID, and keeps the order of `gpus` between polls.
 - `project` is the id of the job's project. The agent gives a job the shared folder of that project only.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
@@ -207,15 +219,19 @@ Not ready yet: the machine agent and the host-side runner don't exist. Do these 
 | Step | Who |
 | --- | --- |
 | 1. Merge and deploy the provider, the SIF delivery, the runner's host mode and the agent | Jasper or Adam |
-| 2. Turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)) | Jasper |
-| 3. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
-| 4. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
-| 5. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
-| 6. Agree the windows, then set up each machine as root, once | the site's admin, or Jasper with their approval |
-| 7. Test on one machine, from inside a job: the internet works; the partner's network, private, link-local and metadata addresses don't | Jasper, with the site's admin |
-| 8. Start the agents, and check `/admin/compute/partner` | Jasper |
-| 9. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
-| 10. Allow `partner` for the real project. It must be approved, and its team verified | a Krater admin (Jasper or Adam) |
+| 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. Production's is capped at 50 GB for all projects together, on a disk with 36 GB free (2026-12-21) | Jasper decides |
+| 3. Turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)) | Jasper |
+| 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
+| 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
+| 6. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
+| 7. Agree the windows, then set up each machine as root, once | the site's admin, or Jasper with their approval |
+| 8. Test on one machine, from inside a job: the internet works; the partner's network, private, link-local and metadata addresses don't | Jasper, with the site's admin |
+| 9. Start the agents, and check `/admin/compute/partner` | Jasper |
+| 10. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
+| 11. Allow `partner` for the real project. It must be approved, and its team verified | a Krater admin (Jasper or Adam) |
+| 12. Set the real project's limits on `/admin/compute/projects/{id}`: "Machines at once" (4 by default) to at least the number of jobs that must run together, for example 15, and the storage quota (50 GB by default) to what their checkpoints need. The checkpoints of all its jobs share the quota, and past it uploads are refused | a Krater admin who is not on the project's team |
+| 13. Grant enough budget. Until it ends, each job holds its hourly rate times its maximum runtime, and the next jobs wait for budget | a Krater admin |
+| 14. Submit the jobs with a realistic maximum runtime: a long one holds budget that other jobs need | the project's team |
 
 To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
 is running.

@@ -76,7 +76,8 @@ class Poll:
 def _text(value: object, limit: int) -> str | None:
     if value is None:
         return None
-    text = str(value).replace("\x00", "").strip()  # Postgres refuses a NUL
+    # Postgres takes no NUL and no half of a surrogate pair (JSON can carry both).
+    text = str(value).replace("\x00", "").encode("utf-8", "ignore").decode("utf-8").strip()
     return text[:limit] or None
 
 
@@ -190,7 +191,7 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
         row.launch_env = None
         if item.phase == "running" and row.running_at is None:
             row.running_at = now
-        if not report.available:
+        if not report.available and row.agent_phase not in ENDING_PHASES:
             # Told to stop below: it stays ended even if the machine is free again before the next pass.
             row.agent_phase = "interrupted"
         if item.detail and item.phase in ENDING_PHASES:

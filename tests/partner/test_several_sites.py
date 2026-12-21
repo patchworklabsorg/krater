@@ -118,6 +118,13 @@ def test_each_site_is_open_by_its_own_windows_time_zone_and_blackouts(db_session
         {"windows": [{"days": ["someday"], "start": "00:00", "end": "01:00"}]},
         {"blackout": []},  # misspelt
         {"token_sha256": "short"},
+        {"windows": 1},
+        {"windows": True},
+        {"windows": 0},
+        {"blackouts": 5},
+        {"blackouts": {"start": "2026-10-13T11:00:00+00:00"}},
+        {"blackouts": [{"start": "0001-01-01T00:00:00+01:00", "end": "2026-10-13T11:00:00+00:00"}]},
+        {"timezone": "America"},  # a folder of zones, not a zone
     ],
 )
 def test_a_wrong_entry_affects_only_its_own_site(wrong: dict) -> None:
@@ -140,13 +147,113 @@ def test_a_site_that_ended_stays_ended_with_a_wrong_entry() -> None:
     assert found.for_token(_token(BERLIN)).code == BERLIN
 
 
-def test_a_token_listed_twice_stays_with_the_first_site() -> None:
-    copied = _entries()[0]["token_sha256"]
+def test_a_blackout_until_further_notice_closes_its_site_for_good() -> None:
+    blackout = {"start": "2026-10-13T11:00:00+00:00", "end": "9999-12-31T23:59:00-05:00"}
+    site = _sites(PTN_2222={"blackouts": [blackout]}).get(ALWAYS)
 
-    found = sites.parse_each({"sites": _entries(PTN_3333={"token_sha256": copied})}, Sites())
+    assert site.open_until(NOW - timedelta(hours=2)) == NOW - timedelta(hours=1)
+    assert site.open_until(NOW) is None and site.open_until(NOW + timedelta(days=3650)) is None
 
-    assert found.for_token(_token(TOKYO)).code == TOKYO and found.get(BERLIN) is None
-    assert found.for_token(_token(ALWAYS)).code == ALWAYS
+
+def test_an_unforeseen_error_in_an_entry_affects_only_its_own_site(monkeypatch) -> None:
+    read, last = sites._site, _last()
+
+    def broken(raw, index):
+        if raw["code"] == ALWAYS:
+            raise RuntimeError(f"holds {raw['token_sha256']}")
+        return read(raw, index)
+
+    logged = []
+    monkeypatch.setattr(sites, "_site", broken)
+    monkeypatch.setattr(sites.logger, "error", lambda text, *args: logged.append(text % args))
+
+    assert [site.code for site in sites.parse_each({"sites": _entries()}, Sites()).sites] == [TOKYO, BERLIN]
+    assert sites.parse_each({"sites": _entries()}, last).get(ALWAYS) == last.get(ALWAYS)
+    # The log names the site and the kind of error, never what the entry holds.
+    assert _entries()[1]["token_sha256"] not in "".join(logged)
+    assert ALWAYS in logged[0] and "RuntimeError" in logged[0]
+
+
+def _last() -> Sites:
+    """The three sites as they were used so far."""
+    return sites.parse({"sites": _entries()})
+
+
+@pytest.mark.parametrize("copy_first", [True, False])
+def test_a_copied_token_stays_with_the_site_that_had_it(copy_first: bool) -> None:
+    tokyo, always, berlin = _entries()
+    berlin["token_sha256"] = tokyo["token_sha256"]
+    data = {"sites": [berlin, always, tokyo] if copy_first else [tokyo, always, berlin]}
+
+    # A new site was given Tokyo's token by mistake: it isn't live, and Tokyo's agents still speak for Tokyo.
+    new = sites.parse_each(data, sites.parse({"sites": _entries()[:2]}))
+    assert new.for_token(_token(TOKYO)).code == TOKYO and new.get(BERLIN) is None
+    assert new.for_token(_token(ALWAYS)).code == ALWAYS
+
+    # A site that ran before keeps its last good entry, as with any other wrong entry.
+    running = sites.parse_each(data, _last())
+    assert running.for_token(_token(TOKYO)).code == TOKYO
+    assert running.for_token(_token(BERLIN)).code == BERLIN
+
+
+@pytest.mark.parametrize("copy_first", [True, False])
+def test_a_token_listed_twice_belongs_to_neither_when_krater_cant_tell_whose_it_is(copy_first: bool) -> None:
+    tokyo, always, berlin = _entries()
+    berlin["token_sha256"] = tokyo["token_sha256"]
+
+    found = sites.parse_each({"sites": [berlin, always, tokyo] if copy_first else [tokyo, always, berlin]}, Sites())
+
+    assert found.for_token(_token(TOKYO)) is None
+    assert [site.code for site in found.sites] == [ALWAYS]
+
+
+@pytest.mark.parametrize("copy_first", [True, False])
+def test_a_code_listed_twice_stays_with_the_entry_that_has_its_token(copy_first: bool) -> None:
+    tokyo, always, berlin = _entries()
+    copy = {**always, "code": TOKYO, "token_sha256": hashlib.sha256(b"new").hexdigest()}
+    data = {"sites": [copy, tokyo, berlin] if copy_first else [tokyo, copy, berlin]}
+
+    running = sites.parse_each(data, _last())
+    assert running.get(TOKYO) == _last().get(TOKYO) and running.for_token("new") is None
+    assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
+
+
+def test_the_same_site_listed_twice_keeps_its_last_good_entry() -> None:
+    tokyo = _entries()[0]
+    data = {"sites": [{**tokyo, "windows": []}, {**tokyo, "timezone": "UTC"}]}
+
+    assert sites.parse_each(data, _last()).sites == (_last().get(TOKYO),)
+
+
+@pytest.mark.parametrize("ended_first", [True, False])
+def test_an_ended_entry_ends_its_site_also_when_it_is_listed_twice(ended_first: bool) -> None:
+    tokyo = _entries()[0]
+    ended = {**tokyo, "ended": True}
+    data = {"sites": [ended, tokyo] if ended_first else [tokyo, ended]}
+
+    for last in (_last(), Sites()):
+        found = sites.parse_each(data, last)
+        assert found.for_token(_token(TOKYO)) is None and TOKYO in found.codes
+
+
+def test_an_ended_sites_token_never_becomes_another_sites() -> None:
+    tokyo, always, berlin = _entries()
+    tokyo["ended"], berlin["token_sha256"] = True, tokyo["token_sha256"]
+
+    for last in (sites.parse({"sites": _entries()[:2]}), Sites()):
+        found = sites.parse_each({"sites": [berlin, always, tokyo]}, last)
+        assert found.for_token(_token(TOKYO)) is None
+        assert found.for_token(_token(ALWAYS)).code == ALWAYS
+
+
+def test_a_file_that_isnt_text_keeps_the_last_good_one(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "sites.json"
+    path.write_text(json.dumps({"sites": _entries()}))
+    good = sites.current(str(path))
+    path.write_bytes(b"\xff\xfe\x00")
+    monkeypatch.setattr(sites, "_loaded", (str(path), -2.0, good))  # as if its time had changed
+
+    assert sites.current(str(path)) is good
 
 
 def test_the_running_file_keeps_the_other_sites_when_one_entry_goes_wrong(tmp_path) -> None:
@@ -194,6 +301,74 @@ def test_a_busy_source_that_hangs_is_a_failure_and_doesnt_hold_up_the_others(db_
         assert _codes(make_client(db_session, found, Clock(NOW), busy=source)) == [ALWAYS, BERLIN]
     finally:
         release.set()
+
+
+def test_a_hanging_busy_source_gets_one_thread_however_many_ask(monkeypatch) -> None:
+    monkeypatch.setattr(sites, "BUSY_TIMEOUT", timedelta(milliseconds=50))
+    release, calls = threading.Event(), []
+
+    def hangs(code, start, end):
+        calls.append(code)
+        release.wait(30)
+        return []
+
+    site = _sites(PTN_1111={"busy_source": "a:hangs"}).get(TOKYO)
+    source = BusyTimes(resolve=lambda spec: hangs)
+    answers = []
+    callers = [threading.Thread(target=lambda: answers.append(source.get(site, NOW))) for _ in range(10)]
+    try:
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(10)
+        assert answers == [([], False)] * 10  # unknown: nothing new starts there
+        # It still hangs after the time to try again: no second thread.
+        assert source.get(site, NOW + 2 * sites.BUSY_CACHE) == ([], False)
+        assert calls == [TOKYO]
+    finally:
+        release.set()
+
+
+def test_while_a_busy_source_is_asked_others_get_its_last_answer_at_once() -> None:
+    entered, release = threading.Event(), threading.Event()
+    old, new = [(NOW, NOW + timedelta(hours=1))], [(NOW, NOW + timedelta(hours=2))]
+    state = {"slow": False}
+
+    def busy(code, start, end):
+        if not state["slow"]:
+            return old
+        entered.set()
+        release.wait(10)
+        return new
+
+    site = _sites(PTN_1111={"busy_source": "a:busy"}).get(TOKYO)
+    source = BusyTimes(resolve=lambda spec: busy)
+    assert source.get(site, NOW) == (old, True)
+    state["slow"], later, answers = True, NOW + sites.BUSY_CACHE, []
+    asking = threading.Thread(target=lambda: answers.append(source.get(site, later)))
+    asking.start()
+    try:
+        assert entered.wait(10)
+        assert source.get(site, later) == (old, True)
+    finally:
+        release.set()
+    asking.join(10)
+    assert answers == [(new, True)]
+
+
+def test_an_answer_after_the_time_limit_is_used_from_then_on(monkeypatch) -> None:
+    monkeypatch.setattr(sites, "BUSY_TIMEOUT", timedelta(milliseconds=20))
+    release = threading.Event()
+    span = [(NOW, NOW + timedelta(hours=1))]
+    site = _sites(PTN_1111={"busy_source": "a:late"}).get(TOKYO)
+    source = BusyTimes(resolve=lambda spec: lambda code, start, end: release.wait(10) and span)
+
+    assert source.get(site, NOW) == ([], False)
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "krater-partner-busy":
+            thread.join(10)
+    assert source.get(site, NOW) == (span, True)
 
 
 # -- Isolation -------------------------------------------------------------------------------------------------------

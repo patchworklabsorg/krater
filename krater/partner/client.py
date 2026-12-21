@@ -13,9 +13,9 @@ database. A database error is `PartnerUnavailableError`, as a cloud's timeout wo
   agent stops reporting, the partner takes the machine back, the job's process ended, or the site's window has closed.
   While it runs, `Instance.ends_at` says when the window closes, so the scheduler saves the job's checkpoints and ends
   it in time.
-- **Destroying** ends the assignment at once; the agent stops the job on its next poll. Its GPUs stay held until
-  then (`released_at`), also when the partner took the machine back, so a new job never shares a GPU with one still
-  stopping.
+- **Destroying** ends the assignment at once; the agent stops the job on its next poll. Its GPUs stay held until the
+  agent no longer reports the job (`released_at`), also when it said `exited` or the partner took the machine back,
+  so a new job never shares a GPU with one still stopping.
 - **Members** see only fixed text about a job's machine: what the agent says (`agent_detail`) is free text that may
   name the partner's hosts or paths, so it stays on the assignment and in the log.
 
@@ -317,8 +317,8 @@ class PartnerClient:
                 return False
             assignment.ended_at = self._clock()
             assignment.launch_env = None
-            if assignment.delivered_at is None or assignment.agent_phase == "exited":
-                assignment.released_at = assignment.ended_at  # nothing runs on its GPUs
+            if assignment.delivered_at is None:
+                assignment.released_at = assignment.ended_at  # no agent ever got it: nothing runs on its GPUs
             logger.info("krater.partner: %s: ended %s", assignment.machine.site_code, assignment.label)
             return True
 

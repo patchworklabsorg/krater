@@ -412,6 +412,18 @@ def test_a_job_the_partner_took_back_stays_ended_while_the_agent_is_still_stoppi
     assert client.show_instance(row.provider_instance_id).phase is Phase.GONE
 
 
+def test_a_job_that_exited_stays_exited_when_the_partner_then_takes_the_machine_back(
+    db_session, member, project, partner
+) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job, row, first = _running(db_session, member, project, partner)
+    poll(db_session, sites, NOW + timedelta(minutes=2), jobs=report(first, "exited"))
+
+    poll(db_session, sites, NOW + timedelta(minutes=3), available=False, jobs=report(first, "exited"))
+
+    assert _assignment(db_session, row).agent_phase == "exited"
+
+
 def test_a_gpu_the_partner_took_back_stays_held_until_the_agent_stops_the_job_on_it(
     db_session, member, project, partner
 ) -> None:  # noqa: F811
@@ -424,4 +436,33 @@ def test_a_gpu_the_partner_took_back_stays_held_until_the_agent_stops_the_job_on
     poll(db_session, sites, clock.now, jobs=report(first, "running"))  # free again, not stopped yet
     assert _offers(client, num_gpus=2) == []
     poll(db_session, sites, clock.now + timedelta(seconds=30))
+    assert len(_offers(client, num_gpus=2)) == 1
+
+
+def test_a_gpu_stays_held_after_exited_until_the_agent_stops_reporting_the_job(
+    db_session, member, project, partner
+) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job, row, first = _running(db_session, member, project, partner)
+    clock.now = NOW + timedelta(minutes=2)
+    poll(db_session, sites, clock.now, jobs=report(first, "exited"))
+    client.destroy_instance(row.provider_instance_id)
+
+    # `exited` may be wrong, and the job's processes may still be there: another job must not get its GPU yet.
+    assert _offers(client, num_gpus=2) == []
+    poll(db_session, sites, clock.now, jobs=report(first, "exited"))
+    assert _offers(client, num_gpus=2) == []
+    poll(db_session, sites, clock.now + timedelta(seconds=30))
+    assert len(_offers(client, num_gpus=2)) == 1
+
+
+def test_a_job_no_agent_ever_got_frees_its_gpus_at_once(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    assert _offers(client, num_gpus=2) == []
+
+    client.destroy_instance(_instance(db_session, job).provider_instance_id)
+
     assert len(_offers(client, num_gpus=2)) == 1

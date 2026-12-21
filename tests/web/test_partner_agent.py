@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 import sqlalchemy as sa
@@ -110,6 +111,18 @@ def test_a_site_may_register_only_so_many_machines(client, sites_file, monkeypat
     response = _poll(client, {**BODY, "machine": "m-2"})
 
     assert response.status_code == 422 and "machine" in response.json()["fields"]
+
+
+def test_text_postgres_cant_store_is_cleaned_not_an_error(client, sites_file, db_session) -> None:
+    gpus = [{"name": "Some \udcffGPU", "memory_mb": 24_576}]
+    jobs = [{"id": str(uuid.uuid4()), "phase": "running", "detail": "\ud800 half a character"}]
+    body = {**BODY, "gpus": gpus, "cuda": "12\udcff.4", "agent_version": "\udcff", "jobs": jobs}
+
+    # As bytes, since httpx can't write such text itself.
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+    assert client.post("/partner/v1/poll", content=json.dumps(body), headers=headers).status_code == 200
+    machine = db_session.scalar(sa.select(PartnerMachine))
+    assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)
 
 
 def test_a_nul_in_the_agents_text_is_dropped_not_a_server_error(client, db_session, sites_file) -> None:
