@@ -50,6 +50,15 @@ The runner then:
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
    carries only the code (and `smoke_stopped`), so the job still shows as finished.
 
+### On a provider that runs SIF files
+
+Not built yet (#132). On a provider with `ProviderInfo.runs_sif` the runner can't run inside the job's container: the
+sandbox turns the container's network off, and the runner must reach Krater. The plan: the runner runs on the host as
+the provider's user, stages inputs and checkpoints into a folder for the job, binds only that folder into the
+container, and starts the command with `apptainer exec` and a fixed set of flags members can't change
+(`--userns --containall --no-home --cleanenv --net --network none --nv --apply-cgroups`). The OSPool differs (the
+runner is the HTCondor job's executable): check [ospool.md](ospool.md) first.
+
 ## When the job is done
 
 `/start` carries `lifecycle: {"on_exit": "wait" | "exit"}`, from the provider's `ends_on_exit`:

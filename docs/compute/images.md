@@ -73,6 +73,66 @@ cents, with Adam's OK first):
 3. Check the job runs and succeeds, the job page says "pinned", and Vast's instance shows the `@sha256:` image.
 4. If Vast refuses or fails the pull, turn the setting off again: nothing else depends on it.
 
+## One image for every provider
+
+With `KRATER_COMPUTE_IMAGE_IMPORTS=true` (off by default), Krater copies each job's image into Patchwork's own
+registry and builds an Apptainer SIF from the copy before the job runs, and the job runs only the copy
+(`krater.compute.image_import`, issue #132). It is the same bytes on every provider: Docker providers (Vast, Lambda)
+pull the copy by digest, and providers that run SIF files (`ProviderInfo.runs_sif`) get the SIF.
+
+- **At submit.** The image checks above resolve the image to a digest. The job then gets the `ImageImport` for that
+  digest (`image_imports`, one row per digest, shared by every job and project that names it), made if there is none.
+  A failed import is tried again for a new job. When the registry can't say the digest, a job for a Docker provider
+  runs the image as named, as with imports off, and a job for a SIF provider is refused.
+- **The import.** The worker's `image_import` task, every minute on the `images` queue, one at a time:
+  1. `crane copy <image>@<digest> <namespace>/<registry>/<repository>@<digest>`. The namespace is
+     `KRATER_COMPUTE_IMAGE_NAMESPACE` (`ghcr.io/patchworklabsorg/jobs`), so `pytorch/pytorch` becomes
+     `ghcr.io/patchworklabsorg/jobs/docker.io/pytorch/pytorch@sha256:...`. The copy keeps the digest, and every
+     platform of a multi-platform image. The path names the source, not the project, so one copy serves every project.
+  2. `apptainer build <work>/image.sif docker://<the copy>`.
+  3. Uploads the SIF to the compute bucket as `images/<digest hex>.sif`, with its sha256 and size on the import.
+     `images/` is outside `projects/`, so the cleanup of abandoned job uploads never touches it.
+
+  A try that fails (a tool, the storage, a full disk) is kept as the import's `error`; after three tries the import
+  fails.
+- **The scheduler.** A job whose import is pending stays queued ("Waiting: Krater is copying its image into Patchwork's
+  registry."), before any search. One whose import failed fails, with the import's error. Once it's ready the machine
+  is launched with the copy, pinned (`compute_instances.image_pinned`), and `image_digest` is the digest the job was
+  queued with: a tag the member moves later changes nothing.
+
+### Running the imports
+
+The worker that runs the `images` queue needs `crane` and `apptainer` on its `PATH`, a login that can push to the
+namespace (`KRATER_COMPUTE_IMAGE_REGISTRY_USER`, `KRATER_COMPUTE_IMAGE_REGISTRY_TOKEN`: for ghcr.io a token with
+`write:packages` for the `patchworklabsorg` organization), and free disk of about three times the largest image's
+compressed size in `KRATER_COMPUTE_IMAGE_WORK_DIR` (default: the system's temporary folder). The login goes to `crane`
+on standard input and to `apptainer` in its environment, never on a command line. Krater's own Docker image has
+neither tool yet.
+
+Where the imports run is a deploy choice: a worker started with no `--queue` runs every queue, so the main worker
+runs them. To run them on a build machine, start the main worker with `--queue default` and a second worker there with
+`--queue images`. A registry the worker can reach is one the image checks found public, since only a digest from those
+checks makes an import.
+
+Proof on 2026-12-21 (Ubuntu 24.04 in Docker, apptainer 1.6.1, crane 0.20.2, `registry:2` standing in for ghcr.io):
+`ToolImporter` copied `alpine:3.20` by digest, `crane digest` of the copy gave the same digest, it built a 4 MB SIF
+from the copy, and `apptainer exec` of the SIF printed `3.20.10`. A plain-HTTP local registry needed
+`APPTAINER_NOHTTPS=1`, which ghcr.io doesn't.
+
+### Before turning imports on
+
+- Turn digest pinning on first, or check it the same way ([Before turning pinning on](#before-turning-pinning-on)):
+  every Docker machine then pulls `name@sha256:...`.
+- Make the `jobs` packages in `patchworklabsorg` public, or give the machines a login: Krater has no registry login
+  for machines, and the machine pulls the copy as it pulls any public image.
+- Give the worker the tools, the login and the disk above.
+
+### Not built yet (#132 follow-ups)
+
+Scanning each import (and blocking on fixable high or critical findings), signing the copy and the SIF, uploading a
+SIF instead of naming an image, archiving SIFs to Stash, deleting old copies, Patchwork's base images, and the
+runner's host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+
 ## Admin review (`/admin/images`)
 
 Admins see every image members have named, with each digest machines got and how many. **Inspect** asks the registry
