@@ -26,6 +26,7 @@ from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
 from krater.models import Project, ProjectRevision
+from krater.models.image_import import IMPORT_FAILED
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
@@ -422,13 +423,16 @@ def image_import(timestamp: int) -> None:
         return
     session = get_sessionmaker()()
     try:
-        compute_image_import.run_next(
+        row = compute_image_import.run_next(
             session,
             compute_image_import.importer_for(settings),
             get_compute_store(),
+            get_registry(),
             settings,
             now=max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
         )
+        if row is not None and row.state == IMPORT_FAILED:
+            _report_failure("image_import", f"Importing {row.source_image} ({row.source_digest}) failed: {row.error}")
     except Exception as exc:
         logger.exception("krater.image_import failed")
         session.rollback()

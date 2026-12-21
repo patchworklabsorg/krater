@@ -313,6 +313,14 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _imports_need_pinning(self) -> Settings:
+        # A machine always gets an import's copy by digest, so imports skip the check pinning waits for
+        # (docs/compute/images.md, "Before turning pinning on"). Turn pinning on first.
+        if self.compute_image_imports and not self.compute_pin_image_digest:
+            raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
+        return self
+
     @property
     def budget_warn_percents(self) -> tuple[int, ...]:
         """The budget warning thresholds, first then final. A final threshold at or below the first one turns the

@@ -1909,7 +1909,8 @@ class Scheduler:
         """Before any search: a job whose image Krater is still copying waits, and one whose copy failed fails, since
         every machine would lack the image the same way."""
         if row.state == IMPORT_FAILED:
-            reason = f"Krater couldn't copy its image into Patchwork's registry: {row.error or 'no reason given'}"
+            # The import's own error stays with admins (the worker's alert): a tool's output can name internal hosts.
+            reason = "Krater couldn't copy its image into Patchwork's registry. An admin has been told why."
             _finish(job, ComputeJobState.FAILED, reason, now=self.now)
             _event(self.session, job, "image_import_failed", reason, now=self.now, import_id=str(row.id))
             return
@@ -1919,7 +1920,11 @@ class Scheduler:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
         limit = job.target_microusd
-        if self.now - job.queued_at >= timedelta(minutes=job.max_wait_minutes):
+        # The max wait is for offers: time spent waiting for Krater to copy the image doesn't count.
+        waiting_since = job.queued_at
+        if job.image_import is not None and job.image_import.finished_at is not None:
+            waiting_since = max(waiting_since, job.image_import.finished_at)
+        if self.now - waiting_since >= timedelta(minutes=job.max_wait_minutes):
             match job.on_max_wait:
                 case ComputeEscalation.CANCEL:
                     return None
@@ -1955,7 +1960,8 @@ class Scheduler:
         if held is not None:
             job.state_reason = held
             return False  # it stays queued and starts once Weave clears the team
-        if job.image_import is not None and not job.image_import.ready:
+        # With imports turned off since, a job waits for no copy: it runs its image as named.
+        if job.image_import is not None and not job.image_import.ready and self.settings.compute_image_imports:
             self._wait_for_import(job, job.image_import)
             return False
         limit_machines = self._policy(project).max_machines

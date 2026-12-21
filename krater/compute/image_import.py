@@ -6,11 +6,13 @@ that digest (`request`), shared with every other job on it. The worker's `image_
 
 1. copies the image, by digest, to `<KRATER_COMPUTE_IMAGE_NAMESPACE>/<registry>/<repository>@<the same digest>`
    (`crane copy`), so a later change to the member's tag, or the image being deleted, changes nothing;
-2. builds a SIF from that copy (`apptainer build`) for providers that run SIF files (`ProviderInfo.runs_sif`);
-3. stores the SIF in the compute bucket under `images/`, with its sha256 and size.
+2. checks a machine can pull the copy without a login;
+3. when a provider that runs SIF files is enabled (`ProviderInfo.runs_sif`), builds a SIF from the copy
+   (`apptainer build`) and stores it in the compute bucket under `images/`, with its sha256 and size.
 
 Until the import is ready the job waits in the queue; once it is, the scheduler launches the copy (`launch_image`).
-An import that fails `MAX_ATTEMPTS` times fails its jobs, with the reason. The tools run in `ToolImporter`; tests use
+An import that fails `MAX_ATTEMPTS` times fails its jobs; the reason stays on the import and in the admin alert, since a
+tool's output can name hosts a member shouldn't learn about. The tools run in `ToolImporter`; tests use
 `FakeImporter`. Only the worker runs this: the registry login never reaches the portal or a machine.
 """
 
@@ -29,10 +31,11 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.config import Settings
 from krater.models import ImageImport
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
-from krater.registry import parse_reference
+from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
 from krater.storage import ObjectStore, StorageError
 
 logger = logging.getLogger(__name__)
@@ -63,18 +66,26 @@ class Importer(Protocol):
 
 def target_ref(namespace: str, image: str, digest: str) -> str:
     """Where `image` at `digest` is copied: the source's registry and repository under the namespace, so two images
-    never share a name, at the same digest. Not by project: one copy serves every project that names the image."""
+    never share a name, at the same digest. Not by project: one copy serves every project that names the image. A
+    registry's port can't be part of a repository name, so `host:5000` becomes `host_5000`."""
     ref = parse_reference(image)
-    return f"{namespace.rstrip('/')}/{ref.registry}/{ref.repository}@{digest}"
+    return f"{namespace.rstrip('/')}/{ref.registry.replace(':', '_')}/{ref.repository}@{digest}"
 
 
 def sif_key(digest: str) -> str:
     return f"{IMAGES_PREFIX}{digest.removeprefix('sha256:')}.sif"
 
 
+def builds_sif(settings: Settings) -> bool:
+    """Whether imports build a SIF: only when a provider that runs SIF files is enabled. A Docker provider needs only
+    the copy, and shouldn't wait for (or fail on) a build it doesn't use."""
+    return any(info.runs_sif for info in providers.enabled(settings))
+
+
 def request(session: Session, image: str, digest: str, *, now: datetime) -> ImageImport:
-    """The import for `digest`, made if there is none. A failed one is tried again: what failed (a registry, the
-    storage) may work now, and a new job shouldn't fail for an old outage."""
+    """The import for `digest`, made if there is none. A failed one is tried again, from this job's image: what failed
+    (a registry, the storage, a source repository deleted or made private) may work now, and a new job shouldn't fail
+    for an old outage or another member's image."""
     session.execute(
         insert(ImageImport)
         .values(source_digest=digest, source_image=image, state=IMPORT_PENDING, attempts=0, created_at=now)
@@ -83,6 +94,7 @@ def request(session: Session, image: str, digest: str, *, now: datetime) -> Imag
     row = session.scalars(sa.select(ImageImport).where(ImageImport.source_digest == digest).with_for_update()).one()
     if row.state == IMPORT_FAILED:
         row.state, row.attempts, row.error, row.finished_at = IMPORT_PENDING, 0, None, None
+        row.source_image = image
     return row
 
 
@@ -93,39 +105,70 @@ def launch_image(row: ImageImport) -> str:
 
 
 def run_next(
-    session: Session, importer: Importer, store: ObjectStore, settings: Settings, *, now: datetime
+    session: Session,
+    importer: Importer,
+    store: ObjectStore,
+    registry: Registry,
+    settings: Settings,
+    *,
+    now: datetime,
 ) -> ImageImport | None:
     """Import the oldest pending image, if any. The worker's `image_import` task runs one at a time (its lock), so no
-    row lock is held through a copy that can take many minutes. Commits."""
+    row lock is held through a copy that can take many minutes. Any error counts as a failed try, so one image can't
+    hold up the rest; a try that never finished (the worker was stopped) counts too. Commits."""
     row = session.scalars(
         sa.select(ImageImport).where(ImageImport.state == IMPORT_PENDING).order_by(ImageImport.created_at).limit(1)
     ).first()
     if row is None:
         return None
+    if row.attempts >= MAX_ATTEMPTS:
+        row.state, row.finished_at = IMPORT_FAILED, now
+        row.error = row.error or "The import stopped before it finished, every time it was tried."
+        session.commit()
+        return row
     row.attempts += 1
     session.commit()
-    target = target_ref(settings.compute_image_namespace, row.source_image, row.source_digest)
-    source = parse_reference(row.source_image).pinned(row.source_digest)
     try:
-        sha256, size = _copy_and_build(importer, store, source, target, sif_key(row.source_digest), settings)
-    except (ImportFailed, OSError) as exc:  # OSError: the work folder's disk is full, or can't be written
+        target, sif = _import(row, importer, store, registry, settings)
+    except Exception as exc:
         logger.warning("krater.image_import: %s (try %d) failed: %s", row.source_digest, row.attempts, exc)
-        row.error = str(exc)[:ERROR_CHARS]
+        row.error = _reason(exc)[:ERROR_CHARS]
         if row.attempts >= MAX_ATTEMPTS:
             row.state, row.finished_at = IMPORT_FAILED, now
         session.commit()
         return row
-    row.state, row.finished_at, row.error = IMPORT_READY, now, None
-    row.patchwork_ref, row.sif_key, row.sif_sha256, row.sif_bytes = target, sif_key(row.source_digest), sha256, size
+    row.state, row.finished_at, row.error, row.patchwork_ref = IMPORT_READY, now, None, target
+    if sif is not None:
+        row.sif_key, row.sif_sha256, row.sif_bytes = sif
     session.commit()
-    logger.info("krater.image_import: %s ready as %s (%d byte SIF)", row.source_image, target, size)
+    logger.info("krater.image_import: %s ready as %s", row.source_image, target)
     return row
 
 
-def _copy_and_build(
-    importer: Importer, store: ObjectStore, source: str, target: str, key: str, settings: Settings
-) -> tuple[str, int]:
+def _reason(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, ImportFailed | RegistryError | StorageError) else f"{type(exc).__name__}: {exc}"
+
+
+def _import(
+    row: ImageImport, importer: Importer, store: ObjectStore, registry: Registry, settings: Settings
+) -> tuple[str, tuple[str, str, int] | None]:
+    # The image checks at submit may have answered from the digest cache without asking this host, so the guard
+    # against internal hosts runs again here, before the tool reaches it.
+    registry.check_host(row.source_image)
+    source = parse_reference(row.source_image).pinned(row.source_digest)
+    target = target_ref(settings.compute_image_namespace, row.source_image, row.source_digest)
     importer.copy(source, target)
+    # Machines pull the copy without a login. A new package on ghcr.io is private, and a machine rented for a job
+    # it can't pull is paid for nothing: so ask for the copy the way a machine does.
+    try:
+        registry.image_size(target)
+    except ImageUnavailable as exc:
+        raise ImportFailed(
+            f"{target} can't be pulled without a login ({exc}). An admin must make the package public."
+        ) from None
+    if not builds_sif(settings):
+        return target, None
+    key = sif_key(row.source_digest)
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:
         path = os.path.join(work, "image.sif")
         importer.build_sif(target, path)
@@ -138,7 +181,7 @@ def _copy_and_build(
             store.upload_file(key, path)
         except StorageError as exc:
             raise ImportFailed(f"Krater couldn't store the image's SIF: {exc}") from exc
-    return digest.hexdigest(), size
+    return target, (key, digest.hexdigest(), size)
 
 
 @dataclass
@@ -167,13 +210,22 @@ class ToolImporter:
                 "APPTAINER_CACHEDIR": scratch,
                 "APPTAINER_TMPDIR": scratch,
             }
-            self._run(["apptainer", "build", "--force", path, f"docker://{source}"], env)
+            # The architecture of Krater's machines, not of the host that builds: a multi-platform image's digest
+            # names every platform.
+            self._run(["apptainer", "build", "--force", "--arch", "amd64", path, f"docker://{source}"], env)
 
     def _run(self, command: list[str], env: dict[str, str], *, stdin: str | None = None) -> None:
         name = " ".join(command[:2])
         try:
             done = subprocess.run(
-                command, env=env, input=stdin, capture_output=True, text=True, timeout=self.timeout, check=False
+                command,
+                env=env,
+                input=stdin,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=self.timeout,
+                check=False,
             )
         except FileNotFoundError:
             raise ImportFailed(f"{command[0]} isn't installed on the worker that imports images.") from None
