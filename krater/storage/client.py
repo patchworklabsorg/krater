@@ -69,6 +69,11 @@ class ObjectStore(Protocol):
         `StorageError`."""
         ...
 
+    def refuses_anonymous_reads(self, key: str) -> bool:
+        """Whether storage refuses to read `key` (an empty object written here for the check) without a login. Raises
+        `StorageError` when it can't tell."""
+        ...
+
     def delete(self, key: str) -> None:
         """Delete `key`. Safe to call on a key that's already gone (S3's own `DeleteObject` semantics)."""
         ...

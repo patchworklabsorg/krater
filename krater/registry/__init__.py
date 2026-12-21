@@ -663,8 +663,6 @@ class FakeRegistry:
         self.calls.append(("size", image))
         if self.fail:
             raise RegistryError(self.fail)
-        if image in self.missing:
-            raise ImageUnavailable(f"No such image: {image}.")
         if image not in self.details:
             raise RegistryError(f"No such image: {image}.")
         return self.details[image].size_bytes

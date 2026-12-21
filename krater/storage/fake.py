@@ -28,6 +28,8 @@ class FakeObjectStore:
         #: upload id -> key, for multipart uploads started and not yet completed.
         self.multipart_uploads: dict[str, str] = {}
         self._upload_ids = itertools.count(1)
+        #: A test sets it for a bucket that anyone can read.
+        self.public = False
 
     # -- ObjectStore protocol ------------------------------------------------------------------------
 
@@ -76,6 +78,9 @@ class FakeObjectStore:
     def upload_file(self, key: str, path: str) -> None:
         with open(path, "rb") as file:
             self.put_bytes(key, file.read())
+
+    def refuses_anonymous_reads(self, key: str) -> bool:
+        return not self.public
 
     def delete(self, key: str) -> None:
         self._objects.pop(key, None)
