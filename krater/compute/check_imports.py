@@ -18,7 +18,14 @@ from collections.abc import Callable
 
 import sqlalchemy as sa
 
-from krater.compute.egress_guard import OUTSIDE, no_direct_route, proxy_refuses
+from krater.compute.egress_guard import (
+    OUTSIDE,
+    Unknown,
+    no_default_route,
+    no_direct_route,
+    no_host_on_its_network,
+    proxy_refuses,
+)
 from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY, builder_for, tool_versions
 from krater.config import get_settings
 from krater.db import get_sessionmaker
@@ -68,6 +75,8 @@ def main() -> int:
     proxy = get_settings().compute_image_egress_proxy
     checks: list[tuple[str, Callable[[], None]]] = [
         *((f"no direct route to {host}:{port}", lambda a=(host, port): no_direct_route(a)) for host, port in ROUTES),
+        ("no default route", no_default_route),
+        ("no Docker host on its network", lambda: no_host_on_its_network(proxy)),
         *((f"the proxy refuses {host}", lambda h=host: proxy_refuses(proxy, h)) for host in INSIDE),
         ("the database answers", database_answers),
         ("the compute bucket is private", bucket_is_private),
@@ -78,6 +87,8 @@ def main() -> int:
     for name, check in checks:
         try:
             check()
+        except Unknown as exc:
+            print(f"skipped {name}: {exc}", flush=True)
         except Exception as exc:
             failed += 1
             print(f"FAILED  {name}: {exc}", flush=True)

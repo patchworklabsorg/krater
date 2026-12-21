@@ -139,7 +139,8 @@ order, before going back to a release without the import worker:
    an import fail, with a reason their team sees.
 2. Give the main worker every queue again (Compose: unset `KRATER_WORKER_QUEUES`) and restart it.
 3. Stop and remove the import worker and its proxy (Compose: `docker compose --profile imports rm -sf import-worker
-   egress-proxy`). An older release's files don't name them, so they would go on running.
+   egress-proxy`). An older release's files don't name them, so they would go on running. Then delete the work folder
+   (Compose: the volume `<project>_krater_import_work`): a build that was cut off can leave 30 GB there.
 4. Roll back.
 
 weft starts the previous release by itself after a failed deploy, so turn imports on in production only when the release

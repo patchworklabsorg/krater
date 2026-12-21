@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -76,12 +75,12 @@ GB = 10**9
 @pytest.mark.parametrize(
     ("free", "message"),
     [
-        ([(50 * GB, 900)] * 2 + [(9 * GB, 900)], "only 9.0 GB free"),
-        ([(90 * GB, 900)] * 2 + [(29 * GB, 900)], "more than the 60 GB"),
-        ([(5 * GB, 900)], "only 5.0 GB free"),
-        ([(90 * GB, 900)] * 2 + [(90 * GB, 99)], "room for only 99 more files"),
-        ([(90 * GB, 900)] * 2 + [(90 * GB, 399)], "more than the 500 files"),
-        ([(90 * GB, 99)], "room for only 99 more files"),
+        ([(50 * GB, 900, 1000)] * 2 + [(9 * GB, 900, 1000)], "only 9.0 GB free"),
+        ([(90 * GB, 900, 1000)] * 2 + [(29 * GB, 900, 1000)], "more than the 60 GB"),
+        ([(5 * GB, 900, 1000)], "only 5.0 GB free"),
+        ([(90 * GB, 900, 1000)] * 2 + [(90 * GB, 99, 1000)], "room for only 99 more files"),
+        ([(90 * GB, 900, 1000)] * 2 + [(90 * GB, 399, 1000)], "more than the 500 files"),
+        ([(90 * GB, 99, 1000)], "room for only 99 more files"),
     ],
 )
 def test_a_build_that_fills_the_disk_is_stopped(tool, monkeypatch, free: list, message: str) -> None:
@@ -97,11 +96,23 @@ def test_a_build_that_fills_the_disk_is_stopped(tool, monkeypatch, free: list, m
     assert os.listdir(work) == []
 
 
-def test_a_file_system_without_a_count_of_files_has_no_limit_on_them(tool, monkeypatch) -> None:
-    real = os.statvfs(tool("exit 0"))
-    counted = SimpleNamespace(f_bavail=real.f_bavail, f_frsize=real.f_frsize, f_files=0, f_favail=0)
-    monkeypatch.setattr(image_import.os, "statvfs", lambda _: counted)
-    ApptainerBuilder(work_dir=tool("exit 0"), max_files=1, min_free_files=100).build_sif(SOURCE, "/x/i.sif")
+@pytest.mark.parametrize(
+    "free",
+    [
+        [(90 * GB, 0, 0)],  # btrfs: no count
+        [(90 * GB, 9000, 10_000)] * 2 + [(80 * GB, 90, 1000)],  # ZFS, XFS: the count follows the free space
+    ],
+)
+def test_files_have_no_limit_where_the_file_system_holds_no_fixed_number(tool, monkeypatch, free: list) -> None:
+    work = tool("sleep 0.4")
+    monkeypatch.setattr(ApptainerBuilder, "_free", lambda _: free.pop(0) if len(free) > 1 else free[0])
+    ApptainerBuilder(work_dir=work, max_files=500, min_free_files=100).build_sif(SOURCE, "/x/i.sif")
+
+
+def test_the_free_space_is_the_work_disks(tmp_path: Path) -> None:
+    disk = os.statvfs(tmp_path)
+    free, files, room = ApptainerBuilder(work_dir=str(tmp_path))._free()
+    assert room == disk.f_files and files <= room and free <= disk.f_blocks * disk.f_frsize
 
 
 def test_a_stopping_worker_stops_the_build_and_cleans_up(tool, tmp_path: Path) -> None:
@@ -124,16 +135,26 @@ def test_folders_of_builds_that_were_cut_off_are_deleted(tmp_path: Path) -> None
     closed.chmod(0)
     (work / "krater-sif-1").mkdir()
     (work / "krater-check-1").mkdir()
-    image_import.clear_leftovers(str(work))
-    assert os.listdir(work) == ["krater-check-1"]
+    with image_import.work_folder(str(work)):
+        assert set(os.listdir(work)) == {"krater-check-1", image_import.WORK_LOCK}
     assert outside.stat().st_mode & 0o777 == 0o500
 
 
 def test_a_folder_that_stays_stops_imports(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "krater-sif-1").mkdir()
     monkeypatch.setattr(image_import.shutil, "rmtree", lambda *_, **__: None)
-    with pytest.raises(NotReady, match="can't delete"):
-        image_import.clear_leftovers(str(tmp_path))
+    with pytest.raises(NotReady, match="can't delete"), image_import.work_folder(str(tmp_path)):
+        pass
+
+
+def test_a_work_folder_in_use_is_left_alone(tmp_path: Path) -> None:
+    with image_import.work_folder(str(tmp_path)):
+        (tmp_path / "krater-sif-1").mkdir()
+        with pytest.raises(NotReady, match="still using"), image_import.work_folder(str(tmp_path)):
+            pass
+        assert (tmp_path / "krater-sif-1").exists()
+    with image_import.work_folder(str(tmp_path)):
+        assert not (tmp_path / "krater-sif-1").exists()
 
 
 def test_the_tools_say_their_versions(tool) -> None:

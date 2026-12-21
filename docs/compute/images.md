@@ -151,9 +151,13 @@ submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on
 - **Disk.** Builds use `KRATER_COMPUTE_IMAGE_WORK_DIR`, about five times the image's compressed size. One stops when
   it has used `KRATER_COMPUTE_IMAGE_WORK_MAX_GB` (30) or `_MAX_FILES` (a million), or when under
   `KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB` (15) or `_MIN_FREE_FILES` (500,000) is left on that disk. Krater looks every 2
-  seconds. Give the folder a file system of its own where you can, and raise the first there for large images.
+  seconds. The two limits on files count only on a file system that holds a fixed number of them. Tested on ext4; ZFS
+  and XFS work that number out from the free space, so Krater leaves it out there. Give the folder a file
+  system of its own where you can, and raise the first limit there for large images.
 - **Stopping.** A worker told to stop ends its build at once, deletes its files, and leaves the import waiting with no
-  try used. Give it 90 seconds. A build that is killed uses a try, and the next import deletes the files it left.
+  try used. Give it 90 seconds. A build that is killed uses a try, and the next run, or the worker's next start, deletes
+  the files it left. A worker whose heartbeat ends stops too, with an error, so that Docker starts it again. A run holds
+  a lock on the work folder; one that can't get it builds and deletes nothing.
 - **Secrets.** It gets the database and the storage, and placeholders for what else Krater needs to start.
 
 To check a deployed import worker (it stores nothing): `docker compose exec import-worker python -m

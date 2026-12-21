@@ -6,13 +6,13 @@ Run with: `uv run procrastinate --app=krater.worker.app.app worker`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
 from datetime import UTC, datetime
 
 import procrastinate
-from procrastinate import periodic
 
 from krater import net_errors, providers
 from krater.compute import checkpoint_watch, egress_guard
@@ -75,10 +75,6 @@ app = procrastinate.App(
         conninfo=_psycopg_conninfo(get_settings().database_url), min_size=1, max_size=5
     ),
 )
-#: The same tasks for the import worker (`krater.worker.imports`), which never queues the periodic ones: the main worker
-#: does, and while that one is down they would only pile up.
-import_app = app.with_connector(app.connector)
-import_app.periodic_registry = periodic.PeriodicRegistry()  # `with_connector` shares the main worker's
 
 
 @app.periodic(cron="* * * * *")
@@ -482,20 +478,22 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
     def prepare() -> None:
         if guarded:
             egress_guard.prove(proxy)
-        if settings.compute_image_work_dir:
-            compute_image_import.clear_leftovers(settings.compute_image_work_dir)
 
+    # The job's lock alone doesn't protect a running build: it is freed when the worker only looks dead.
+    work_dir = settings.compute_image_work_dir
+    folder = compute_image_import.work_folder(work_dir) if work_dir else contextlib.nullcontext()
     session = get_sessionmaker()()
     try:
-        row = compute_image_import.run_next(
-            session,
-            compute_image_import.builder_for(settings, should_stop=context.should_abort),
-            get_compute_store(),
-            registry_behind_proxy(proxy) if guarded else get_registry(),
-            settings,
-            clock=lambda: datetime.now(UTC),
-            prepare=prepare,
-        )
+        with folder:
+            row = compute_image_import.run_next(
+                session,
+                compute_image_import.builder_for(settings, should_stop=context.should_abort),
+                get_compute_store(),
+                registry_behind_proxy(proxy) if guarded else get_registry(),
+                settings,
+                clock=lambda: datetime.now(UTC),
+                prepare=prepare,
+            )
         if row is not None and row.state == IMPORT_FAILED:
             # The alert goes to Slack, so it names the import, never the image or the tool's words.
             _report_failure(

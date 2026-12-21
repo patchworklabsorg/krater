@@ -18,6 +18,7 @@ tool; tests use `FakeBuilder`. Only the worker runs this. Providers that pull Do
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import logging
 import os
@@ -27,7 +28,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -60,6 +61,8 @@ DISK_CHECK_SECONDS = 2.0
 ERROR_CHARS = 500
 #: The work folders of an import: its SIF, and what the tool unpacks.
 WORK_PREFIXES = ("krater-sif-", "krater-apptainer-")
+#: The file in the work folder that a run holds locked (`work_folder`).
+WORK_LOCK = ".krater-lock"
 #: What a tool sees of the worker's environment, which holds its secrets.
 PASSED_ENV = (
     *("PATH", "LANG", "SSL_CERT_FILE"),
@@ -236,9 +239,22 @@ def _require_private(store: ObjectStore) -> None:
         raise ImportFailed("The compute bucket answers without a login, so Krater won't put an image in it.")
 
 
-def clear_leftovers(work_dir: str) -> None:
+@contextlib.contextmanager
+def work_folder(work_dir: str) -> Iterator[None]:
+    """Hold the work folder for a whole run, and start it with nothing left from builds that were cut off. The system
+    frees the lock when the process ends, however it ends."""
+    with open(os.path.join(work_dir, WORK_LOCK), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise NotReady("Another image build is still using the import worker's folder.") from None
+        _clear_leftovers(work_dir)
+        yield
+
+
+def _clear_leftovers(work_dir: str) -> None:
     """Delete the folders of builds that were cut off (a crash, no memory left): nothing else does, and they hold up to
-    tens of GB. Only for a worker that holds the import lock, on a work folder of its own."""
+    tens of GB. Only under `work_folder`'s lock."""
     left = [entry.path for entry in os.scandir(work_dir) if entry.name.startswith(WORK_PREFIXES)]
     for folder in left:
         # An image can hold folders that even their owner may not open.
@@ -273,7 +289,8 @@ class ApptainerBuilder:
 
     work_dir: str | None = None
     timeout: float = TOOL_TIMEOUT_SECONDS
-    #: The most of the work disk one build may use, and what it must leave free, in bytes and in files.
+    #: The most of the work disk one build may use, and what it must leave free, in bytes and in files. Files count only
+    #: on a file system with a fixed number of them (ext4).
     max_bytes: int | None = None
     min_free_bytes: int = 0
     max_files: int | None = None
@@ -332,20 +349,21 @@ class ApptainerBuilder:
             said = (err or out).strip()[-ERROR_CHARS:]
             raise ImportFailed(f"{name} failed: {said}")
 
-    def _free(self) -> tuple[int, int | None]:
-        """The work disk's free bytes and files. No number of files on a file system without a fixed count (btrfs)."""
+    def _free(self) -> tuple[int, int, int]:
+        """The work disk's free bytes, its free files, and how many files it can hold."""
         disk = os.statvfs(self.work_dir or tempfile.gettempdir())
-        return disk.f_bavail * disk.f_frsize, disk.f_favail if disk.f_files else None
+        return disk.f_bavail * disk.f_frsize, disk.f_favail, disk.f_files
 
-    def _check_disk(self, before: tuple[int, int | None]) -> None:
+    def _check_disk(self, before: tuple[int, int, int]) -> None:
         """Measured as the disk's free space, which is quick for any number of files. Anything else writing there counts
         too, so give imports a disk or volume of their own."""
-        free, files = self._free()
+        free, files, room = self._free()
         if free < self.min_free_bytes:
             raise ImportFailed(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
         if self.max_bytes is not None and before[0] - free > self.max_bytes:
             raise ImportFailed(f"The image needs more than the {self.max_bytes / 1e9:.0f} GB an import may use.")
-        if files is None or before[1] is None:
+        # btrfs says 0. ZFS and XFS work the number out from the free space, so there a few large files look like many.
+        if not room or room != before[2]:
             return
         if files < self.min_free_files:
             raise ImportFailed(f"The import worker's disk has room for only {files} more files.")

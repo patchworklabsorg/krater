@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-import os
+import asyncio
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import yaml
+from procrastinate.testing import InMemoryConnector
 
-from krater.compute import egress_guard
+from krater.compute import egress_guard, image_import
 from krater.config import get_settings
 from krater.models.image_import import IMPORT_FAILED, IMPORT_READY
 from krater.services import ops_alerts
 from krater.worker import app as worker_app
 from krater.worker import imports as import_worker
+from krater.worker.imports import ImportWorker
 
 CONTEXT = SimpleNamespace(should_abort=lambda: False)
 PROXY = "http://egress-proxy:3128"
@@ -140,23 +142,63 @@ def test_a_guarded_worker_proves_it_before_a_build(monkeypatch, run_next, tmp_pa
     ):
         worker_app.image_import(CONTEXT, 0)
         assert "It is open." in report.call_args.args[1]
-        assert os.listdir(tmp_path)  # nothing else happened
         prove.side_effect = None
         worker_app.image_import(CONTEXT, 0)
     prove.assert_called_with(PROXY)
-    assert not os.listdir(tmp_path) and report.call_count == 1
+    assert not (tmp_path / "krater-sif-old").exists() and report.call_count == 1
 
 
-def test_the_import_worker_queues_no_periodic_tasks() -> None:
-    assert not worker_app.import_app.periodic_registry.periodic_tasks
-    assert worker_app.app.periodic_registry.periodic_tasks
-    assert worker_app.import_app.tasks is worker_app.app.tasks
+def test_a_run_that_finds_the_work_folder_in_use_does_nothing(monkeypatch, run_next, tmp_path: Path) -> None:
+    # The running build's worker looked dead, so its job's lock was freed.
+    monkeypatch.setattr(get_settings(), "compute_image_work_dir", str(tmp_path))
+    with image_import.work_folder(str(tmp_path)), patch("krater.worker.app._report_failure") as report:
+        (tmp_path / "krater-sif-running").mkdir()
+        worker_app.image_import(CONTEXT, 0)
+        assert (tmp_path / "krater-sif-running").exists()
+    run_next.assert_not_called()
+    assert "still using" in report.call_args.args[1]
 
 
-def test_the_import_worker_serves_images_and_stops_builds_at_once() -> None:
-    with patch.object(import_worker.import_app, "run_worker") as run:
-        import_worker.main()
-    run.assert_called_once_with(queues=["images"], concurrency=2, shutdown_graceful_timeout=0)
+def _run_worker(update_heartbeat, stop_after: float | None = None) -> tuple[ImportWorker, list]:
+    """An import worker until it stops, with the jobs it queued. (The test connector's listener ends at once.)"""
+
+    async def run() -> tuple[ImportWorker, list]:
+        connector = InMemoryConnector()
+        with worker_app.app.replace_connector(connector) as app:
+            async with app.open_async():
+                worker = ImportWorker(app, queues=["images"], update_heartbeat_interval=0.05, listen_notify=False)
+                if stop_after:
+                    asyncio.get_running_loop().call_later(stop_after, worker.stop)
+                with patch("procrastinate.manager.JobManager.update_heartbeat", update_heartbeat):
+                    await asyncio.wait_for(worker.run(), 5)
+        return worker, list(connector.jobs.values())
+
+    return asyncio.run(run())
+
+
+def test_the_import_worker_stops_when_its_heartbeat_breaks() -> None:
+    beat = AsyncMock(side_effect=[None, RuntimeError("the database went away")])
+    worker, _ = _run_worker(beat)
+    assert worker.broke and beat.await_count == 2
+
+
+def test_the_import_worker_runs_until_told_to_stop_and_queues_nothing() -> None:
+    beat = AsyncMock()
+    worker, jobs = _run_worker(beat, stop_after=0.5)
+    assert beat.await_count > 1 and not worker.broke and jobs == []
+
+
+@pytest.mark.parametrize("broke", [False, True])
+def test_the_import_worker_clears_its_folder_at_start_and_exits_with_an_error_if_it_broke(
+    monkeypatch, tmp_path: Path, broke: bool
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_work_dir", str(tmp_path))
+    (tmp_path / "krater-sif-old").mkdir()
+    with patch("krater.worker.imports.ImportWorker") as worker, patch.object(worker_app.app, "open_async"):
+        worker.return_value.run, worker.return_value.broke = AsyncMock(), broke
+        assert import_worker.main() == int(broke)
+    assert worker.call_args.kwargs == {"queues": ["images"], "concurrency": 2, "shutdown_graceful_timeout": 0}
+    assert not (tmp_path / "krater-sif-old").exists()
 
 
 def test_every_queue_has_a_worker_with_and_without_the_import_worker() -> None:
