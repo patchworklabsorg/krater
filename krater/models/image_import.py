@@ -32,6 +32,8 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     # The reference the first job on this digest named, for admins: later jobs may name the same digest another way.
     source_image: Mapped[str] = mapped_column(sa.String(500), nullable=False)
     state: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=IMPORT_PENDING)
+    # A job on a provider that runs SIF files asked for it: the import builds and stores a SIF too.
+    needs_sif: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     # Set once ready: the copy in Patchwork's registry (`name@sha256:...`, the same digest), and the SIF built from it.
     patchwork_ref: Mapped[str | None] = mapped_column(sa.String(500), nullable=True)
     sif_key: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
@@ -46,6 +48,10 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     @property
     def ready(self) -> bool:
         return self.state == IMPORT_READY
+
+    def ready_for(self, runs_sif: bool) -> bool:
+        """Ready for a provider: with the SIF, for one that runs SIF files."""
+        return self.ready and (not runs_sif or self.sif_key is not None)
 
     def __repr__(self) -> str:
         return f"<ImageImport {self.source_digest} {self.state}>"

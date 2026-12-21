@@ -7,7 +7,7 @@ that digest (`request`), shared with every other job on it. The worker's `image_
 1. copies the image, by digest, to `<KRATER_COMPUTE_IMAGE_NAMESPACE>/<registry>/<repository>@<the same digest>`
    (`crane copy`), so a later change to the member's tag, or the image being deleted, changes nothing;
 2. checks a machine can pull the copy without a login;
-3. when a provider that runs SIF files is enabled (`ProviderInfo.runs_sif`), builds a SIF from the copy
+3. when a job on a provider that runs SIF files asked for it (`ProviderInfo.runs_sif`), builds a SIF from the copy
    (`apptainer build`) and stores it in the compute bucket under `images/`, with its sha256 and size.
 
 Until the import is ready the job waits in the queue; once it is, the scheduler launches the copy (`launch_image`).
@@ -31,7 +31,6 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater import providers
 from krater.config import Settings
 from krater.models import ImageImport
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
@@ -76,16 +75,12 @@ def sif_key(digest: str) -> str:
     return f"{IMAGES_PREFIX}{digest.removeprefix('sha256:')}.sif"
 
 
-def builds_sif(settings: Settings) -> bool:
-    """Whether imports build a SIF: only when a provider that runs SIF files is enabled. A Docker provider needs only
-    the copy, and shouldn't wait for (or fail on) a build it doesn't use."""
-    return any(info.runs_sif for info in providers.enabled(settings))
-
-
-def request(session: Session, image: str, digest: str, *, now: datetime) -> ImageImport:
+def request(session: Session, image: str, digest: str, *, needs_sif: bool, now: datetime) -> ImageImport:
     """The import for `digest`, made if there is none. A failed one is tried again, from this job's image: what failed
     (a registry, the storage, a source repository deleted or made private) may work now, and a new job shouldn't fail
-    for an old outage or another member's image."""
+    for an old outage or another member's image. `needs_sif`: the job's provider runs SIF files, so the import builds
+    one; a ready import without one is done again (the copy is already there, so only the build takes time). A Docker
+    provider's job needs only the copy, and doesn't wait for (or fail on) a build it doesn't use."""
     session.execute(
         insert(ImageImport)
         .values(source_digest=digest, source_image=image, state=IMPORT_PENDING, attempts=0, created_at=now)
@@ -95,6 +90,10 @@ def request(session: Session, image: str, digest: str, *, now: datetime) -> Imag
     if row.state == IMPORT_FAILED:
         row.state, row.attempts, row.error, row.finished_at = IMPORT_PENDING, 0, None, None
         row.source_image = image
+    if needs_sif and not row.needs_sif:
+        row.needs_sif = True
+        if row.state == IMPORT_READY:
+            row.state, row.attempts, row.finished_at = IMPORT_PENDING, 0, None
     return row
 
 
@@ -166,7 +165,7 @@ def _import(
         raise ImportFailed(
             f"{target} can't be pulled without a login ({exc}). An admin must make the package public."
         ) from None
-    if not builds_sif(settings):
+    if not row.needs_sif:
         return target, None
     key = sif_key(row.source_digest)
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:

@@ -566,9 +566,10 @@ def _image_import(
     files has nothing to run."""
     if not get_settings().compute_image_imports:
         return None
+    provider = spec_provider(spec)
+    runs_sif = provider is not None and provider.runs_sif
     if report.digest is None:
-        provider = spec_provider(spec)
-        if provider is not None and provider.runs_sif:
+        if runs_sif:
             raise ValidationFailed(
                 {
                     "image": f"Krater couldn't look up {spec.image} in its registry to build it for {provider.title}. "
@@ -576,7 +577,7 @@ def _image_import(
                 }
             )
         return None
-    return image_import.request(session, spec.image, report.digest, now=now)
+    return image_import.request(session, spec.image, report.digest, needs_sif=runs_sif, now=now)
 
 
 def _who(actor: Actor, job: ComputeJob) -> str:

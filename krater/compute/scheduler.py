@@ -1960,10 +1960,17 @@ class Scheduler:
         if held is not None:
             job.state_reason = held
             return False  # it stays queued and starts once Weave clears the team
-        # With imports turned off since, a job waits for no copy: it runs its image as named.
-        if job.image_import is not None and not job.image_import.ready and self.settings.compute_image_imports:
-            self._wait_for_import(job, job.image_import)
-            return False
+        if job.image_import is not None and not job.image_import.ready_for(self.provider.runs_sif):
+            if self.settings.compute_image_imports:
+                self._wait_for_import(job, job.image_import)
+                return False
+            if self.provider.runs_sif:
+                # Imports were turned off since it was queued: no SIF will come, and the provider runs nothing else.
+                reason = f"{self.provider.title} runs only Apptainer images, and Krater doesn't build them here."
+                _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+                _event(self.session, job, "image_import_failed", reason, now=self.now)
+                return False
+            # With imports turned off since, a Docker provider's job waits for no copy: it runs its image as named.
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
         if in_use >= limit_machines:
@@ -2251,7 +2258,7 @@ class Scheduler:
         """(the digest `job.image` points to now, the image to launch). The digest is looked up once per pass per
         image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
         a ready import (`krater.compute.image_import`) gets Patchwork's copy, at the digest it was queued with."""
-        if job.image_import is not None and job.image_import.ready:
+        if job.image_import is not None and job.image_import.ready_for(self.provider.runs_sif):
             return job.image_import.source_digest, image_import.launch_image(job.image_import)
         if self.registry is None:
             return None, job.image
