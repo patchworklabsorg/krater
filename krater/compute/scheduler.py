@@ -42,7 +42,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
-from krater.compute import launch, market, offers, runner_api, search_quota, spend, ssh_reach
+from krater.compute import launch, market, offers, runner_api, search_quota, sif, spend, ssh_reach
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
@@ -1963,6 +1963,13 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
+        build = job.definition_build
+        if build is not None and not (build.definition.approved and self.settings.compute_definition_files):
+            # Approved when it was queued (`definition_files.build_for_job`), and not any more.
+            reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
+            _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+            _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+            return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
         if in_use >= limit_machines:
@@ -2006,7 +2013,11 @@ class Scheduler:
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
         digest, _ = self._image_for(job)
-        transfer = _transfer(job, market.image_bytes(self.session, self.registry, job.image, digest, now=self.now))
+        if job.definition_build is not None:
+            transfer = _transfer(job, job.definition_build.sif_bytes)
+        else:
+            image_bytes = market.image_bytes(self.session, self.registry, job.image, digest, now=self.now)
+            transfer = _transfer(job, image_bytes)
         choice = offers.choose(
             found,
             rental_type=rental_type,
@@ -2250,6 +2261,8 @@ class Scheduler:
         """(the digest `job.image` points to now, the image to launch). The digest is looked up once per pass per
         image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
         a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has."""
+        if job.definition_build is not None:
+            return None, job.image  # a label, not an image in a registry
         if job.image_import is not None:
             digest = job.image_import.source_digest
             return digest, parse_reference(job.image).pinned(digest)
@@ -2285,6 +2298,7 @@ class Scheduler:
             return False
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
+        ready = sif.for_job(job)
         token, token_hash = runner_api.new_token()
         market.record_wait(
             self.session,
@@ -2349,7 +2363,7 @@ class Scheduler:
                 env=launch.job_env(job, attempt, runner_url=self.runner_url, token=token),
                 runner_sha256=self.runner_sha256,
                 image=image,
-                sif_key=job.image_import.sif_key if job.image_import is not None else None,
+                sif_key=ready.key if ready is not None else None,
                 wait=not self.provider.ends_on_exit,
             )
         )

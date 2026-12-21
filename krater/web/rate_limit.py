@@ -142,6 +142,9 @@ _POST_GENERAL_LIMIT = RateLimit(capacity=120, per_seconds=60)
 #: session; generous, because several machines can share an address.
 _RUNNER_LIMIT = RateLimit(capacity=600, per_seconds=60)
 _RUNNER_PREFIX = "/runner/"
+#: Machines that build a definition file (`krater.web.routers.builds`): a handful of calls each.
+_BUILD_LIMIT = RateLimit(capacity=60, per_seconds=60)
+_BUILD_PREFIX = "/build/"
 #: The CLI's API, every method: each request is checked with Weave (cached a minute), so this also shields Weave.
 _API_LIMIT = RateLimit(capacity=120, per_seconds=60)
 _API_PREFIX = "/api/"
@@ -159,6 +162,8 @@ def _classify(request: Request) -> tuple[str, RateLimit, bool] | None:
         return "auth", _LOGIN_LIMIT, True
     if path == _SLACK_PATH:
         return "slack", _SLACK_LIMIT, True
+    if path.startswith(_BUILD_PREFIX):
+        return "build", _BUILD_LIMIT, True
     if path.startswith(_RUNNER_PREFIX):
         return "runner", _RUNNER_LIMIT, True
     if path.startswith(_API_PREFIX):

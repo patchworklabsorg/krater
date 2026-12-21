@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch
+from krater.compute import checkpoint_watch, definition_build
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
@@ -26,6 +26,7 @@ from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
 from krater.models import Project, ProjectRevision
+from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
@@ -443,6 +444,37 @@ def image_import(timestamp: int) -> None:
         logger.error("krater.image_import failed (%s)", type(exc).__name__)
         session.rollback()
         _report_failure("image_import", f"The import task stopped on a {type(exc).__name__}.")
+    finally:
+        session.close()
+
+
+DEFINITION_BUILD_LOCK = "definition_builds"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="definition_builds", queue="images", lock=DEFINITION_BUILD_LOCK, queueing_lock=DEFINITION_BUILD_LOCK)
+def definition_builds(timestamp: int) -> None:
+    """Every minute, with `KRATER_COMPUTE_DEFINITION_FILES` on: end builds whose ticket ran out, delete what failed
+    ones left, and check the next uploaded SIF (`krater.compute.definition_build`). It builds nothing itself. On the
+    `images` queue, since it reads files of up to 20 GB."""
+    del timestamp
+    if not get_settings().compute_definition_files:
+        return
+    session = get_sessionmaker()()
+    store, builder = get_compute_store(), definition_build.get_builder()
+    try:
+        definition_build.end_expired(session, builder, now=datetime.now(UTC))
+        session.commit()
+        definition_build.clean_up(session, store)
+        session.commit()
+        build = definition_build.check_next(session, store, builder, clock=lambda: datetime.now(UTC))
+        if build is not None and build.state == BUILD_FAILED:
+            _report_failure("definition_build", f"Build {build.id} failed its check. Its page says why.")
+    except Exception as exc:
+        # As for imports: only the kind of error, since a database error's text quotes the row.
+        logger.error("krater.definition_builds failed (%s)", type(exc).__name__)
+        session.rollback()
+        _report_failure("definition_build", f"The definition build task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 

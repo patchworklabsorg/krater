@@ -1,0 +1,515 @@
+"""Building a SIF from an approved definition file (`krater.compute.definition_build`), and the jobs that run it."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from datetime import timedelta
+
+import pytest
+import sqlalchemy as sa
+
+from krater import providers
+from krater.compute import definition_build, runner_api, scheduler, sif
+from krater.config import Settings, get_settings
+from krater.models import AuditEvent, ComputeInstance, ComputeJobKind, ComputeJobState, ImageImport, ProjectStatus
+from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING
+from krater.models.image_import import IMPORT_READY
+from krater.registry import FakeRegistry
+from krater.services import compute_jobs, compute_settings, definition_files, funding_holds
+from krater.services.compute_jobs import JobSpec
+from krater.services.errors import InvalidState, NotAllowed, ValidationFailed, VerificationRequired
+from krater.storage import StorageUnavailableError
+from krater.storage.fake import FakeObjectStore
+from tests.compute.conftest import current_weave, new_project
+from tests.compute.test_scheduler import NOW, RUNNER_SHA, _events
+
+TEXT = "Bootstrap: docker\nFrom: ubuntu@sha256:" + "a" * 64 + "\n%post\n    true\n"
+SETTINGS = Settings(
+    compute_providers=["vast", "cloud"], compute_max_hourly_cost_cents=500, compute_definition_files=True
+)
+SIF = b"#!/usr/bin/env run-singularity\n".ljust(32, b"\0") + b"SIF_MAGIC\0" + b"01\0" + b"02\0" + b"content"
+
+
+class FakeDefinitionBuilder:
+    def __init__(self) -> None:
+        self.started: list[definition_build.BuildRequest] = []
+        self.stopped: list[str] = []
+
+    def start(self, request):
+        self.started.append(request)
+        return f"vm-{len(self.started)}"
+
+    def stop(self, ref):
+        self.stopped.append(ref)
+
+
+@pytest.fixture(autouse=True)
+def sif_cloud(monkeypatch):
+    """Definition files on, and a provider that runs SIF files beside Vast."""
+    vast = providers.registered()["vast"]
+    cloud = dataclasses.replace(
+        vast,
+        name="cloud",
+        title="Test Cloud",
+        capabilities=dataclasses.replace(vast.capabilities, bids=False, outbid_pauses=False, ssh=False),
+        runs_sif=True,
+    )
+    monkeypatch.setitem(providers._REGISTRY, "cloud", cloud)
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
+    monkeypatch.setattr(get_settings(), "compute_definition_files", True)
+
+
+@pytest.fixture
+def store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+def builder() -> FakeDefinitionBuilder:
+    return FakeDefinitionBuilder()
+
+
+@pytest.fixture
+def approved(db_session, member, admin, project):
+    return _approved(db_session, member, admin, project)
+
+
+def _approved(db_session, member, admin, project, text=TEXT):
+    definition = definition_files.submit(db_session, member, project=project, content=text, now=NOW)
+    definition_files.decide(db_session, admin, definition=definition, approve=True, reason="ok", now=NOW)
+    return definition
+
+
+def _start(db_session, admin, definition, store, builder, now=NOW):
+    return definition_build.start(
+        db_session,
+        admin,
+        definition=definition,
+        weave_client=current_weave[0],
+        store=store,
+        builder=builder,
+        now=now,
+    )
+
+
+def _upload(db_session, store, ticket, content=SIF, now=NOW):
+    build = definition_build.authenticate(db_session, ticket, now=now)
+    definition_build.begin_upload(db_session, store, build, len(content), now=now)
+    definition_build.complete(db_session, store, build, ["etag"])
+    store.put_bytes(definition_build.key_for(build), content)
+    return build
+
+
+def _ready(db_session, admin, definition, store, builder, *, content=SIF, now=NOW):
+    _, ticket = _start(db_session, admin, definition, store, builder, now=now)
+    _upload(db_session, store, ticket, content, now=now)
+    build = definition_build.check_next(db_session, store, builder, clock=lambda: now)
+    assert build.state == BUILD_READY, build.error
+    return build
+
+
+def _submit(db_session, member, project, definition, **overrides):
+    spec = {
+        "name": "train",
+        "image": "",
+        "command": "llama-server",
+        "gpu_names": ("RTX 3060",),
+        "target_microusd": 70_000,
+        "max_microusd": 100_000,
+        "provider": "cloud",
+        "interruptible": False,
+        "definition_id": definition.id,
+        **overrides,
+    }
+    return compute_jobs.submit_job(
+        db_session,
+        member,
+        project=project,
+        spec=JobSpec(**spec),
+        cap_cents=500,
+        now=NOW,
+        weave_client=current_weave[0],
+        registry=FakeRegistry(),
+    )
+
+
+def _pass(db_session, fake, settings=SETTINGS, now=NOW) -> None:
+    scheduler.Scheduler(
+        db_session,
+        fake.client(),
+        settings,
+        now=now,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        registry=FakeRegistry(),
+        provider=providers.registered()["cloud"],
+    ).run()
+
+
+# -- Starting ------------------------------------------------------------------------------------------------------
+
+
+def test_a_build_opens_with_a_ticket_that_is_kept_only_as_a_hash(db_session, admin, approved, store, builder) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+
+    assert (build.state, build.expires_at, build.builder_ref) == (BUILD_WAITING, NOW + timedelta(hours=6), "vm-1")
+    assert build.ticket_hash == hashlib.sha256(ticket.encode()).hexdigest()
+    event = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == "definition_build_started")).one()
+    assert event.payload["content_sha256"] == approved.content_sha256
+    assert ticket not in str(event.payload) + repr(builder.started[0]) + repr(build)
+
+
+def test_only_an_admin_starts_a_build(db_session, member, make_actor, approved, store, builder) -> None:
+    from krater.services.actor import GROUP_MEMBER, GROUP_REVIEWER
+
+    for actor in (member, make_actor(groups=frozenset({GROUP_MEMBER, GROUP_REVIEWER}))):
+        with pytest.raises(NotAllowed):
+            _start(db_session, actor, approved, store, builder)
+    assert builder.started == []
+
+
+def test_a_build_needs_an_approved_version(db_session, member, admin, project, store, builder) -> None:
+    definition = definition_files.submit(db_session, member, project=project, content=TEXT, now=NOW)
+    with pytest.raises(InvalidState, match="only an approved one"):
+        _start(db_session, admin, definition, store, builder)
+
+
+def test_a_build_needs_what_a_job_needs(db_session, member, admin, project, approved, store, builder, weave) -> None:
+    for status in (ProjectStatus.PENDING_REVIEW, ProjectStatus.CHANGES_REQUESTED, ProjectStatus.WITHDRAWN):
+        project.status = status
+        with pytest.raises(InvalidState, match="can't have a build"):
+            _start(db_session, admin, approved, store, builder)
+    project.status = ProjectStatus.APPROVED
+    project.funding_hold = next(iter(funding_holds.LABELS))
+    with pytest.raises(funding_holds.FundingHeld):
+        _start(db_session, admin, approved, store, builder)
+    project.funding_hold = None
+    weave.set_verification_status(member.user.weave_sub, "pending")
+    with pytest.raises(VerificationRequired):
+        _start(db_session, admin, approved, store, builder)
+    assert builder.started == []
+
+
+def test_no_build_while_the_bucket_is_public(db_session, admin, approved, store, builder) -> None:
+    store.public = True
+    with pytest.raises(InvalidState, match="answers without a login"):
+        _start(db_session, admin, approved, store, builder)
+
+
+def test_one_open_build_at_a_time(db_session, admin, approved, store, builder) -> None:
+    build, _ = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(InvalidState, match="already has an open build"):
+        _start(db_session, admin, approved, store, builder)
+    definition_build.cancel(db_session, admin, build=build, builder=builder, now=NOW)
+    db_session.expire_all()
+    _start(db_session, admin, approved, store, builder)
+
+
+# -- The ticket ----------------------------------------------------------------------------------------------------
+
+
+def test_a_ticket_ends_with_its_time_its_upload_a_cancel_and_a_revoked_approval(
+    db_session, admin, approved, store, builder
+) -> None:
+    def refused(ticket, now=NOW) -> str:
+        with pytest.raises(NotAllowed) as exc:
+            definition_build.authenticate(db_session, ticket, now=now)
+        return exc.value.message
+
+    answers = {refused(""), refused("x" * 300), refused("unknown")}
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    assert definition_build.authenticate(db_session, ticket, now=NOW) is build
+    answers.add(refused(ticket, now=build.expires_at))
+    definition_build.cancel(db_session, admin, build=build, builder=builder, now=NOW)
+    answers.add(refused(ticket))
+
+    db_session.expire_all()
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    _upload(db_session, store, ticket)
+    answers.add(refused(ticket))
+    definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+
+    db_session.expire_all()
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    definition_files.revoke(db_session, admin, definition=approved, reason="bad", now=NOW)
+    answers.add(refused(ticket))
+    assert len(answers) == 1  # nobody learns which it was
+
+
+@pytest.mark.parametrize("change", ["withdrawn", "held"])
+def test_a_ticket_ends_with_the_projects_right_to_compute(
+    db_session, admin, project, approved, store, builder, change
+) -> None:
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    if change == "held":
+        project.funding_hold = next(iter(funding_holds.LABELS))
+    else:
+        project.status = ProjectStatus.WITHDRAWN
+    with pytest.raises(NotAllowed):
+        definition_build.authenticate(db_session, ticket, now=NOW)
+
+
+def test_an_upload_is_always_in_parts_and_its_urls_end_with_the_ticket(
+    db_session, admin, approved, store, builder
+) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    size = runner_api.PART_BYTES + 5
+    urls = definition_build.begin_upload(db_session, store, build, size, now=NOW + timedelta(hours=1))
+    assert [f"partNumber={n}&length={length}&expires=18000" in url for (n, length), url in zip(
+        ((1, runner_api.PART_BYTES), (2, 5)), urls, strict=True
+    )] == [True, True]  # fmt: skip
+    [url] = definition_build.begin_upload(db_session, store, build, 10, now=NOW)
+    assert "uploadId=" in url
+    assert list(store.multipart_uploads) == [build.upload_id]  # the first one was ended
+    assert f"images/{approved.project_id}/definitions/{build.id}.sif" in url
+
+
+@pytest.mark.parametrize("size", [0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1])
+def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder, size) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(ValidationFailed, match="up to 20 GB"):
+        definition_build.begin_upload(db_session, store, build, size, now=NOW)
+    assert store.multipart_uploads == {}
+    assert definition_build.authenticate(db_session, ticket, now=NOW) is build
+
+
+def test_an_upload_counts_against_the_projects_quota_with_its_other_sifs(
+    db_session, admin, member, project, approved, store, builder
+) -> None:
+    quota = compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
+    store.put(f"projects/{project.id}/inputs/a", content_type="x", size_bytes=quota - 3000)
+    db_session.add(
+        ImageImport(
+            project_id=project.id,
+            source_digest="sha256:" + "d" * 64,
+            source_image="a",
+            state=IMPORT_READY,
+            sif_bytes=1000,
+            created_at=NOW,
+        )
+    )
+    first = _ready(db_session, admin, approved, store, builder, content=SIF.ljust(1000, b"x"))
+    assert definition_build.sif_bytes(db_session, project.id) == 2000
+
+    db_session.expire_all()
+    build, _ = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(ValidationFailed, match="storage quota"):
+        definition_build.begin_upload(db_session, store, build, 1001, now=NOW)
+    definition_build.begin_upload(db_session, store, build, 1000, now=NOW)
+    definition_build.begin_upload(db_session, store, build, 1000, now=NOW)  # again: its own space isn't counted twice
+    assert first.sif_bytes == 1000
+
+
+def test_complete_needs_an_upload_and_every_part(db_session, admin, approved, store, builder) -> None:
+    build, _ = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(ValidationFailed):
+        definition_build.complete(db_session, store, build, ["etag"])
+    definition_build.begin_upload(db_session, store, build, runner_api.PART_BYTES + 1, now=NOW)
+    for etags in (None, "ab", [], ["one"], ["one", ""], ["one", 2]):
+        with pytest.raises(ValidationFailed):
+            definition_build.complete(db_session, store, build, etags)
+    assert build.state == BUILD_WAITING
+
+
+# -- The check -----------------------------------------------------------------------------------------------------
+
+
+def test_a_checked_file_has_kraters_own_sha256(db_session, admin, approved, store, builder) -> None:
+    build = _ready(db_session, admin, approved, store, builder)
+
+    assert (build.sif_sha256, build.sif_bytes) == (hashlib.sha256(SIF).hexdigest(), len(SIF))
+    assert build.sif_key == f"images/{approved.project_id}/definitions/{build.id}.sif"
+    assert builder.stopped == ["vm-1"]
+
+
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        (b"x" * len(SIF), "isn't a SIF"),
+        (b"", "another size"),
+        (SIF.replace(b"01\x0002\0", b"01\x0004\0"), "isn't for amd64"),
+        (SIF + b"more", "another size"),
+    ],
+)
+def test_a_file_that_isnt_what_it_should_be_fails_and_goes(
+    db_session, admin, approved, store, builder, content, said
+) -> None:
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    build = _upload(db_session, store, ticket)
+    store.put_bytes(definition_build.key_for(build), content)
+
+    definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert build.state == BUILD_FAILED and said in build.error
+    assert definition_build.clean_up(db_session, store) == 1
+    assert store.head(definition_build.key_for(build)) is None
+    assert definition_build.clean_up(db_session, store) == 0
+    assert definition_build.sif_bytes(db_session, approved.project_id) == 0
+
+
+def test_a_missing_file_fails(db_session, admin, approved, store, builder) -> None:
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    build = _upload(db_session, store, ticket)
+    store.delete(definition_build.key_for(build))
+    definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert "isn't in storage" in build.error
+
+
+def test_storage_that_fails_leaves_the_build_for_the_next_run(
+    db_session, admin, approved, store, builder, monkeypatch
+) -> None:
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    build = _upload(db_session, store, ticket)
+
+    def broken(key):
+        yield SIF[:10]
+        raise StorageUnavailableError("gone")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "iter_bytes", broken)
+        with pytest.raises(StorageUnavailableError):
+            definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert build.state == BUILD_UPLOADED
+    definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert build.state == BUILD_READY
+
+
+def test_a_build_cancelled_while_krater_reads_it_stays_cancelled(
+    db_session, admin, approved, store, builder, monkeypatch
+) -> None:
+    _, ticket = _start(db_session, admin, approved, store, builder)
+    build = _upload(db_session, store, ticket)
+
+    def cancelled_meanwhile(key):
+        definition_build.cancel(db_session, admin, build=build, builder=builder, now=NOW)
+        db_session.commit()
+        yield SIF
+
+    monkeypatch.setattr(store, "iter_bytes", cancelled_meanwhile)
+    assert definition_build.check_next(db_session, store, builder, clock=lambda: NOW) is None
+    assert (build.state, build.sif_key) == (BUILD_FAILED, None)
+
+
+def test_a_build_with_no_upload_ends_with_its_ticket(db_session, admin, approved, store, builder) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    definition_build.begin_upload(db_session, store, build, 10, now=NOW)
+    assert definition_build.end_expired(db_session, builder, now=build.expires_at - timedelta(seconds=1)) == 0
+    assert definition_build.end_expired(db_session, builder, now=build.expires_at) == 1
+    assert (build.state, build.ticket_hash, builder.stopped) == (BUILD_FAILED, None, ["vm-1"])
+    definition_build.clean_up(db_session, store)
+    assert store.multipart_uploads == {}
+
+
+# -- Jobs ----------------------------------------------------------------------------------------------------------
+
+
+def test_many_jobs_run_one_build_and_keep_it_when_a_newer_one_is_ready(
+    db_session, member, admin, project, approved, store, builder, fake
+) -> None:
+    first = _ready(db_session, admin, approved, store, builder)
+    jobs = [_submit(db_session, member, project, approved, name=f"run-{n}") for n in range(15)]
+    db_session.expire_all()
+    second = _ready(db_session, admin, approved, store, builder, now=NOW + timedelta(hours=1))
+    later = _submit(db_session, member, project, approved)
+
+    assert {job.definition_build_id for job in jobs} == {first.id}
+    assert later.definition_build_id == second.id
+    assert first.sif_key != second.sif_key
+    assert {sif.for_job(job) for job in jobs} == {sif.Sif(first.sif_key, first.sif_sha256, first.sif_bytes)}
+    assert jobs[0].image == f"Definition file v1 (sha256 {approved.content_sha256[:12]})"
+    assert jobs[0].image_bytes == first.sif_bytes
+
+
+def test_a_job_starts_from_its_builds_file(
+    db_session, member, admin, project, approved, store, builder, fake, monkeypatch
+) -> None:
+    from krater.compute import launch
+
+    launched = []
+    real = launch.launch_for
+    monkeypatch.setattr(launch, "launch_for", lambda *a, **k: launched.append(real(*a, **k)) or launched[-1])
+    build = _ready(db_session, admin, approved, store, builder)
+    fake.add_offer(2001, 2001, "RTX 3060", dph_base=0.05, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=12288)
+    job = _submit(db_session, member, project, approved)
+    _pass(db_session, fake)
+
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+    [each] = launched
+    assert (each.sif_key, each.image) == (build.sif_key, approved.label)
+    row = db_session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == job.id)).one()
+    assert (row.image_bytes, row.image_digest, row.image_pinned) == (build.sif_bytes, None, False)
+
+
+def test_a_job_can_use_both_gpus_of_a_machine(db_session, member, admin, project, approved, store, builder) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    assert _submit(db_session, member, project, approved, num_gpus=2).num_gpus == 2
+
+
+def _refused(db_session, member, project, definition, **overrides) -> dict:
+    with pytest.raises(ValidationFailed) as exc:
+        _submit(db_session, member, project, definition, **overrides)
+    return exc.value.errors
+
+
+def test_a_job_needs_an_approved_and_built_version(db_session, member, admin, project, store, builder) -> None:
+    definition = definition_files.submit(db_session, member, project=project, content=TEXT, now=NOW)
+    assert "isn't approved" in _refused(db_session, member, project, definition)["definition"]
+    definition_files.decide(db_session, admin, definition=definition, approve=True, reason="ok", now=NOW)
+    assert "not built yet" in _refused(db_session, member, project, definition)["definition"]
+    _, ticket = _start(db_session, admin, definition, store, builder)
+    _upload(db_session, store, ticket)
+    assert "not built yet" in _refused(db_session, member, project, definition)["definition"]
+
+
+def test_a_job_cant_name_another_projects_file(
+    db_session, member, admin, project, approved, store, builder, weave
+) -> None:
+    from krater.models import ReviewDecision
+    from krater.services import projects
+
+    _ready(db_session, admin, approved, store, builder)
+    other = new_project(db_session, member, title="Other", write_up="w", budget_requested_cents=10_000)
+    projects.submit(db_session, member, project=other, criteria_read=True)
+    projects.admin_decide(
+        db_session,
+        admin,
+        revision=other.current_revision,
+        decision=ReviewDecision.APPROVE,
+        reason="ok",
+        weave_client=weave,
+    )
+    db_session.refresh(other)
+    assert _refused(db_session, member, other, approved) == {"definition": "The project has no such definition file."}
+
+
+def test_where_a_definition_job_cant_run(
+    db_session, member, admin, project, approved, store, builder, monkeypatch
+) -> None:
+    build = _ready(db_session, admin, approved, store, builder)
+    assert "only container images" in _refused(db_session, member, project, approved, provider="vast")["definition"]
+    box = _refused(db_session, member, project, approved, kind=ComputeJobKind.BOX)
+    assert "not boxes" in box["definition"]
+    build.sif_bytes = 9 * 10**9
+    db_session.flush()
+    assert "19 GB" in _refused(db_session, member, project, approved, disk_gb=8)["disk_gb"]
+    monkeypatch.setattr(get_settings(), "compute_definition_files", False)
+    assert "are off" in _refused(db_session, member, project, approved)["definition"]
+
+
+@pytest.mark.parametrize("why", ["revoked", "off"])
+def test_a_queued_job_fails_when_its_file_may_not_run_any_more(
+    db_session, member, admin, project, approved, store, builder, fake, why
+) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    job = _submit(db_session, member, project, approved)
+    settings = SETTINGS
+    if why == "revoked":
+        definition_files.revoke(db_session, admin, definition=approved, reason="bad", now=NOW)
+    else:
+        settings = SETTINGS.model_copy(update={"compute_definition_files": False})
+    _pass(db_session, fake, settings=settings)
+
+    assert job.state is ComputeJobState.FAILED
+    assert "isn't approved to run" in job.state_reason
+    assert "definition_not_approved" in _events(db_session, job)

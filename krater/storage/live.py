@@ -18,6 +18,7 @@ support virtual-hosted-style bucket URLs. SigV4 (`signature_version="s3v4"`) thr
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -26,6 +27,7 @@ from boto3.exceptions import S3UploadFailedError
 from botocore import UNSIGNED
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
+from urllib3.exceptions import HTTPError
 
 from krater.config import Settings
 from krater.storage.client import DEFAULT_DOWNLOAD_EXPIRES_SECONDS, DEFAULT_UPLOAD_EXPIRES_SECONDS
@@ -193,6 +195,12 @@ class S3ObjectStore:
         except BotoCoreError as exc:
             raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
         return response["Body"].read()
+
+    def iter_bytes(self, key: str) -> Iterator[bytes]:
+        try:
+            yield from self._internal.get_object(Bucket=self._bucket, Key=key)["Body"].iter_chunks(1 << 20)
+        except (ClientError, BotoCoreError, HTTPError) as exc:
+            raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
 
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         try:

@@ -618,6 +618,11 @@ class _QuotaUsage:
         return _upload_urls(self.store, key, name, size)
 
 
+def stored_total(session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> int:
+    """What the project's files take, with uploads that may still land. Takes the project's row lock."""
+    return _QuotaUsage.take(session, store, project_id, now=now).total
+
+
 def _upload_urls(store: ObjectStore, key: str, name: str, size: int) -> dict[str, Any]:
     if size <= PART_BYTES:
         return {"name": name, "url": store.presign_put(key, content_length=size, expires=URL_EXPIRES_SECONDS)}

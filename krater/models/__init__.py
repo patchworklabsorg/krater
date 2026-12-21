@@ -11,6 +11,7 @@ from krater.models.compute_metric import ComputeMetric
 from krater.models.compute_settings import ComputeProviderSettings, ComputeSettings, ProjectComputeSettings
 from krater.models.compute_watch import ProviderAccount, StorageUsage
 from krater.models.compute_workspace import ComputeWorkspace
+from krater.models.definition_file import DefinitionBuild, DefinitionFile
 from krater.models.enums import (
     ApprovalStage,
     BudgetEntryKind,
@@ -77,6 +78,8 @@ __all__ = [
     "ComputeMetric",
     "ComputeProviderSettings",
     "ComputeSettings",
+    "DefinitionBuild",
+    "DefinitionFile",
     "GalleryMinorNames",
     "GpuPrice",
     "GpuPriceSample",

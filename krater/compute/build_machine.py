@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Build one approved definition file into a SIF, on a new amd64 Ubuntu 24.04 machine that is deleted afterwards.
+
+Run as root on that machine, from the command that Krater shows (docs/compute/definition-files.md, "Build by hand"):
+
+    sudo python3 krater-build.py https://krater.example
+
+It uses only Python's standard library, because Krater serves this file as it is. The definition file's `%post` runs any
+code its author likes. What this script does about that:
+
+- `%post` runs as a user without root, in a PID namespace that ends with the build, so nothing it starts lives on.
+- The firewall refuses private, link-local and metadata addresses. The script checks it before the build and after.
+- The build ticket isn't on the machine during the build. A short-lived process asks for it before, to fetch the text,
+  and another asks for it again after, to upload.
+
+A `%post` that breaks out of all of this to root can cheat the check after the build too. That's why the machine has no
+credential, no cloud role and no private network, and why it is deleted."""
+
+from __future__ import annotations
+
+import getpass
+import hashlib
+import ipaddress
+import json
+import os
+import platform
+import pwd
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+APPTAINER_VERSION = "1.6.1"
+APPTAINER_URL = (
+    f"https://github.com/apptainer/apptainer/releases/download/v{APPTAINER_VERSION}/"
+    f"apptainer_{APPTAINER_VERSION}_amd64.deb"
+)
+#: Of that file, as GitHub's release page gives it.
+APPTAINER_SHA256 = "e1354c1906e464874c569f1403d9cca52d9e829abd10238344910a4b493e3586"
+PACKAGES = ("ca-certificates", "nftables", "uidmap")
+BUILD_SECONDS = 3 * 60 * 60
+USER = "krater-build"
+WORK = "/var/lib/krater-build"
+RESOLVERS = ("1.1.1.1", "9.9.9.9")
+#: Where a build may not connect: this machine's networks and its cloud's services. 168.63.129.16 is Azure's.
+BLOCKED_V4 = (
+    *("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12"),
+    *("192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"),
+)
+#: 64:ff9b::/96 and 2002::/16 lead to IPv4 addresses.
+BLOCKED_V6 = ("64:ff9b::/96", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8")
+METADATA = ("169.254.169.254", 80)
+TABLE = "krater_build"
+RULES = f"""
+table inet {TABLE} {{
+  chain out {{
+    type filter hook output priority -10; policy accept;
+    oifname "lo" accept
+    ct state established,related accept
+    ip daddr {{ {", ".join(BLOCKED_V4)} }} reject
+    ip6 daddr {{ {", ".join(BLOCKED_V6)} }} reject
+  }}
+}}
+"""
+
+
+class Stop(Exception):
+    """The build can't go on. The message says what to do."""
+
+
+def say(text: str) -> None:
+    print(f"\n== {text}", flush=True)
+
+
+def run(*command: str, **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(command, check=True, **kwargs)
+
+
+# -- The machine ----------------------------------------------------------------------------------------------------
+
+
+def prepare() -> None:
+    if os.geteuid() != 0:
+        raise Stop("Run it with sudo.")
+    if platform.machine() != "x86_64":
+        raise Stop(f"This machine is {platform.machine()}. Krater's machines are amd64, so build on amd64.")
+    if os.path.exists(WORK):
+        raise Stop("This machine already ran a build. Use a new machine for each one.")
+    say(f"Installing Apptainer {APPTAINER_VERSION}")
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    run("apt-get", "update", "-qq", env=env)
+    run("apt-get", "install", "-y", "-qq", "--no-install-recommends", *PACKAGES, env=env, stdout=subprocess.DEVNULL)
+    package = "/root/apptainer.deb"
+    urllib.request.urlretrieve(APPTAINER_URL, package)
+    if (found := sha256_of(package)) != APPTAINER_SHA256:
+        raise Stop(f"The Apptainer download has sha256 {found}, not {APPTAINER_SHA256}.")
+    run("apt-get", "install", "-y", "-qq", "--no-install-recommends", package, env=env, stdout=subprocess.DEVNULL)
+    run("useradd", "--create-home", "--home-dir", WORK, "--shell", "/usr/sbin/nologin", USER)
+    os.chmod(WORK, 0o711)
+
+
+def sha256_of(path: str) -> str:
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def block_private_networks() -> str:
+    """Refuse the addresses a build may not reach. Returns the rules as the kernel lists them, for `check_network`."""
+    say("Blocking private and metadata addresses")
+    # The provider's own resolver is often on an address that is blocked next.
+    if os.path.islink("/etc/resolv.conf"):
+        os.unlink("/etc/resolv.conf")
+    with open("/etc/resolv.conf", "w") as file:
+        file.writelines(f"nameserver {address}\n" for address in RESOLVERS)
+    run("nft", "-f", "-", input=RULES, text=True)
+    rules = listed_rules()
+    check_network(rules)
+    return rules
+
+
+def listed_rules() -> str:
+    done = subprocess.run(["nft", "list", "ruleset"], capture_output=True, text=True, check=False)
+    return done.stdout if done.returncode == 0 else ""
+
+
+def check_network(expected: str) -> None:
+    if not expected or listed_rules() != expected:
+        raise Stop(
+            "THE FIREWALL RULES CHANGED DURING THE BUILD, SO ITS %post GOT ROOT ON THIS MACHINE. Nothing was "
+            "uploaded. Don't paste the ticket. Cancel the build in Krater, delete this machine, revoke the file's "
+            "approval, and report it to the other admins."
+        )
+    try:
+        socket.create_connection(METADATA, timeout=5).close()
+    except OSError:
+        return
+    raise Stop("This machine still reaches its cloud's metadata address. Nothing was uploaded. Delete the machine.")
+
+
+# -- The build ------------------------------------------------------------------------------------------------------
+
+
+def build(definition: str, sif: str) -> None:
+    say(f"Building, for at most {BUILD_SECONDS // 3600} hours")
+    user = pwd.getpwnam(USER)
+    for name in ("cache", "tmp"):
+        os.mkdir(f"{WORK}/{name}", 0o700)
+        os.chown(f"{WORK}/{name}", user.pw_uid, user.pw_gid)
+    env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": WORK,
+        "LANG": "C.UTF-8",
+        "APPTAINER_CACHEDIR": f"{WORK}/cache",
+        "APPTAINER_TMPDIR": f"{WORK}/tmp",
+    }
+    command = [
+        # Its own PID namespace: when the build ends, the kernel ends every process it left, whatever its user.
+        *("unshare", "--pid", "--ipc", "--fork", "--kill-child=KILL", "--mount-proc"),
+        *("setpriv", "--reuid", USER, "--regid", USER, "--init-groups", "--inh-caps=-all", "--"),
+        *("apptainer", "build", "--arch", "amd64", sif, definition),
+    ]
+    started = time.monotonic()
+    # No terminal: `%post` can't type into it, and its output loses the characters that could rewrite the screen.
+    process = subprocess.Popen(
+        command,
+        cwd=WORK,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    printer = subprocess.Popen(["tr", "-cd", r"\11\12\40-\176"], stdin=process.stdout)
+    process.stdout.close()
+    try:
+        code = process.wait(timeout=BUILD_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"The build took longer than {BUILD_SECONDS // 3600} hours. Nothing was uploaded.") from None
+    finally:
+        process.kill()
+        process.wait()
+        end_user_processes()
+        printer.terminate()
+    if code != 0:
+        raise Stop("Apptainer couldn't build the file; its output is above. Nothing was uploaded.")
+    print(f"Built in {(time.monotonic() - started) / 60:.0f} minutes.")
+
+
+def end_user_processes() -> None:
+    """A second pass over the build user, for a job it left with cron or at."""
+    subprocess.run(["crontab", "-r", "-u", USER], capture_output=True, check=False) if shutil.which("crontab") else None
+    for _ in range(50):
+        if subprocess.run(["pkill", "-KILL", "-u", USER], check=False).returncode == 1:
+            return  # none left
+        time.sleep(0.1)
+    raise Stop("The build left processes that don't end. Nothing was uploaded. Delete the machine.")
+
+
+# -- Krater, with the ticket ----------------------------------------------------------------------------------------
+# Each of these runs in a process of its own (`with_ticket`), so the ticket is gone from memory when it ends.
+
+
+def with_ticket(action: str, *arguments: str) -> None:
+    if subprocess.run([sys.executable, "-I", __file__, action, *arguments], check=False).returncode != 0:
+        raise Stop("Krater wasn't reached or refused; see above.")
+
+
+def ask_ticket() -> str:
+    ticket = getpass.getpass("Paste the build ticket (it stays hidden), then press Enter: ").strip()
+    if not ticket:
+        raise Stop("No ticket.")
+    return ticket
+
+
+def call(url: str, ticket: str, body: dict | None = None) -> dict:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {ticket}"})
+    if body is not None:
+        request.data = json.dumps(body).encode()
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            said = json.load(exc).get("error", "")
+        except ValueError:
+            said = ""
+        raise Stop(f"Krater answered {exc.code}. {said}") from None
+
+
+def fetch(base: str, path: str) -> None:
+    answer = call(f"{base}/build/v1/definition", ask_ticket())
+    content = answer["content"].encode()
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != answer["sha256"]:
+        raise Stop("The definition file doesn't have the sha256 that Krater gave.")
+    with open(path, "xb") as file:
+        file.write(content)
+    os.chmod(path, 0o644)
+    print(f"Definition file sha256 {digest}. Compare it with the page in Krater.")
+
+
+def upload(base: str, path: str) -> None:
+    # Not through a link: `%post` could make its output one to another file of this machine.
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        ticket = ask_ticket()
+        answer = call(f"{base}/build/v1/upload", ticket, {"size": size})
+        etags, digest = [], hashlib.sha256()
+        for number, url in enumerate(answer["parts"], start=1):
+            chunk = file.read(answer["part_bytes"])
+            digest.update(chunk)
+            etags.append(put(url, chunk))
+            print(f"\rUploaded part {number} of {len(answer['parts'])}", end="", flush=True)
+    call(f"{base}/build/v1/complete", ticket, {"etags": etags})
+    print(f"\nUploaded {size:,} bytes, sha256 {digest.hexdigest()}. Krater computes its own and shows it on the page.")
+
+
+def put(url: str, chunk: bytes) -> str:
+    for wait in (2, 10, 30, None):
+        try:
+            request = urllib.request.Request(url, data=chunk, method="PUT")
+            with urllib.request.urlopen(request, timeout=600) as response:
+                return response.headers["ETag"]
+        except OSError as exc:
+            if wait is None:
+                # Not the exception's own text: it can hold the URL, which lets its reader write this part.
+                raise Stop(f"Storage didn't take a part ({type(exc).__name__}). Start the upload again.") from None
+            time.sleep(wait)
+    raise AssertionError
+
+
+def main(arguments: list[str]) -> int:
+    try:
+        match arguments:
+            case ["fetch", base, path]:
+                fetch(base, path)
+            case ["upload", base, path]:
+                upload(base, path)
+            case [base] if base.startswith(("https://", "http://")):
+                base = base.rstrip("/")
+                prepare()
+                rules = block_private_networks()
+                definition, sif = "/root/krater.def", f"{WORK}/tmp/image.sif"
+                with_ticket("fetch", base, definition)
+                shutil.copyfile(definition, f"{WORK}/krater.def")
+                build(f"{WORK}/krater.def", sif)
+                check_network(rules)
+                say("The network block still holds. Upload the file")
+                with_ticket("upload", base, sif)
+                say("Done. Delete this machine now")
+            case _:
+                raise Stop("Give Krater's address, as in: sudo python3 krater-build.py https://krater.example")
+    except Stop as exc:
+        print(f"\nSTOPPED: {exc}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as exc:
+        print(f"\nSTOPPED: {exc.cmd[0]} failed. Nothing was uploaded.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def is_blocked(address: str) -> bool:
+    """Whether the firewall refuses `address`. For the tests: the kernel reads `RULES` itself."""
+    ip = ipaddress.ip_address(address)
+    return any(ip in ipaddress.ip_network(net) for net in (BLOCKED_V4 if ip.version == 4 else BLOCKED_V6))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
