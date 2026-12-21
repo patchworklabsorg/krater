@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from krater import providers
 from krater.compute import reconcile, scheduler, search_quota
 from krater.config import get_settings
+from krater.lambda_cloud.fake import FakeLambda
 from krater.models import ComputeEvent, ComputeInstance, ComputeInstanceState, ComputeJobState, ComputeOutbid
 from krater.providers import Phase
 from krater.providers.testing import FakeCloud, cloud_offer, register_fake_cloud
@@ -237,6 +238,57 @@ def test_a_cloud_size_that_failed_isnt_banned(db_session, member, project, clien
 
     # The same size is another machine on a cloud: the next job rents it.
     assert _instance(db_session, second).provider_offer_id == "c-1"
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "says"),
+    [
+        ("active", scheduler.RUNNER_NOT_STARTED, "Krater's runner didn't start"),
+        ("unhealthy", scheduler.HOST_FAILED, "couldn't start the container"),
+    ],
+)
+def test_a_job_that_never_starts_on_lambda_fails_after_three_machines(
+    db_session, member, project, client, monkeypatch, status, reason, says
+) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "lambda"])
+    settings = RUN_SETTINGS.model_copy(update={"compute_providers": ["vast", "lambda"]})
+    cloud = FakeLambda()
+    price = {"target_microusd": 5_000_000, "max_microusd": 5_000_000}
+    job = _submit(db_session, member, project, provider="lambda", gpu_names=("A10",), interruptible=False, **price)
+    for minute in range(120):  # time for more machines than it may have
+        scheduler.run_all(
+            db_session,
+            settings,
+            now=NOW + timedelta(minutes=minute),
+            runner_sha256=RUNNER_SHA,
+            weave_client=current_weave[0],
+            clients={"vast": client, "lambda": cloud.client()},
+        )
+        for machine in cloud.instances.values():
+            if machine.status == "booting":
+                machine.status = status
+        cloud.settle()
+
+    db_session.refresh(job)
+    assert [row.destroy_reason for row in job.instances] == [reason] * scheduler.MAX_HOST_FAILURES
+    assert job.state is ComputeJobState.FAILED and says in job.state_reason
+
+
+def test_on_vast_one_host_still_counts_once(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
+    job = _on_vast(db_session, member, project, target_microusd=100_000)
+    for minute in range(3):  # three rentals, and by hand on one host: Krater doesn't rent it twice for a job
+        now = NOW + timedelta(minutes=10 * minute)
+        _run(db_session, client, cloud, now=now)
+        row = _instance(db_session, job)
+        fake.set_status(row.provider_instance_id, "exited")
+        _run(db_session, client, cloud, now=now + timedelta(minutes=6))
+        db_session.refresh(row)
+        assert row.destroy_reason == scheduler.HOST_FAILED
+        row.provider_machine_id = "501"
+        db_session.commit()
+        db_session.refresh(job)
+    assert job.state is not ComputeJobState.FAILED
 
 
 def test_an_offer_the_cloud_cant_start_is_kept_out_a_while(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
