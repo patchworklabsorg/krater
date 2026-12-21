@@ -491,7 +491,7 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             session,
             compute_image_import.builder_for(settings, should_stop=context.should_abort),
             get_compute_store(),
-            registry_behind_proxy() if guarded else get_registry(),
+            registry_behind_proxy(proxy) if guarded else get_registry(),
             settings,
             clock=lambda: datetime.now(UTC),
             prepare=prepare,

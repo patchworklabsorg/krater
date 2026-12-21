@@ -140,10 +140,11 @@ submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on
   28.0 or later (`gateway_mode_ipv4=isolated`).
 - **The database and the storage** are two fixed ports the proxy passes on. For others than Compose's own, set
   `KRATER_IMPORT_DB_HOST` and `_PORT`, or `KRATER_IMPORT_STORAGE_HOST` and `_PORT`, to the hosts in
-  `KRATER_DATABASE_URL` and `KRATER_S3_ENDPOINT_URL`. A hosted bucket is its public name and 443. The tool is sent to
+  `KRATER_DATABASE_URL` and `KRATER_S3_ENDPOINT_URL`. A hosted bucket is its public name and 443. The check
+  that the bucket is private at its public address goes through the proxy like the tool. The tool is sent to
   the proxy for plain HTTP too, which the proxy refuses, so a registry can't point it at these ports.
 - **`KRATER_COMPUTE_IMAGE_EGRESS_GUARDED=true` and `KRATER_COMPUTE_IMAGE_EGRESS_PROXY`** say that the worker is behind
-  that proxy, and where it is. Set both, on the import worker only. Only the tool uses the proxy. Before each build the
+  that proxy, and where it is. Set both, on the import worker only. Before each build the
   worker proves that the proxy refuses inside addresses and that it has no other way out
   (`krater/compute/egress_guard.py`). If one fails, or in production a setting is missing, it builds nothing, the import
   waits, and the `image_import` alert opens.

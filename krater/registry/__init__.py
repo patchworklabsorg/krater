@@ -295,6 +295,7 @@ class LiveRegistry:
         *,
         transport: httpx.BaseTransport | None = None,
         resolve: Resolver | None = _system_resolve,
+        proxy: str | None = None,
         timeout: float = TIMEOUT_SECONDS,
         pauses: bool = False,
     ) -> None:
@@ -302,7 +303,9 @@ class LiveRegistry:
         self._timeout = timeout
         # A connection for each request: `_open` can end only one it saw being made.
         limits = httpx.Limits(max_keepalive_connections=0)
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False, limits=limits)
+        self._http = httpx.Client(
+            transport=transport, proxy=proxy, timeout=timeout, follow_redirects=False, limits=limits
+        )
         self._tokens: dict[tuple[str, str], str] = {}
         self._pauses = pauses
         self._lock = threading.Lock()  # for the three below, whose times are `time.monotonic`
@@ -711,10 +714,10 @@ def scheduler_registry() -> Registry:
 
 
 @functools.cache
-def registry_behind_proxy() -> Registry:
+def registry_behind_proxy(proxy: str) -> Registry:
     """For an import whose worker has just proved that it is behind the egress proxy (`krater.compute.egress_guard`):
     it can't look names up, and the proxy checks the address it connects to."""
-    return LiveRegistry(resolve=None)
+    return LiveRegistry(resolve=None, proxy=proxy)
 
 
 __all__ = [

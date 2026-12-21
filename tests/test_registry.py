@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -749,6 +750,12 @@ def test_the_shared_client_checks_addresses_whatever_the_settings_say(monkeypatc
     monkeypatch.setattr(registry_module.socket, "getaddrinfo", lambda *_, **__: [(0, 0, 0, "", ("10.0.0.5", 443))])
     with pytest.raises(UnsafeHostError):
         registry_module.get_registry().check_host("registry.example.com/me/x:1")
+
+
+def test_behind_the_egress_proxy_requests_go_through_it() -> None:
+    with patch("krater.registry.httpx.Client") as client:
+        registry_module.registry_behind_proxy.__wrapped__("http://egress-proxy:3128")
+    assert client.call_args.kwargs["proxy"] == "http://egress-proxy:3128"
 
 
 def test_behind_the_egress_proxy_names_are_left_to_it_and_addresses_are_not() -> None:
