@@ -16,7 +16,7 @@ answer 404, and a queued job that names a definition file fails. It doesn't depe
    (`krater/compute/definition_text.py`).
 3. A reviewer or admin approves or refuses the version, with a reason. Not somebody on the team. Each decision is an
    `AuditEvent`.
-4. An admin starts a build. The project must be approved and its team cleared (`require_team_cleared`).
+4. An admin who isn't on the team starts a build: whoever holds the ticket decides what is uploaded. The project must be approved and its team cleared (`require_team_cleared`).
 5. A throwaway machine builds the SIF and uploads it. The worker reads the stored object, checks that it is an amd64
    SIF, and computes its sha256 and size (`krater/compute/definition_build.py`).
 6. A job names the version. It must be the job's own project's, approved and built. `krater.compute.sif.for_job` gives
@@ -24,13 +24,15 @@ answer 404, and a queued job that names a definition file fails. It doesn't depe
 
 ## Refused at submit
 
-- More than 64 KB, control characters, and invisible characters that make a line read as something else.
+- More than 64 KB, a line of more than 1,000 characters, control characters, and characters that show nothing or make a
+  line read as something else.
 - A `Bootstrap` that isn't `docker`, a registry that isn't a public host name, and a second `Bootstrap` or `From` in a
   stage.
 - An image name with a tag and a digest. Apptainer 1.6.1 can't read one. Krater's message shows the form to use:
   `From: name@sha256:...`, with the tag in a comment.
 - `%setup` and `%pre`, which run outside the container, `%arguments` and `{{ ... }}`, which can hide text from the
-  check, and `%files` without `from <stage>`, which copies files of the build machine.
+  check, and `%files` without `from <stage>`, which copies files of the build machine. With
+  `from <stage>`, one or two plain absolute paths on a line.
 - Every section and header the check doesn't know.
 
 The hints (a base without a digest, a script piped into a shell, a download, setuid bits and more) are common patterns
@@ -57,8 +59,7 @@ header on three routes under `/build/v1/`, and opens nothing else in Krater:
 | `POST complete` | With the ETags. The ticket ends here |
 
 An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
-stores nothing. The size is counted when this upload starts. Another upload of the project at the same moment doesn't
-see it, so the two together can go over the quota.
+stores nothing. Every upload of the project, also from its jobs, counts its SIFs, and the Files page shows them.
 
 The upload is always multipart. Its URLs stop working when it completes, so nobody can change the file after Krater
 computed its sha256.
@@ -74,10 +75,13 @@ runs on it. As root it:
    NAT, reserved, multicast and cloud metadata addresses, over IPv4 and IPv6;
 3. asks for the ticket and fetches the text;
 4. runs `apptainer build` as a user without rights, in a process namespace of its own, without a terminal, for at most
-   3 hours. The build's output has its control characters removed, so it can't imitate the ticket prompt;
+   3 hours. Each line of its output starts with `[build]` and has no control characters, so it can't pass for the
+   script's own words. Paste the ticket only at a prompt without `[build]`;
 5. checks that the firewall rules are still exactly those of step 2. If not, it uploads nothing, and says to delete the
    VM and report it;
-6. asks for the ticket again and uploads.
+6. asks for the ticket again and uploads. It asks again after a mistyped ticket or an outage, with the check of step 5
+   before each try. When the ticket ended, a new build of the same version gives another one: the script checks that
+   it is for the text that was built.
 
 The ticket isn't on the machine during the build. It isn't in the command, the shell history or a process's arguments.
 
@@ -100,8 +104,8 @@ repository. Partner compute is never a build machine: the file's author must not
 | 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first). The worker's `images` queue must run | Jasper (**not approved yet**) |
 | 2. Read and approve the team's file | A reviewer who isn't on the team |
 | 3. Create the VM: an empty project at the cloud provider, Ubuntu 24.04 on amd64, 4 cores, 8 GB of memory, 80 GB of disk or more, no role, no private network, no user data, one new SSH key | Jasper or Adam (**not approved yet**) |
-| 4. Press **Start a build** on the version's page. It shows the ticket and the command once | An admin |
-| 5. Connect with `ssh -a` (no agent), paste the command, then the ticket at its prompt | The same admin |
+| 4. Press **Start a build** on the version's page. It shows the ticket and the command once | An admin who isn't on the team |
+| 5. Connect with `ssh -a` (no agent), start `tmux`, so that a lost connection doesn't end the build, paste the command, then the ticket at its prompt | The same admin |
 | 6. When the build ends, paste the ticket again | The same admin |
 | 7. Delete the VM, whatever the result. The page shows the sha256 when the worker has checked the file | The same admin |
 

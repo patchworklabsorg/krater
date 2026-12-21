@@ -20,6 +20,7 @@ from krater.registry import DOCKER_HUB, RegistryError, parse_reference
 from krater.services.errors import ValidationFailed
 
 MAX_BYTES = 64 * 1024
+MAX_LINE_CHARS = 1000
 #: Sections that act only inside the container or describe it. Not here: `%setup` and `%pre` (run on the build machine
 #: itself), `%arguments` (its values can write a section the reviewer never sees), and the `%app...` sections
 #: (`%appfiles` copies the build machine's files).
@@ -35,26 +36,36 @@ COMMON_REGISTRIES = frozenset({DOCKER_HUB, "ghcr.io", "quay.io", "nvcr.io"})
 
 _STAGE_RE = re.compile(r"(?mi)^bootstrap:")
 _SECTION_RE = re.compile(r"%([a-z]+)(?: (.*))?$", re.IGNORECASE)
+#: Unicode's default-ignorable characters that aren't format characters (Cf), and the empty Braille cell.
+_BLANK_RE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+#: What `%files from <stage>` can copy: one absolute path, and where to. Apptainer expands `$NAME` and
+#: patterns in them, so neither can be there.
+_FILES_PATH_RE = re.compile(r"/[A-Za-z0-9_./+@%=,:-]*$")
 _TEMPLATE_RE = re.compile(r"{{\s*\w+\s*}}")
 #: A registry's public host name. Not an IP address or `localhost`: those are the build machine's own network.
 _REGISTRY_RE = re.compile(r"(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?::\d{1,5})?$")
 _STAGE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}$")
 
-#: What a reviewer should look at: a pattern and why. Hints only: a script can do any of these in other words.
-_HINTS = (
-    (
-        re.compile(r"\bchmod\b.*(?:\s0*[2467][0-7]{3}\b|[ugoa]*[+=][rwxXt]*s)|\binstall\b.*-m\s*0*[2467][0-7]{3}\b"),
-        "sets a setuid or setgid bit",
-    ),
-    (re.compile(r"\bsetcap\b"), "gives a program Linux capabilities"),
-    (
-        re.compile(r"\b(?:curl|wget)\b.*\|.*\b(?:sh|bash|zsh|python3?|perl)\b|\b(?:sh|bash)\s+<\(\s*(?:curl|wget)"),
-        "runs a script straight from the internet",
-    ),
-    (re.compile(r"\b(?:base64\s+(?:-d|--decode)|xxd\s+-r|eval)\b"), "decodes or evaluates text it can hide"),
-    # Followed by an option or an address: not the package's name in an install command.
-    (re.compile(r"""\b(?:curl|wget|aria2c)\s+(?:-|["'$]|\w+://)"""), "downloads a file"),
-    (re.compile(r"\bgit\b.*\b(?:clone|fetch|pull|submodule)\b|\bgit\+https?://"), "gets code from a git repository"),
+#: What a reviewer should look at: patterns that a command has one after the other, and why. Hints only: a script can do
+#: any of these in other words. A list of simple patterns, never one with `.*`: a member chooses the line, and a pattern
+#: that tries every way to split it can take minutes on a long one.
+_FETCH = r"\b(?:curl|wget)\b"
+_HINTS = tuple(
+    (tuple(re.compile(pattern) for pattern in patterns), message)
+    for patterns, message in (
+        ((r"\bchmod\b", r"\s0{0,4}[2467][0-7]{3}\b|[+=][rwxXt]{0,5}s"), "sets a setuid or setgid bit"),
+        ((r"\binstall\b", r"-m\s{0,4}0{0,4}[2467][0-7]{3}\b"), "sets a setuid or setgid bit"),
+        ((r"\bsetcap\b",), "gives a program Linux capabilities"),
+        ((_FETCH, r"\|", r"\b(?:sh|bash|zsh|python3?|perl)\b"), "runs a script straight from the internet"),
+        ((r"\b(?:sh|bash)\s{1,4}<\(\s{0,4}(?:curl|wget)",), "runs a script straight from the internet"),
+        ((r"\b(?:base64\s{1,4}(?:-d|--decode)|xxd\s{1,4}-r|eval)\b",), "decodes or evaluates text it can hide"),
+        # Followed by an option or an address: not the package's name in an install command.
+        ((r"""\b(?:curl|wget|aria2c)\s{1,4}(?:-|["'$]|\w{1,10}://)""",), "downloads a file"),
+        ((r"\bgit\b", r"\b(?:clone|fetch|pull|submodule)\b"), "gets code from a git repository"),
+        ((r"\bgit\+https?://",), "gets code from a git repository"),
+    )
 )
 
 
@@ -99,14 +110,19 @@ def check(content: str) -> list[Hint]:
 
 def _check_characters(content: str) -> None:
     for number, line in enumerate(content.split("\n"), start=1):
+        if len(line) > MAX_LINE_CHARS:
+            raise _refuse(f"it is longer than {MAX_LINE_CHARS:,} characters. Break it with a backslash.", number)
         for char in line:
             # Cc: control characters. Cf: invisible ones, such as the bidirectional overrides that make a line read
             # as something else than it does. Zl, Zp: line ends a browser may show and Apptainer doesn't see. Cs: no
             # text at all.
-            if char != "\t" and unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp", "Cs"}:
+            # Zs: other spaces than " ". `_BLANK_RE`: letters and symbols that show nothing. Cn, Co: no known look.
+            if char not in "\t " and (unicodedata.category(char)[0] in "CZ" or _BLANK_RE.match(char)):
                 raise _refuse(f"it has a hidden character (U+{ord(char):04X}). Remove it.", number)
-        if _TEMPLATE_RE.search(line):
-            raise _refuse("{{ ... }} variables aren't supported: write the value into the file.", number)
+    # Over the whole text: Apptainer's own pattern goes on over line ends.
+    if (template := _TEMPLATE_RE.search(content)) is not None:
+        number = content.count("\n", 0, template.start()) + 1
+        raise _refuse("{{ ... }} variables aren't supported: write the value into the file.", number)
 
 
 def _check_stage(lines: list[str], first: int, stages: set[str], hints: list[Hint]) -> None:
@@ -121,14 +137,50 @@ def _check_stage(lines: list[str], first: int, stages: set[str], hints: list[Hin
             section = _section(line, number, stages)
         elif section is None:
             _read_header(line, number, header, where)
-        elif section not in ("help", "labels") and not line.strip().startswith("#"):
-            hint = next((message for pattern, message in _HINTS if pattern.search(line)), None)
+        elif line.strip().startswith("#"):
+            continue
+        elif section == "files":
+            if words:
+                _check_files_line(words, number)
+                hints.append(Hint(number, "copies files from another stage: check how that stage got them"))
+        elif section not in ("help", "labels"):
+            command = _joined(lines, number - first)
+            hint = next((message for patterns, message in _HINTS if _in_order(patterns, command)), None)
             if hint is not None:
                 hints.append(Hint(number, hint))
     if section is None:
         _check_header(header, where, stages, hints)
     if "stage" in header:
         stages.add(header["stage"])
+
+
+def _check_files_line(words: list[str], number: int) -> None:
+    if len(words) > 2 or any(not _FILES_PATH_RE.match(path) or ".." in path.split("/") for path in words):
+        raise _refuse("%files takes one or two plain absolute paths on a line, such as /opt/tool /opt/tool.", number)
+
+
+def _joined(lines: list[str], at: int) -> str:
+    """The command that starts on line `at`: with the next lines, while a backslash or a pipe continues it. Empty on a
+    line that only goes on with the one before, so that a command gets one hint."""
+    before = lines[at - 1].strip() if at > 0 else ""
+    if before.endswith(("\\", "|")) and not before.startswith(("#", "%")):  # a comment doesn't go on
+        return ""
+    parts = [lines[at]]
+    while parts[-1].rstrip().endswith(("\\", "|")) and at + 1 < len(lines):
+        at += 1
+        parts.append(lines[at])
+    return " ".join(part.rstrip().removesuffix("\\") for part in parts)
+
+
+def _in_order(patterns: tuple[re.Pattern[str], ...], line: str) -> bool:
+    """Whether `line` has a match of each pattern, each after the one before. Reads the line once."""
+    at = 0
+    for pattern in patterns:
+        found = pattern.search(line, at)
+        if found is None:
+            return False
+        at = found.end()
+    return True
 
 
 def _read_header(line: str, number: int, header: dict[str, str], where: dict[str, int]) -> None:

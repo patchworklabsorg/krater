@@ -28,13 +28,13 @@ from sqlalchemy.orm import Session
 
 from krater.compute import runner_api
 from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY
-from krater.models import DefinitionBuild, DefinitionFile, ImageImport
+from krater.models import DefinitionBuild, DefinitionFile, Project
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING, OPEN_BUILD_STATES
-from krater.services import audit, clearance, compute_settings, funding_holds
+from krater.services import audit, clearance, compute_settings, funding_holds, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
-from krater.storage import ObjectStore
+from krater.storage import ObjectStore, StorageError
 from krater.weave import WeaveClient
 
 logger = logging.getLogger(__name__)
@@ -95,6 +95,22 @@ def key_for(build: DefinitionBuild) -> str:
     return f"{IMAGES_PREFIX}{build.definition.project_id}/definitions/{build.id}.sif"
 
 
+def lock_project(session: Session, project_id: uuid.UUID) -> None:
+    """Every change to a definition file or its builds takes the project's row lock first, as uploads and the scheduler
+    do, then the file's, then the build's. One order, so none waits for another in a circle."""
+    session.execute(sa.select(Project.id).where(Project.id == project_id).with_for_update())
+
+
+def can_start(actor: Actor, definition: DefinitionFile) -> bool:
+    """An admin who isn't on (or invited to) the project's team and didn't submit the file: whoever holds a ticket can
+    upload any SIF as the approved version, so it is the same rule as for the approval."""
+    return (
+        actor.is_admin
+        and not teams.has_conflict(definition.project, actor.user.id)
+        and actor.user.id != definition.submitted_by_id
+    )
+
+
 def start(
     session: Session,
     actor: Actor,
@@ -109,17 +125,24 @@ def start(
     keeps only as a hash. Needs what a job needs: an approved project with no funding hold, and a cleared team."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin can start a build.")
-    session.refresh(definition, with_for_update=True)
-    if not definition.approved:
-        raise InvalidState(f"Version {definition.version} is {definition.state}: only an approved one can be built.")
-    if definition.project.status not in LAUNCHABLE_STATUSES:
-        raise InvalidState(f"A {definition.project.status.value} project can't have a build.")
-    if any(build.open for build in definition.builds):
-        raise InvalidState("This version already has an open build. Cancel it first.")
+    if not can_start(actor, definition):
+        raise NotAllowed("An admin who isn't on the project's team starts its builds.")
+    # Weave and storage first: no row is locked while Krater waits for them.
     funding_holds.require_not_held(definition.project)
     clearance.require_team_cleared(session, weave_client, definition.project)
     if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
         raise InvalidState("The compute bucket answers without a login, so Krater won't put an image in it.")
+    lock_project(session, definition.project_id)
+    session.refresh(definition, with_for_update=True)
+    session.refresh(definition.project)
+    if not definition.approved:
+        raise InvalidState(f"Version {definition.version} is {definition.state}: only an approved one can be built.")
+    if definition.project.status not in LAUNCHABLE_STATUSES:
+        raise InvalidState(f"A {definition.project.status.value} project can't have a build.")
+    funding_holds.require_not_held(definition.project)
+    session.refresh(definition, ["builds"])
+    if any(build.open for build in definition.builds):
+        raise InvalidState("This version already has an open build. Cancel it first.")
     ticket = secrets.token_urlsafe(32)
     build = DefinitionBuild(
         definition=definition,
@@ -143,6 +166,7 @@ def cancel(
     """End an open build, by an admin. Its ticket stops working at once."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin can cancel a build.")
+    lock_project(session, build.definition.project_id)
     session.refresh(build, with_for_update=True)
     if not build.open:
         raise InvalidState(f"The build is already {build.state}.")
@@ -174,13 +198,17 @@ def _hash(ticket: str) -> str:
 
 
 def authenticate(session: Session, ticket: str, *, now: datetime) -> DefinitionBuild:
-    """The build `ticket` opens, under its row lock. Raises `NotAllowed`, with one answer for every reason."""
+    """The build `ticket` opens, under its and its project's row lock. Raises `NotAllowed`, with one answer for
+    every reason."""
     refused = NotAllowed("This build ticket doesn't work: it is unknown, used or ended.")
     if not ticket or len(ticket) > 200:
         raise refused
-    build = session.scalar(
-        sa.select(DefinitionBuild).where(DefinitionBuild.ticket_hash == _hash(ticket)).with_for_update()
-    )
+    found = sa.select(DefinitionBuild).where(DefinitionBuild.ticket_hash == _hash(ticket))
+    project_id = session.scalar(found.join(DefinitionFile).with_only_columns(DefinitionFile.project_id))
+    if project_id is None:
+        raise refused
+    lock_project(session, project_id)
+    build = session.scalar(found.with_for_update().execution_options(populate_existing=True))
     if build is None or build.state != BUILD_WAITING or build.expires_at <= now or not build.definition.approved:
         raise refused
     if build.definition.project.status not in LAUNCHABLE_STATUSES or build.definition.project.funding_hold is not None:
@@ -200,8 +228,8 @@ def begin_upload(
         raise ValidationFailed({"size": f"A SIF can be up to {MAX_SIF_BYTES // 1024**3} GB."})
     project = build.definition.project
     quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
-    # `stored_total` first: it takes the project's row lock, which also keeps two uploads from using the same space.
-    used = runner_api.stored_total(session, store, project.id, now=now) + sif_bytes(session, project.id, besides=build)
+    # Under the project's row lock, so two uploads can't use the same space. Without this build's own earlier try.
+    used = runner_api.stored_total(session, store, project.id, now=now) - (build.upload_bytes or 0)
     if used + size > quota:
         raise ValidationFailed(
             {"size": f"The project's storage quota of {quota // 1024**3} GB doesn't have {size:,} bytes free."}
@@ -222,20 +250,6 @@ def begin_upload(
         )
         for number in range(1, math.ceil(size / part) + 1)
     ]
-
-
-def sif_bytes(session: Session, project_id: uuid.UUID, *, besides: DefinitionBuild | None = None) -> int:
-    """What the project's SIFs take in storage, with uploads that are still coming. They aren't under `projects/`, so
-    the listing of its files doesn't have them."""
-    size = sa.func.coalesce(DefinitionBuild.sif_bytes, DefinitionBuild.upload_bytes)
-    builds = sa.select(sa.func.coalesce(sa.func.sum(size), 0)).join(DefinitionFile)
-    builds = builds.where(DefinitionFile.project_id == project_id)
-    if besides is not None:
-        builds = builds.where(DefinitionBuild.id != besides.id)
-    imports = sa.select(sa.func.coalesce(sa.func.sum(ImageImport.sif_bytes), 0)).where(
-        ImageImport.project_id == project_id
-    )
-    return int(session.scalar(builds)) + int(session.scalar(imports))
 
 
 def complete(session: Session, store: ObjectStore, build: DefinitionBuild, etags: object) -> None:
@@ -266,52 +280,76 @@ def end_expired(session: Session, builder: DefinitionBuilder, *, now: datetime) 
 
 
 def clean_up(session: Session, store: ObjectStore) -> int:
-    """Delete what failed builds left in storage. The caller commits."""
-    builds = session.scalars(
-        sa.select(DefinitionBuild)
-        .where(DefinitionBuild.state == BUILD_FAILED, DefinitionBuild.upload_bytes.is_not(None))
-        .with_for_update(skip_locked=True)
-    ).all()
-    for build in builds:
+    """Delete what failed builds left in storage. Returns how many it couldn't: each is on its own, so one that storage
+    refuses doesn't keep the others, and is tried again at the next run. Commits."""
+    left = sa.select(DefinitionBuild).where(
+        DefinitionBuild.state == BUILD_FAILED, DefinitionBuild.upload_bytes.is_not(None)
+    )
+    ids = [build.id for build in session.scalars(left.order_by(DefinitionBuild.created_at))]
+    session.commit()
+    refused = 0
+    for build_id in ids:
+        build = session.scalar(
+            left.where(DefinitionBuild.id == build_id)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if build is None:
+            continue
         key = key_for(build)
-        if build.upload_id is not None:
-            store.abort_multipart_upload(key, upload_id=build.upload_id)
-        store.delete(key)
+        try:
+            if build.upload_id is not None:
+                store.abort_multipart_upload(key, upload_id=build.upload_id)
+            store.delete(key)
+        except StorageError:
+            session.rollback()
+            refused += 1
+            logger.warning("krater.definition_build: storage didn't delete what build %s left", build_id)
+            continue
         build.upload_id = build.upload_bytes = None
-    return len(builds)
+        session.commit()
+    return refused
 
 
 def check_next(
     session: Session, store: ObjectStore, builder: DefinitionBuilder, *, clock: Callable[[], datetime]
 ) -> DefinitionBuild | None:
-    """Read the oldest uploaded file, if any, and make its build ready or failed. No lock is held while it reads up to
-    20 GB, so a build that was cancelled in the meantime stays cancelled. A `StorageError` leaves it for the next run.
-    Commits."""
-    build = session.scalars(
+    """Read one uploaded file, if any, and make its build ready or failed: the oldest that storage gives. One it doesn't
+    give stays for the next run, and the others don't wait for it; with none left, raises its `StorageError`. No lock is
+    held while it reads up to 20 GB, so a build that was cancelled in the meantime stays cancelled. Commits."""
+    waiting = session.scalars(
         sa.select(DefinitionBuild)
         .where(DefinitionBuild.state == BUILD_UPLOADED)
         .order_by(DefinitionBuild.created_at)
-        .limit(1)
-    ).first()
-    if build is None:
-        return None
-    key, expected = key_for(build), build.upload_bytes
+        .execution_options(populate_existing=True)
+    ).all()
+    files = [(build, key_for(build), build.upload_bytes) for build in waiting]
     session.commit()
-    problem, digest, size = _read(store, key, expected)
-    session.refresh(build, with_for_update=True)
-    if build.state != BUILD_UPLOADED:
-        session.rollback()
-        return None
-    if problem is not None:
-        fail(build, problem, builder=builder, now=clock())
-    else:
-        build.state, build.finished_at = BUILD_READY, clock()
-        build.sif_key, build.sif_sha256, build.sif_bytes, build.upload_bytes = key, digest, size, None
-        if build.builder_ref is not None:
-            builder.stop(build.builder_ref)
-    session.commit()
-    logger.info("krater.definition_build: build %s is %s", build.id, build.state)
-    return build
+    unread: StorageError | None = None
+    for build, key, expected in files:
+        try:
+            problem, digest, size = _read(store, key, expected)
+        except StorageError as exc:
+            logger.warning("krater.definition_build: storage didn't give the file of build %s", build.id)
+            unread = exc
+            continue
+        session.refresh(build, with_for_update=True)
+        if build.state != BUILD_UPLOADED:
+            session.rollback()
+            return None
+        if problem is not None:
+            fail(build, problem, builder=builder, now=clock())
+        else:
+            build.state, build.finished_at = BUILD_READY, clock()
+            build.sif_key, build.sif_sha256, build.sif_bytes, build.upload_bytes = key, digest, size, None
+            if build.builder_ref is not None:
+                builder.stop(build.builder_ref)
+        session.commit()
+        logger.info("krater.definition_build: build %s is %s", build.id, build.state)
+        return build
+    if unread is not None:
+        raise unread
+    return None
 
 
 def _read(store: ObjectStore, key: str, expected: int | None) -> tuple[str | None, str, int]:
@@ -341,6 +379,7 @@ __all__ = [
     "DefinitionBuilder",
     "authenticate",
     "begin_upload",
+    "can_start",
     "cancel",
     "check_next",
     "clean_up",
@@ -349,6 +388,6 @@ __all__ = [
     "fail",
     "get_builder",
     "key_for",
-    "sif_bytes",
+    "lock_project",
     "start",
 ]

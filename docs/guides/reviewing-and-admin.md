@@ -284,8 +284,10 @@ For an approved [definition file](compute-jobs.md#definition-files) of an approv
 
 1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
    the spend approved first. It must have no cloud role, no private network and no other use.
-2. Press **Start a build** on the version's page. Krater shows a command and a ticket, once.
-3. Connect with `ssh -a`, so that your SSH agent stays at home. Paste the command. Paste the ticket when it asks.
+2. Press **Start a build** on the version's page. An admin on the project's team can't. Krater shows a command and a ticket, once.
+3. Connect with `ssh -a`, so that your SSH agent stays at home. Start `tmux`, so that a lost connection doesn't
+   end the build. Paste the command. Paste the ticket when the script asks, never at a line that starts with
+   `[build]`: that is the file's own output.
 4. When the build ends, it asks for the ticket again and uploads the file. Within minutes the page shows the file's
    sha256, or what is wrong with it.
 5. **Delete the VM**, also after a failure.

@@ -565,7 +565,11 @@ async def estimate(
     try:
         spec = _spec(body, session=db_session, project=project)
         report = compute_jobs.validate_spec(
-            spec, cap_cents=hourly_cap_cents(project, get_settings()), registry=registry, session=db_session
+            spec,
+            cap_cents=hourly_cap_cents(project, get_settings()),
+            registry=registry,
+            session=db_session,
+            project=project,
         )
         spec = replace(spec, min_cuda_major=report.min_cuda_major)
         inputs_bytes = compute_jobs.inputs_size(get_compute_store() if spec.inputs else None, project, spec)
@@ -742,6 +746,7 @@ def project_files_summary(project_id: uuid.UUID, actor: Me, db_session: Db):
         "quota_bytes": shown.quota_bytes,
         "total": _tally(shown.total),
         "inputs": _tally(shown.inputs),
+        "images": _tally(shown.images),
         "other": _tally(shown.other),
         "workspaces": [
             {

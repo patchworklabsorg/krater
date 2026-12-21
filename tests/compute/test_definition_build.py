@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
+import os
+import subprocess
 from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
 
 from krater import providers
-from krater.compute import definition_build, runner_api, scheduler, sif
+from krater.compute import build_machine, definition_build, offers, runner_api, scheduler, sif
 from krater.config import Settings, get_settings
 from krater.models import AuditEvent, ComputeInstance, ComputeJobKind, ComputeJobState, ImageImport, ProjectStatus
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING
 from krater.models.image_import import IMPORT_READY
 from krater.registry import FakeRegistry
-from krater.services import compute_jobs, compute_settings, definition_files, funding_holds
+from krater.services import (
+    compute_jobs,
+    compute_settings,
+    compute_watch,
+    definition_files,
+    funding_holds,
+    project_files,
+)
+from krater.services.actor import Actor
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed, VerificationRequired
 from krater.storage import StorageUnavailableError
@@ -291,7 +302,7 @@ def test_an_upload_counts_against_the_projects_quota_with_its_other_sifs(
         )
     )
     first = _ready(db_session, admin, approved, store, builder, content=SIF.ljust(1000, b"x"))
-    assert definition_build.sif_bytes(db_session, project.id) == 2000
+    assert sum(sif.stored(db_session, project.id)) == 2000
 
     db_session.expire_all()
     build, _ = _start(db_session, admin, approved, store, builder)
@@ -342,10 +353,10 @@ def test_a_file_that_isnt_what_it_should_be_fails_and_goes(
 
     definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
     assert build.state == BUILD_FAILED and said in build.error
-    assert definition_build.clean_up(db_session, store) == 1
+    assert definition_build.clean_up(db_session, store) == 0
     assert store.head(definition_build.key_for(build)) is None
     assert definition_build.clean_up(db_session, store) == 0
-    assert definition_build.sif_bytes(db_session, approved.project_id) == 0
+    assert sif.stored(db_session, approved.project_id) == []
 
 
 def test_a_missing_file_fails(db_session, admin, approved, store, builder) -> None:
@@ -513,3 +524,137 @@ def test_a_queued_job_fails_when_its_file_may_not_run_any_more(
     assert job.state is ComputeJobState.FAILED
     assert "isn't approved to run" in job.state_reason
     assert "definition_not_approved" in _events(db_session, job)
+
+
+def _cancelled_uploads(db_session, admin, approved, store, builder) -> list[str]:
+    keys = []
+    for _ in range(2):
+        build, _ = _start(db_session, admin, approved, store, builder)
+        definition_build.begin_upload(db_session, store, build, 100, now=NOW)
+        definition_build.cancel(db_session, admin, build=build, builder=builder, now=NOW)
+        keys.append(definition_build.key_for(build))
+    db_session.commit()
+    return keys
+
+
+def test_a_failed_build_that_storage_refuses_keeps_no_other(
+    db_session, admin, approved, store, builder, monkeypatch
+) -> None:
+    keys = _cancelled_uploads(db_session, admin, approved, store, builder)
+    abort = store.abort_multipart_upload
+
+    def refuse(key, **kwargs):
+        if key == keys[0]:
+            raise StorageUnavailableError("no")
+        abort(key, **kwargs)
+
+    monkeypatch.setattr(store, "abort_multipart_upload", refuse)
+    assert definition_build.clean_up(db_session, store) == 1
+    assert list(store.multipart_uploads.values()) == [keys[0]]
+    monkeypatch.setattr(store, "abort_multipart_upload", abort)
+    assert definition_build.clean_up(db_session, store) == 0
+    assert store.multipart_uploads == {}
+
+
+def test_an_unreadable_file_doesnt_hold_up_the_next(
+    db_session, member, admin, project, approved, store, builder, monkeypatch
+) -> None:
+    other = _approved(db_session, member, admin, project, TEXT + "    echo 2\n")
+    builds = []
+    for minutes, definition in enumerate((approved, other)):
+        now = NOW + timedelta(minutes=minutes)
+        _, ticket = _start(db_session, admin, definition, store, builder, now=now)
+        builds.append(_upload(db_session, store, ticket, now=now))
+    db_session.commit()
+    read, bad = store.iter_bytes, definition_build.key_for(builds[0])
+
+    def broken(key):
+        if key == bad:
+            raise StorageUnavailableError("no")
+        return read(key)
+
+    monkeypatch.setattr(store, "iter_bytes", broken)
+    assert definition_build.check_next(db_session, store, builder, clock=lambda: NOW) is builds[1]
+    with pytest.raises(StorageUnavailableError):
+        definition_build.check_next(db_session, store, builder, clock=lambda: NOW)
+    assert [build.state for build in builds] == [BUILD_UPLOADED, BUILD_READY]
+
+
+def test_an_admin_on_the_team_or_who_submitted_starts_no_build(
+    db_session, member, admin, make_actor, project, approved, store, builder
+) -> None:
+    lead = Actor(user=member.user, groups=admin.groups)
+    with pytest.raises(NotAllowed, match="isn't on the project's team"):
+        _start(db_session, lead, approved, store, builder)
+    assert builder.started == [] and not approved.builds
+
+
+def test_every_upload_of_the_project_counts_its_sifs(db_session, admin, project, approved, store, builder) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    assert runner_api.stored_total(db_session, store, project.id, now=NOW) == len(SIF)
+    key, quota = f"projects/{project.id}/inputs/a", 100 + len(SIF)
+    with pytest.raises(ValidationFailed, match="quota"):
+        runner_api.reserve_upload(db_session, store, project.id, key, "a", 101, quota_bytes=quota, now=NOW)
+    runner_api.reserve_upload(db_session, store, project.id, key, "a", 100, quota_bytes=quota, now=NOW)
+    shown = project_files.summary(db_session, store, admin, project)
+    assert (shown.images.files, shown.images.bytes, shown.total.bytes) == (1, len(SIF), len(SIF))
+    compute_watch.record_storage(db_session, store, None, now=NOW)
+    assert compute_watch.storage_by_project(db_session)[project.id] == len(SIF)
+
+
+def test_the_script_can_try_again_with_the_network_checked_each_time(monkeypatch) -> None:
+    codes, checks = [build_machine.RETRY, 0], []
+    monkeypatch.setattr(build_machine, "check_network", checks.append)
+    monkeypatch.setattr(
+        build_machine.subprocess, "run", lambda command, **k: subprocess.CompletedProcess(command, codes.pop(0))
+    )
+    build_machine.with_ticket("upload", "x", rules="the rules")
+    assert checks == ["the rules"] * 2 and codes == []
+    codes.append(1)
+    with pytest.raises(build_machine.Stop):
+        build_machine.with_ticket("upload", "x", rules="the rules")
+
+
+def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -> None:
+    (tmp_path / "krater.def").write_text("one")
+    (tmp_path / "image.sif").write_bytes(SIF)
+    calls = []
+
+    def call(url, ticket, body=None):
+        calls.append(url)
+        return {"sha256": hashlib.sha256(b"another").hexdigest()}
+
+    monkeypatch.setattr(build_machine, "call", call)
+    monkeypatch.setattr(build_machine, "ask_ticket", lambda: "t")
+    with pytest.raises(build_machine.Stop, match="another definition file"):
+        build_machine.upload("https://k", str(tmp_path / "image.sif"), str(tmp_path / "krater.def"))
+    assert calls == ["https://k/build/v1/definition"]
+
+
+def test_the_build_cant_print_a_line_that_looks_like_the_scripts(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(build_machine.shutil, "get_terminal_size", lambda: os.terminal_size((40, 24)))
+    said = b"ok\rPaste\n\n\x1b[2J" + b" " * 40 + b"Paste the build ticket: "
+    build_machine.show(io.BytesIO(said))
+    lines = capsys.readouterr().out.split("\n")
+    assert lines.pop() == ""
+    assert all(line.startswith("[build] ") and len(line) < 40 for line in lines)
+    assert lines[0] == "[build] okPaste"
+
+
+def test_a_revoke_while_the_pass_searches_starts_nothing(
+    db_session, fake, member, admin, project, approved, store, builder, monkeypatch
+) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    job = _submit(db_session, member, project, approved)
+    choose = offers.choose
+
+    def revoked_meanwhile(*args, **kwargs):
+        # As another session would: the row changes, and the object this pass has loaded doesn't.
+        db_session.execute(sa.text("UPDATE definition_files SET state = 'revoked'"))
+        assert approved.state == "approved"
+        return choose(*args, **kwargs)
+
+    monkeypatch.setattr(offers, "choose", revoked_meanwhile)
+    _pass(db_session, fake)
+    assert job.state is ComputeJobState.FAILED and "isn't approved" in job.state_reason
+    assert db_session.scalars(sa.select(ComputeInstance)).all() == []

@@ -29,6 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute import sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -570,7 +571,8 @@ class _QuotaUsage:
     ):
         self.session, self.store, self.project_id, self.now = session, store, project_id, now
         self.usage, self.reservations = usage, reservations
-        self.total = sum(usage.values())
+        # The project's SIFs aren't among its files, and take its quota all the same.
+        self.total = sum(usage.values()) + sum(sif.stored(session, project_id))
 
     @classmethod
     def take(cls, session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> _QuotaUsage:
@@ -619,7 +621,7 @@ class _QuotaUsage:
 
 
 def stored_total(session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> int:
-    """What the project's files take, with uploads that may still land. Takes the project's row lock."""
+    """What the project stores, with its SIFs and the uploads that may still land. Takes the project's row lock."""
     return _QuotaUsage.take(session, store, project_id, now=now).total
 
 

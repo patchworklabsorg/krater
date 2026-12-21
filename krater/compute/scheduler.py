@@ -1963,12 +1963,7 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
-        build = job.definition_build
-        if build is not None and not (build.definition.approved and self.settings.compute_definition_files):
-            # Approved when it was queued (`definition_files.build_for_job`), and not any more.
-            reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
-            _finish(job, ComputeJobState.FAILED, reason, now=self.now)
-            _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+        if self._definition_revoked(job):
             return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
@@ -2091,6 +2086,23 @@ class Scheduler:
             image_bytes=transfer.image_bytes or None,
             limit_microusd=limit,
         )
+
+    def _definition_revoked(self, job: ComputeJob, *, lock: bool = False) -> bool:
+        """Fail a job whose definition file was approved when it was queued (`definition_files.build_for_job`) and
+        isn't any more. With `lock`, a revoke waits until this job is committed as started, and then lists it. The
+        project's lock comes first, as in `definition_build.lock_project`."""
+        build = job.definition_build
+        if build is None:
+            return False
+        if lock:
+            self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        self.session.refresh(build.definition, with_for_update={"read": True} if lock else None)
+        if build.definition.approved and self.settings.compute_definition_files:
+            return False
+        reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+        return True
 
     @property
     def free(self) -> bool:
@@ -2296,6 +2308,8 @@ class Scheduler:
                 "An admin must remove them."
             )
             return False
+        if self._definition_revoked(job, lock=True):
+            return False  # revoked while this pass searched
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
         ready = sif.for_job(job)

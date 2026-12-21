@@ -152,7 +152,7 @@ def test_the_text_is_shown_escaped_with_line_numbers(client: TestClient, login_a
     login_as(REVIEWER_SUB)
     page = client.get(_url(definition)).text
     assert "<script>alert(1)" not in page and "&lt;script&gt;alert(1)" in page
-    assert "   4      echo" in page
+    assert "<li>    echo &#39;&lt;script&gt;alert(1)" in page
     assert "Look at these lines" in page
 
 
@@ -353,3 +353,58 @@ def test_the_worker_checks_an_upload(client: TestClient, login_as, definition, s
 )
 def test_the_script_knows_a_private_address(address, blocked) -> None:
     assert build_machine.is_blocked(address) is blocked
+
+
+def test_run_again_on_a_revoked_version_is_refused(
+    client: TestClient, login_as, definition, store, db_session, project, monkeypatch
+) -> None:
+    _ready(client, login_as, db_session, store, definition)
+    login_as(MEMBER_SUB)
+    new, jobs = f"/projects/{project.id}/compute/new", f"/projects/{project.id}/compute"
+    data = {**FORM, "provider": "cloud", "definition": str(definition.id)}
+    assert _post(client, new, jobs, **data).status_code == 303
+    job = db_session.scalar(sa.select(ComputeJob))
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/revoke", reason="bad base")
+
+    login_as(MEMBER_SUB)
+    selected = f'<option value="{definition.id}" selected>'
+    assert selected in client.get(f"{new}?from={job.id}").text
+    for action in ({}, {"action": "estimate"}):
+        refused = _post(client, new, jobs, **data, **action)
+        assert refused.status_code == 422 and "isn&#39;t approved" in refused.text and selected in refused.text
+    body = {key: value for key, value in JOB.items() if key != "image"} | {"provider": "cloud", "definition": 1}
+    estimate = client.post(f"/api/v1/projects/{project.id}/jobs/estimate", json=body, headers=_as(MEMBER_SUB))
+    assert estimate.status_code == 422 and "definition" in estimate.json()["fields"]
+    monkeypatch.setattr(get_settings(), "compute_definition_files", False)
+    assert selected in client.get(f"{new}?from={job.id}").text
+    assert _post(client, new, jobs, **data).status_code == 422
+    assert len(db_session.scalars(sa.select(ComputeJob)).all()) == 1
+
+
+def test_an_admin_on_the_team_gets_no_ticket(client: TestClient, login_as, approved_project, db_session, store) -> None:
+    admin = login_as(ADMIN_SUB)
+    project = approved_project(admin, login_as(REVIEWER_SUB))
+    db_session.commit()
+    login_as(ADMIN_SUB)
+    definition = definition_files.submit(
+        db_session, actor_for(admin), project=project, content=TEXT, now=datetime.now(UTC)
+    )
+    db_session.commit()
+    _approve(client, login_as, definition)
+    login_as(ADMIN_SUB)
+    page = client.get(_url(definition)).text
+    assert "Start a build" not in page
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/start").status_code == 403
+    assert db_session.scalar(sa.select(DefinitionBuild)) is None
+
+
+def test_a_version_that_a_newer_rule_refuses_can_still_be_revoked(
+    client: TestClient, login_as, definition, db_session
+) -> None:
+    _approve(client, login_as, definition)
+    definition.content = TEXT + "    " + "x" * 2000 + "\n"  # as a rule from before the line limit would leave it
+    db_session.commit()
+    login_as(REVIEWER_SUB)
+    page = client.get(_url(definition))
+    assert page.status_code == 200 and "refuse this text today" in page.text and "Revoke</button>" in page.text

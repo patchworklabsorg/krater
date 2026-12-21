@@ -2178,6 +2178,33 @@ h1 .badge {
   overflow-wrap: anywhere;
 }
 
+/* A file to review. The number is a counter beside the text, never in it, and every second line has a band, so a line
+   that wraps can't pass for two. */
+.code-lines {
+  max-height: none;
+  padding: var(--space-2) 0;
+  list-style: none;
+  counter-reset: line;
+}
+.code-lines li {
+  position: relative;
+  min-height: 1.5em;
+  padding: 0 var(--space-3) 0 4.5em;
+  counter-increment: line;
+  tab-size: 4;
+}
+.code-lines li::before {
+  position: absolute;
+  left: 0;
+  width: 3.5em;
+  color: var(--text-muted);
+  text-align: right;
+  content: counter(line);
+}
+.code-lines li:nth-child(even) {
+  background: var(--surface);
+}
+
 /* Price history (/pricing/history): a line for the median and a band for the 10th to 50th percentile. */
 .chart-figure {
   margin: 0;

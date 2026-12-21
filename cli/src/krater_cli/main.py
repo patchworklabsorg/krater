@@ -1719,6 +1719,8 @@ def _say_files(data: dict, say: Callable[[str], None]) -> None:
             ],
             say,
         )
+    if data.get("images", {}).get("files"):  # an older Krater doesn't send it
+        say(f"built images: {data['images']['files']:,} files, {_size(data['images']['bytes'])}")
     if data["other"]["files"]:
         say(f"other: {data['other']['files']:,} files, {_size(data['other']['bytes'])}")
 

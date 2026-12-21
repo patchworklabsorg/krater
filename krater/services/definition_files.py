@@ -67,7 +67,7 @@ def submit(
     definition_text.check(content)
     if len(note) > MAX_NOTE_CHARS or "\x00" in note:
         raise ValidationFailed({"note": f"Write up to {MAX_NOTE_CHARS:,} characters of plain text."})
-    session.execute(sa.select(Project.id).where(Project.id == project.id).with_for_update())
+    definition_build.lock_project(session, project.id)
     versions = for_project(session, project)
     digest = hashlib.sha256(content.encode()).hexdigest()
     for each in versions:
@@ -108,6 +108,7 @@ def decide(
     if not can_decide(actor, definition):
         raise NotAllowed("A reviewer or an admin who isn't on the project's team decides about its definition files.")
     reason = _reason(reason)
+    definition_build.lock_project(session, definition.project_id)
     session.refresh(definition, with_for_update=True)
     if definition.state != DEFINITION_PENDING:
         raise InvalidState(f"Version {definition.version} is already {definition.state}.")
@@ -125,6 +126,7 @@ def revoke(session: Session, actor: Actor, *, definition: DefinitionFile, reason
     if not (actor.is_reviewer or actor.is_admin):
         raise NotAllowed("Only a reviewer or an admin can revoke an approval.")
     reason = _reason(reason)
+    definition_build.lock_project(session, definition.project_id)
     session.refresh(definition, with_for_update=True)
     if definition.state != DEFINITION_APPROVED:
         raise InvalidState(f"Version {definition.version} is {definition.state}, not approved.")

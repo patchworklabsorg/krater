@@ -465,8 +465,9 @@ def definition_builds(timestamp: int) -> None:
     try:
         definition_build.end_expired(session, builder, now=datetime.now(UTC))
         session.commit()
-        definition_build.clean_up(session, store)
-        session.commit()
+        refused = definition_build.clean_up(session, store)
+        if refused:
+            _report_failure("definition_build", f"Storage didn't delete what {refused} failed builds left.")
         build = definition_build.check_next(session, store, builder, clock=lambda: datetime.now(UTC))
         if build is not None and build.state == BUILD_FAILED:
             _report_failure("definition_build", f"Build {build.id} failed its check. Its page says why.")

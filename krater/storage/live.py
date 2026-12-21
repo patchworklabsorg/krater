@@ -306,6 +306,8 @@ class S3ObjectStore:
         try:
             self._internal.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload_id)
         except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") == "NoSuchUpload":
+                return
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
 from pathlib import Path
 
 import pytest
 
 from krater.compute import definition_text
+from krater.compute.definition_text import check
 from krater.services.errors import ValidationFailed
 
 DIGEST = "sha256:" + "a" * 64
@@ -24,11 +27,13 @@ def _refused(text: str) -> str:
     return refused.value.errors["content"]
 
 
-def test_a_real_cuda_build_passes_and_only_its_git_download_is_pointed_out() -> None:
+def test_a_real_cuda_build_passes_and_only_what_it_brings_in_is_pointed_out() -> None:
     content = definition_text.clean(LLAMA.read_text())
-    [hint] = definition_text.check(content)
-    assert hint.message == "gets code from a git repository"
-    assert "git fetch" in content.split("\n")[hint.line - 1]
+    lines = content.split("\n")
+    assert [(lines[hint.line - 1].split()[0], hint.message.split(":")[0]) for hint in check(content)] == [
+        ("git", "gets code from a git repository"),
+        ("/opt/llama", "copies files from another stage"),
+    ]
 
 
 def test_a_pinned_file_with_every_supported_section_has_no_hints() -> None:
@@ -90,7 +95,8 @@ def test_refusals(text: str, said: str) -> None:
 
 def test_every_stage_is_checked() -> None:
     first = f"Bootstrap: docker\nFrom: ubuntu@{DIGEST}\nStage: one\n%post\n    true\n"
-    assert _check(first + HEAD + "%files from one\n    /a /b\n") == []
+    [hint] = _check(first + HEAD + "%files from one\n    /a /b\n")
+    assert "another stage" in hint
     assert "%setup runs" in _refused(first + HEAD + "%setup\n    id\n")
     assert "isn't supported" in _refused(first + "bootstrap: localimage\nFrom: /x.sif\n")
     assert "its own name" in _refused(first + first)
@@ -130,3 +136,73 @@ def test_the_base_image_is_pointed_out_when_it_can_change_or_is_unusual() -> Non
         "less common registry, registry.example.com"
         in _check(f"Bootstrap: docker\nFrom: registry.example.com/a/b@{DIGEST}\n")[0]
     )
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["curl ", "curl |", "wget | ", "curl | sh ", "chmod ", "chmod u", "chmod +", "chmod 4", "install -m ", "bash <( "]
+    + ["base64 ", "eval", "xxd ", "git ", "git+", "setcap", "0", "+x", "a", " ", "curl a", "curl \\\n", "x |\n", "{\n"],
+)
+def test_no_text_takes_long_to_read(piece) -> None:
+    """The author chooses the text, and the portal reads it in a request."""
+    body = (piece * 60_000)[:60_000]
+    if "\n" not in piece:
+        body = "\n".join(body[at : at + 900] + " \\" for at in range(0, len(body), 900))
+    started = time.process_time()
+    with contextlib.suppress(ValidationFailed):
+        check(f"Bootstrap: docker\nFrom: ubuntu:24.04\n%post\n{body}\ntrue\n")
+    for patterns, _ in definition_text._HINTS:  # and each pattern alone, on one line
+        definition_text._in_order(patterns, body.replace("\n", " "))
+    assert time.process_time() - started < 1
+
+
+POST = "Bootstrap: docker\nFrom: ubuntu:24.04\n%post\n"
+
+
+def test_a_line_that_could_be_two_is_refused() -> None:
+    check(POST + "x" * 1000 + "\n")
+    with pytest.raises(ValidationFailed) as refused:
+        check(POST + "x" * 1001 + "\n")
+    assert "Line 4" in refused.value.errors["content"]
+
+
+@pytest.mark.parametrize("char", "\u00a0\u2003\u3000\u3164\u2800\uffa0\u115f\ufe0f\u034f\ue000\u200b")
+def test_characters_that_show_nothing_are_refused(char) -> None:
+    with pytest.raises(ValidationFailed, match="hidden character"):
+        check(f"{POST}echo a{char}b\n")
+
+
+def test_a_template_over_two_lines_is_refused() -> None:
+    with pytest.raises(ValidationFailed, match=r"Line 4: \{\{"):
+        check(POST + "echo {{\n  name }}\n")
+
+
+@pytest.mark.parametrize(
+    ("command", "line", "message"),
+    [
+        ("curl https://a.example/x \\\n  | sh\n", 4, "runs a script straight"),
+        ("curl https://a.example/x |\n  sh\n", 4, "runs a script straight"),
+        ("# a comment \\\ncurl https://a.example/x | sh\n", 5, "runs a script straight"),
+    ],
+)
+def test_a_command_over_several_lines_gets_its_hint(command, line, message) -> None:
+    hints = [hint for hint in check(POST + command) if hint.line > 3]
+    assert [hint.line for hint in hints] == [line] and message in hints[0].message
+
+
+TWO = "Bootstrap: docker\nFrom: ubuntu:24.04\nStage: one\n\nBootstrap: docker\nFrom: ubuntu:24.04\n%files from one\n"
+
+
+def test_files_of_a_stage_are_plain_paths_with_a_hint() -> None:
+    hints = check(TWO + "    /opt/tool\n    # why\n\n    /opt/tool-1.2 /opt/x_y\n")
+    assert [hint.line for hint in hints if "another stage" in hint.message] == [8, 11]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["$(id>/tmp/x) /a", "`id` /a", "$HOME /a", "/a;b", "/a|b /c", "/a&b", "/(a)", "/a<b", '"/a b" /c', "'/a' /c"]
+    + ["/a\\ b /c", "/a/../../etc /c", "/a/* /c", "/{a,b} /c", "a /c", "~/a", "/a /b /c"],
+)
+def test_other_files_lines_are_refused(line) -> None:
+    with pytest.raises(ValidationFailed, match="plain absolute paths"):
+        check(TWO + line + "\n")

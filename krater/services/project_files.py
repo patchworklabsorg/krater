@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute import sif
 from krater.models import ComputeJob, ComputeWorkspace, Project
 from krater.services import compute_files, compute_settings, workspaces
 from krater.services.actor import Actor
@@ -59,6 +60,8 @@ class ProjectFiles:
     inputs: Tally
     workspaces: list[WorkspaceSummary]
     jobs: list[JobSummary]
+    # Built for its jobs (`krater.compute.sif`): not in the project's folder, but in its quota.
+    images: Tally
     # Stored under the project but none of the above (a deleted workspace's leftovers, an unfinished upload's parts).
     other: Tally
 
@@ -81,7 +84,10 @@ def summary(session: Session, store: ObjectStore, actor: Actor, project: Project
             sa.select(ComputeJob).where(ComputeJob.project_id == project.id).order_by(ComputeJob.created_at.desc())
         )
     }
-    total, inputs, other = Tally(), Tally(), Tally()
+    total, inputs, images, other = Tally(), Tally(), Tally(), Tally()
+    for size in sif.stored(session, project.id):
+        total.add(size)
+        images.add(size)
     ws_tally: dict[uuid.UUID, Tally] = defaultdict(Tally)
     job_tally: dict[uuid.UUID, dict[str, Tally]] = defaultdict(lambda: defaultdict(Tally))
     for item in store.list_prefix(base):
@@ -115,5 +121,6 @@ def summary(session: Session, store: ObjectStore, actor: Actor, project: Project
             for job in jobs.values()
             if job.id in job_tally
         ],
+        images=images,
         other=other,
     )

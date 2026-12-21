@@ -113,7 +113,7 @@ class ObjectStore(Protocol):
         ...
 
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:
-        """Abort an unfinished multipart upload and free its parts."""
+        """Abort an unfinished multipart upload and free its parts. One that is already gone is no error."""
         ...
 
 

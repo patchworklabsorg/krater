@@ -101,6 +101,10 @@ def _page(
     request: Request, session: Session, actor: Actor, project: Project, definition, *, errors=None, posted=None, **extra
 ):
     jobs = definition_files.active_jobs(session, definition)
+    try:
+        hints, refused_now = definition_text.check(definition.content), None
+    except ValidationFailed as exc:  # a rule that is newer than this version: the page must still offer Revoke
+        hints, refused_now = [], exc.errors["content"]
     response = templates.TemplateResponse(
         request,
         "compute/definition.html",
@@ -108,10 +112,12 @@ def _page(
             "project": project,
             "definition": definition,
             "lines": definition.content.rstrip("\n").split("\n"),
-            "hints": definition_text.check(definition.content),
+            "hints": hints,
+            "refused_now": refused_now,
             "can_decide": definition.state == "pending" and definition_files.can_decide(actor, definition),
             "can_revoke": definition.approved and (actor.is_reviewer or actor.is_admin),
             "is_admin": actor.is_admin,
+            "can_start": definition_build.can_start(actor, definition),
             "open_build": next((build for build in definition.builds if build.open), None),
             "jobs": jobs,
             "can_cancel_jobs": actor.is_admin or teams.on_team(project, actor.user.id),

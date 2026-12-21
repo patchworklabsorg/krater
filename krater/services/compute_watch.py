@@ -88,7 +88,7 @@ def record_storage(
     for item in compute_store.list_prefix(""):
         parts = item.key.split("/")
         project_id = None
-        if len(parts) > 2 and parts[0] == "projects":
+        if len(parts) > 2 and parts[0] in ("projects", "images"):  # its files, and the SIFs its jobs run
             try:
                 project_id = uuid.UUID(parts[1])
             except ValueError:

@@ -116,6 +116,9 @@
     <div class="card-head"><h2>Inputs</h2></div>
     <p>{{ "{:,}".format(files.inputs.files) }} files, {{ files.inputs.bytes | filesize }}.
       <a href="/projects/{{ project.id }}/compute#inputs">See them</a>.</p>
+    {% if files.images.files %}
+      <p class="muted">Also {{ files.images.files }} built images for its jobs ({{ files.images.bytes | filesize }}).</p>
+    {% endif %}
     {% if files.other.files %}
       <p class="muted">Also {{ "{:,}".format(files.other.files) }} other files ({{ files.other.bytes | filesize }}):
         not part of any workspace or job above (an unfinished upload, say). They go with the project's files.</p>

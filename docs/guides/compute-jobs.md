@@ -187,8 +187,8 @@ Rules for the file:
 - Every stage starts with `Bootstrap: docker` and a public image. Name the image by digest (`From:
   ubuntu@sha256:...`), so that you get the same one each time. Apptainer can't read a tag and a digest together: put the
   tag in a comment.
-- Only `%files from <stage>` can copy files. Get your code in `%post`, for example with `git` at a fixed commit.
-- `%setup`, `%pre`, `%arguments` and `{{ ... }}` aren't allowed.
+- Only `%files from <stage>` can copy files, with one or two plain absolute paths on a line. Get your code in `%post`, for example with `git` at a fixed commit.
+- `%setup`, `%pre`, `%arguments` and `{{ ... }}` aren't allowed, nor lines of more than 1,000 characters.
 - **No secrets.** Reviewers read the text. Use [project secrets](#secrets).
 - **No model in the image.** It makes every start slower. Download it when the job runs, into `$KRATER_SHARED_DIR`
   (`/krater-shared`) on machines that have shared storage. The next job then finds it there. Files there can go away

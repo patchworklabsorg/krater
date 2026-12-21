@@ -545,7 +545,11 @@ async def submit_job(
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
             report = compute_jobs.validate_spec(
-                spec, cap_cents=hourly_cap_cents(project, get_settings()), registry=registry, session=db_session
+                spec,
+                cap_cents=hourly_cap_cents(project, get_settings()),
+                registry=registry,
+                session=db_session,
+                project=project,
             )
             spec = replace(spec, min_cuda_major=report.min_cuda_major)
             policy = compute_settings.effective_policy(db_session, project)

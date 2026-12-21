@@ -18,20 +18,25 @@ credential, no cloud role and no private network, and why it is deleted."""
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import platform
 import pwd
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from typing import BinaryIO
 
 APPTAINER_VERSION = "1.6.1"
 APPTAINER_URL = (
@@ -41,6 +46,10 @@ APPTAINER_URL = (
 #: Of that file, as GitHub's release page gives it.
 APPTAINER_SHA256 = "e1354c1906e464874c569f1403d9cca52d9e829abd10238344910a4b493e3586"
 PACKAGES = ("ca-certificates", "nftables", "uidmap")
+#: Before each line that the build prints.
+PREFIX = "[build] "
+#: The exit code of a step that can be tried again.
+RETRY = 3
 BUILD_SECONDS = 3 * 60 * 60
 USER = "krater-build"
 WORK = "/var/lib/krater-build"
@@ -60,6 +69,8 @@ table inet {TABLE} {{
     type filter hook output priority -10; policy accept;
     oifname "lo" accept
     ct state established,related accept
+    # How IPv6 finds its router and neighbours, on the link-local addresses refused below. An admin's session needs it.
+    icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }} accept
     ip daddr {{ {", ".join(BLOCKED_V4)} }} reject
     ip6 daddr {{ {", ".join(BLOCKED_V6)} }} reject
   }}
@@ -157,13 +168,13 @@ def build(definition: str, sif: str) -> None:
         "APPTAINER_TMPDIR": f"{WORK}/tmp",
     }
     command = [
-        # Its own PID namespace: when the build ends, the kernel ends every process it left, whatever its user.
-        *("unshare", "--pid", "--ipc", "--fork", "--kill-child=KILL", "--mount-proc"),
+        # Its own PID namespace: when its first process ends, the kernel ends every other one, whatever its user.
+        *("unshare", "--pid", "--ipc", "--fork", "--mount-proc"),
         *("setpriv", "--reuid", USER, "--regid", USER, "--init-groups", "--inh-caps=-all", "--"),
         *("apptainer", "build", "--arch", "amd64", sif, definition),
     ]
     started = time.monotonic()
-    # No terminal: `%post` can't type into it, and its output loses the characters that could rewrite the screen.
+    # No terminal: `%post` can't type into it. `show` prints its output.
     process = subprocess.Popen(
         command,
         cwd=WORK,
@@ -173,20 +184,44 @@ def build(definition: str, sif: str) -> None:
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    printer = subprocess.Popen(["tr", "-cd", r"\11\12\40-\176"], stdin=process.stdout)
-    process.stdout.close()
+    printer = threading.Thread(target=show, args=(process.stdout,), daemon=True)
+    printer.start()
     try:
         code = process.wait(timeout=BUILD_SECONDS)
     except subprocess.TimeoutExpired:
         raise Stop(f"The build took longer than {BUILD_SECONDS // 3600} hours. Nothing was uploaded.") from None
     finally:
-        process.kill()
+        # The group, not only `unshare`: the namespace's first process is in it, and all of the namespace ends with it.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         end_user_processes()
-        printer.terminate()
+        printer.join(timeout=10)  # the last lines say why a build failed
     if code != 0:
         raise Stop("Apptainer couldn't build the file; its output is above. Nothing was uploaded.")
     print(f"Built in {(time.monotonic() - started) / 60:.0f} minutes.")
+
+
+def show(output: BinaryIO) -> None:
+    """Print what the build says, each line of the screen after `[build]`, so it can't look like this script's own words
+    or its ticket prompt. Only printable ASCII: nothing that moves the cursor."""
+    width = max(20, shutil.get_terminal_size().columns - len(PREFIX) - 1)
+    column = 0
+    while chunk := output.read1(65536):
+        shown = []
+        for byte in chunk:
+            if byte == 0x0A:
+                shown.append("\n" if column else PREFIX + "\n")
+                column = 0
+            elif byte == 0x09 or 0x20 <= byte < 0x7F:
+                if column == width:
+                    shown.append("\n")
+                    column = 0
+                shown.append((PREFIX if column == 0 else "") + (" " if byte == 0x09 else chr(byte)))
+                column += 1
+        print("".join(shown), end="", flush=True)
+    if column:
+        print(flush=True)
 
 
 def end_user_processes() -> None:
@@ -203,9 +238,22 @@ def end_user_processes() -> None:
 # Each of these runs in a process of its own (`with_ticket`), so the ticket is gone from memory when it ends.
 
 
-def with_ticket(action: str, *arguments: str) -> None:
-    if subprocess.run([sys.executable, "-I", __file__, action, *arguments], check=False).returncode != 0:
-        raise Stop("Krater wasn't reached or refused; see above.")
+def with_ticket(action: str, *arguments: str, rules: str | None = None) -> None:
+    """Until it works: a mistyped ticket or a short outage must not cost a build of hours. With `rules`, each try
+    first checks that the network block still holds."""
+    while True:
+        if rules is not None:
+            check_network(rules)
+        code = subprocess.run([sys.executable, "-I", __file__, action, *arguments], check=False).returncode
+        if code == 0:
+            return
+        if code != RETRY:
+            raise Stop(f"The step {action!r} ended. Delete this machine.")
+        print(
+            "\nTry again below. If the ticket ended, start a new build of the same version in Krater, and use its "
+            "ticket. Ctrl-C stops.",
+            flush=True,
+        )
 
 
 def ask_ticket() -> str:
@@ -220,15 +268,22 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
     if body is not None:
         request.data = json.dumps(body).encode()
         request.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as exc:
+    for wait in (2, 10, 30, None):
         try:
-            said = json.load(exc).get("error", "")
-        except ValueError:
-            said = ""
-        raise Stop(f"Krater answered {exc.code}. {said}") from None
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            try:
+                said = json.load(exc).get("error", "")
+            except (OSError, http.client.HTTPException, ValueError, AttributeError):
+                said = ""
+            if exc.code < 500 or wait is None:
+                raise Stop(f"Krater answered {exc.code}. {said}") from None
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            if wait is None:
+                raise Stop(f"Krater didn't answer ({type(exc).__name__}).") from None
+        time.sleep(wait)
+    raise AssertionError
 
 
 def fetch(base: str, path: str) -> None:
@@ -237,17 +292,20 @@ def fetch(base: str, path: str) -> None:
     digest = hashlib.sha256(content).hexdigest()
     if digest != answer["sha256"]:
         raise Stop("The definition file doesn't have the sha256 that Krater gave.")
-    with open(path, "xb") as file:
+    with open(path, "wb") as file:
         file.write(content)
     os.chmod(path, 0o644)
     print(f"Definition file sha256 {digest}. Compare it with the page in Krater.")
 
 
-def upload(base: str, path: str) -> None:
+def upload(base: str, path: str, built_from: str) -> None:
     # Not through a link: `%post` could make its output one to another file of this machine.
     with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
         size = os.fstat(file.fileno()).st_size
         ticket = ask_ticket()
+        # After a retry it can be the ticket of another build, which must be of the same text.
+        if call(f"{base}/build/v1/definition", ticket)["sha256"] != sha256_of(built_from):
+            raise Stop("This ticket is for another definition file than the one that was built here.")
         answer = call(f"{base}/build/v1/upload", ticket, {"size": size})
         etags, digest = [], hashlib.sha256()
         for number, url in enumerate(answer["parts"], start=1):
@@ -265,7 +323,7 @@ def put(url: str, chunk: bytes) -> str:
             request = urllib.request.Request(url, data=chunk, method="PUT")
             with urllib.request.urlopen(request, timeout=600) as response:
                 return response.headers["ETag"]
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             if wait is None:
                 # Not the exception's own text: it can hold the URL, which lets its reader write this part.
                 raise Stop(f"Storage didn't take a part ({type(exc).__name__}). Start the upload again.") from None
@@ -278,8 +336,8 @@ def main(arguments: list[str]) -> int:
         match arguments:
             case ["fetch", base, path]:
                 fetch(base, path)
-            case ["upload", base, path]:
-                upload(base, path)
+            case ["upload", base, path, built_from]:
+                upload(base, path, built_from)
             case [base] if base.startswith(("https://", "http://")):
                 base = base.rstrip("/")
                 prepare()
@@ -288,14 +346,16 @@ def main(arguments: list[str]) -> int:
                 with_ticket("fetch", base, definition)
                 shutil.copyfile(definition, f"{WORK}/krater.def")
                 build(f"{WORK}/krater.def", sif)
-                check_network(rules)
-                say("The network block still holds. Upload the file")
-                with_ticket("upload", base, sif)
+                say("Checking the network block, then uploading the file")
+                with_ticket("upload", base, sif, definition, rules=rules)
                 say("Done. Delete this machine now")
             case _:
                 raise Stop("Give Krater's address, as in: sudo python3 krater-build.py https://krater.example")
     except Stop as exc:
         print(f"\nSTOPPED: {exc}", file=sys.stderr)
+        return RETRY
+    except (KeyboardInterrupt, EOFError):
+        print("\nSTOPPED. Delete this machine.", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as exc:
         print(f"\nSTOPPED: {exc.cmd[0]} failed. Nothing was uploaded.", file=sys.stderr)
@@ -310,5 +370,11 @@ def is_blocked(address: str) -> bool:
     return any(ip in ipaddress.ip_network(net) for net in (BLOCKED_V4 if ip.version == 4 else BLOCKED_V6))
 
 
+def _hang_up(number: int, frame: object) -> None:
+    raise KeyboardInterrupt  # so that `build` ends what it started
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, _hang_up)
+    signal.signal(signal.SIGTERM, _hang_up)
     sys.exit(main(sys.argv[1:]))

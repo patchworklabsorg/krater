@@ -328,12 +328,19 @@ def _can_launch_for(actor: Actor, project: Project) -> bool:
 
 
 def validate_spec(
-    spec: JobSpec, *, cap_cents: int, registry: Registry | None = None, session: Session | None = None
+    spec: JobSpec,
+    *,
+    cap_cents: int,
+    registry: Registry | None = None,
+    session: Session | None = None,
+    project: Project | None = None,
 ) -> image_checks.ImageReport:
     """Raise `ValidationFailed` for what `submit_job` would refuse in `spec` itself (for estimating before queueing),
-    and, given a `registry`, for an image it refuses (`check_image`). Returns what the image's checks warn of."""
+    and, given a `registry`, for an image it refuses (`check_image`). A spec that names a definition file needs the
+    `project` and `session` it is for. Returns what the image's checks warn of."""
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
-    return check_image(None if spec.definition_id else registry, spec.image, spec=spec, session=session)
+    build = _definition_build(session, project, spec)
+    return _image_report(registry, spec, build, session=session, now=datetime.now(UTC))
 
 
 def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
@@ -573,7 +580,7 @@ def submit_job(
     return job
 
 
-def _definition_build(session: Session, project: Project, spec: JobSpec) -> DefinitionBuild | None:
+def _definition_build(session: Session | None, project: Project | None, spec: JobSpec) -> DefinitionBuild | None:
     """The build a job on the team's own definition file runs, for all its machines."""
     if spec.definition_id is None:
         return None
@@ -583,7 +590,7 @@ def _definition_build(session: Session, project: Project, spec: JobSpec) -> Defi
 
 
 def _image_report(
-    registry: Registry | None, spec: JobSpec, build: DefinitionBuild | None, *, session: Session, now: datetime
+    registry: Registry | None, spec: JobSpec, build: DefinitionBuild | None, *, session: Session | None, now: datetime
 ) -> image_checks.ImageReport:
     """What the checks say about what the job runs: its image, or the SIF, which is in no registry."""
     if build is None:
