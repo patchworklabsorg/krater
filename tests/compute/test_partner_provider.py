@@ -18,7 +18,7 @@ from krater.config import get_settings
 from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ComputeOutbid, PartnerAssignment
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
-from krater.providers.types import OfferQuery
+from krater.providers.types import OfferQuery, Phase
 from krater.services import budget, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
@@ -394,3 +394,33 @@ def test_a_machine_free_again_before_the_next_pass_doesnt_get_back_the_jobs_it_s
     # Moved: the agent stopped it, so it starts again from its checkpoint, here on the same machine.
     assert row.state is ComputeInstanceState.DESTROYED and row.destroy_reason == scheduler.ENDED_BY_PROVIDER
     assert job.state in (ComputeJobState.QUEUED, ComputeJobState.STARTING)
+
+
+def test_a_job_the_partner_took_back_stays_ended_while_the_agent_is_still_stopping_it(
+    db_session, member, project, partner
+) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job, row, first = _running(db_session, member, project, partner)
+    poll(db_session, sites, NOW + timedelta(minutes=2), available=False, jobs=report(first, "running"))
+
+    # Free again before the next pass, with the job's process still going down.
+    clock.now = NOW + timedelta(minutes=2, seconds=30)
+    back = poll(db_session, sites, clock.now, jobs=report(first, "running"))
+
+    assert back["jobs"] == [] and back["stop"] == [first["jobs"][0]["id"]]
+    assert client.show_instance(row.provider_instance_id).phase is Phase.GONE
+
+
+def test_a_gpu_the_partner_took_back_stays_held_until_the_agent_stops_the_job_on_it(
+    db_session, member, project, partner
+) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job, row, first = _running(db_session, member, project, partner)
+    poll(db_session, sites, NOW + timedelta(minutes=2), available=False, jobs=report(first, "running"))
+    clock.now = NOW + timedelta(minutes=2, seconds=30)
+    client.destroy_instance(row.provider_instance_id)
+
+    poll(db_session, sites, clock.now, jobs=report(first, "running"))  # free again, not stopped yet
+    assert _offers(client, num_gpus=2) == []
+    poll(db_session, sites, clock.now + timedelta(seconds=30))
+    assert len(_offers(client, num_gpus=2)) == 1

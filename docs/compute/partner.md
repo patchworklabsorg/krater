@@ -56,7 +56,7 @@ does not parse, Krater keeps the last good file and logs an error.
   a UTC offset.
 - **`busy_source`** (optional): `module:function` of a private Python module on the path of both the worker and the
   portal (the portal reads it for the agent's `stop_by`), for example one that
-  reads the partner's room booking system. Krater calls `function(code, start, end)` with UTC datetimes, and the
+  reads the partner's own calendar. Krater calls `function(code, start, end)` with UTC datetimes, and the
   function returns `(start, end)` pairs of busy times, with time zones. Krater subtracts them like blackouts and keeps
   each answer for 10 minutes. When the source fails, Krater uses its last answer, and tries again after 10 minutes.
   When it has no answer yet, Krater starts nothing at that site. Keep the module itself out of this repository.
@@ -143,6 +143,8 @@ The request:
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took it back).
+  The last two are final: Krater ignores a later `starting` or `running` for the same job.
+- Report a job until its process has stopped, also after `stop`: its GPUs stay held until then.
 
 The answer:
 

@@ -55,6 +55,8 @@ def test_an_ended_sites_token_is_refused(client, sites_file) -> None:
     ("change", "field"),
     [
         ({"machine": "host.example.com/../x"}, "machine"),
+        ({"machine": "m-1\n"}, "machine"),
+        ({"gpus": [{"name": " "}]}, "gpus"),
         ({"gpus": []}, "gpus"),
         ({"gpus": [{"name": "RTX 3090"}, {"name": "RTX 4090"}]}, "gpus"),
         ({"jobs": [{"id": "not-a-uuid", "phase": "running"}]}, "jobs"),
@@ -108,3 +110,12 @@ def test_a_site_may_register_only_so_many_machines(client, sites_file, monkeypat
     response = _poll(client, {**BODY, "machine": "m-2"})
 
     assert response.status_code == 422 and "machine" in response.json()["fields"]
+
+
+def test_a_nul_in_the_agents_text_is_dropped_not_a_server_error(client, db_session, sites_file) -> None:
+    gpus = [{"name": "Some\x00 GPU", "memory_mb": 24_576}]
+
+    assert _poll(client, {**BODY, "gpus": gpus, "cuda": "12\x00.4", "agent_version": "\x00"}).status_code == 200
+
+    machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
+    assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)

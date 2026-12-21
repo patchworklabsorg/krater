@@ -7,8 +7,8 @@ this repository; it lives only in the private sites file (`KRATER_PARTNER_SITES_
 - the sha256 of the site's agent token (the agent on each machine sends the token; Krater keeps only the hash);
 - the site's time zone and its weekly windows, when its machines are free for Krater;
 - one-off blackouts, when they aren't (the partner's own scheduled use);
-- optionally a busy source: `module:function`, a private module on the Python path that returns more busy times (a
-  room booking system, say). It is called as `function(code, start, end)` with UTC datetimes and returns
+- optionally a busy source: `module:function`, a private module on the Python path that returns more busy times (the
+  partner's calendar, say). It is called as `function(code, start, end)` with UTC datetimes and returns
   `(start, end)` pairs.
 
 The file is JSON:

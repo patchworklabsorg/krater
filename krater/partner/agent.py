@@ -76,7 +76,7 @@ class Poll:
 def _text(value: object, limit: int) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    text = str(value).replace("\x00", "").strip()  # Postgres refuses a NUL
     return text[:limit] or None
 
 
@@ -88,7 +88,7 @@ def parse(body: dict[str, Any]) -> Poll:
     """The poll's body, checked. Raises `ValidationFailed`."""
     errors: dict[str, str] = {}
     machine_key = body.get("machine")
-    if not isinstance(machine_key, str) or not MACHINE_KEY_RE.match(machine_key):
+    if not isinstance(machine_key, str) or not MACHINE_KEY_RE.fullmatch(machine_key):
         errors["machine"] = "Give the machine key: 1 to 64 letters, digits, dots, dashes or underscores."
     raw_gpus = body.get("gpus")
     if not isinstance(raw_gpus, list) or not 1 <= len(raw_gpus) <= MAX_GPUS:
@@ -96,10 +96,11 @@ def parse(body: dict[str, Any]) -> Poll:
         raw_gpus = []
     names, memory = set(), []
     for item in raw_gpus:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+        name = _text(item.get("name"), 64) if isinstance(item, dict) and isinstance(item.get("name"), str) else None
+        if name is None:
             errors["gpus"] = "Each GPU needs a name."
             break
-        names.add(gpus.canonical(item["name"]) or item["name"].strip()[:64])
+        names.add(gpus.canonical(name) or name)
         if _whole(item.get("memory_mb"), 1, MAX_MEMORY_MB):
             memory.append(item["memory_mb"])
     if len(names) > 1:
@@ -181,7 +182,10 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
         if row is None:
             stop.append(str(item.id))  # ended, or never this machine's
             continue
-        row.agent_phase, row.agent_detail, row.agent_seen_at = item.phase, item.detail, now
+        # An ending is final: a job told to stop still reports `running` until its process is down.
+        if row.agent_phase not in ENDING_PHASES:
+            row.agent_phase = item.phase
+        row.agent_detail, row.agent_seen_at = item.detail, now
         # The agent has the job: Krater no longer keeps its runner's token.
         row.launch_env = None
         if item.phase == "running" and row.running_at is None:
