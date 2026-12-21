@@ -230,7 +230,8 @@ the rental accrued at its stored rate.
   no jobs.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
-  there are.
+  there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
+  add up exactly to its total. The totals report has the right total.
 
 ## Turning it on
 
