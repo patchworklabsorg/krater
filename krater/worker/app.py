@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 
@@ -39,6 +40,7 @@ from krater.services import (
     ospool_grants,
     people,
     price_history,
+    result_archive,
     slack_notify,
     slack_reviews,
 )
@@ -402,6 +404,39 @@ def compute_storage_cleanup(timestamp: int) -> None:
         logger.exception("krater.compute_storage_cleanup failed")
         session.rollback()
         _report_failure("compute_storage_cleanup", _failure(exc))
+    finally:
+        session.close()
+
+
+RESULT_ARCHIVE_LOCK = "result_archive"
+#: A run starts no new file after this long, so it doesn't hold one of the worker's two slots all hour.
+RESULT_ARCHIVE_SECONDS = 10 * 60
+
+
+@app.periodic(cron="7,22,52 * * * *")
+@app.task(name="result_archive", lock=RESULT_ARCHIVE_LOCK, queueing_lock=RESULT_ARCHIVE_LOCK)
+def result_archive_run(timestamp: int) -> None:
+    """Move the results of completed projects whose deletion date has come to the staff archive
+    (`krater.services.result_archive`), before `compute_storage_cleanup` deletes the rest of their files."""
+    now = datetime.fromtimestamp(timestamp, tz=UTC)
+    deadline = time.monotonic() + RESULT_ARCHIVE_SECONDS
+    session = get_sessionmaker()()
+    try:
+        done, failed = result_archive.run_due(
+            session,
+            get_compute_store(),
+            now=now,
+            cap_bytes=get_settings().result_archive_max_gb * 1024**3,
+            stop=lambda: time.monotonic() > deadline,
+        )
+        if done:
+            logger.info("krater result_archive: archived the results of %d projects", done)
+        if failed:
+            _report_failure("result_archive", "; ".join(failed)[:1000])
+    except Exception as exc:
+        logger.exception("krater.result_archive failed")
+        session.rollback()
+        _report_failure("result_archive", _failure(exc))
     finally:
         session.close()
 

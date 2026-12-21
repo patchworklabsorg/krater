@@ -388,12 +388,18 @@
     </section>
   {% endif %}
 
-  {% if can_stop or can_resume or can_cancel or can_rerun or can_end %}
+  {% if can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
     <section class="card">
       <h2>Actions</h2>
       <div class="action-row">
         {% if can_rerun %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
+        {% endif %}
+        {% if can_mark_final %}
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/{{ 'unmark-final' if job.final_run_at else 'mark-final' }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="button">{{ "Marked as final run: undo" if job.final_run_at else "Mark as final run" }}</button>
+          </form>
         {% endif %}
         {% if can_stop %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/stop">

@@ -52,6 +52,7 @@ from krater.services import (
     compute_watch,
     grants,
     quilt_events,
+    result_archive,
     stash_archives,
     stash_follows,
     teams,
@@ -969,6 +970,7 @@ def _apply_approve(
         project.status = ProjectStatus.COMPLETED
         project.finished_at = datetime.now(UTC)
         compute_watch.schedule_file_deletion(session, project, finished_at=project.finished_at)
+        result_archive.request(session, project)
         grants.cancel_pending(
             session, project, actor=actor, reason="The project was completed before its team was verified."
         )

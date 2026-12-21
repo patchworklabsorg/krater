@@ -552,6 +552,16 @@ later by default. The exact date is posted in the project's channel when it fini
 keep before then: `krater download <job> results/` for each job, and `krater workspaces download <project> <name>`
 for each workspace.
 
+<a id="archive"></a>
+**The result archive.** When the project's **Stored files** page and the finish message say so, Krater's admins keep a
+private copy of a *completed* project's results after that date: the outputs, checkpoints and logs of every job except
+smoke tests, the `--code` folders they ran, and each job's command, image and cost. Only admins can open it, so download
+your own copy too. Workspaces and other inputs are not in it: a result that is only in a box's `/workspace` is deleted.
+A withdrawn project is not archived. To have your project's copy removed, ask an admin in the project's channel.
+
+**Mark your final run.** On the page of the job that made your final results, press **Mark as final run**. It tells
+admins which job matters; you can mark several. The other jobs' results are kept too.
+
 ## Boxes: working interactively
 
 A box is a GPU machine you SSH into. Use it to explore data, debug, run a notebook, or try a command before you turn

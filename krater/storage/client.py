@@ -7,9 +7,10 @@ in dev, and `docs/SPEC.md` ("Completion flow & public gallery") for why screensh
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from typing import Protocol, runtime_checkable
 
-from krater.storage.types import ListedObject, MultipartUpload, ObjectMeta, PresignedPost
+from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
 #: Default lifetime for a presigned upload/download URL. Short: these are handed to a browser and used
 #: (or not) within the same page load.
@@ -52,6 +53,15 @@ class ObjectStore(Protocol):
 
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         """Write a small object from Krater itself (the starter job's script). Raises `StorageError`."""
+        ...
+
+    def open_stream(self, key: str) -> AbstractContextManager[ByteReader]:
+        """Read `key` in pieces, however big it is. Raises `StorageError`, also when there is no such object."""
+        ...
+
+    def put_stream(self, key: str, body: ByteReader, *, size_bytes: int) -> None:
+        """Write `body`, about `size_bytes` long, to `key` in pieces, without holding it all in memory. Raises
+        `StorageError`, and then leaves no unfinished upload behind."""
         ...
 
     def delete(self, key: str) -> None:

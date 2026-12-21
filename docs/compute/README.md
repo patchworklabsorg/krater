@@ -29,7 +29,9 @@ and monthly spending caps (off by default) halt everything within a pass (see [s
 The worker reads the Vast account's credit every reconcile and counts Krater's storage every hour, by project; the
 alerts channel hears about a halt, unknown Vast charges, credit under the low credit alert (off by default) and the
 store 80% full (`KRATER_COMPUTE_STORE_CAPACITY_GB`). A completed or withdrawn project's compute files are deleted
-`finished_files_days` after it ends (30 by default, 0 keeps them); the date is posted in its channel.
+`finished_files_days` after it ends (30 by default, 0 keeps them); the date is posted in its channel. With
+`KRATER_RESULT_ARCHIVE_ENABLED`, a completed project's results are first moved to an admin-only archive
+([result-archive.md](result-archive.md)).
 `/admin/compute/overview` shows spend by project and period, machines, queue, storage, caps and credit. What to do
 about each alert: [docs/guides/compute-runbook.md](../guides/compute-runbook.md).
 

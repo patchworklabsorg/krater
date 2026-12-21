@@ -18,18 +18,26 @@ support virtual-hosted-style bucket URLs. SigV4 (`signature_version="s3v4"`) thr
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from typing import Any
 
 import boto3
+from boto3.exceptions import Boto3Error
+from boto3.s3.transfer import TransferConfig
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
 from krater.config import Settings
 from krater.storage.client import DEFAULT_DOWNLOAD_EXPIRES_SECONDS, DEFAULT_UPLOAD_EXPIRES_SECONDS
 from krater.storage.errors import StorageUnavailableError
-from krater.storage.types import ListedObject, MultipartUpload, ObjectMeta, PresignedPost
+from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
 _BOTO_CONFIG = BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"})
+
+#: `put_stream`'s part size, and the most parts S3 takes: a bigger object gets bigger parts.
+_PART_BYTES = 16 * 1024 * 1024
+_MAX_PARTS = 10_000
 
 #: Lets a browser upload straight to the bucket and load thumbnails from it via presigned URLs, once the
 #: storage endpoint is on a different origin from the portal. Verified against real SeaweedFS; see
@@ -178,6 +186,28 @@ class S3ObjectStore:
         try:
             self._internal.put_object(Bucket=self._bucket, Key=key, Body=content, ContentType=content_type)
         except ClientError as exc:
+            raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    @contextmanager
+    def open_stream(self, key: str) -> Iterator[ByteReader]:
+        try:
+            response = self._internal.get_object(Bucket=self._bucket, Key=key)
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
+        with closing(response["Body"]) as body:
+            yield body
+
+    def put_stream(self, key: str, body: ByteReader, *, size_bytes: int) -> None:
+        # One part at a time: the worker copies big files beside the scheduler, and shouldn't hold many parts of one.
+        config = TransferConfig(
+            multipart_threshold=_PART_BYTES,
+            multipart_chunksize=max(_PART_BYTES, -(-size_bytes // (_MAX_PARTS - 1))),
+            max_concurrency=1,
+            use_threads=False,
+        )
+        try:
+            self._internal.upload_fileobj(body, self._bucket, key, Config=config)
+        except (ClientError, BotoCoreError, Boto3Error) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
 
     def delete(self, key: str) -> None:
