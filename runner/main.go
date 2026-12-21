@@ -258,12 +258,38 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 }
 
 func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
+	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
+	fallbacks := fallbackBases()
+	if cfg.Sandbox != nil {
+		// On a host: these lines go to the machine's journal, and every job of the site shares its temp folder.
+		previous := log.Writer()
+		log.SetOutput(&scrubWriter{w: previous})
+		defer log.SetOutput(previous)
+		fallbacks = nil
+		if cfg.LogDir == "" || cfg.Files == nil {
+			return SetupFailed, errors.New("a sandboxed job needs a log folder and a jailed file tree of its own")
+		}
+	}
 	// A stop from outside ends the setup at once, and once the command runs, stops that.
 	ctx, cancelSetup := context.WithCancel(whole)
 	defer cancelSetup()
-	stops := watchStops(cfg.Stops, cancelSetup)
+	uploads, cancelUploads := context.WithCancel(whole)
+	defer cancelUploads()
+	stops := watchStops(cfg.Stops, cancelSetup, cancelUploads)
 	defer stops.close()
-	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
+	// stopped says what to return when a stop came before the command ran. Without this a stop during a restore would
+	// start the command without its checkpoints, and it would save new ones over them.
+	stopped := func() (int, error) {
+		req := stops.request()
+		if req == nil {
+			return 0, nil
+		}
+		if req.Interrupted {
+			return ExitInterrupted, errInterrupted
+		}
+		_ = api.Exit(whole, SetupFailed)
+		return SetupFailed, errors.New(req.Why)
+	}
 	if cfg.SelfStop != nil {
 		api.Contact = cfg.SelfStop.Contact
 	}
@@ -273,8 +299,8 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		info, err = api.Start(ctx)
 		return err
 	})
-	if stops.interrupted() {
-		return ExitInterrupted, errInterrupted
+	if code, err := stopped(); err != nil {
+		return code, err
 	}
 	if err != nil {
 		return -1, fmt.Errorf("could not start: %w", err)
@@ -290,7 +316,7 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	}
 
 	for _, dir := range []*string{&cfg.CheckpointDir, &cfg.OutputDir} {
-		usable, err := usableDir(*dir, fallbackBases()...)
+		usable, err := usableDir(*dir, fallbacks...)
 		if err != nil {
 			_ = api.Exit(ctx, SetupFailed)
 			return SetupFailed, err
@@ -313,13 +339,16 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			logf("restored %d checkpoint files", n)
 		}
 	})
+	if code, err := stopped(); err != nil {
+		return code, err
+	}
 	if info.Inputs {
 		// The job asked for project inputs: without them it would run (and bill) for nothing, so it fails instead.
 		var code int
 		var err error
-		whileRestoring(ctx, api, beatEvery, func() { code, err = restoreInputs(ctx, api, &cfg, storageHTTP) })
-		if err != nil && stops.interrupted() {
-			return ExitInterrupted, errInterrupted
+		whileRestoring(ctx, api, beatEvery, func() { code, err = restoreInputs(ctx, api, &cfg, storageHTTP, fallbacks) })
+		if code, err := stopped(); err != nil {
+			return code, err
 		}
 		if err != nil {
 			return code, err
@@ -382,6 +411,10 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	}
 	var logs *Syncer
 	if out, err := newLogFile(logDir, info.Attempt, LogMaxBytes); err != nil {
+		if cfg.Sandbox != nil {
+			_ = api.Exit(ctx, SetupFailed)
+			return SetupFailed, fmt.Errorf("can't keep the job's log: %w", err)
+		}
 		logf("can't save the command's output for Krater: %v", err)
 	} else {
 		defer out.Close()
@@ -421,20 +454,31 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	}
 	var cmd *exec.Cmd
 	if cfg.Sandbox != nil {
+		if code, err := stopped(); err != nil {
+			return code, err
+		}
 		cmd, err = cfg.Sandbox.Start(info.Command, env, stdout)
 		if err != nil {
+			if code, err := stopped(); err != nil {
+				return code, err // the stop is why it didn't start
+			}
+			if errors.Is(err, errJobFault) {
+				logf("%v", err)
+				_, _ = logs.Push(ctx)
+				_ = api.Exit(ctx, SetupFailed)
+				return SetupFailed, err
+			}
 			// Not the job's fault, and nothing ran: no exit report, so that Krater moves the job.
 			return ExitUnsafe, fmt.Errorf("%w: %w", errUnsafe, err)
 		}
 	} else {
 		cmd = startPlain(info.Command, env, stdout, stderr)
-		// With pipes, Wait also waits for the output to close: don't hang on a background process that keeps it.
-		cmd.WaitDelay = 10 * time.Second
 		if err := cmd.Start(); err != nil {
 			_ = api.Exit(ctx, 127)
 			return 127, fmt.Errorf("could not start the command: %w", err)
 		}
 	}
+	cmd.WaitDelay = outputDelay
 	terminate := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	kill := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	if cfg.Sandbox != nil {
@@ -448,6 +492,9 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	var smokeStopped atomic.Bool
 	stop := func(why string) {
 		stopOnce.Do(func() {
+			if stops.hasEnded() {
+				return // its process number may be another's by now
+			}
 			if why == smokeStopWhy {
 				smokeStopped.Store(true)
 			}
@@ -507,6 +554,7 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	}
 
 	code := exitCode(cmd.Wait())
+	stops.ended()
 	close(done)
 	if cfg.Sandbox != nil {
 		kill() // whatever the command left running, before the last look at its files
@@ -526,7 +574,7 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			if s == nil {
 				continue
 			}
-			if err := retry(ctx, interruptedPushWindow, func() error { _, err := s.Push(ctx); return err }); err != nil {
+			if err := retry(uploads, interruptedPushWindow, func() error { _, err := s.Push(uploads); return err }); err != nil {
 				logf("the last upload of %s failed: %v", s.Area, err)
 			}
 		}
@@ -545,8 +593,8 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	var lost []string
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
-		err := retry(ctx, time.Until(end), func() error {
-			pushed, err := s.Push(ctx)
+		err := retry(uploads, time.Until(end), func() error {
+			pushed, err := s.Push(uploads)
 			n += pushed
 			return err
 		})
@@ -557,12 +605,17 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			logf("uploaded %d %s files", n, s.Area)
 		}
 	}
+	if len(lost) > 0 && uploads.Err() != nil {
+		// Reported as done, the job would have lost its results. Unreported, it runs again from its checkpoints.
+		logf("this machine is needed before the results are saved: the job runs again elsewhere")
+		return ExitInterrupted, errInterrupted
+	}
 	if len(lost) > 0 {
 		logf("WARNING: the %s were NOT fully saved; the job will show as finished but those files are missing from Krater",
 			strings.Join(lost, " and "))
 	}
 	if logs != nil {
-		if err := retry(ctx, time.Until(end), func() error { _, err := logs.Push(ctx); return err }); err != nil {
+		if err := retry(uploads, time.Until(end), func() error { _, err := logs.Push(uploads); return err }); err != nil {
 			logf("final upload of the output log failed: %v", err)
 		}
 	}
@@ -599,32 +652,44 @@ func boxLog(cfg Config, info *StartInfo, api *API, storageHTTP *http.Client) (*S
 	}
 }
 
+// outputDelay is how long the end of a command waits for its output: a process that it left running keeps that open.
+const outputDelay = 10 * time.Second
+
 // interruptedPushWindow bounds the retries of the last uploads on a machine that is taken back.
 var interruptedPushWindow = 2 * time.Minute
 
-// stopWatch turns stop requests into the end of the setup or, once the command runs, into a stop of the command.
+// uploadMargin is the time before a machine must be clear at which the last uploads are cut off.
+const uploadMargin = 20 * time.Second
+
+// stopWatch turns stop requests into the end of the setup or, once the command runs, into a stop of the command. A
+// request after the command ended changes nothing of the job's outcome, only how long its uploads may take.
 type stopWatch struct {
-	mu     sync.Mutex
-	req    *StopRequest
-	early  bool // the request came before the command ran
-	stop   func(why string)
-	cancel func()
-	quit   chan struct{}
+	mu   sync.Mutex
+	req  *StopRequest // came before the command ended
+	stop func(why string)
+	over bool
+	quit chan struct{}
 }
 
-func watchStops(requests <-chan StopRequest, cancelSetup func()) *stopWatch {
-	w := &stopWatch{cancel: cancelSetup, quit: make(chan struct{})}
+func watchStops(requests <-chan StopRequest, cancelSetup, cancelUploads func()) *stopWatch {
+	w := &stopWatch{quit: make(chan struct{})}
 	go func() {
 		select {
 		case <-w.quit:
 		case req := <-requests:
+			if !req.By.IsZero() {
+				time.AfterFunc(time.Until(req.By.Add(-uploadMargin)), cancelUploads)
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			w.req, w.early = &req, w.stop == nil
-			if w.early {
-				w.cancel()
+			if w.over {
+				return
+			}
+			w.req = &req
+			if w.stop == nil {
+				cancelSetup()
 			} else {
-				w.stop(req.Why)
+				go w.stop(req.Why)
 			}
 		}
 	}()
@@ -637,15 +702,32 @@ func (w *stopWatch) running(stop func(why string)) {
 	defer w.mu.Unlock()
 	w.stop = stop
 	if w.req != nil {
-		stop(w.req.Why)
+		go stop(w.req.Why)
 	}
 }
 
-// interrupted says the job goes on elsewhere: the machine is taken back, or a stop came before the command ran.
-func (w *stopWatch) interrupted() bool {
+func (w *stopWatch) ended() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.req != nil && (w.req.Interrupted || w.early)
+	w.over = true
+}
+
+func (w *stopWatch) hasEnded() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.over
+}
+
+func (w *stopWatch) request() *StopRequest {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.req
+}
+
+// interrupted says the job goes on elsewhere: the machine is taken back.
+func (w *stopWatch) interrupted() bool {
+	req := w.request()
+	return req != nil && req.Interrupted
 }
 
 func (w *stopWatch) close() { close(w.quit) }
@@ -740,7 +822,7 @@ func pushOnce(ctx context.Context, s *Syncer) {
 }
 
 func exitCode(err error) int {
-	if err == nil {
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // that one: it ended well, and left something running
 		return 0
 	}
 	var exitErr *exec.ExitError
@@ -769,8 +851,8 @@ func seconds(n, fallback int) time.Duration {
 
 // restoreInputs copies the project inputs the job asked for into cfg.InputDir. On failure it tells Krater the job
 // couldn't start and returns SetupFailed.
-func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Client) (int, error) {
-	dir, err := usableDir(cfg.InputDir, fallbackBases()...)
+func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Client, fallbacks []string) (int, error) {
+	dir, err := usableDir(cfg.InputDir, fallbacks...)
 	if err == nil {
 		cfg.InputDir = dir
 		var n int

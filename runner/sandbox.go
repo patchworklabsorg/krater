@@ -3,10 +3,13 @@ package main
 import (
 	"errors"
 	"io"
+	"net/netip"
 	"os/exec"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // Sandbox starts the member's command in a container of its own, with the runner outside on the host. Only the way a
@@ -14,7 +17,8 @@ import (
 // is the same as in a rented container.
 type Sandbox interface {
 	// Start runs `command` with `sh -c` in the container, with only `env` set, and its output to `out`. It starts
-	// nothing, and says why, unless every protection is in place.
+	// nothing, and says why, unless every protection is in place; the error is an errJobFault when the job's own image
+	// is the reason.
 	Start(command string, env []string, out io.Writer) (*exec.Cmd, error)
 	// Path is where the container sees a folder of the host's job folder.
 	Path(host string) string
@@ -28,6 +32,8 @@ type StopRequest struct {
 	Why string
 	// The machine is taken back: save the checkpoints and leave, but don't report an exit, so that Krater moves the job.
 	Interrupted bool
+	// When the machine must be clear: the last uploads end before it. Zero: no such moment.
+	By time.Time
 }
 
 // Exit codes of the runner where a machine's agent started it. The agent reads them; Krater never sees them as a
@@ -41,6 +47,7 @@ const (
 var (
 	errInterrupted = errors.New("the job was stopped to go on elsewhere")
 	errUnsafe      = errors.New("the sandbox isn't safe to use")
+	errJobFault    = errors.New("the job's image can't run here")
 )
 
 // startPlain runs the command in the runner's own container, in a process group of its own.
@@ -59,10 +66,26 @@ var scrubs = []struct {
 }{
 	{regexp.MustCompile(`\?[^\s"']+=[^\s"']*`), "?..."},
 	{regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`), "<address>"},
-	{regexp.MustCompile(`(?i)\[?\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,7}(%\w+)?\]?(:\d+)?`), "<address>"},
 }
 
+// addressLike finds what could be an IPv6 address, with its zone, brackets and port; ParseAddr decides.
+var addressLike = regexp.MustCompile(`\[?([0-9A-Za-z.]*:[0-9A-Za-z:.]*(?:%[\w.-]+)?)\]?(:\d+)?`)
+
 func scrub(line string) string {
+	line = addressLike.ReplaceAllStringFunc(line, func(found string) string {
+		token := addressLike.FindStringSubmatch(found)[1]
+		// With what can be around it: "fe80::1: refused", "tcp:fe80::1".
+		trimmed := strings.TrimRight(token, ".")
+		for _, candidate := range []string{trimmed, strings.TrimSuffix(trimmed, ":"), trimmed[strings.Index(trimmed, ":")+1:]} {
+			if addr, err := netip.ParseAddr(candidate); err == nil && addr.Is6() && !addr.IsUnspecified() {
+				if strings.HasPrefix(found, "[") {
+					return "<address>"
+				}
+				return strings.Replace(found, candidate, "<address>", 1)
+			}
+		}
+		return found
+	})
 	for _, s := range scrubs {
 		line = s.re.ReplaceAllString(line, s.with)
 	}
@@ -78,8 +101,13 @@ type scrubWriter struct {
 func (s *scrubWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := io.WriteString(s.w, scrub(string(p))); err != nil {
+	if _, err := io.WriteString(s.w, oneLogLine(scrub(string(p)))); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// oneLogLine keeps text that a job chose from starting a line of its own.
+func oneLogLine(line string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(line, "\n"), "\n", `\n`) + "\n"
 }

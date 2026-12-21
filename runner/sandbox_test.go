@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"log"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -32,10 +35,22 @@ func (s *plainSandbox) Path(host string) string { return "/krater/" + filepath.B
 func (s *plainSandbox) Terminate(cmd *exec.Cmd) { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 func (s *plainSandbox) Kill(cmd *exec.Cmd)      { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 
-func runSandboxed(t *testing.T, f *fakeKrater, s *plainSandbox, stops chan StopRequest) (int, error) {
+// onHost is a job's configuration as the machine's agent makes it.
+func onHost(t *testing.T, f *fakeKrater, s Sandbox, stops chan StopRequest) Config {
 	t.Helper()
 	cfg := f.cfg(t)
-	cfg.Sandbox, cfg.Stops = s, stops
+	jail, err := newJailTree(t.TempDir())
+	must(t, err)
+	t.Cleanup(func() { jail.Close() })
+	cfg.CheckpointDir, cfg.OutputDir = filepath.Join(jail.base, "checkpoints"), filepath.Join(jail.base, "outputs")
+	cfg.InputDir, cfg.LogDir = filepath.Join(jail.base, "inputs"), t.TempDir()
+	cfg.Files, cfg.Sandbox, cfg.Stops = jail, s, stops
+	return cfg
+}
+
+func runSandboxed(t *testing.T, f *fakeKrater, s Sandbox, stops chan StopRequest) (int, error) {
+	t.Helper()
+	cfg := onHost(t, f, s, stops)
 	return Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
 }
 
@@ -77,9 +92,8 @@ func TestAStoppedJobSavesAndReportsNoExitWhenItGoesOnElsewhere(t *testing.T) {
 	f.command = `trap 'echo saved > "` + "$DIR" + `/x"; exit 0' TERM; while :; do sleep 0.1; done`
 	stops := make(chan StopRequest, 1)
 	time.AfterFunc(700*time.Millisecond, func() { stops <- StopRequest{Why: "needed", Interrupted: true} })
-	cfg := f.cfg(t)
+	cfg := onHost(t, f, &plainSandbox{}, stops)
 	f.command = strings.ReplaceAll(f.command, "$DIR", cfg.CheckpointDir)
-	cfg.Sandbox, cfg.Stops = &plainSandbox{}, stops
 	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
 	if code != ExitInterrupted || !errors.Is(err, errInterrupted) || len(f.exitCodes) != 0 {
 		t.Errorf("Run = %d, %v; Krater got %v", code, err, f.exitCodes)
@@ -120,9 +134,141 @@ func TestTheRunnersLinesNameNoAddressAndNoSignedURL(t *testing.T) {
 		"dial tcp [2600:1:2::9]:443: x":                            "dial tcp <address>: x",
 		`Put "https://s.example/a/b?X-Amz-Signature=abc&x=1": EOF`: `Put "https://s.example/a/b?...": EOF`,
 		"2026/12/21 17:34:40 krater-runner: uploaded 3 files":      "2026/12/21 17:34:40 krater-runner: uploaded 3 files",
+		"dial tcp [2600::1]:443: x":                                "dial tcp <address>: x",
+		"dial tcp [fe80::1%eth0]:443: x":                           "dial tcp <address>: x",
+		"read udp [::1]:53":                                        "read udp <address>",
+		"no route to fd00::2: x":                                   "no route to <address>: x",
+		"tcp:fe80::1.":                                             "tcp:<address>.",
+		"[::ffff:10.0.0.1]:80":                                     "<address>",
+		"std::vector exit code: 1":                                 "std::vector exit code: 1",
 	} {
 		if got := scrub(line); got != want {
 			t.Errorf("scrub(%q) = %q, want %q", line, got, want)
 		}
+	}
+}
+
+// restoreHook runs `on` at the first download from storage and then waits until that request is given up.
+type restoreHook struct{ on func() }
+
+func (h restoreHook) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet {
+		h.on()
+		<-r.Context().Done()
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestAStopDuringARestoreStartsNothingAndKeepsTheCheckpoints(t *testing.T) {
+	for _, interrupted := range []bool{true, false} {
+		f := newFakeKrater(t)
+		f.objects["checkpoints/latest.pt"] = []byte("step 90000")
+		stops := make(chan StopRequest, 1)
+		s := &plainSandbox{}
+		cfg := onHost(t, f, s, stops)
+		f.command = `echo "step 0" > ` + cfg.CheckpointDir + `/latest.pt; sleep 1`
+		storage := &http.Client{Transport: restoreHook{func() { stops <- StopRequest{Why: "too much disk", Interrupted: interrupted} }}}
+		code, err := Run(context.Background(), cfg, http.DefaultClient, storage, noGPU)
+		if s.env != nil || err == nil || string(f.object("checkpoints/latest.pt")) != "step 90000" {
+			t.Errorf("Run = %d, %v; started %v; stored %q", code, err, s.env != nil, f.object("checkpoints/latest.pt"))
+		}
+		if want := map[bool]int{true: ExitInterrupted, false: SetupFailed}[interrupted]; code != want {
+			t.Errorf("code %d, want %d", code, want)
+		}
+		// The job's own fault ends it; otherwise it goes on elsewhere.
+		if ended := len(f.exitCodes) == 1; ended == interrupted {
+			t.Errorf("Krater got %v", f.exitCodes)
+		}
+	}
+}
+
+func TestAnImageThatCannotRunEndsItsJob(t *testing.T) {
+	f := newFakeKrater(t)
+	f.command = "true"
+	code, err := runSandboxed(t, f, &plainSandbox{refuse: errJobFault}, nil)
+	if code != SetupFailed || err == nil || len(f.exitCodes) != 1 || f.exitCodes[0] != SetupFailed {
+		t.Errorf("Run = %d, %v; Krater got %v", code, err, f.exitCodes)
+	}
+}
+
+func TestACommandThatLeavesAProcessBehindStillEnds(t *testing.T) {
+	f := newFakeKrater(t)
+	f.command = "sleep 60 & exit 0"
+	start := time.Now()
+	code, err := runSandboxed(t, f, &plainSandbox{}, nil)
+	if code != 0 || err != nil || len(f.exitCodes) != 1 || f.exitCodes[0] != 0 || time.Since(start) > 30*time.Second {
+		t.Errorf("Run = %d, %v after %s; Krater got %v", code, err, time.Since(start), f.exitCodes)
+	}
+}
+
+// lateSandbox gets a stop just after its command ended.
+type lateSandbox struct {
+	plainSandbox
+	stops      chan StopRequest
+	by         time.Time
+	terminated bool
+}
+
+func (s *lateSandbox) Terminate(*exec.Cmd) { s.terminated = true }
+func (s *lateSandbox) Kill(*exec.Cmd) {
+	s.stops <- StopRequest{Why: "needed", Interrupted: true, By: s.by}
+	time.Sleep(50 * time.Millisecond)
+}
+
+func TestAStopAfterTheCommandEndedKeepsItsResult(t *testing.T) {
+	f := newFakeKrater(t)
+	stops := make(chan StopRequest, 1)
+	s := &lateSandbox{stops: stops, by: time.Now().Add(time.Hour)}
+	cfg := onHost(t, f, s, stops)
+	f.command = "echo result > " + cfg.OutputDir + "/r"
+	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
+	if code != 0 || err != nil || len(f.exitCodes) != 1 || string(f.object("outputs/r")) != "result\n" || s.terminated {
+		t.Errorf("Run = %d, %v; Krater got %v and %v; terminated %v", code, err, f.exitCodes, keys(f.objects), s.terminated)
+	}
+}
+
+func TestResultsThatCannotBeSavedInTimeAreNotReportedAsDone(t *testing.T) {
+	f := newFakeKrater(t)
+	stops := make(chan StopRequest, 1)
+	s := &lateSandbox{stops: stops, by: time.Now()} // the machine must be clear now
+	cfg := onHost(t, f, s, stops)
+	f.command = "echo result > " + cfg.OutputDir + "/r"
+	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
+	if code != ExitInterrupted || !errors.Is(err, errInterrupted) || len(f.exitCodes) != 0 {
+		t.Errorf("Run = %d, %v; Krater got %v", code, err, f.exitCodes)
+	}
+}
+
+func TestASandboxedJobUsesNoFolderOutsideItsOwn(t *testing.T) {
+	f := newFakeKrater(t)
+	f.command = "true"
+	cfg := onHost(t, f, &plainSandbox{}, nil)
+	cfg.LogDir = ""
+	if code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU); code != SetupFailed || err == nil {
+		t.Errorf("without a log folder: %d, %v", code, err)
+	}
+	previous := mkdirAll
+	defer func() { mkdirAll = previous }()
+	var made []string
+	mkdirAll = func(path string, _ fs.FileMode) error { made = append(made, path); return fs.ErrPermission }
+	cfg = onHost(t, f, &plainSandbox{}, nil)
+	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
+	if code != SetupFailed || err == nil || len(made) != 1 || made[0] != cfg.CheckpointDir {
+		t.Errorf("Run = %d, %v; tried %v", code, err, made)
+	}
+}
+
+func TestTheMachinesJournalGetsScrubbedLines(t *testing.T) {
+	var out bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(previous)
+	f := newFakeKrater(t)
+	f.command = "true"
+	cfg := onHost(t, f, &plainSandbox{}, nil)
+	cfg.OnStart = func(*StartInfo) { logf("Get %s via 10.1.2.3\nFORGED", "https://s/x?sig=1") } // before the job's log opens
+	_, _ = Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
+	if text := out.String(); strings.Contains(text, "sig=1") || strings.Contains(text, "10.1.2.3") || strings.Contains(text, "\nFORGED") {
+		t.Errorf("the journal has:\n%s", text)
 	}
 }
