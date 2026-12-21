@@ -322,6 +322,35 @@ def test_a_try_that_never_finished_counts(db_session, member, project, registry,
 # -- The scheduler -----------------------------------------------------------------------------------------
 
 
+def test_a_build_the_worker_stopped_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+    _submit(db_session, member, project, registry)
+
+    class Stopping(image_import.FakeBuilder):
+        def build_sif(self, source: str, path: str) -> None:
+            raise image_import.ImportStopped
+
+    for _ in range(image_import.MAX_ATTEMPTS + 1):
+        assert _import(db_session, registry, Stopping()) is None
+    row = db_session.scalars(sa.select(ImageImport)).one()
+    assert (row.state, row.attempts, row.error) == (IMPORT_PENDING, 0, None)
+    assert _import(db_session, registry).state == IMPORT_READY
+
+
+def test_a_worker_that_isnt_ready_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+    _submit(db_session, member, project, registry)
+    builder = image_import.FakeBuilder()
+
+    def prepare() -> None:
+        raise image_import.NotReady("no")
+
+    with pytest.raises(image_import.NotReady):
+        image_import.run_next(
+            db_session, builder, FakeObjectStore(), registry, SETTINGS, clock=lambda: NOW, prepare=prepare
+        )
+    row = db_session.scalars(sa.select(ImageImport)).one()
+    assert (row.state, row.attempts, builder.builds) == (IMPORT_PENDING, 0, [])
+
+
 def test_a_job_waits_for_its_sif_then_launches_with_it(
     db_session,
     member,

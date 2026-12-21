@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,10 +11,15 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from krater.compute import egress_guard
 from krater.config import get_settings
 from krater.models.image_import import IMPORT_FAILED, IMPORT_READY
 from krater.services import ops_alerts
 from krater.worker import app as worker_app
+from krater.worker import imports as import_worker
+
+CONTEXT = SimpleNamespace(should_abort=lambda: False)
+PROXY = "http://egress-proxy:3128"
 
 
 def test_every_failure_the_worker_reports_has_an_alert_rule() -> None:
@@ -26,7 +32,7 @@ def test_every_failure_the_worker_reports_has_an_alert_rule() -> None:
 def test_image_import_does_nothing_with_imports_off(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_imports", False)
     with patch("krater.worker.app.compute_image_import.run_next") as run_next:
-        worker_app.image_import(0)
+        worker_app.image_import(CONTEXT, 0)
     run_next.assert_not_called()
 
 
@@ -42,7 +48,7 @@ def test_a_failed_imports_alert_names_the_import_and_not_the_image(monkeypatch) 
         patch("krater.worker.app.compute_image_import.run_next", return_value=failed),
         patch("krater.worker.app._report_failure") as report,
     ):
-        worker_app.image_import(0)
+        worker_app.image_import(CONTEXT, 0)
     key, message = report.call_args.args
     assert key == "image_import" and "imp-1" in message and "proj-1" in message
     assert "ghcr.io" not in message
@@ -59,7 +65,7 @@ def test_a_task_that_breaks_alerts_without_the_errors_text(monkeypatch) -> None:
         patch("krater.worker.app.logger") as log,
         patch("krater.worker.app._report_failure") as report,
     ):
-        worker_app.image_import(0)
+        worker_app.image_import(CONTEXT, 0)
     report.assert_called_once_with("image_import", "The import task stopped on a RuntimeError.")
     assert "ghcr.io" not in str(log.mock_calls)
 
@@ -73,7 +79,7 @@ def test_a_ready_import_raises_no_alert(monkeypatch) -> None:
         patch("krater.worker.app.compute_image_import.run_next", return_value=SimpleNamespace(state=IMPORT_READY)),
         patch("krater.worker.app._report_failure") as report,
     ):
-        worker_app.image_import(0)
+        worker_app.image_import(CONTEXT, 0)
     report.assert_not_called()
 
 
@@ -88,33 +94,85 @@ def test_one_failed_import_opens_the_alert(db_session) -> None:
     assert row.opened_at is not None
 
 
-@pytest.mark.parametrize("guarded", [False, True])
-def test_in_production_only_a_worker_behind_the_egress_proxy_builds(monkeypatch, guarded: bool) -> None:
-    monkeypatch.setattr(get_settings(), "env", "production")
+@pytest.fixture
+def run_next(monkeypatch):
+    """The task with imports on, as far as `run_next`."""
     monkeypatch.setattr(get_settings(), "compute_image_imports", True)
-    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", guarded)
     with (
         patch("krater.worker.app.get_sessionmaker"),
         patch("krater.worker.app.get_compute_store"),
-        patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.get_registry", return_value="the checking registry"),
         patch("krater.worker.app.compute_image_import.run_next", return_value=None) as run_next,
+    ):
+        yield run_next
+
+
+@pytest.mark.parametrize(
+    ("env", "guarded", "proxy", "builds"),
+    [
+        ("production", True, PROXY, True),
+        ("production", False, PROXY, False),
+        ("production", True, "", False),
+        ("production", False, "", False),
+        ("development", True, "", False),
+        ("development", False, "", True),
+    ],
+)
+def test_only_a_worker_with_both_egress_settings_builds(monkeypatch, run_next, env, guarded, proxy, builds) -> None:
+    monkeypatch.setattr(get_settings(), "env", env)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", guarded)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_proxy", proxy)
+    with patch("krater.worker.app._report_failure") as report:
+        worker_app.image_import(CONTEXT, 0)
+    assert run_next.called is builds
+    assert report.called is not builds
+
+
+def test_a_guarded_worker_proves_it_before_a_build(monkeypatch, run_next, tmp_path: Path) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", True)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_proxy", PROXY)
+    monkeypatch.setattr(get_settings(), "compute_image_work_dir", str(tmp_path))
+    (tmp_path / "krater-sif-old").mkdir()
+    run_next.side_effect = lambda *_, prepare, **__: prepare()
+    with (
+        patch("krater.worker.app.egress_guard.prove", side_effect=egress_guard.Unguarded("It is open.")) as prove,
         patch("krater.worker.app._report_failure") as report,
     ):
-        worker_app.image_import(0)
-    assert run_next.called is guarded
-    assert report.called is not guarded
+        worker_app.image_import(CONTEXT, 0)
+        assert "It is open." in report.call_args.args[1]
+        assert os.listdir(tmp_path)  # nothing else happened
+        prove.side_effect = None
+        worker_app.image_import(CONTEXT, 0)
+    prove.assert_called_with(PROXY)
+    assert not os.listdir(tmp_path) and report.call_count == 1
 
 
-def test_every_queue_has_a_worker_and_a_build_never_shares_the_schedulers() -> None:
+def test_the_import_worker_queues_no_periodic_tasks() -> None:
+    assert not worker_app.import_app.periodic_registry.periodic_tasks
+    assert worker_app.app.periodic_registry.periodic_tasks
+    assert worker_app.import_app.tasks is worker_app.app.tasks
+
+
+def test_the_import_worker_serves_images_and_stops_builds_at_once() -> None:
+    with patch.object(import_worker.import_app, "run_worker") as run:
+        import_worker.main()
+    run.assert_called_once_with(queues=["images"], concurrency=2, shutdown_graceful_timeout=0)
+
+
+def test_every_queue_has_a_worker_with_and_without_the_import_worker() -> None:
     services = yaml.safe_load(Path("docker-compose.yml").read_text())["services"]
-    served = {
-        name: {each.removeprefix("--queues=") for each in service["command"] if each.startswith("--queues=")}
-        for name, service in services.items()
-        if "worker" in (service.get("command") or [])
-    }
-    assert served == {"worker": {"default"}, "import-worker": {"images"}}
+    assert "--queues=${KRATER_WORKER_QUEUES:-default,images}" in services["worker"]["command"]
+    assert services["import-worker"]["command"] == ["python", "-m", "krater.worker.imports"]
     used = {task.queue for task in worker_app.app.tasks.values()} - {"builtin"}  # procrastinate's own, never deferred
     assert used == {"default", "images"}
+
+
+def test_without_the_profile_compose_makes_neither_the_import_worker_nor_its_network() -> None:
+    # The network needs Docker Engine 28, so an older one must never have to make it.
+    services = yaml.safe_load(Path("docker-compose.yml").read_text())["services"]
+    assert {name for name, each in services.items() if "imports" in each.get("networks", [])} == {
+        name for name, each in services.items() if each.get("profiles") == ["imports"]
+    }
 
 
 def test_the_import_worker_has_no_way_out_but_the_proxy() -> None:

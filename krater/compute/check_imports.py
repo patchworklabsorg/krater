@@ -2,56 +2,76 @@
 
     docker compose exec import-worker python -m krater.compute.check_imports
 
-It has no way out but the egress proxy, the proxy refuses inside addresses, and `apptainer` builds a small image from
-each of three registries. Stores nothing. Exits 1 if anything is wrong.
+It has no way out but the egress proxy, the proxy refuses inside addresses, the database and the storage answer through
+their two ports, the bucket is private, and `apptainer` builds a small image from each of three registries. It leaves
+nothing behind. Exits 1 if anything is wrong.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
-import socket
 import sys
 import tempfile
+import uuid
 from collections.abc import Callable
-from urllib.parse import urlsplit
 
-from krater.compute.image_import import builder_for
+import sqlalchemy as sa
+
+from krater.compute.egress_guard import OUTSIDE, no_direct_route, proxy_refuses
+from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY, builder_for, tool_versions
 from krater.config import get_settings
+from krater.db import get_sessionmaker
+from krater.storage import get_compute_store
 
-SECONDS = 5
-#: Where a worker with a way out could get to: the internet, a cloud's metadata, a private network, the Docker host.
-OUTSIDE = [("1.1.1.1", 443), ("169.254.169.254", 80), ("10.0.0.1", 443), ("host.docker.internal", 22)]
+#: The Docker host too, where the worker runs in Docker.
+ROUTES = [*OUTSIDE, ("host.docker.internal", 22)]
 INSIDE = ["169.254.169.254", "127.0.0.1", "10.0.0.1", "100.100.100.100", "[::1]", "[::ffff:169.254.169.254]"]
 IMAGES = ["alpine:3.20", "ghcr.io/linuxcontainers/alpine:3.20", "quay.io/prometheus/busybox:latest"]
 
 
-def no_direct_route(address: tuple[str, int]) -> None:
+def database_answers() -> None:
+    with get_sessionmaker()() as session:
+        session.execute(sa.text("SELECT 1 FROM image_imports LIMIT 1"))
+
+
+def bucket_is_private() -> None:
+    if get_settings().s3_mode != "live":
+        raise AssertionError("KRATER_S3_MODE isn't live, so there is no storage to check")
+    if not get_compute_store().refuses_anonymous_reads(PRIVACY_CHECK_KEY):
+        raise AssertionError("it answers without a login")
+
+
+def stores_a_file() -> None:
+    store, key = get_compute_store(), f"{IMAGES_PREFIX}check-imports-{uuid.uuid4()}"
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(b"check")
+        file.flush()
+        store.upload_file(key, file.name)
     try:
-        socket.create_connection(address, timeout=SECONDS).close()
-    except OSError:
-        return
-    raise AssertionError("it connected")
-
-
-def proxy_refuses(host: str) -> None:
-    proxy = urlsplit(os.environ["HTTPS_PROXY"])
-    with socket.create_connection((proxy.hostname, proxy.port), timeout=SECONDS) as connection:
-        connection.sendall(f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode())
-        answer = connection.recv(200).split(b"\r\n")[0].decode()
-    if " 403 " not in answer:
-        raise AssertionError(f"it answered {answer!r}")
+        if store.read_prefix(key, 10) != b"check":
+            raise AssertionError("it read back something else")
+    finally:
+        store.delete(key)
 
 
 def builds(image: str) -> None:
     settings = get_settings()
-    with tempfile.TemporaryDirectory(dir=settings.compute_image_work_dir or None) as work:
-        builder_for(settings).build_sif(image, os.path.join(work, "image.sif"))
+    # A folder of its own, which the import task doesn't take for one that a build left behind.
+    with tempfile.TemporaryDirectory(prefix="krater-check-", dir=settings.compute_image_work_dir or None) as work:
+        builder = dataclasses.replace(builder_for(settings), work_dir=work)
+        builder.build_sif(image, os.path.join(work, "image.sif"))
 
 
 def main() -> int:
+    print(f"tools   {', '.join(tool_versions())}", flush=True)
+    proxy = get_settings().compute_image_egress_proxy
     checks: list[tuple[str, Callable[[], None]]] = [
-        *((f"no direct route to {host}:{port}", lambda a=(host, port): no_direct_route(a)) for host, port in OUTSIDE),
-        *((f"the proxy refuses {host}", lambda h=host: proxy_refuses(h)) for host in INSIDE),
+        *((f"no direct route to {host}:{port}", lambda a=(host, port): no_direct_route(a)) for host, port in ROUTES),
+        *((f"the proxy refuses {host}", lambda h=host: proxy_refuses(proxy, h)) for host in INSIDE),
+        ("the database answers", database_answers),
+        ("the compute bucket is private", bucket_is_private),
+        ("the compute bucket stores a file", stores_a_file),
         *((f"builds {image}", lambda i=image: builds(i)) for image in IMAGES),
     ]
     failed = 0

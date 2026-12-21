@@ -75,7 +75,7 @@ RUN apt-get update \
     && grep -qx 'mksquashfs mem = 1G' /etc/apptainer/apptainer.conf \
     && install -d -o krater -g krater /work
 USER krater
-CMD ["procrastinate", "--app=krater.worker.app.app", "worker", "--queues=images"]
+CMD ["python", "-m", "krater.worker.imports"]
 
 # Last, so a build with no target is the app.
 FROM app

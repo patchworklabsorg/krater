@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from krater.compute import image_import
-from krater.compute.image_import import ApptainerBuilder, ImportFailed
+from krater.compute.image_import import ApptainerBuilder, ImportFailed, ImportStopped, NotReady
 
+PROXY = "http://egress-proxy:3128"
 SOURCE = "ubuntu@sha256:" + "a" * 64
-Usage = namedtuple("Usage", "total used free")
 
 
 @pytest.fixture
@@ -36,13 +36,16 @@ def tool(tmp_path: Path, monkeypatch):
 
 def test_the_tool_builds_with_only_the_settings_it_needs(tool, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("KRATER_SECRET_KEY", "secret")
-    monkeypatch.setenv("HTTPS_PROXY", "http://egress-proxy:3128")
+    monkeypatch.setenv("NO_PROXY", "storage")
     work = tool(f'env > {tmp_path}/env; echo "$@" > {tmp_path}/args')
-    ApptainerBuilder(work_dir=work).build_sif(SOURCE, "/x/image.sif")
+    ApptainerBuilder(work_dir=work, proxy=PROXY).build_sif(SOURCE, "/x/image.sif")
     said = (tmp_path / "args").read_text().split()
     assert said == ["build", "--force", "--arch", "amd64", "/x/image.sif", f"docker://{SOURCE}"]
-    env = (tmp_path / "env").read_text()
-    assert "HTTPS_PROXY=http://egress-proxy:3128" in env and "KRATER_" not in env
+    env = (tmp_path / "env").read_text().splitlines()
+    # Plain HTTP too: the storage and the database answer it on their forwarded ports.
+    assert {f"{name}={PROXY}" for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")} <= set(env)
+    assert not [line for line in env if line.startswith(("KRATER_", "NO_PROXY"))]
+    assert "HTTP_PROXY" not in os.environ
 
 
 def test_a_failed_tool_says_why(tool) -> None:
@@ -67,22 +70,72 @@ def test_a_tool_that_runs_too_long_is_stopped_with_its_children(tool, tmp_path: 
     assert ticks.stat().st_size == size
 
 
+GB = 10**9
+
+
 @pytest.mark.parametrize(
     ("free", "message"),
     [
-        ([50, 50, 9], "only 9.0 GB free"),
-        ([90, 90, 29], "more than the 60 GB"),
-        ([5], "only 5.0 GB free"),
+        ([(50 * GB, 900)] * 2 + [(9 * GB, 900)], "only 9.0 GB free"),
+        ([(90 * GB, 900)] * 2 + [(29 * GB, 900)], "more than the 60 GB"),
+        ([(5 * GB, 900)], "only 5.0 GB free"),
+        ([(90 * GB, 900)] * 2 + [(90 * GB, 99)], "room for only 99 more files"),
+        ([(90 * GB, 900)] * 2 + [(90 * GB, 399)], "more than the 500 files"),
+        ([(90 * GB, 99)], "room for only 99 more files"),
     ],
 )
-def test_a_build_that_fills_the_disk_is_stopped(tool, monkeypatch, free: list[int], message: str) -> None:
+def test_a_build_that_fills_the_disk_is_stopped(tool, monkeypatch, free: list, message: str) -> None:
     work = tool("sleep 60")
-    left = [each * 10**9 for each in free]
-    monkeypatch.setattr(
-        image_import.shutil, "disk_usage", lambda _: Usage(0, 0, left.pop(0) if len(left) > 1 else left[0])
+    monkeypatch.setattr(ApptainerBuilder, "_free", lambda _: free.pop(0) if len(free) > 1 else free[0])
+    builder = ApptainerBuilder(
+        work_dir=work, max_bytes=60 * GB, min_free_bytes=10 * GB, max_files=500, min_free_files=100
     )
     started = time.monotonic()
     with pytest.raises(ImportFailed, match=message):
-        ApptainerBuilder(work_dir=work, max_bytes=60 * 10**9, min_free_bytes=10 * 10**9).build_sif(SOURCE, "/x/i.sif")
+        builder.build_sif(SOURCE, "/x/i.sif")
     assert time.monotonic() - started < 10
     assert os.listdir(work) == []
+
+
+def test_a_file_system_without_a_count_of_files_has_no_limit_on_them(tool, monkeypatch) -> None:
+    real = os.statvfs(tool("exit 0"))
+    counted = SimpleNamespace(f_bavail=real.f_bavail, f_frsize=real.f_frsize, f_files=0, f_favail=0)
+    monkeypatch.setattr(image_import.os, "statvfs", lambda _: counted)
+    ApptainerBuilder(work_dir=tool("exit 0"), max_files=1, min_free_files=100).build_sif(SOURCE, "/x/i.sif")
+
+
+def test_a_stopping_worker_stops_the_build_and_cleans_up(tool, tmp_path: Path) -> None:
+    ticks = tmp_path / "ticks"
+    work = tool(f"(while :; do echo x >> {ticks}; sleep 0.02; done) & sleep 60")
+    started = time.monotonic()
+    with pytest.raises(ImportStopped):
+        ApptainerBuilder(work_dir=work, should_stop=lambda: ticks.exists()).build_sif(SOURCE, "/x/i.sif")
+    assert time.monotonic() - started < 10 and os.listdir(work) == []
+
+
+def test_folders_of_builds_that_were_cut_off_are_deleted(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o500)
+    work = tmp_path / "work"
+    closed = work / "krater-apptainer-1" / "rootfs" / "closed"
+    closed.mkdir(parents=True)
+    (closed / "file").write_text("x")
+    (closed.parent / "link").symlink_to(outside)
+    closed.chmod(0)
+    (work / "krater-sif-1").mkdir()
+    (work / "krater-check-1").mkdir()
+    image_import.clear_leftovers(str(work))
+    assert os.listdir(work) == ["krater-check-1"]
+    assert outside.stat().st_mode & 0o777 == 0o500
+
+
+def test_a_folder_that_stays_stops_imports(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "krater-sif-1").mkdir()
+    monkeypatch.setattr(image_import.shutil, "rmtree", lambda *_, **__: None)
+    with pytest.raises(NotReady, match="can't delete"):
+        image_import.clear_leftovers(str(tmp_path))
+
+
+def test_the_tools_say_their_versions(tool) -> None:
+    tool("echo apptainer version 1.6.1")
+    assert image_import.tool_versions()[0] == "apptainer version 1.6.1"

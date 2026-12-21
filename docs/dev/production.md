@@ -125,8 +125,22 @@ feature is off. Losing the key loses every stored secret, so back it up with the
 **Image imports** need two more containers on weft, which infra's module doesn't have yet: the import worker and its
 egress proxy (`docker-compose.yml`, and [images.md](../compute/images.md#running-the-imports)). Until then the one
 worker serves every queue, and with imports on it builds nothing and alerts. CI pushes the import worker's image as
-`ghcr.io/patchworklabsorg/krater:<full sha>-import`. Start the import worker before giving the main worker
-`--queues=default`, so that the `images` queue always has one.
+`ghcr.io/patchworklabsorg/krater:<full sha>-import`; if that fails, the run on GitHub shows an error, and the deploy goes
+on without it. Start the import worker before giving the main worker `--queues=default`, so that the `images` queue
+always has one. weft's work folder shares a 100 GB disk with the database dumps and both stores: give it a file system of
+its own first.
+
+#### Turning image imports off, or rolling back
+
+An older release's worker takes jobs from `images` without the tool or the proxy, and fails members' jobs. So, in this
+order, before going back to a release without the import worker:
+
+1. Set `KRATER_COMPUTE_IMAGE_IMPORTS=false` for the portal and both workers, and restart them. Jobs that still wait for
+   an import fail, with a reason their team sees.
+2. Give the main worker every queue again (Compose: unset `KRATER_WORKER_QUEUES`) and restart it.
+3. Stop and remove the import worker and its proxy (Compose: `docker compose --profile imports rm -sf import-worker
+   egress-proxy`). An older release's files don't name them, so they would go on running.
+4. Roll back.
 
 ### 0.4 Open decisions
 
@@ -258,6 +272,7 @@ Load the env file into your shell first (`set -a; . "$KRATER_ENV_FILE"; set +a`)
 `$POSTGRES_DB` are set.
 
 ```bash
+# With image imports, also `import-worker`, here and at the end (with `--profile imports`).
 docker compose --env-file "$KRATER_ENV_FILE" stop portal worker
 docker compose --env-file "$KRATER_ENV_FILE" exec -T db \
   pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB" < /srv/krater/backups/krater-<time>.dump

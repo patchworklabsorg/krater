@@ -99,12 +99,17 @@ class Settings(BaseSettings):
     # system's temporary folder.
     compute_image_work_dir: str = ""
     # An import stops when it has used this much of that disk, or when less than this much is left free, so a huge image
-    # can't fill a disk that something else needs too.
-    compute_image_work_max_gb: int = Field(default=100, ge=1)
-    compute_image_work_min_free_gb: int = Field(default=10, ge=0)
-    # HTTPS_PROXY is Krater's egress proxy (krater.egress_proxy), which refuses hosts that aren't public, and this
-    # worker has no other way out. Set only on the import worker: in production, imports run nowhere else.
+    # can't fill a disk that something else needs too. The defaults suit a small disk that a database shares; raise the
+    # first on a disk of its own. The same for files: a file system has a fixed number of them, unless it says 0.
+    compute_image_work_max_gb: int = Field(default=20, ge=1)
+    compute_image_work_min_free_gb: int = Field(default=15, ge=0)
+    compute_image_work_max_files: int = Field(default=1_000_000, ge=1)
+    compute_image_work_min_free_files: int = Field(default=500_000, ge=0)
+    # Set both, and only on the import worker: in production, imports run nowhere else. The address of Krater's egress
+    # proxy (krater.egress_proxy), which only the build tool uses, and that this worker has no other way out. Krater
+    # proves both before each build (krater.compute.egress_guard).
     compute_image_egress_guarded: bool = False
+    compute_image_egress_proxy: str = ""
     # The runner binary the portal serves and the worker checksums (built by the Dockerfile's runner stage).
     compute_runner_binary_path: str = "/app/runner/dist/krater-runner-linux-amd64"
     # How long Krater keeps the minute-by-minute resource use runners report (krater.compute.metrics), in days.

@@ -21,6 +21,7 @@ supported: Krater has no credentials for them, and neither does the machine.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import ipaddress
 import json
@@ -36,8 +37,6 @@ from typing import Protocol
 from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
-
-from krater.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -695,11 +694,11 @@ _scheduler: LiveRegistry | None = None
 
 
 def get_registry() -> Registry:
-    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it)."""
+    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it). It always
+    checks a host's addresses itself: only an import leaves that to the egress proxy."""
     global _live
     if _live is None:
-        guarded = get_settings().compute_image_egress_guarded
-        _live = LiveRegistry(resolve=None if guarded else _system_resolve)
+        _live = LiveRegistry()
     return _live
 
 
@@ -709,6 +708,13 @@ def scheduler_registry() -> Registry:
     if _scheduler is None:
         _scheduler = LiveRegistry(pauses=True)
     return _scheduler
+
+
+@functools.cache
+def registry_behind_proxy() -> Registry:
+    """For an import whose worker has just proved that it is behind the egress proxy (`krater.compute.egress_guard`):
+    it can't look names up, and the proxy checks the address it connects to."""
+    return LiveRegistry(resolve=None)
 
 
 __all__ = [
@@ -725,6 +731,7 @@ __all__ = [
     "UnsafeHostError",
     "get_registry",
     "is_public",
+    "registry_behind_proxy",
     "parse_reference",
     "scheduler_registry",
 ]
