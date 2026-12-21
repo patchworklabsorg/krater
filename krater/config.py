@@ -95,13 +95,13 @@ class Settings(BaseSettings):
     # bucket (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: such providers
     # take no jobs. The worker that runs the `images` queue needs apptainer.
     compute_image_imports: bool = False
-    # Where the import pulls and builds; a CUDA image needs about three times its compressed size free. Blank: the
+    # Where the import pulls and builds; a CUDA image needs about five times its compressed size free. Blank: the
     # system's temporary folder.
     compute_image_work_dir: str = ""
     # An import stops when it has used this much of that disk, or when less than this much is left free, so a huge image
     # can't fill a disk that something else needs too. The defaults suit a small disk that a database shares; raise the
     # first on a disk of its own. The same for files: a file system has a fixed number of them, unless it says 0.
-    compute_image_work_max_gb: int = Field(default=20, ge=1)
+    compute_image_work_max_gb: int = Field(default=30, ge=1)
     compute_image_work_min_free_gb: int = Field(default=15, ge=0)
     compute_image_work_max_files: int = Field(default=1_000_000, ge=1)
     compute_image_work_min_free_files: int = Field(default=500_000, ge=0)

@@ -142,6 +142,9 @@ order, before going back to a release without the import worker:
    egress-proxy`). An older release's files don't name them, so they would go on running.
 4. Roll back.
 
+weft starts the previous release by itself after a failed deploy, so turn imports on in production only when the release
+before this one has the import worker too.
+
 ### 0.4 Open decisions
 
 Production runs `hosts/weft/krater-production.nix` with compute off, and ships by the `production` branch (section

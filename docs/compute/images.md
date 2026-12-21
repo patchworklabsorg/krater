@@ -148,8 +148,8 @@ submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on
   worker proves that the proxy refuses inside addresses and that it has no other way out
   (`krater/compute/egress_guard.py`). If one fails, or in production a setting is missing, it builds nothing, the import
   waits, and the `image_import` alert opens.
-- **Disk.** Builds use `KRATER_COMPUTE_IMAGE_WORK_DIR`, about three times the image's compressed size. One stops when
-  it has used `KRATER_COMPUTE_IMAGE_WORK_MAX_GB` (20) or `_MAX_FILES` (a million), or when under
+- **Disk.** Builds use `KRATER_COMPUTE_IMAGE_WORK_DIR`, about five times the image's compressed size. One stops when
+  it has used `KRATER_COMPUTE_IMAGE_WORK_MAX_GB` (30) or `_MAX_FILES` (a million), or when under
   `KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB` (15) or `_MIN_FREE_FILES` (500,000) is left on that disk. Krater looks every 2
   seconds. Give the folder a file system of its own where you can, and raise the first there for large images.
 - **Stopping.** A worker told to stop ends its build at once, deletes its files, and leaves the import waiting with no
@@ -178,6 +178,8 @@ Proof on 2026-12-21:
   did one whose DNS answer turned private between requests; the private server got no request. The same is true for a
   redirect, a token server and a foreign layer at the storage's own forwarded port. With the storage as a hosted bucket
   (public name, HTTPS, no direct route), `check_imports` passed too.
+- `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (4.2 GB compressed) became a 4.2 GB SIF in 17 minutes on 2 CPUs, and
+  used 20.3 GB of work disk at its peak.
 
 ### Before turning imports on
 
