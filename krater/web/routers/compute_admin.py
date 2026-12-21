@@ -444,30 +444,40 @@ def partner_compute_page(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
     format: Annotated[str, Query()] = "html",
+    by: Annotated[str, Query()] = "",
 ):
     """Partner compute's machines, and its GPU-hours and notional value per month. `?format=csv` is the report for
-    grants: totals per month, with no site codes."""
+    grants: totals per month, with no site codes. `&by=site` splits it by site code, for Patchwork's own use."""
     periods = partner_usage.by_month(db_session)
     if format == "csv":
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(["month", "gpu_hours", "notional_value_usd"])
+        split = by == "site"
+        writer.writerow(["month", *(["site"] if split else []), "gpu_hours", "notional_value_usd"])
         for period in periods:
-            writer.writerow(
-                [period.month.strftime("%Y-%m"), period.total.gpu_hours, f"{period.total.notional_cents / 100:.2f}"]
-            )
+            for code, usage in period.by_site.items() if split else [(None, period.total)]:
+                dollars, cents = divmod(usage.notional_cents, 100)
+                writer.writerow(
+                    [
+                        period.month.strftime("%Y-%m"),
+                        *([code] if split else []),
+                        usage.gpu_hours,
+                        f"{dollars}.{cents:02d}",
+                    ]
+                )
         return Response(
             out.getvalue(),
             media_type="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="partner-compute.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
         )
+    now = datetime.now(UTC)
     return templates.TemplateResponse(
         request,
         "admin/compute_partner.html",
         {
             "periods": periods,
-            "machines": partner_usage.machines(db_session),
-            "now": datetime.now(UTC),
+            "machines": partner_usage.machines(db_session, now=now),
+            "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
         },
     )

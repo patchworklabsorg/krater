@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
+from krater.partner.notional import rate_microusd
 
 PROVIDER = "partner"
 TITLE = "Partner compute"
@@ -87,7 +88,7 @@ class Period:
 
 def by_month(session: Session, *, since: datetime | None = None) -> list[Period]:
     """Partner compute's use per calendar month (UTC), newest first, in total and by site code. A rental counts in the
-    month it started: a window lasts less than a day, so little crosses a month's end."""
+    month it started, all of it: at a site that is always open, one long rental can cross a month's end."""
     where = [ComputeInstance.created_at >= since] if since is not None else []
     months: dict[date, dict[str, Usage]] = defaultdict(lambda: defaultdict(Usage))
     for created_at, machine_id, run_seconds, accrued, num_gpus in _rows(session, *where):
@@ -108,10 +109,13 @@ class MachineLine:
     machine: PartnerMachine
     jobs: int
     gpus_in_use: int
+    #: The notional rate of one of its GPUs now, or `None` when the price history has none: it gets no work then.
+    rate_microusd: int | None
 
 
-def machines(session: Session) -> list[MachineLine]:
-    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs."""
+def machines(session: Session, *, now: datetime) -> list[MachineLine]:
+    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs and its GPU's
+    notional rate."""
     live = {
         machine_id: (count, gpus)
         for machine_id, count, gpus in session.execute(
@@ -124,8 +128,11 @@ def machines(session: Session) -> list[MachineLine]:
             .group_by(PartnerAssignment.machine_id)
         )
     }
-    rows = session.scalars(sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key))
-    return [MachineLine(row, *live.get(row.id, (0, 0))) for row in rows]
+    rows = session.scalars(
+        sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
+    ).all()
+    rates = {name: rate_microusd(session, name, now) for name in {row.gpu_name for row in rows}}
+    return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name]) for row in rows]
 
 
 __all__ = [

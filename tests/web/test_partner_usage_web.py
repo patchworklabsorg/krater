@@ -4,7 +4,7 @@ and the admin page `/admin/compute/partner` with its grant report."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +13,7 @@ from krater.config import get_settings
 from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.partner.support import price
 from tests.web.test_compute_pages import _job
 
 
@@ -132,6 +133,39 @@ def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClien
         "2026-11,3.0,0.45",
     ]
     assert "PTN-" not in report.text
+
+
+def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_as, db_session, project, used) -> None:
+    job = _job(db_session, project, login_as(MEMBER_SUB), name="third")
+    _rental(db_session, job, machine="PTN-7007/m-1", at=datetime(2026, 12, 31, tzinfo=UTC), hours=5, microusd=70_000)
+    login_as(ADMIN_SUB)
+
+    report = client.get("/admin/compute/partner?format=csv&by=site")
+
+    assert report.text.splitlines() == [
+        "month,site,gpu_hours,notional_value_usd",
+        "2026-12,PTN-4821,4.0,0.60",
+        "2026-12,PTN-7007,5.0,0.07",
+        "2026-11,PTN-0093,3.0,0.45",
+    ]
+
+
+def test_a_machine_whose_gpu_has_no_price_says_so(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    price(db_session, now - timedelta(hours=1), "RTX 4090")
+    for code, gpu in (("PTN-4821", "RTX 4090"), ("PTN-0093", "Rare GPU 9000")):
+        db_session.add(
+            PartnerMachine(
+                site_code=code, machine_key="m-1", gpu_name=gpu, num_gpus=1, first_seen_at=now, last_seen_at=now
+            )
+        )
+    db_session.flush()
+
+    lines = {line.machine.site_code: line.rate_microusd for line in partner_usage.machines(db_session, now=now)}
+
+    assert lines["PTN-0093"] is None and lines["PTN-4821"] > 0
+    assert client.get("/admin/compute/partner").text.count("No price") == 1
 
 
 def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:

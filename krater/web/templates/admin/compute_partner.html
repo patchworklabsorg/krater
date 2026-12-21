@@ -15,6 +15,7 @@
   </div>
   <div class="page-actions">
     <a class="button" href="/admin/compute/partner?format=csv">Download the grant report (CSV)</a>
+    <a class="button" href="/admin/compute/partner?format=csv&amp;by=site">Download by site (CSV)</a>
   </div>
 </div>
 
@@ -27,8 +28,8 @@
 <section aria-labelledby="partner-use">
   <div class="section-head">
     <h2 id="partner-use">Use by month</h2>
-    <p>GPU-hours and notional value per calendar month (UTC), by the month each rental started. The CSV has the totals
-      only, with no site codes.</p>
+    <p>GPU-hours and notional value per calendar month (UTC), by the month each rental started. The grant report has
+      the totals only, with no site codes.</p>
   </div>
   {% if periods %}
     <div class="table-scroll">
@@ -88,7 +89,7 @@
             {% set machine = line.machine %}
             <tr>
               <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
-              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
+              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--pending">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
               <td class="num">{{ line.jobs }}</td>
               <td>{% if machine.available %}Yes{% else %}<span class="badge badge--pending">Partner using it</span>{% endif %}</td>
               <td>{{ machine.last_seen_at.strftime("%Y-%m-%d %H:%M UTC") }}{% if (now - machine.last_seen_at).total_seconds() > 300 %}<div class="muted">silent</div>{% endif %}</td>

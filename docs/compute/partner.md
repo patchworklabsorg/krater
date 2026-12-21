@@ -226,9 +226,11 @@ the rental accrued at its stored rate.
   project has used it. Members never see a site code: the machine id is on no page they can open.
 - **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
   jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
-  started.
+  started, all of it. A machine marked "No price" has a GPU model that Krater's price history doesn't know, so it gets
+  no jobs.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
-  with no site codes.
+  with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
+  there are.
 
 ## Turning it on
 
