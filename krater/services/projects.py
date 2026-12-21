@@ -291,6 +291,61 @@ def update_draft(
     if project.status in _TERMINAL_STATUSES:
         raise InvalidState(f"This project is {project.status.value}, so its draft can't be edited.")
 
+    apply_answers(
+        project,
+        draft,
+        title=title,
+        repo_url=repo_url,
+        summary=summary,
+        experience=experience,
+        write_up=write_up,
+        affiliation=affiliation,
+        affiliation_detail=affiliation_detail,
+        compute_use=compute_use,
+        training_data=training_data,
+        open_source_blocked=open_source_blocked,
+        open_source_obstacles=open_source_obstacles,
+        criteria_read=criteria_read,
+        budget_requested_cents=budget_requested_cents,
+        budget_estimate=budget_estimate,
+        full_budget_cents=full_budget_cents,
+        full_budget_estimate=full_budget_estimate,
+        demo_url=demo_url,
+        links=links,
+        screenshot_keys=screenshot_keys,
+        tags=tags,
+    )
+    session.flush()
+    return project
+
+
+def apply_answers(
+    project: Project,
+    revision: ProjectRevision,
+    *,
+    title: str | None = None,
+    repo_url: str | None = None,
+    summary: str | None = None,
+    experience: str | None = None,
+    write_up: str | None = None,
+    affiliation: str | None = None,
+    affiliation_detail: str | None = None,
+    compute_use: str | None = None,
+    training_data: str | None = None,
+    open_source_blocked: bool | None = None,
+    open_source_obstacles: str | None = None,
+    criteria_read: bool | None = None,
+    budget_requested_cents: int | None = None,
+    budget_estimate: dict | None | EllipsisType = ...,
+    full_budget_cents: int | None | EllipsisType = ...,
+    full_budget_estimate: dict | None | EllipsisType = ...,
+    demo_url: str | None = None,
+    links: list[str] | None = None,
+    screenshot_keys: list[str] | None = None,
+    tags: list[str] | None = None,
+) -> None:
+    """Set the application's answers on `revision` (and the title and repository link on `project`): the rules of
+    `update_draft`, without its checks of who may and when. `team_edits` uses it on an application in review."""
     if title is not None:
         project.title = title
     if repo_url is not None:
@@ -312,14 +367,14 @@ def update_draft(
         ("budget_requested_cents", budget_requested_cents),
     ):
         if value is not None:
-            setattr(draft, field, value)
-    if not draft.open_source_blocked:
-        draft.open_source_obstacles = ""  # only asked while the answer is yes
+            setattr(revision, field, value)
+    if not revision.open_source_blocked:
+        revision.open_source_obstacles = ""  # only asked while the answer is yes
     if criteria_read is not None:
         if not criteria_read:
-            draft.criteria_read_at = None
-        elif draft.criteria_read_at is None:
-            draft.criteria_read_at = datetime.now(UTC)
+            revision.criteria_read_at = None
+        elif revision.criteria_read_at is None:
+            revision.criteria_read_at = datetime.now(UTC)
     # The team asking for another machine or other hours replaces an admin's change to that estimate. Saving the form
     # again prices it again, so only what the team chose counts.
     for field, adjusted, value in (
@@ -327,26 +382,23 @@ def update_draft(
         ("full_budget_estimate", "full_estimate_adjusted", full_budget_estimate),
     ):
         ask = compute_requests.estimate_ask
-        if value is not ... and ask(value) != ask(getattr(draft, field)):
-            setattr(draft, adjusted, None)
+        if value is not ... and ask(value) != ask(getattr(revision, field)):
+            setattr(revision, adjusted, None)
     for field, value in (
         ("budget_estimate", budget_estimate),
         ("full_budget_cents", full_budget_cents),
         ("full_budget_estimate", full_budget_estimate),
     ):
         if value is not ...:
-            setattr(draft, field, value)
+            setattr(revision, field, value)
     if demo_url is not None:
-        draft.demo_url = _clean_url("demo_url", demo_url)
+        revision.demo_url = _clean_url("demo_url", demo_url)
     if links is not None:
-        draft.links = clean_links(links)
+        revision.links = clean_links(links)
     if screenshot_keys is not None:
-        draft.screenshot_keys = list(screenshot_keys)
+        revision.screenshot_keys = list(screenshot_keys)
     if tags is not None:
-        draft.tags = list(tags)
-
-    session.flush()
-    return project
+        revision.tags = list(tags)
 
 
 # --------------------------------------------------------------------------------------------------

@@ -53,6 +53,7 @@ from krater.services import (
     stash_archives,
     stash_follows,
     submit_checks,
+    team_edits,
     teams,
 )
 from krater.services import budget as budget_service
@@ -670,6 +671,146 @@ async def update_draft(
 
 
 # --------------------------------------------------------------------------------------------------
+# The team editing its application in review (krater.services.team_edits)
+# --------------------------------------------------------------------------------------------------
+
+
+def _in_review(request: Request, db_session: Session, actor: Actor, project_id: uuid.UUID):
+    """`(project, revision)` when `actor`'s team may edit its proposal in review now; else `(project, None)` after a
+    flash."""
+    project = _get_visible_project(db_session, actor, project_id)
+    if not teams.on_team(project, actor.user.id):
+        raise NotAllowed("Only the project's team may edit its application.")
+    revision = team_edits.pending_revision(project)
+    if revision is None:
+        flash(request, "Only a proposal waiting for review can be edited this way.", "error")
+    return project, revision
+
+
+def _in_review_page(
+    request: Request,
+    db_session: Session,
+    weave_client: WeaveClient,
+    store: ObjectStore,
+    actor: Actor,
+    project: Project,
+    revision: ProjectRevision,
+    *,
+    status_code: int = 200,
+    note: str = "",
+    **kwargs,
+):
+    context = _edit_context(db_session, weave_client, store, actor, project, revision, **kwargs)
+    context |= {
+        "in_review": True,
+        "form_url": f"/projects/{project.id}/edit-in-review",
+        "note": note,
+        "not_saved": status_code == 422,
+    }
+    return templates.TemplateResponse(request, "projects/edit.html", context, status_code=status_code)
+
+
+@router.get("/projects/{project_id}/edit-in-review")
+def edit_in_review_form(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+):
+    project, revision = _in_review(request, db_session, actor, project_id)
+    if revision is None:
+        return _redirect_to_project(project.id)
+    return _in_review_page(request, db_session, weave_client, store, actor, project, revision)
+
+
+@router.post("/projects/{project_id}/edit-in-review", dependencies=[Depends(verify_csrf_token)])
+async def edit_in_review(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+    stash_access: StashAccess,
+):
+    project, revision = _in_review(request, db_session, actor, project_id)
+    if revision is None:
+        return _redirect_to_project(project.id)
+    form = await request.form()
+    note = str(form.get("note", ""))
+    fill = _fill_from_action(str(form.get("form_action", "save")))
+    posted = application_form.parse(db_session, form, get_settings(), fill=fill)
+    if "links" not in form:
+        posted.values["links"] = "\n".join(revision.links)
+
+    def _again(status_code: int, errors: dict[str, str] | None = None):
+        return _in_review_page(
+            request,
+            db_session,
+            weave_client,
+            store,
+            actor,
+            project,
+            revision,
+            status_code=status_code,
+            note=note,
+            values=posted.values,
+            errors=errors if errors is not None else posted.errors,
+            summaries=posted.summaries,
+        )
+
+    if fill is not None:
+        return _again(422 if posted.errors else 200)
+    if not posted.errors and (teammates_error := _check_teammates(weave_client, posted.values["teammates"])):
+        posted.errors["teammates"] = teammates_error
+    if posted.errors:
+        return _again(422)
+
+    # A new GitHub repository link must be one Stash can read, as at submit. Asked before the lock, off the loop.
+    new_repo = (posted.changes.get("repo_url") or "").strip()
+    if new_repo and new_repo != (project.repo_url or "") and repo_access.is_github(new_repo):
+        refusal = await run_in_threadpool(_access_refusal, stash_access, new_repo)
+        if refusal is not None:
+            return _again(422, posted.errors | refusal.errors)
+
+    try:
+        edited = team_edits.edit(db_session, actor, project, changes=posted.changes, note=note)
+        _invite_teammates(db_session, actor, weave_client, project, posted.values["teammates"])
+    except ValidationFailed as exc:
+        db_session.rollback()
+        db_session.refresh(project)
+        return _again(422, posted.errors | exc.errors)
+    except WeaveUnavailableError as exc:
+        db_session.rollback()
+        db_session.refresh(project)
+        return _again(422, posted.errors | {"teammates": str(exc)})
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    if not edited.fields:
+        db_session.commit()  # invitations, if any
+        flash(request, "Nothing changed in the application.", "info")
+        return _redirect_to_project(project.id)
+
+    change = team_edits.describe(edited)
+    clean_note = note.strip()
+
+    def _notify() -> None:
+        slack_post_application_edit.defer(
+            project_id=str(project.id), actor_sub=actor.user.weave_sub, change=change, reason=clean_note
+        )
+
+    return _success_redirect(
+        db_session,
+        request,
+        project.id,
+        "Application saved. Reviewers see the change in the project's channel, and their reviews stand.",
+        after_commit=_notify,
+    )
+
+
+# --------------------------------------------------------------------------------------------------
 # Detail page: read model + which action forms this viewer may use
 # --------------------------------------------------------------------------------------------------
 
@@ -853,6 +994,7 @@ def _build_detail_context(
         if is_team and has_draft and current.kind is not RevisionKind.COMPLETION
         else None,
         "can_submit_completion": is_team and has_draft and current.kind is RevisionKind.COMPLETION,
+        "can_edit_in_review": team_edits.can_edit(actor, project),
         "can_start_amendment": is_team
         and project.status is ProjectStatus.APPROVED
         and not has_draft

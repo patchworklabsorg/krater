@@ -412,7 +412,7 @@
         <ul class="review-list">
           {% for record in edits %}
             <li>
-              <strong>Edited by {{ names_by_id.get(record.actor_id, "a reviewer") }}</strong>
+              <strong>Edited by {{ names_by_id.get(record.actor_id, "the team" if record.by_team else "a reviewer") }}{% if record.by_team %} (team){% endif %}</strong>
               <span class="muted">{{ record.at.strftime("%Y-%m-%d %H:%M UTC") }}</span> &middot;
               {{ record.labels | join(", ") }}
               {% if record.reason %}<span class="muted"> &mdash; {{ record.reason }}</span>{% endif %}
@@ -508,7 +508,8 @@
       submit it again. <a href="/help/using-krater#review">About review</a>
     {% elif status == "pending_review" %}
       reviewers are deciding. Answer their questions in the project's Slack channel; the decision shows there and
-      here. <a href="/help/using-krater#review">About review</a>
+      here. You can still improve your application with <strong>Edit application</strong>: reviewers see each
+      change. <a href="/help/using-krater#review">About review</a>
     {% elif status == "approved" and cur and cur.kind.value == "amendment" and not cur.submitted_at %}
       finish your amendment with <strong>Edit draft</strong> and submit it. Your current budget keeps working
       meanwhile. <a href="/help/using-krater#asking-for-more-budget-amendments">About amendments</a>
@@ -556,6 +557,9 @@
   <div class="action-row">
     {% if can_edit_draft %}
       <a class="button" href="/projects/{{ project.id }}/edit">Edit draft</a>
+    {% endif %}
+    {% if can_edit_in_review %}
+      <a class="button" href="/projects/{{ project.id }}/edit-in-review">Edit application</a>
     {% endif %}
     {% if can_submit_completion %}
       <form method="post" action="/projects/{{ project.id }}/submit-completion" class="form--inline">

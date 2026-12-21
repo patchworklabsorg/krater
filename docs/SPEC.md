@@ -174,7 +174,20 @@ on or are invited to; the team never sees either. Each note is at most 10,000 ch
 one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
 notes, not a comment thread.
 
-**Reviewer edits.** A submitted revision is frozen for its team, but reviewers and admins can fix it in place at any
+**Team edits in review.** While its proposal waits for review (`pending_review`), the team can change it in place
+from **Edit application** on the project page (`krater.services.team_edits`, issue #124), so a team needn't keep a
+draft unsubmitted to go on improving it. Maintainer decisions (Dec 20, 2026):
+- **What:** everything the team's form asks, the budget included: both estimates and the amount asked for. The
+  application must stay complete: an edit that leaves an answer missing or too long is refused, as a submit would
+  be. A new GitHub repository link must be one Stash can read, as at submit.
+- **Reviews stand,** before and after approvals. An approval that chose no amount of its own grants what the
+  revision asks for when the decision is made, so a changed amount is called out in the channel.
+- **A record:** each save that changes something needs a one-line note for reviewers, and writes an `AuditEvent`
+  (`team_edit_application`) with each field's old and new value. The project page lists it under the revision,
+  marked "(team)", with the reviewers' edits, and the project's channel is told what changed and the note.
+- Not for amendments, top-ups or completions in review: those still wait for a decision.
+
+**Reviewer edits.** A submitted revision is frozen for its team (but see "Team edits in review"), but reviewers and admins can fix it in place at any
 point, from **Edit application** on the project page (`krater.services.application_edits`): a typo, a clearer
 answer, or what a funder needs to read while the project waits on them. Maintainer decision (Dec 16, 2026).
 - **Who:** the same people as the reviewer notes: reviewers and admins, except on a project they lead, are on or are
