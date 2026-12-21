@@ -377,3 +377,14 @@ def test_reconcile_reads_only_its_providers_machines(db_session, member, project
 
     reconcile.run(db_session, cloud, RUN_SETTINGS, now=NOW + timedelta(minutes=6), provider="cloud")
     assert row.charged_microusd == 250_000
+
+
+def test_a_provider_that_sets_its_own_spot_price_is_counted_at_it_with_no_bid_margin(
+    db_session, member, project, client, fake, cloud
+) -> None:  # noqa: F811
+    on_cloud = _on_cloud(db_session, member, project)
+
+    _run(db_session, client, cloud)
+
+    # The cloud's spot price is $0.03/h. Krater bids nowhere there, so the policy's bid margin doesn't apply.
+    assert _instance(db_session, on_cloud).gpu_microusd == 30_000

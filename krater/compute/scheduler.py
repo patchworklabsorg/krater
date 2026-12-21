@@ -1824,7 +1824,7 @@ class Scheduler:
             [offer for offer in found if offer.machine_id != row.provider_machine_id],
             rental_type=rental_type,
             disk_gb=job.disk_gb,
-            margin_percent=policy.bid_margin_percent,
+            margin_percent=self._bid_margin(policy),
             limit_microusd=limit,
             max_microusd=limit,
             several_models=_several_models(job),
@@ -2037,7 +2037,7 @@ class Scheduler:
             found,
             rental_type=rental_type,
             disk_gb=job.disk_gb,
-            margin_percent=policy.bid_margin_percent,
+            margin_percent=self._bid_margin(policy),
             limit_microusd=limit,
             max_microusd=min(job.max_microusd, cap_microusd),
             several_models=_several_models(job),
@@ -2050,7 +2050,7 @@ class Scheduler:
                 [o for o in found if o.id not in taken],
                 rental_type=rental_type,
                 disk_gb=job.disk_gb,
-                margin_percent=policy.bid_margin_percent,
+                margin_percent=self._bid_margin(policy),
                 transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
             )
             kind = "bid" if rental_type == "bid" else "on-demand"
@@ -2143,6 +2143,11 @@ class Scheduler:
         return self._org
 
     def _credit_out(self, *, live: bool = False) -> bool:
+    def _bid_margin(self, policy: ComputePolicy) -> int:
+        """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
+        own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
+        return policy.bid_margin_percent if self.provider.capabilities.bids else 0
+
         """Whether the provider account has run out of credit, so the provider has stopped every machine and rents
         nothing. Asked of the provider at most once a pass: when `live` (a machine stopped without Krater stopping it),
         or when the last reading says it's out, so a top-up is seen on the next pass. Otherwise the last reading
