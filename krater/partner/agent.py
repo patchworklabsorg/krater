@@ -21,7 +21,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
+#: The furthest `stop_by` while Krater doesn't know when the partner is busy (its portal just started, say). Each poll
+#: moves it on, so running jobs carry on; if Krater goes away too, they stop soon and not at the window's end.
+UNKNOWN_STOP = timedelta(minutes=30)
 MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_GPUS = 16
 MAX_JOBS = 16
@@ -148,8 +151,10 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
         raise NotAllowed("No live partner site has this token.")
     report = parse(body)
     # Before any lock: a busy source may be slow.
-    busy, _ = _busy.get(site, now)
+    busy, known = _busy.get(site, now)
     closes = site.open_until(now, busy)
+    if closes is not None and not known:
+        closes = min(closes, now + UNKNOWN_STOP)
     machine = _machine(session, site.code, report, now)
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb

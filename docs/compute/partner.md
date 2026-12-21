@@ -63,10 +63,12 @@ neither. So a copied token never gives one site's machines and jobs to another.
   portal (the portal reads it for the agent's `stop_by`), for example one that
   reads the partner's own calendar. Krater calls `function(code, start, end)` with UTC datetimes, and the
   function returns `(start, end)` pairs of busy times, with time zones. Krater subtracts them like blackouts and keeps
-  each answer for 10 minutes. When the source fails or gives no answer in 15 seconds, Krater uses its last answer, and
-  tries again after 10 minutes. It asks a site's source one call at a time: one that never returns is not asked again
-  until the portal or worker restarts.
-  When it has no answer yet, Krater starts nothing at that site. Keep the module itself out of this repository.
+  each answer for 10 minutes. When the source fails or gives no answer in 15 seconds, Krater uses its last answer for
+  up to an hour, and tries again every 10 minutes. After that, or when it never answered, Krater starts nothing at
+  that site. Running jobs carry on by the windows, the blackouts and the last busy times known, so fix a broken source
+  soon. A call that never returns stays open. After three such calls Krater stops asking, and logs an error every 10
+  minutes: correct the source, then restart the portal and the worker.
+  Keep the module itself out of this repository.
 
 ## Several partners
 
@@ -210,7 +212,8 @@ The answer:
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
-  can't reach Krater.
+  can't reach Krater. While Krater can't read the site's busy source, it is at most 30 minutes ahead and moves on with
+  each poll. So start to stop jobs only shortly before it.
 
 ## Turning it on
 

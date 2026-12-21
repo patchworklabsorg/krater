@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -246,6 +247,55 @@ def test_an_ended_sites_token_never_becomes_another_sites() -> None:
         assert found.for_token(_token(ALWAYS)).code == ALWAYS
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_wrong_entrys_token_isnt_free_for_another_site(order: int) -> None:
+    tokyo, always, berlin = _entries()
+    tokyo["timezone"], always["token_sha256"] = "Nowhere/Here", tokyo["token_sha256"]
+    data = {"sites": [tokyo, always, berlin][::order]}
+
+    fresh = sites.parse_each(data, Sites())  # after a restart
+    assert fresh.for_token(_token(TOKYO)) is None
+    assert [site.code for site in fresh.sites] == [BERLIN]
+
+    running = sites.parse_each(data, _last())
+    assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_new_token_in_a_wrong_entry_and_a_right_one_belongs_to_neither(order: int) -> None:
+    tokyo, always, berlin = _entries()
+    tokyo["token_sha256"] = always["token_sha256"] = hashlib.sha256(b"new").hexdigest()
+    tokyo["timezone"] = "Nowhere/Here"
+    data = {"sites": [tokyo, always, berlin][::order]}
+
+    assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
+    running = sites.parse_each(data, _last())
+    assert running.for_token("new") is None
+    assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_an_ended_sites_token_stays_dead_when_its_entry_is_wrong(order: int) -> None:
+    tokyo, always, berlin = _entries()
+    tokyo["ended"], tokyo["timezone"], always["token_sha256"] = True, "Nowhere/Here", tokyo["token_sha256"]
+    data = {"sites": [tokyo, always, berlin][::order]}
+
+    for last in (Sites(), _last()):
+        found = sites.parse_each(data, last)
+        assert found.for_token(_token(TOKYO)) is None
+        assert TOKYO in found.codes and found.get(TOKYO).ended  # its code is never given out again
+        assert found.for_token(_token(BERLIN)).code == BERLIN
+    assert found.for_token(_token(ALWAYS)).code == ALWAYS
+
+
+def test_a_code_listed_twice_with_one_wrong_entry_is_not_live_without_a_last_good_one() -> None:
+    tokyo, _, berlin = _entries()
+    data = {"sites": [tokyo, {**tokyo, "timezone": "Nowhere/Here"}, berlin]}
+
+    assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
+    assert sites.parse_each(data, _last()).get(TOKYO) == _last().get(TOKYO)
+
+
 def test_a_file_that_isnt_text_keeps_the_last_good_one(tmp_path, monkeypatch) -> None:
     path = tmp_path / "sites.json"
     path.write_text(json.dumps({"sites": _entries()}))
@@ -303,17 +353,34 @@ def test_a_busy_source_that_hangs_is_a_failure_and_doesnt_hold_up_the_others(db_
         release.set()
 
 
-def test_a_hanging_busy_source_gets_one_thread_however_many_ask(monkeypatch) -> None:
+class Source:
+    """A busy source that hangs (while `hang`), and counts its calls."""
+
+    def __init__(self, answer=(), hang=True) -> None:
+        self.answer, self.hang, self.calls = list(answer), hang, 0
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def __call__(self, code, start, end):
+        self.calls += 1
+        self.entered.set()
+        if self.hang:
+            self.release.wait(30)
+        return self.answer
+
+
+@pytest.fixture
+def quick(monkeypatch):
     monkeypatch.setattr(sites, "BUSY_TIMEOUT", timedelta(milliseconds=50))
-    release, calls = threading.Event(), []
+    monkeypatch.setattr(sites.logger, "error", lambda *args: None)
 
-    def hangs(code, start, end):
-        calls.append(code)
-        release.wait(30)
-        return []
 
-    site = _sites(PTN_1111={"busy_source": "a:hangs"}).get(TOKYO)
-    source = BusyTimes(resolve=lambda spec: hangs)
+def _asks(found_source: Source) -> tuple[sites.Site, BusyTimes]:
+    return _sites(PTN_1111={"busy_source": "a:b"}).get(TOKYO), BusyTimes(resolve=lambda spec: found_source)
+
+
+def test_a_hanging_busy_source_gets_one_thread_however_many_ask(quick) -> None:
+    hangs = Source()
+    site, source = _asks(hangs)
     answers = []
     callers = [threading.Thread(target=lambda: answers.append(source.get(site, NOW))) for _ in range(10)]
     try:
@@ -322,11 +389,105 @@ def test_a_hanging_busy_source_gets_one_thread_however_many_ask(monkeypatch) -> 
         for caller in callers:
             caller.join(10)
         assert answers == [([], False)] * 10  # unknown: nothing new starts there
-        # It still hangs after the time to try again: no second thread.
-        assert source.get(site, NOW + 2 * sites.BUSY_CACHE) == ([], False)
-        assert calls == [TOKYO]
+        assert hangs.calls == 1
     finally:
-        release.set()
+        hangs.release.set()
+
+
+def test_a_source_that_never_returns_gets_only_a_few_threads_and_its_answer_goes_stale(quick, monkeypatch) -> None:
+    logged = []
+    monkeypatch.setattr(sites.logger, "error", lambda text, *args: logged.append(text % args))
+    busy = Source([(NOW, NOW + timedelta(hours=1))], hang=False)
+    site, source = _asks(busy)
+    assert source.get(site, NOW) == (busy.answer, True)
+    busy.hang = True
+    try:
+        assert source.get(site, NOW + sites.BUSY_CACHE) == (busy.answer, True)  # young enough
+        for n in range(1, 11):
+            # What it said last still holds for running jobs, but it's no longer known: nothing new starts.
+            assert source.get(site, NOW + sites.BUSY_STALE + n * sites.BUSY_CACHE) == (busy.answer, False)
+        assert busy.calls == 1 + sites.MAX_ASKS
+        assert len(logged) == 11  # once each time it was due
+    finally:
+        busy.release.set()
+
+
+def test_a_source_that_hung_for_a_while_answers_again_without_a_restart(quick) -> None:
+    busy = Source([(NOW, NOW + timedelta(hours=1))])
+    site, source = _asks(busy)
+    try:
+        assert source.get(site, NOW) == ([], False)
+        busy.hang = False  # the first call still hangs; a new one answers
+        assert source.get(site, NOW + sites.BUSY_CACHE) == (busy.answer, True)
+    finally:
+        busy.release.set()
+
+
+def test_a_few_callers_wait_for_a_first_answer_and_the_rest_go_on(monkeypatch) -> None:
+    monkeypatch.setattr(sites, "MAX_WAITING", 2)
+    busy = Source([(NOW, NOW + timedelta(hours=1))])
+    site, source = _asks(busy)
+    answers = []
+    callers = [threading.Thread(target=lambda: answers.append(source.get(site, NOW))) for _ in range(8)]
+    for caller in callers:
+        caller.start()
+    deadline = time.monotonic() + 10
+    while len(answers) < 5 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert answers == [([], False)] * 5
+    busy.release.set()
+    for caller in callers:
+        caller.join(10)
+
+    assert answers[5:] == [(busy.answer, True)] * 3 and busy.calls == 1
+
+
+def test_a_corrected_busy_source_is_asked_at_once() -> None:
+    def fails(code, start, end):
+        raise RuntimeError("wrong module")
+
+    source = BusyTimes(resolve={"a:wrong": fails, "a:right": Source(hang=False)}.__getitem__)
+
+    assert source.get(_sites(PTN_1111={"busy_source": "a:wrong"}).get(TOKYO), NOW) == ([], False)
+    assert source.get(_sites(PTN_1111={"busy_source": "a:right"}).get(TOKYO), NOW) == ([], True)
+
+
+def test_a_source_that_exits_is_a_failure_that_is_logged_and_not_tried_again_at_once(monkeypatch) -> None:
+    calls, logged = [], []
+
+    def exits(code, start, end):
+        calls.append(code)
+        raise SystemExit(1)
+
+    monkeypatch.setattr(sites.logger, "exception", lambda text, *args: logged.append(text % args))
+    site, source = _asks(exits)
+
+    assert [source.get(site, NOW), source.get(site, NOW)] == [([], False)] * 2
+    assert len(calls) == len(logged) == 1
+
+
+def test_a_busy_time_until_further_notice_isnt_a_failure() -> None:
+    span = (datetime.fromisoformat("2026-10-13T11:00:00-05:00"), datetime.fromisoformat("9999-12-31T23:59:00-05:00"))
+    site, source = _asks(Source([span], hang=False))
+
+    [(start, end)], known = source.get(site, NOW)
+
+    assert known and start == span[0] and end.year == 9999
+
+
+def test_while_a_sites_busy_times_are_unknown_its_agents_stop_time_is_near_but_not_now(db_session, monkeypatch) -> None:
+    found = _sites(PTN_2222={"busy_source": "a:b"})
+    busy = Source([(NOW + timedelta(hours=2), NOW + timedelta(hours=3))], hang=False)
+    failing = BusyTimes(resolve={}.__getitem__)  # no such module
+
+    monkeypatch.setattr(agent, "_busy", failing)
+    # Running jobs go on, since each poll moves it on; without Krater they stop soon.
+    assert _poll(db_session, found, ALWAYS)["stop_by"] == (NOW + agent.UNKNOWN_STOP).isoformat()
+    late = NOW + timedelta(minutes=5)
+    assert _poll(db_session, found, ALWAYS, now=late)["stop_by"] == (late + agent.UNKNOWN_STOP).isoformat()
+
+    monkeypatch.setattr(agent, "_busy", BusyTimes(resolve=lambda spec: busy))
+    assert _poll(db_session, found, ALWAYS)["stop_by"] == (NOW + timedelta(hours=2)).isoformat()
 
 
 def test_while_a_busy_source_is_asked_others_get_its_last_answer_at_once() -> None:
