@@ -29,6 +29,7 @@ def upgrade() -> None:
         sa.Column("source_digest", sa.String(length=80), nullable=False),
         sa.Column("source_image", sa.String(length=500), nullable=False),
         sa.Column("state", sa.String(length=16), nullable=False),
+        sa.Column("needs_sif", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("patchwork_ref", sa.String(length=500), nullable=True),
         sa.Column("sif_key", sa.String(length=300), nullable=True),
         sa.Column("sif_sha256", sa.String(length=64), nullable=True),

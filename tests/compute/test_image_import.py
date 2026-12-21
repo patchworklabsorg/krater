@@ -397,6 +397,56 @@ def test_a_sif_providers_machine_is_launched_with_the_sif(
     assert [(launch.image, launch.sif_key) for launch in launches] == [(COPY, f"images/{'d' * 64}.sif")]
 
 
+def test_a_sif_job_on_a_copy_made_without_a_sif_builds_it(
+    db_session,
+    member,
+    project,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    first = _submit(db_session, member, project, registry, provider="vast")  # the copy only
+    row = _import(db_session, registry, settings=SIF_SETTINGS)
+    assert row.state == IMPORT_READY and row.sif_key is None and row.ready_for(True) is False
+
+    again = _submit(db_session, member, project, registry, provider="cloud", name="again")
+    assert again.image_import_id == first.image_import_id
+    db_session.refresh(row)
+    assert (row.state, row.needs_sif) == (IMPORT_PENDING, True)
+
+    importer = image_import.FakeImporter()
+    row = _import(db_session, registry, importer, settings=SIF_SETTINGS)
+    assert row.state == IMPORT_READY and row.sif_key is not None and importer.builds == [COPY]
+
+
+def test_with_imports_turned_off_a_waiting_sif_job_fails(
+    db_session,
+    member,
+    project,
+    fake,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    job = _submit(db_session, member, project, registry, provider="cloud")
+    off = Settings(compute_providers=["vast", "cloud"], compute_max_hourly_cost_cents=500)
+
+    scheduler.Scheduler(
+        db_session,
+        fake.client(),
+        off,
+        now=NOW,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        registry=registry,
+        provider=providers.registered()["cloud"],
+    ).run()
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.FAILED and job.instances == []
+    assert job.state_reason == "Test Cloud runs only Apptainer images, and Krater doesn't build them here."
+
+
 # -- Names -------------------------------------------------------------------------------------------------
 
 
