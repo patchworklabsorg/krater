@@ -314,6 +314,22 @@ Submitting a proposal or amendment also needs the box *I've read the Ganymede Su
 meets them* ticked, next to the Submit button; it links the criteria document (`KRATER_SUBMISSION_CRITERIA_URL`). It
 is asked again on every submission, and when it was ticked is kept on the revision (`criteria_read_at`).
 
+### Before you can submit
+
+A draft's project page (under *Your actions*) and its edit page (in the submit box) list everything a submit checks
+now, for the team member looking, each item done or to do (`krater.services.submit_checks`, issue #123): every
+required answer (or how many are missing, linking the edit page that marks them), the member's Slack membership (the
+same gate as the submit; "not needed" when Weave says their project needs no Slack, "ask a Slack admin" for an exempt
+guest), their demographics answers in Weave (linking Weave's form, which returns to the page), a GitHub repository
+Stash can read (the invite instructions otherwise), and the Submission Criteria box. With nothing left but the box
+it says **Ready to submit**, and the *Not submitted yet* banner counts what's left.
+
+The list only reads: it changes and locks nothing, and the submit checks everything again. The Slack and demographics
+items are the member's own, as the gates are the submitter's: one member who passes them can submit for the team. A
+check that can't be made now (Slack down, Stash busy) doesn't count as a blocker. The page never waits on Stash: it
+loads the repository item afterwards (`/projects/<id>/submit-checks/repository`, team only), and asks Stash about a
+link at most once a minute.
+
 ## Proposal & review workflow
 
 1. **Draft.** The team fills in the application (see "The application"). They can save and come back later.

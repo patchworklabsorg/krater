@@ -9,6 +9,7 @@ conversions), calling the service, and turning its domain errors into the right 
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
@@ -51,6 +52,7 @@ from krater.services import (
     slack_membership,
     stash_archives,
     stash_follows,
+    submit_checks,
     teams,
 )
 from krater.services import budget as budget_service
@@ -153,6 +155,43 @@ def _remembered_refusal(request: Request, project: Project) -> dict[str, str]:
         return {}
     message = saved.get("repo_url")
     return {"repo_url": message} if isinstance(message, str) else {}
+
+
+#: Stash's answers for the submit checklist's repository item, by link: `(answer, when)`. A page view may ask Stash
+#: at most once a minute per link (Stash allows 20 checks a minute in all), and a submit always asks afresh.
+_CHECKLIST_ACCESS: dict[str, tuple[repo_access.AccessAnswer, float]] = {}
+_CHECKLIST_ACCESS_SECONDS = 60.0
+_CHECKLIST_ACCESS_MAX = 500
+
+
+def _checklist_access(stash_access: AccessChecker, url: str) -> repo_access.AccessAnswer:
+    now = time.monotonic()
+    cached = _CHECKLIST_ACCESS.get(url)
+    if cached is not None and now - cached[1] < _CHECKLIST_ACCESS_SECONDS:
+        return cached[0]
+    answer = stash_access.result(url)
+    if len(_CHECKLIST_ACCESS) >= _CHECKLIST_ACCESS_MAX:
+        _CHECKLIST_ACCESS.clear()
+    _CHECKLIST_ACCESS[url] = (answer, now)
+    return answer
+
+
+def _submit_checklist(
+    db_session: Session, actor: Actor, project: Project, *, return_path: str
+) -> submit_checks.Checklist | None:
+    """The "Before you can submit" list for a proposal or amendment draft `actor` could submit now, else `None`. The
+    repository item starts unasked: the page loads it (`submit_check_repository`)."""
+    draft = project.current_revision
+    if draft is None or draft.kind is RevisionKind.COMPLETION or not project_service.may_submit(project, actor):
+        return None
+    return submit_checks.checklist(
+        db_session,
+        get_slack_client(),
+        actor,
+        project,
+        draft,
+        return_to=f"{get_settings().base_url}{return_path}",
+    )
 
 
 _TERMINAL_STATUSES = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
@@ -477,6 +516,7 @@ def _edit_context(
     return {
         "project": project,
         "draft": draft,
+        "submit_checklist": _submit_checklist(db_session, actor, project, return_path=f"/projects/{project.id}/edit"),
         **_form_context(
             db_session,
             actor,
@@ -809,6 +849,9 @@ def _build_detail_context(
         "has_draft": has_draft,
         "can_edit_draft": is_team and has_draft,
         "can_submit": is_team and has_draft and current.kind is not RevisionKind.COMPLETION,
+        "submit_checklist": _submit_checklist(session, actor, project, return_path=f"/projects/{project.id}")
+        if is_team and has_draft and current.kind is not RevisionKind.COMPLETION
+        else None,
         "can_submit_completion": is_team and has_draft and current.kind is RevisionKind.COMPLETION,
         "can_start_amendment": is_team
         and project.status is ProjectStatus.APPROVED
@@ -910,6 +953,26 @@ def project_detail(
         demographics_error = str(DemographicsRequired())
     context = _build_detail_context(db_session, weave_client, project, actor, demographics_error=demographics_error)
     return templates.TemplateResponse(request, "projects/detail.html", context)
+
+
+@router.get("/projects/{project_id}/submit-checks/repository")
+async def submit_check_repository(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    stash_access: StashAccess,
+):
+    """The checklist's repository item, which the page loads after it shows (Stash can take seconds). Only the team,
+    and only while a submit could go through; Stash's answer is kept a minute per link (`_checklist_access`)."""
+    project = _get_visible_project(db_session, actor, project_id)
+    if not teams.on_team(project, actor.user.id):
+        raise NotAllowed("Only the project's team may see this.")
+    url = _access_url(project, actor)
+    db_session.rollback()  # end the read before a slow call: nothing here writes
+    answer = await run_in_threadpool(_checklist_access, stash_access, url) if url is not None else None
+    item = submit_checks.repository_item(project, answer) if answer is not None else None
+    return templates.TemplateResponse(request, "projects/_submit_check_item.html", {"item": item})
 
 
 # --------------------------------------------------------------------------------------------------

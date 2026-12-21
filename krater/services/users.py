@@ -104,6 +104,7 @@ def authorize(session: Session, weave_client: WeaveClient, user: User, *, fresh:
         slack_member=record.slack_member,
         slack_required=record.slack_required,
         code_of_conduct_required=record.code_of_conduct_required,
+        demographics_answered=record.demographics_answered,
         name=record.name,
         email=record.email,
     )

@@ -29,6 +29,9 @@ class Actor:
     # sponsored project's member needs no Slack; an exempt guest is told to ask a Slack admin, not to accept the code.
     slack_required: bool | None = None
     code_of_conduct_required: bool | None = None
+    # Weave's `demographics_answered` from the same lookup (`None`: Weave didn't say). The submit checklist reads it;
+    # the submit itself asks Weave again (`krater.services.demographics`).
+    demographics_answered: bool | None = None
     # The name and email Weave gave in the same lookup. Kept only for this request: Krater stores no
     # member data (docs/weave-integration.md). Empty for an actor not built from a lookup.
     name: str = ""

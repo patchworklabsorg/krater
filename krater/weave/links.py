@@ -28,4 +28,11 @@ def verification_url() -> str | None:
     return f"{issuer}{VERIFICATION_PATH}" if issuer else None
 
 
-__all__ = ["DEMOGRAPHICS_PATH", "VERIFICATION_PATH", "demographics_form_url", "verification_url"]
+def profile_url() -> str | None:
+    """Weave itself, where a member manages their account (Slack, the code of conduct). `None` without a Weave issuer
+    (stub mode). The Slack gate's message links the same place."""
+    issuer = get_settings().weave_issuer.rstrip("/")
+    return issuer or None
+
+
+__all__ = ["DEMOGRAPHICS_PATH", "VERIFICATION_PATH", "demographics_form_url", "profile_url", "verification_url"]

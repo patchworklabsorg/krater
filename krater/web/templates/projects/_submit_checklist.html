@@ -1,0 +1,22 @@
+{#- "Before you can submit": what a submit would check now (`krater.services.submit_checks`). The repository item
+    starts unasked; `submit-checks.js` loads it from `data-repository-url`. -#}
+{% macro submit_checklist(checklist, project) %}
+  {% if checklist %}
+    <div class="submit-checks" aria-live="polite">
+      <h3 class="submit-checks__title">Before you can submit</h3>
+      <ul class="submit-checks__list"
+          {% if checklist.item("repository") %}data-repository-url="/projects/{{ project.id }}/submit-checks/repository"{% endif %}>
+        {% for item in checklist.items %}
+          {% include "projects/_submit_check_item.html" %}
+        {% endfor %}
+      </ul>
+      {% if checklist.ready %}
+        <p class="submit-checks__ready"><strong>Ready to submit.</strong> Tick the Submission Criteria box and submit.</p>
+      {% else %}
+        {% set n = checklist.blockers | length %}
+        <p class="submit-checks__summary">{{ n }} thing{{ "s" if n != 1 }} to do first. Saving your draft never needs any of them.</p>
+      {% endif %}
+      <noscript><p class="field-hint">Krater checks your repository when you submit.</p></noscript>
+    </div>
+  {% endif %}
+{% endmacro %}
