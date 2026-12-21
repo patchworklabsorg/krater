@@ -132,10 +132,6 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # then cancels the box and destroys its machine once the save is confirmed or the sync deadline passes.
     end_requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
-    # When the team (or an admin) marked this as a final run of the project (`krater.services.result_archive`). A label:
-    # an unmarked run's results are archived too.
-    final_run_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-
     project: Mapped[Project] = relationship()
     workspace: Mapped[ComputeWorkspace | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")

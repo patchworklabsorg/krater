@@ -4,13 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
-
-
-class ByteReader(Protocol):
-    """Anything with `read(n)`: an object's body, or a wrapper that hashes what passes through."""
-
-    def read(self, n: int | None = -1, /) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -55,4 +48,4 @@ class MultipartUpload:
     initiated: datetime | None
 
 
-__all__ = ["ByteReader", "ListedObject", "MultipartUpload", "ObjectMeta", "PresignedPost"]
+__all__ = ["ListedObject", "MultipartUpload", "ObjectMeta", "PresignedPost"]

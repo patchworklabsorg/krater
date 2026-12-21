@@ -40,8 +40,6 @@ from krater.models import (
     OpsAlertFailure,
     QuiltOutbox,
     QuiltOutboxState,
-    ResultArchive,
-    ResultArchiveState,
     StashArchive,
     StashArchiveState,
     WorkerHeartbeat,
@@ -98,7 +96,6 @@ FAILURE_RULES = {
     # Daily, so two failures in a row.
     "ospool_accounting": FailureRule("Importing OSPool usage from OSG keeps failing", 2, timedelta(hours=49)),
     "quilt": FailureRule("Sending events to Quilt keeps failing", 5, timedelta(minutes=15)),
-    "result_archive": FailureRule("Archiving a completed project's results keeps failing", 2, timedelta(hours=3)),
     "stash": FailureRule("Archiving submission links in Stash keeps failing", 5, timedelta(minutes=15)),
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
     # The worker's `stalled_jobs_sweep`: one is enough, since a job cut off mid-run may have left work half done.
@@ -116,7 +113,6 @@ CONDITION_TITLES = {
     "low_credit": "The Vast account's credit is low",
     "credit_out": "The Vast account is out of credit",
     "store_full": "Krater's storage is nearly full",
-    "result_archive_waiting": "A completed project's results wait for an admin's decision",
     "edge_ping_stale": "alastor's ping stopped reaching Krater",
     "network_outage": "This server's network or DNS looks down",
 }
@@ -356,20 +352,6 @@ def _store_full(session: Session, settings: Settings) -> str | None:
     )
 
 
-def _result_archive_waiting(session: Session) -> str | None:
-    waiting = session.scalar(
-        sa.select(sa.func.count())
-        .select_from(ResultArchive)
-        .where(ResultArchive.state == ResultArchiveState.NEEDS_DECISION)
-    )
-    if not waiting:
-        return None
-    return (
-        f"{waiting} project{'s have' if waiting != 1 else ' has'} more results than the archive takes. Nothing is "
-        "deleted until an admin decides on /admin/archives."
-    )
-
-
 def check(session: Session, settings: Settings, *, now: datetime) -> None:
     """Open or clear every condition, and clear task alerts that have gone a whole window without a failure. The
     caller commits."""
@@ -383,7 +365,6 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "low_credit", _low_credit(session), now=now)
     _set_condition(session, "credit_out", _credit_out(session), now=now)
     _set_condition(session, "store_full", _store_full(session, settings), now=now)
-    _set_condition(session, "result_archive_waiting", _result_archive_waiting(session), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
     for key, rule in FAILURE_RULES.items():
         row = session.get(OpsAlert, key, with_for_update=True)

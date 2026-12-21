@@ -101,11 +101,6 @@ class Settings(BaseSettings):
     # The bucket for job checkpoints and outputs, on the same S3 storage as screenshots. Machines only ever get
     # presigned URLs for their own job's keys in it.
     compute_s3_bucket: str = "krater-compute"
-    # Keep a completed project's results for admins when its files are deleted (docs/compute/result-archive.md). Turn on
-    # only once members can read about it. Projects completed while it was on are archived even if it is off later.
-    result_archive_enabled: bool = False
-    # A project with more results than this waits, with nothing deleted, until an admin decides. In GB.
-    result_archive_max_gb: int = Field(default=20, ge=1)
 
     # Budgets and caps, whatever compute layer runs. The old SKYPILOT_ env names still work for one release, so a
     # deploy doesn't have to change its env file and Krater in the same step.
