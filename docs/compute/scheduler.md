@@ -52,7 +52,9 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
      machine dropped either way is kept from every job for 6 hours (`BAD_HOST_WINDOW`). Bids are now sent with
      `cancel_unavail`, so Vast refuses such a rental instead (410 `no_such_ask`, nothing made): the job is requeued
      in its place and the machine kept from every job for an hour (`UNAVAILABLE`, `UNAVAILABLE_WINDOW`);
-   - never running within 30 minutes → job failed (check the image), machine destroyed;
+   - never running within 30 minutes → job failed (check the image), machine destroyed; a machine that says it's
+     still downloading the image has the provider's `fetch_limit` instead (3 hours on partner compute), and the job gets
+     one more try;
    - running, but Krater's runner hasn't reported within the runner start deadline (`runner_start_minutes`, default
      10) → the machine is destroyed and the job requeued onto another (`RUNNER_NOT_STARTED`; on staging, 2026-11-12, a
      host's download of the runner was cut short and then hung). It counts towards `MAX_HOST_FAILURES` with the host

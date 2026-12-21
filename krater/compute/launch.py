@@ -19,6 +19,7 @@ import hashlib
 from decimal import Decimal
 from pathlib import Path
 
+from krater.compute.sif import Sif
 from krater.models import ComputeJob, ComputeJobKind
 from krater.providers.launch import Launch
 
@@ -93,16 +94,20 @@ def launch_for(
     env: dict[str, str],
     runner_sha256: str,
     image: str | None = None,
-    sif_key: str | None = None,
+    sif: Sif | None = None,
     wait: bool = True,
 ) -> Launch:
     """What to start for a job or a box; the provider decides how (`ProviderInfo.create_request`). `image` is the
-    reference to pull when it isn't `job.image` (the same image pinned by digest). `wait=False` where the provider
+    reference to pull when it isn't `job.image` (the same image pinned by digest), and `sif` the file to run instead of
+    it on a provider that runs SIF files. `wait=False` where the provider
     frees the machine when the job's process ends (`bootstrap_script`)."""
     box = job.kind is ComputeJobKind.BOX
     return Launch(
         image=image or job.image,
-        sif_key=sif_key,
+        sif_key=sif.key if sif is not None else None,
+        sif_sha256=sif.sha256 if sif is not None else None,
+        sif_bytes=sif.bytes if sif is not None else None,
+        runner_sha256=runner_sha256,
         disk_gb=job.disk_gb,
         label=label,
         bootstrap=bootstrap_script(runner_sha256, box=box, wait=wait),

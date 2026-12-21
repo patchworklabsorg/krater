@@ -111,6 +111,8 @@ class Instance:
     #: When the provider takes the machine back, if it says ahead (a partner's window closing). The scheduler saves a
     #: running job's checkpoints in time, then ends the machine and queues the job again.
     ends_at: datetime | None = None
+    #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
+    fetching: bool = False
 
     @property
     def is_running(self) -> bool:

@@ -42,7 +42,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
-from krater.compute import launch, market, offers, runner_api, search_quota, spend, ssh_reach
+from krater.compute import launch, market, offers, runner_api, search_quota, sif, spend, ssh_reach
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
@@ -181,8 +181,12 @@ ENDING_LEAD_MAX = timedelta(minutes=30)
 #: `destroy_reason` of a machine whose price rose over its job's max (`Instance.current_hourly`). Its job goes back in
 #: the queue.
 PRICE_OVER_MAX = "price over the job's max"
+#: `destroy_reason` of a machine that was still downloading the job's image at `ProviderInfo.fetch_limit`. Its job goes
+#: back in the queue, for another machine if there is one, and fails at MAX_SLOW_FETCHES.
+FETCH_TOO_SLOW = "image download too slow"
+MAX_SLOW_FETCHES = 2
 #: The reasons whose job goes back in the queue once the machine is confirmed gone.
-_REQUEUE_REASONS = (MOVED_BY_MEMBER, HALTED, ENDED_BY_PROVIDER, PRICE_OVER_MAX)
+_REQUEUE_REASONS = (MOVED_BY_MEMBER, HALTED, ENDED_BY_PROVIDER, PRICE_OVER_MAX, FETCH_TOO_SLOW)
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
 #: that was down for a day shouldn't post a backlog).
 END_NOTICE_WINDOW = timedelta(hours=1)
@@ -799,6 +803,12 @@ class Scheduler:
         ):
             self._give_up_on_host(row, job, seen)
             return
+        if row.state is ComputeInstanceState.PROVISIONING and seen.phase is not Phase.RUNNING and seen.fetching:
+            if self.now - row.created_at >= self.provider.fetch_limit:
+                self._fetch_too_slow(row, job)
+            else:
+                job.state_reason = "Downloading the image."
+            return
         if (
             row.state is ComputeInstanceState.PROVISIONING
             and seen.phase is not Phase.RUNNING
@@ -1341,6 +1351,43 @@ class Scheduler:
                 "The machine couldn't start the container. Waiting for another machine.",
                 now=self.now,
             )
+
+    def _slow_machines(self, job: ComputeJob) -> set[str]:
+        """The machines that took too long to download `job`'s image."""
+        stmt = sa.select(ComputeInstance.provider_machine_id).where(
+            self._ours(),
+            ComputeInstance.job_id == job.id,
+            ComputeInstance.destroy_reason == FETCH_TOO_SLOW,
+            ComputeInstance.provider_machine_id.is_not(None),
+        )
+        return set(self.session.scalars(stmt))
+
+    def _fetch_too_slow(self, row: ComputeInstance, job: ComputeJob) -> None:
+        """The machine still downloads the image at the provider's limit. That may be its link, so the job gets one
+        more try; a second slow download says the image is too big for these machines."""
+        limit = _span(int(self.provider.fetch_limit.total_seconds() // 60))
+        tries = 1 + sum(each.destroy_reason == FETCH_TOO_SLOW for each in job.instances if each.id != row.id)
+        _event(
+            self.session,
+            job,
+            "download_too_slow",
+            f"Instance {row.provider_instance_id} didn't finish downloading the image within {limit}.",
+            now=self.now,
+            instance=row,
+        )
+        if tries >= MAX_SLOW_FETCHES:
+            # Finished first: if the destroy isn't confirmed, the next pass retries it for the finished job.
+            _finish(
+                job,
+                ComputeJobState.FAILED,
+                f"The image download took too long: {tries} tries didn't finish within {limit} each. A smaller image "
+                "starts faster.",
+                now=self.now,
+            )
+            self._destroy(row, FETCH_TOO_SLOW)
+            return
+        if self._destroy(row, FETCH_TOO_SLOW) and self._still_active(job):
+            _requeue(self.session, job, "The image download took too long. Waiting to try it once more.", now=self.now)
 
     def _runner_missed_start(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """The container runs but Krater's runner never reported: try another machine, a few times, like a host that
@@ -2073,6 +2120,9 @@ class Scheduler:
         failed = self._failed_machines(job) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
+        slow = self._slow_machines(job)
+        if slow:  # another machine if there is one, else the same again
+            found = [offer for offer in found if offer.machine_id not in slow] or found
         digest, _ = self._image_for(job)
         transfer = _transfer(job, market.image_bytes(self.session, self.registry, job.image, digest, now=self.now))
         choice = offers.choose(
@@ -2422,7 +2472,7 @@ class Scheduler:
                 env=launch.job_env(job, attempt, runner_url=self.runner_url, token=token),
                 runner_sha256=self.runner_sha256,
                 image=image,
-                sif_key=job.image_import.sif_key if job.image_import is not None else None,
+                sif=sif.for_job(job),
                 wait=not self.provider.ends_on_exit,
             )
         )

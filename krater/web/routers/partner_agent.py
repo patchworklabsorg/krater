@@ -18,6 +18,7 @@ from krater.db import get_session
 from krater.partner.agent import poll as agent_poll
 from krater.partner.sites import SitesError, current
 from krater.services.errors import NotAllowed, ValidationFailed
+from krater.storage import get_compute_store
 
 router = APIRouter(prefix="/partner/v1", include_in_schema=False)
 
@@ -47,9 +48,10 @@ def poll(
     except SitesError:
         return JSONResponse({"error": "Partner compute isn't set up here."}, status_code=503)
     try:
-        answer = agent_poll(db_session, sites, _token(request), body, now=datetime.now(UTC))
+        answer = agent_poll(db_session, sites, _token(request), body, store=get_compute_store(), now=datetime.now(UTC))
     except NotAllowed as exc:
         return JSONResponse({"error": exc.message}, status_code=403)
     except ValidationFailed as exc:
         return JSONResponse({"error": "invalid", "fields": exc.errors}, status_code=422)
-    return JSONResponse(answer)
+    # The answer holds a runner's token and links to private images.
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})

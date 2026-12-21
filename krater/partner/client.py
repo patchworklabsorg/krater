@@ -246,6 +246,10 @@ class PartnerClient:
                     "image": launch.image,
                     "bootstrap": launch.bootstrap,
                     "box": launch.box,
+                    "runner_sha256": launch.runner_sha256,
+                    "sif_key": launch.sif_key,
+                    "sif_sha256": launch.sif_sha256,
+                    "sif_bytes": launch.sif_bytes,
                 },
                 launch_env=dict(launch.env),
                 created_at=now,
@@ -285,6 +289,7 @@ class PartnerClient:
             public_ipaddr=None,
             started_at=assignment.running_at,
             ends_at=closes,
+            fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
         )
 
     def show_instance(self, instance_id: str) -> Instance | None:

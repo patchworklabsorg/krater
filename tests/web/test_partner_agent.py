@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 import sqlalchemy as sa
 
 from krater.config import get_settings
-from krater.models import PartnerMachine
+from krater.models import PartnerAssignment, PartnerMachine
 from tests.partner.support import CODE, TOKEN, site_entry
 
 BODY = {
@@ -39,6 +40,26 @@ def test_an_agent_polls_and_its_machine_is_recorded(client, db_session, sites_fi
     assert response.json()["jobs"] == [] and response.json()["poll_seconds"] == 30
     machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
     assert (machine.site_code, machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb) == (CODE, "RTX 3090", 2, 24_576)
+
+
+def test_a_job_comes_with_a_link_to_its_sif_that_nothing_may_cache(client, db_session, sites_file) -> None:
+    _poll(client)
+    launch = {"project": str(uuid.uuid4()), "image": "python:3.12", "bootstrap": "true", "box": False}
+    launch |= {"runner_sha256": "b" * 64, "sif_key": "images/one.sif", "sif_sha256": "a" * 64, "sif_bytes": 7}
+    machine = db_session.scalar(sa.select(PartnerMachine))
+    db_session.add(
+        PartnerAssignment(
+            machine_id=machine.id, label="job", gpu_indexes=[0], disk_gb=32, launch=launch, created_at=datetime.now(UTC)
+        )
+    )
+    db_session.flush()
+
+    response = _poll(client)
+
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    [job] = response.json()["jobs"]
+    assert (job["sif"]["sha256"], job["sif"]["bytes"]) == ("a" * 64, 7)
+    assert "images/one.sif" in job["sif"]["url"]
 
 
 def test_a_wrong_or_missing_token_is_refused(client, sites_file) -> None:

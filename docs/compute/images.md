@@ -110,10 +110,12 @@ when two projects use the same image.
   before it. Jobs that waited for the same import start in the order they were submitted. A job whose import failed
   fails.
   With imports turned off again, a job still waiting for its SIF fails. The machine is launched with `Launch.sif_key`,
+  `sif_sha256` and `sif_bytes`,
   and `image_digest` is the digest the job was queued with: a tag the member moves later changes nothing.
 
 **Who sees an image's name.** The project's team, reviewers and Krater's admins: reviewers can open every project's
-jobs, and did before imports. No one sees the image itself, or a link to it. The admin alert
+jobs, and did before imports. No one sees the image itself, or a link to it. Only the machine that runs the job gets
+a link, for 5 minutes at a time ([partner.md](partner.md#the-jobs-image)). The admin alert
 goes to a Slack channel, so it names the import and the project, never the image or the tool's error; the worker's log
 does the same. The error is in `image_imports.error`, and the member is told only that the build failed. Events for
 Quilt and Stash carry no image names.

@@ -14,9 +14,12 @@ from krater.models import GpuPriceSample
 from krater.partner import agent
 from krater.partner.client import PartnerClient
 from krater.partner.sites import BusyTimes, Sites, parse
+from krater.storage import FakeObjectStore
 
 TOKEN = "partner-agent-token-for-tests"
 CODE = "PTN-4821"
+#: Where the SIFs are, for the links in a poll answer.
+STORE = FakeObjectStore()
 #: An RTX 3090's notional rate in the tests: the median of the price history's interruptible medians.
 RATE = 150_000
 
@@ -113,7 +116,7 @@ def poll(
         "agent_version": "0.1.0",
         "jobs": jobs or [],
     }
-    return agent.poll(db_session, sites, token, body, now=now)
+    return agent.poll(db_session, sites, token, body, store=STORE, now=now)
 
 
 def report(answer: dict, phase: str, detail: str | None = None) -> list[dict]:
@@ -124,6 +127,7 @@ def report(answer: dict, phase: str, detail: str | None = None) -> list[dict]:
 __all__ = [
     "CODE",
     "RATE",
+    "STORE",
     "TOKEN",
     "Clock",
     "Lever",

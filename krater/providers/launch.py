@@ -27,6 +27,11 @@ class Launch:
     #: The job's SIF in the compute bucket (`krater.compute.image_import`), for a provider that runs SIF files
     #: (`ProviderInfo.runs_sif`). `None` everywhere else.
     sif_key: str | None = None
+    #: The sha256 and size of exactly that file, for the machine to check its download.
+    sif_sha256: str | None = None
+    sif_bytes: int | None = None
+    #: The sha256 of the runner the bootstrap fetches, for a machine that runs it on the host without the bootstrap.
+    runner_sha256: str | None = None
     #: The GPUs the job asked for. A provider that rents whole machines of the offer's size ignores it; one that
     #: shares a machine between jobs (partner compute) gives the job this many.
     num_gpus: int = 1
