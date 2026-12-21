@@ -241,7 +241,12 @@ class PartnerClient:
                 label=launch.label,
                 gpu_indexes=free[:wanted],
                 disk_gb=launch.disk_gb,
-                launch={"image": launch.image, "bootstrap": launch.bootstrap, "box": launch.box},
+                launch={
+                    "project": launch.project_id,
+                    "image": launch.image,
+                    "bootstrap": launch.bootstrap,
+                    "box": launch.box,
+                },
                 launch_env=dict(launch.env),
                 created_at=now,
             )

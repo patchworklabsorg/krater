@@ -30,6 +30,8 @@ class Launch:
     #: The GPUs the job asked for. A provider that rents whole machines of the offer's size ignores it; one that
     #: shares a machine between jobs (partner compute) gives the job this many.
     num_gpus: int = 1
+    #: The job's project, by id, for a provider whose machines keep a folder per project (partner compute).
+    project_id: str | None = None
 
     def __repr__(self) -> str:
         # `env` carries the runner's token; never put values in a repr or a log line.

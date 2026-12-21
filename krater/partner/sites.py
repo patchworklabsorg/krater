@@ -32,9 +32,10 @@ import os
 import re
 import secrets
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from threading import Thread
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,12 @@ DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HORIZON = timedelta(days=8)
 #: How long one answer from a busy source is used.
 BUSY_CACHE = timedelta(minutes=10)
+
+#: How long a busy source may take: a pass and every site's polls wait for it.
+BUSY_TIMEOUT = timedelta(seconds=15)
+
+#: What a site's entry may hold. Any other key is an error: a misspelt `blackouts` would run jobs during one.
+SITE_KEYS = frozenset({"code", "token_sha256", "timezone", "windows", "blackouts", "busy_source", "ended"})
 
 #: `(start, end)` in UTC.
 Span = tuple[datetime, datetime]
@@ -195,8 +202,11 @@ def _site(raw: object, index: int) -> Site:
     if not isinstance(raw, dict):
         raise SitesError(f"site {index}: expected an object")
     code = raw.get("code")
-    if not isinstance(code, str) or not CODE_RE.match(code):
+    if not isinstance(code, str) or not CODE_RE.fullmatch(code):
         raise SitesError(f"site {index}: the code must be PTN- and four digits")
+    unknown = sorted(str(key) for key in raw.keys() - SITE_KEYS)
+    if unknown:
+        raise SitesError(f"{code}: unknown keys: {', '.join(unknown)}")
     token_sha256 = raw.get("token_sha256")
     if not isinstance(token_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", token_sha256):
         raise SitesError(f"{code}: token_sha256 must be a lowercase hex sha256")
@@ -248,17 +258,43 @@ def parse(data: object) -> Sites:
     return Sites(sites)
 
 
+def parse_each(data: object, last: Sites) -> Sites:
+    """`parse` for a running Krater: a wrong entry affects its own site only. That site keeps its entry from `last`,
+    the sites used so far, or isn't live when there is none. An entry that says it ended ends its site whatever else is
+    wrong with it, and a code or token listed twice stays with the first site that has it."""
+    if not isinstance(data, dict) or not isinstance(data.get("sites", []), list):
+        raise SitesError('the sites file must be {"sites": [...]}')
+    found: dict[str, Site] = {}
+    for index, raw in enumerate(data.get("sites", [])):
+        try:
+            site = _site(raw, index)
+        except SitesError as exc:
+            logger.error("krater.partner: %s; the other sites aren't affected", exc)
+            code = raw.get("code") if isinstance(raw, dict) else None
+            site = last.get(code) if isinstance(code, str) else None
+            if site is not None and raw.get("ended"):
+                site = replace(site, ended=True)
+            if site is None:
+                continue
+        if site.code in found or any(site.token_sha256 == other.token_sha256 for other in found.values()):
+            logger.error("krater.partner: %s: its code or token is listed twice; only the first is used", site.code)
+            continue
+        found[site.code] = site
+    return Sites(tuple(found.values()))
+
+
 def load(path: str) -> Sites:
-    """The sites in the file at `path`; none when `path` is blank."""
-    if not path:
-        return Sites()
+    """The sites in the file at `path`, every entry checked; none when `path` is blank."""
+    return parse(_read(path)) if path else Sites()
+
+
+def _read(path: str) -> object:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except OSError as exc:
         raise SitesError(f"can't read the partner sites file: {exc.strerror}") from None
     except json.JSONDecodeError as exc:
         raise SitesError(f"the partner sites file isn't JSON: line {exc.lineno}") from None
-    return parse(data)
 
 
 _loaded: tuple[str, float, Sites] | None = None
@@ -266,7 +302,8 @@ _loaded: tuple[str, float, Sites] | None = None
 
 def current(path: str) -> Sites:
     """The sites file at `path`, read again when it changes, so a new window takes effect without a restart. A file
-    that stops parsing keeps the last good one, with an error in the log."""
+    that stops parsing keeps the last good one, with an error in the log; one wrong entry affects its own site only
+    (`parse_each`)."""
     global _loaded
     if not path:
         return Sites()
@@ -277,7 +314,7 @@ def current(path: str) -> Sites:
     if _loaded is not None and _loaded[0] == path and _loaded[1] == mtime:
         return _loaded[2]
     try:
-        sites = load(path)
+        sites = parse_each(_read(path), _loaded[2] if _loaded is not None and _loaded[0] == path else Sites())
     except SitesError as exc:
         if _loaded is not None and _loaded[0] == path:
             logger.error("krater.partner: %s; keeping the last good sites file", exc)
@@ -310,12 +347,7 @@ class BusyTimes:
         if failed is not None and now - failed < BUSY_CACHE:
             return (cached[1], True) if cached is not None else ([], False)
         try:
-            source = self._resolve(site.busy_source)
-            spans = [
-                (_utc(start), _utc(end))
-                for start, end in source(site.code, now - timedelta(days=1), now + HORIZON)
-                if end > start
-            ]
+            spans = _in_time(lambda: self._ask(site, now))
         except Exception:  # noqa: BLE001 - a private module may raise anything; it must not stop the pass
             logger.exception("krater.partner: %s: the busy source failed", site.code)
             self._failed[site.code] = now
@@ -325,6 +357,36 @@ class BusyTimes:
         self._cache[site.code] = (now, spans)
         self._failed.pop(site.code, None)
         return spans, True
+
+    def _ask(self, site: Site, now: datetime) -> list[Span]:
+        source = self._resolve(site.busy_source)
+        return [
+            (_utc(start), _utc(end))
+            for start, end in source(site.code, now - timedelta(days=1), now + HORIZON)
+            if end > start
+        ]
+
+
+def _in_time(ask: Callable[[], list[Span]]) -> list[Span]:
+    """`ask`'s answer, within `BUSY_TIMEOUT`: a source that hangs must not hold up every other site and provider. Its
+    thread is left behind; a failed source is asked again only after `BUSY_CACHE`, so they don't pile up fast."""
+    answer: list[list[Span]] = []
+    failure: list[Exception] = []
+
+    def run() -> None:
+        try:
+            answer.append(ask())
+        except Exception as exc:  # noqa: BLE001 - raised again below, in the caller's thread
+            failure.append(exc)
+
+    thread = Thread(target=run, name="krater-partner-busy", daemon=True)
+    thread.start()
+    thread.join(BUSY_TIMEOUT.total_seconds())
+    if failure:
+        raise failure[0]
+    if not answer:
+        raise TimeoutError(f"no answer in {BUSY_TIMEOUT.total_seconds():.0f} seconds")
+    return answer[0]
 
 
 def _utc(value: datetime) -> datetime:
@@ -386,4 +448,5 @@ __all__ = [
     "load",
     "new_code",
     "parse",
+    "parse_each",
 ]

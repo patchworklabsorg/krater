@@ -30,8 +30,9 @@ keeps only its sha256. Give the token to the site's agents as a secret.
 ## The sites file
 
 `KRATER_PARTNER_SITES_FILE` names a private JSON file. The portal reads it to check agent tokens, and the worker reads
-it for the windows. Krater reads it again when it changes, so a new window or blackout needs no restart. If a change
-does not parse, Krater keeps the last good file and logs an error.
+it for the windows. Krater reads it again when it changes, so a new window or blackout needs no restart. If the
+file is not JSON, Krater keeps the last good file and logs an error. A wrong entry (also one with an unknown key)
+affects only its own site: that site keeps its last good entry, or is not live if it has none.
 
 ```json
 {
@@ -58,8 +59,32 @@ does not parse, Krater keeps the last good file and logs an error.
   portal (the portal reads it for the agent's `stop_by`), for example one that
   reads the partner's own calendar. Krater calls `function(code, start, end)` with UTC datetimes, and the
   function returns `(start, end)` pairs of busy times, with time zones. Krater subtracts them like blackouts and keeps
-  each answer for 10 minutes. When the source fails, Krater uses its last answer, and tries again after 10 minutes.
+  each answer for 10 minutes. When the source fails or gives no answer in 15 seconds, Krater uses its last answer, and tries again after 10 minutes.
   When it has no answer yet, Krater starts nothing at that site. Keep the module itself out of this repository.
+
+## Several partners
+
+Every site has its own token, time zone, windows, blackouts and busy source, and its own machines. One site's token
+can't see, take, report on or end another site's jobs, also when both sites use the same `machine` id. Offers and
+notional rates follow each machine's own GPU model, count, memory, CUDA version and disk.
+
+**To add a partner**, no code changes:
+
+1. Run the command above, add the entry to the sites file, and give the site's agents their token.
+2. Set up each machine and start its agent. A machine appears in Krater on its first poll with a live site's token: no
+   admin adds it, and a poll without such a token is refused. It gets jobs from then on, while its site is open.
+3. See that `/admin/compute/partner` lists the machines, and that none says "No price".
+
+To end a partner, set `"ended": true`. Its token stops working and its jobs move. Leave the entry in the file.
+
+**Which projects.** An admin turns on partner compute for a project as a whole, so the project may run at every live
+site. There is no choice per site yet.
+
+**To add a new type of partner** (machines that run Docker, a batch scheduler, a cloud account): register another
+provider with its own `ProviderInfo` flags and its own client ([providers.md](providers.md)). `runs_sif`, `ends_on_exit`
+and the agent protocol belong to the provider `partner`, not to a site. The new provider can reuse
+`krater.partner.sites` and `krater.partner.notional`. A machine with several GPU models is not a new type: its agent
+polls as one `machine` for each model.
 
 ## The provider
 
@@ -81,7 +106,9 @@ live site.
 - **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
   `partner` among its providers (`opt_in`). A project with no list of its own may not use it.
 - **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
-  [#132](https://github.com/patchworklabsorg/krater/issues/132). Until Krater builds SIF images, submit refuses every
+  [#132](https://github.com/patchworklabsorg/krater/issues/132). The plan for the network: a job gets internet access,
+  and the machine blocks the partner's network and every private, link-local and metadata address. Not built or
+  proven yet: no team's job may run on a partner machine before that block is tested there. Until Krater builds SIF images, submit refuses every
   partner compute job (`runs_sif`).
 - **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
   enough free GPUs of the job's model, at a site whose window stays open for at least 60 more minutes. A machine runs
@@ -123,6 +150,13 @@ An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds 
 host-side runner of #132: it stages the job, runs the runner on the host and the job under `apptainer exec` with the
 fixed sandbox flags.
 
+**What a machine must reach.** Krater needs outbound HTTPS (port 443) and DNS from the machine, and nothing inbound:
+
+- Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
+- Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): inputs, checkpoints and outputs, by presigned URL.
+
+What a job itself opens on the internet comes on top.
+
 The request:
 
 ```json
@@ -152,7 +186,7 @@ The answer:
 {
   "poll_seconds": 30,
   "stop_by": "2027-01-05T12:00:00+00:00",
-  "jobs": [{"id": "...", "label": "krater-prod-...", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}}],
+  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}}],
   "stop": ["<assignment id>"]
 }
 ```
@@ -160,7 +194,28 @@ The answer:
 - `jobs` is the work Krater gives the machine now. `env` holds the runner's token. It comes with every answer until
   the agent first reports the job, and then Krater drops its copy.
   The same job comes back in each answer until it ends: start a job only once, by its `id`.
+- `project` is the id of the job's project. The agent gives a job the shared folder of that project only.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
   can't reach Krater.
+
+## Turning it on
+
+Not ready yet: the machine agent and the host-side runner don't exist. Do these in order, on staging first.
+
+| Step | Who |
+| --- | --- |
+| 1. Merge and deploy the provider, the SIF delivery, the runner's host mode and the agent | Jasper or Adam |
+| 2. Turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)) | Jasper |
+| 3. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
+| 4. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
+| 5. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
+| 6. Agree the windows, then set up each machine as root, once | the site's admin, or Jasper with their approval |
+| 7. Test on one machine, from inside a job: the internet works; the partner's network, private, link-local and metadata addresses don't | Jasper, with the site's admin |
+| 8. Start the agents, and check `/admin/compute/partner` | Jasper |
+| 9. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
+| 10. Allow `partner` for the real project. It must be approved, and its team verified | a Krater admin (Jasper or Adam) |
+
+To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
+is running.

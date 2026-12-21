@@ -116,6 +116,7 @@ def test_the_agent_gets_the_job_and_its_token_only_until_it_reports_it(db_sessio
 
     [given] = first["jobs"]
     assert given["label"] == row.label and given["gpu_indexes"] == [0] and given["image"] == job.image
+    assert given["project"] == str(project.id)
     assert given["env"]["KRATER_JOB_ID"] == str(job.id) and "KRATER_JOB_TOKEN" in given["env"]
     assert again["jobs"][0]["env"] == given["env"]
     assert "env" not in reported["jobs"][0]
