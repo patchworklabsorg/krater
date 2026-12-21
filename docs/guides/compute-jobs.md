@@ -168,6 +168,130 @@ The command for a job on that image would be `cd /app && python train.py`.
 the machine's startup. Run the same command in the same image on your own computer before you rent a GPU:
 `docker run --rm ghcr.io/you/train:v1 sh -c "cd /app && python train.py --steps 10"`.
 
+### Definition files
+
+Some machines run Apptainer, not Docker. For those, your team can bring an Apptainer definition file: a text file that
+says which public image to start from and what to install. When Krater offers this, the project's page has a
+**Definition files** button.
+
+1. **Submit it** there, or with `krater definitions submit <project> image.def`. You can do that as soon as your proposal
+   is submitted.
+2. **A reviewer reads it** and approves or refuses it, with a reason. An approval is for exactly that text. To change
+   anything, submit a new version; an approved one keeps working.
+3. **Patchwork builds it**, once your project is approved and your team is verified.
+4. **Queue jobs with it:** choose it on the job form, or use `krater submit --definition 2`. All your jobs can use the
+   same built file at the same time, so 15 jobs need one version and one build.
+
+Rules for the file:
+
+- Every stage starts with `Bootstrap: docker` and a public image. Name the image by digest (`From:
+  ubuntu@sha256:...`), so that you get the same one each time. Apptainer can't read a tag and a digest together: put the
+  tag in a comment.
+- Only `%files from <stage>` can copy files. Get your code in `%post`, for example with `git` at a fixed commit.
+- `%setup`, `%pre`, `%arguments` and `{{ ... }}` aren't allowed.
+- **No secrets.** Reviewers read the text. Use [project secrets](#secrets).
+- **No model in the image.** It makes every start slower. Download it when the job runs, into `$KRATER_SHARED_DIR`
+  (`/krater-shared`) on machines that have shared storage. The next job then finds it there. Files there can go away
+  between jobs, so always check, and keep results in `$KRATER_OUTPUT_DIR`.
+- The image is read-only when the job runs. `%runscript` and `%startscript` aren't run: your command is.
+- `%environment` runs before Krater sets the job's own variables, such as `$KRATER_OUTPUT_DIR`. Use those in your
+  command.
+
+**A file to start from: llama.cpp with CUDA 12.8.** CUDA 12.8 works on every GPU Krater rents, the RTX 50 series too.
+
+```singularity
+# llama.cpp with CUDA 12.8. The model isn't in the image: a job downloads it to /krater-shared when it runs.
+Bootstrap: docker
+From: nvidia/cuda@sha256:520292dbb4f755fd360766059e62956e9379485d9e073bbd2f6e3c20c270ed66
+Stage: build
+# nvidia/cuda:12.8.1-devel-ubuntu24.04
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential ca-certificates cmake git libssl-dev ninja-build
+
+    commit=7b923e60af99239b876f33c192b736623ab573cf # v1.2.0
+    git init -q /opt/llama.cpp
+    cd /opt/llama.cpp
+    git remote add origin https://github.com/ggml-org/llama.cpp
+    git fetch -q --depth 1 origin "$commit"
+    git checkout -q "$commit"
+
+    # GGML_NATIVE=OFF: the build machine has no GPU and another CPU than the machines that run the job.
+    cmake -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/llama \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_CUDA=ON \
+        -DGGML_NATIVE=OFF \
+        -DLLAMA_BUILD_TESTS=OFF
+    cmake --build build --config Release -j "$(nproc)"
+    cmake --install build
+
+Bootstrap: docker
+From: nvidia/cuda@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867
+Stage: run
+# nvidia/cuda:12.8.1-runtime-ubuntu24.04
+
+%files from build
+    /opt/llama /opt/llama
+
+%post
+    set -eu
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libssl3t64 python3
+    rm -rf /var/lib/apt/lists/*
+    chmod -R a+rX /opt/llama
+
+%environment
+    export LC_ALL=C.UTF-8
+    export PATH=/opt/llama/bin:$PATH
+    export MODEL_DIR="${MODEL_DIR:-/krater-shared}"
+    export MODEL_FILE="${MODEL_FILE:-model.gguf}"
+
+%test
+    test -x /opt/llama/bin/llama-server
+
+%labels
+    org.opencontainers.image.title llama.cpp-cuda12.8
+
+%help
+    Set MODEL_DIR and MODEL_FILE to use another model.
+```
+
+Keep `-DGGML_NATIVE=OFF`. Without it, llama.cpp builds for the processor and the GPU of the machine that builds it. That
+machine has no GPU and another processor than the one your job gets, so the program could crash there with *illegal
+instruction*.
+
+A job with it on both GPUs of one machine, which downloads the model once (`MODEL_URL` and `MODEL_SHA256` are project
+secrets here):
+
+```bash
+#!/bin/sh
+# job.sh
+set -eu
+mkdir -p "$MODEL_DIR"
+model="$MODEL_DIR/$MODEL_FILE"
+if [ ! -e "$model" ]; then
+  # Another job can do the same now. A rename is atomic, so nobody reads half a file.
+  part=$(mktemp "$MODEL_DIR/.model.XXXXXX")
+  curl -fL --retry 5 -o "$part" "$MODEL_URL"
+  echo "$MODEL_SHA256  $part" | sha256sum -c
+  mv "$part" "$model"
+fi
+llama-bench -m "$model" -ngl 99 -o json > "$KRATER_OUTPUT_DIR/bench-$KRATER_SWEEP_INDEX.json"
+```
+
+```bash
+krater submit vision --name bench --definition 2 --gpus 2 --min-vram 24 --limit 0.80 --count 15 \
+  --command "$(cat job.sh)"
+```
+
+llama.cpp sees every GPU of the job and splits the model by layer across them. That is its default; `--split-mode layer`
+says so explicitly.
+
 ## What your command sees
 
 Krater sets these environment variables for your command:
@@ -748,7 +872,8 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 
 | Option | Meaning |
 | --- | --- |
-| `--name`, `--image` | Required (`--image` not with `--code`) |
+| `--name`, `--image` | Required (`--image` not with `--code` or `--definition`) |
+| `--definition VERSION` | Run the project's own [definition file](#definition-files) instead of an image |
 | `--code FOLDER` | Send this folder of code and run the command inside it, on Krater's PyTorch image ([how](#no-image-send-a-folder-of-code)) |
 | `--command` | What a job runs (not for a box) |
 | `--box` | A box instead of a job |
@@ -781,6 +906,7 @@ queues nothing.
 | `krater rerun <job>` | Queues it again with the same settings (`--name` for a new name) |
 | `krater init [FOLDER]` | Writes the [starter job](first-job.md) into a folder (`--project` fills in `job.toml`) |
 | `krater inputs list\|upload\|rm <project>` | The project's [inputs](#inputs) |
+| `krater definitions list\|submit <project> [FILE]` | The project's [definition files](#definition-files); `--note` for the reviewer |
 | `krater logs <job>` | The end of the output. `-f` follows it; `--attempt 1` shows an earlier attempt. When the newest attempt hasn't printed anything yet, it says so and shows the one before |
 | `krater compare <job> <job> ...` | Each job's `outputs/metrics.json`, side by side |
 | `krater wait <job>` | Blocks until the job is finished. Exits 0 if it succeeded, the command's own code if it failed with one, 124 on `--timeout` |

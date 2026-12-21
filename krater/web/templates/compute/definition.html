@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+
+{% block title %}Definition file v{{ definition.version }}: {{ project.title or "Untitled proposal" }}{% endblock %}
+
+{% block content %}
+{% set here = "/projects/" ~ project.id ~ "/definitions/" ~ definition.id %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/definitions">&larr; Definition files</a>
+    <h1>Version {{ definition.version }} <span class="badge badge--definition-{{ definition.state }}">{{ definition.state }}</span></h1>
+    <p class="page-subtitle">Submitted {{ definition.created_at.strftime("%Y-%m-%d %H:%M") }} UTC. sha256 <code class="break">{{ definition.content_sha256 }}</code></p>
+  </div>
+</div>
+
+<div class="stack">
+{% if ticket %}
+<section class="card" id="ticket">
+  <h2>Build it on a new machine</h2>
+  <p class="notice notice--warn" role="alert"><strong>Copy the ticket now.</strong> Krater doesn't show it again. It works for
+    this one build, for 6 hours. If you lose it, cancel the build and start another.</p>
+  <p>Only on a new amd64 Ubuntu 24.04 machine that has no other use, no cloud role and no private network, and that you
+    delete afterwards. Not on your laptop, on Krater's server or on partner compute.
+    <a href="/help/reviewing-and-admin#build-a-definition-file">Every step</a>.</p>
+  <p><strong>1.</strong> Run this on that machine:</p>
+  <pre class="log">curl -fsSL -o krater-build.py {{ krater_url }}/build/v1/krater-build.py \
+  && echo "{{ script_sha256 }}  krater-build.py" | sha256sum -c \
+  && sudo python3 krater-build.py {{ krater_url }}</pre>
+  <p><strong>2.</strong> It asks for this ticket before the build and again after it:</p>
+  <pre class="log">{{ ticket }}</pre>
+  <p><strong>3.</strong> Delete the machine.</p>
+</section>
+{% endif %}
+
+{% if definition.reason %}
+<section class="card">
+  <h2>Decision</h2>
+  <p>{{ definition.state | capitalize }} {{ definition.decided_at.strftime("%Y-%m-%d %H:%M") }} UTC</p>
+  <p class="write-up">{{ definition.reason | nl2br }}</p>
+</section>
+{% endif %}
+
+{% if definition.state == "revoked" and jobs %}
+<section class="card" id="jobs">
+  <h2>Jobs that still use this version</h2>
+  <p>Revoking stopped builds and new starts. A queued job fails by itself; a job with a machine goes on until you cancel it.</p>
+  <ul class="problem-list">
+    {% for job in jobs %}
+      <li>
+        <a href="/projects/{{ project.id }}/compute/{{ job.id }}">{{ job.name }}</a>
+        <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span>
+        {% if can_cancel_jobs %}
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="button button--small">Cancel job</button>
+          </form>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>The file</h2>
+  {% if definition.note %}<h3>Note from the team</h3><p class="write-up">{{ definition.note | nl2br }}</p>{% endif %}
+  <h3>Look at these lines</h3>
+  {% if hints %}
+    <ul>{% for hint in hints %}<li>Line {{ hint.line }} {{ hint.message }}.</li>{% endfor %}</ul>
+  {% else %}
+    <p>Krater's check points at nothing.</p>
+  {% endif %}
+  <p class="muted">The check finds common patterns only. A script can do the same in other words, so read all of it.
+    What it downloads can change later: approving covers this text, and each build of it can differ.</p>
+  <pre class="log">{% for line in lines %}{{ "%4d" | format(loop.index) }}  {{ line }}
+{% endfor %}</pre>
+</section>
+
+{% if can_decide or can_revoke %}
+<section class="card form-card">
+  <h2>{{ "Review" if can_decide else "Revoke the approval" }}</h2>
+  <form method="post" class="form" action="{{ here }}/{{ 'approve' if can_decide else 'revoke' }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="definition-reason">Reason (the team sees it)</label>
+      <textarea id="definition-reason" name="reason" rows="3" maxlength="2000" required>{{ posted.reason or '' }}</textarea>
+      {% if errors.reason %}<p class="field-error" role="alert">{{ errors.reason }}</p>{% endif %}
+    </div>
+    {% if can_decide %}
+      <button type="submit" class="button button--primary">Approve</button>
+      <button type="submit" class="button" formaction="{{ here }}/refuse">Refuse</button>
+    {% else %}
+      <p class="field-hint">It ends an open build, and no job starts on this version any more.</p>
+      <button type="submit" class="button">Revoke</button>
+    {% endif %}
+  </form>
+</section>
+{% endif %}
+
+{% if definition.builds or definition.approved %}
+<section class="card" id="builds">
+  <h2>Builds</h2>
+  {% if definition.builds %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Started</th><th scope="col">State</th><th scope="col">Built file</th></tr></thead>
+        <tbody>
+          {% for build in definition.builds %}
+            <tr>
+              <td class="nowrap">{{ build.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+              <td><span class="badge badge--definition-{{ build.state }}">{{ build.state }}</span>{% if build.error %}<span class="cell-sub">{{ build.error }}</span>{% endif %}</td>
+              <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open %}ticket ends {{ build.expires_at.strftime("%H:%M") }} UTC{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted">A new job runs the newest ready build, and keeps it on every machine it moves to.</p>
+  {% else %}
+    <p class="muted">Not built yet. An admin starts the build.</p>
+  {% endif %}
+  {% if is_admin and open_build %}
+    <form method="post" action="{{ here }}/builds/{{ open_build.id }}/cancel">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="button">Cancel the open build</button>
+    </form>
+  {% elif is_admin and definition.approved %}
+    <form method="post" action="{{ here }}/builds/start">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="button button--primary">Start a build</button>
+    </form>
+  {% endif %}
+</section>
+{% endif %}
+</div>
+{% endblock %}

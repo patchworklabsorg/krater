@@ -1204,7 +1204,10 @@ form {
 
 .badge--pending_review,
 .badge--pending_completion_review,
-.badge--outcome-pending {
+.badge--outcome-pending,
+.badge--definition-pending,
+.badge--definition-waiting,
+.badge--definition-uploaded {
   background: var(--info-soft);
   color: var(--info);
 }
@@ -1212,7 +1215,9 @@ form {
 .badge--approved,
 .badge--completed,
 .badge--decision-approve,
-.badge--outcome-approved {
+.badge--outcome-approved,
+.badge--definition-approved,
+.badge--definition-ready {
   background: var(--good-soft);
   color: var(--good);
 }
@@ -1225,7 +1230,10 @@ form {
 }
 
 .badge--decision-reject,
-.badge--outcome-rejected {
+.badge--outcome-rejected,
+.badge--definition-refused,
+.badge--definition-revoked,
+.badge--definition-failed {
   background: var(--bad-soft);
   color: var(--bad);
 }

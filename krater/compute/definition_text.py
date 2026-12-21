@@ -111,26 +111,27 @@ def _check_characters(content: str) -> None:
 
 def _check_stage(lines: list[str], first: int, stages: set[str], hints: list[Hint]) -> None:
     header: dict[str, str] = {}
+    where: dict[str, int] = {}  # the line of each header, so that a message points at the right one
     section: str | None = None
     for number, line in enumerate(lines, start=first):
         words = line.split()
         if words and words[0].startswith("%"):
             if section is None:
-                _check_header(header, first, stages, hints)
+                _check_header(header, where, stages, hints)
             section = _section(line, number, stages)
         elif section is None:
-            _read_header(line, number, header)
+            _read_header(line, number, header, where)
         elif section not in ("help", "labels") and not line.strip().startswith("#"):
             hint = next((message for pattern, message in _HINTS if pattern.search(line)), None)
             if hint is not None:
                 hints.append(Hint(number, hint))
     if section is None:
-        _check_header(header, first, stages, hints)
+        _check_header(header, where, stages, hints)
     if "stage" in header:
         stages.add(header["stage"])
 
 
-def _read_header(line: str, number: int, header: dict[str, str]) -> None:
+def _read_header(line: str, number: int, header: dict[str, str], where: dict[str, int]) -> None:
     text = line.split("#")[0].strip()
     if not text:
         return
@@ -142,19 +143,19 @@ def _read_header(line: str, number: int, header: dict[str, str]) -> None:
         raise _refuse(f"{key.capitalize()}: is there twice.", number)
     if not value or value.endswith("\\"):
         raise _refuse(f"give {key.capitalize()}: a value, on one line.", number)
-    header[key] = value
+    header[key], where[key] = value, number
 
 
-def _check_header(header: dict[str, str], line: int, stages: set[str], hints: list[Hint]) -> None:
+def _check_header(header: dict[str, str], where: dict[str, int], stages: set[str], hints: list[Hint]) -> None:
     if header["bootstrap"].lower() != "docker":
         raise _refuse(
             f'"Bootstrap: {header["bootstrap"]}" isn\'t supported. Use "Bootstrap: docker", which starts from an image '
             "in a registry.",
-            line,
+            where["bootstrap"],
         )
     if "from" not in header:
-        raise _refuse('"Bootstrap: docker" needs a From: line with an image name.', line)
-    image = header["from"]
+        raise _refuse('"Bootstrap: docker" needs a From: line with an image name.', where["bootstrap"])
+    image, line = header["from"], where["from"]
     try:
         ref = parse_reference(image)
     except RegistryError:
@@ -170,7 +171,9 @@ def _check_header(header: dict[str, str], line: int, stages: set[str], hints: li
         )
     name = header.get("stage")
     if name is not None and (not _STAGE_NAME_RE.match(name) or name in stages):
-        raise _refuse("give each Stage: its own name, of letters, digits, dots, dashes and underscores.", line)
+        raise _refuse(
+            "give each Stage: its own name, of letters, digits, dots, dashes and underscores.", where["stage"]
+        )
     if ref.digest is None:
         hints.append(Hint(line, f"starts from {image} without a digest: a later build can start from another image"))
     if ref.registry not in COMMON_REGISTRIES:

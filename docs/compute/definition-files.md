@@ -1,0 +1,120 @@
+# Definition files
+
+A team can bring its software as an Apptainer definition file instead of a Docker image. Patchwork reviews the file,
+builds a SIF from it, and the project's jobs run that SIF (issue #132). It is for providers that run only SIF files
+(`ProviderInfo.runs_sif`).
+
+Off by default: `KRATER_COMPUTE_DEFINITION_FILES=true` turns it on. While it is off, its pages, API and build routes
+answer 404, and a queued job that names a definition file fails. It doesn't depend on `KRATER_COMPUTE_IMAGE_IMPORTS`.
+
+## The flow
+
+1. A team member submits the file on the project's page, or with `krater definitions submit`. Krater stores the text and
+   its sha256 as the next version. A version never changes: a correction is a new version, and leaves an approved one
+   alone. This works from the moment the proposal is submitted.
+2. Krater refuses what can never be allowed, and lists lines a reviewer must look at
+   (`krater/compute/definition_text.py`).
+3. A reviewer or admin approves or refuses the version, with a reason. Not somebody on the team. Each decision is an
+   `AuditEvent`.
+4. An admin starts a build. The project must be approved and its team cleared (`require_team_cleared`).
+5. A throwaway machine builds the SIF and uploads it. The worker reads the stored object, checks that it is an amd64
+   SIF, and computes its sha256 and size (`krater/compute/definition_build.py`).
+6. A job names the version. It must be the job's own project's, approved and built. `krater.compute.sif.for_job` gives
+   the runner the file, by the same route as an imported image. Any number of jobs use one SIF at the same time.
+
+## Refused at submit
+
+- More than 64 KB, control characters, and invisible characters that make a line read as something else.
+- A `Bootstrap` that isn't `docker`, a registry that isn't a public host name, and a second `Bootstrap` or `From` in a
+  stage.
+- An image name with a tag and a digest. Apptainer 1.6.1 can't read one. Krater's message shows the form to use:
+  `From: name@sha256:...`, with the tag in a comment.
+- `%setup` and `%pre`, which run outside the container, `%arguments` and `{{ ... }}`, which can hide text from the
+  check, and `%files` without `from <stage>`, which copies files of the build machine.
+- Every section and header the check doesn't know.
+
+The hints (a base without a digest, a script piped into a shell, a download, setuid bits and more) are common patterns
+only. The approval is a person's reading of the text.
+
+## What an approval covers
+
+The exact text of one version, not one SIF. When `%post` downloads something that changes later, the same text gives
+another SIF. So each build is its own row, with its own key, sha256, size, date and admin, and a rebuild never replaces
+an earlier one. A job takes the newest ready build when it is queued, and keeps it for all its attempts.
+
+**Revoking.** Any reviewer or admin can revoke an approval. That ends open builds, and queued jobs fail. A job that has
+a machine goes on: the version's page lists those jobs, each with the usual **Cancel job** button.
+
+## The build ticket
+
+A build has one ticket: 256 random bits, stored only as a sha256 and shown once. It works for 6 hours, as a Bearer
+header on three routes under `/build/v1/`, and opens nothing else in Krater:
+
+| Route | What it does |
+| --- | --- |
+| `GET definition` | The approved text and its sha256 |
+| `POST upload` | With the size: URLs for one multipart upload to `images/<project id>/definitions/<build id>.sif` |
+| `POST complete` | With the ETags. The ticket ends here |
+
+An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
+stores nothing. The size is counted when this upload starts. Another upload of the project at the same moment doesn't
+see it, so the two together can go over the quota.
+
+The upload is always multipart. Its URLs stop working when it completes, so nobody can change the file after Krater
+computed its sha256.
+
+## The build machine
+
+`%post` runs any code its author wrote, with internet access. The approval is one protection, and the machine is the
+other: a new VM that holds nothing, and is deleted after one build. `krater/compute/build_machine.py` is the script that
+runs on it. As root it:
+
+1. installs Apptainer 1.6.1 from its GitHub release, checked against a sha256 in the script;
+2. sets public DNS servers, and loads firewall rules (nftables) that refuse all traffic to private, link-local, carrier
+   NAT, reserved, multicast and cloud metadata addresses, over IPv4 and IPv6;
+3. asks for the ticket and fetches the text;
+4. runs `apptainer build` as a user without rights, in a process namespace of its own, without a terminal, for at most
+   3 hours. The build's output has its control characters removed, so it can't imitate the ticket prompt;
+5. checks that the firewall rules are still exactly those of step 2. If not, it uploads nothing, and says to delete the
+   VM and report it;
+6. asks for the ticket again and uploads.
+
+The ticket isn't on the machine during the build. It isn't in the command, the shell history or a process's arguments.
+
+**What stays possible.** The check in step 5 catches careless cases only. A `%post` that breaks out of Apptainer and
+becomes root can put the rules back, or lie to the script. It could also read the ticket at the second prompt. With it,
+it can only upload another SIF for the same build, and it already decides what is in that SIF. So the VM must have
+nothing to take: no cloud role, no private network, no other key, no other use.
+
+The builder is one interface (`DefinitionBuilder`: `start` and `stop`). The only one so far is `ByHand`, below.
+A disposable cloud VM in an empty provider account of its own is the recommended automatic one. A VM on Krater's own
+host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
+repository. Partner compute is never a build machine: the file's author must not run code there outside the job sandbox.
+
+## Building by hand
+
+**Not approved yet:** turning the setting on, the spend, and creating the VM each need a yes from Jasper or Adam.
+
+| Step | Who |
+| --- | --- |
+| 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first). The worker's `images` queue must run | Jasper (**not approved yet**) |
+| 2. Read and approve the team's file | A reviewer who isn't on the team |
+| 3. Create the VM: an empty project at the cloud provider, Ubuntu 24.04 on amd64, 4 cores, 8 GB of memory, 80 GB of disk or more, no role, no private network, no user data, one new SSH key | Jasper or Adam (**not approved yet**) |
+| 4. Press **Start a build** on the version's page. It shows the ticket and the command once | An admin |
+| 5. Connect with `ssh -a` (no agent), paste the command, then the ticket at its prompt | The same admin |
+| 6. When the build ends, paste the ticket again | The same admin |
+| 7. Delete the VM, whatever the result. The page shows the sha256 when the worker has checked the file | The same admin |
+
+**Cost.** A Hetzner CPX32 (4 vCPU, 8 GB, 160 GB) is €0.0489 an hour without VAT, with an IPv4 address, in Helsinki
+([price page](https://www.hetzner.com/cloud/regular-performance/), read on 2026-12-21, which also showed plans as
+unavailable at that moment). The US type of that size is €0.1009 an hour. The longest build costs less than €1. A VM is
+billed until it is deleted, also when it is off.
+
+Never on a laptop, on Krater's own server or on partner compute.
+
+<!-- measured -->
+
+## Later
+
+A finished SIF from a team's own computer (#147) needs another check, since there is no text to review. Deleting SIFs
+after a project ends comes with the other stored images ([images.md](images.md)).

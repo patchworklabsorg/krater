@@ -105,6 +105,17 @@
         <p class="field-hint">A public image's name, as <code>docker pull</code> takes it, not a web link: <code>{{ default_image }}</code> (PyTorch with CUDA), <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
         {% if errors.image %}<p class="field-error">{{ errors.image }}</p>{% endif %}
       </div>
+      {% if definitions or errors.definition %}
+      <div class="field">
+        <label for="job-definition">Or your own definition file</label>
+        <select id="job-definition" name="definition">
+          <option value="">Use the container image above</option>
+          {% for each in definitions %}<option value="{{ each.id }}" {% if posted.definition == each.id | string %}selected{% endif %}>Version {{ each.version }} ({{ each.content_sha256[:12] }})</option>{% endfor %}
+        </select>
+        <p class="field-hint">Approved and built versions of the project's <a href="/projects/{{ project.id }}/definitions">definition files</a>, for jobs on a provider that runs Apptainer. The image above is then not used.</p>
+        {% if errors.definition %}<p class="field-error">{{ errors.definition }}</p>{% endif %}
+      </div>
+      {% endif %}
       <div class="field">
         <label for="job-command">Command (jobs)</label>
         <textarea id="job-command" name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>

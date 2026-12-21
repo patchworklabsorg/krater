@@ -306,6 +306,7 @@ def main(arguments: list[str]) -> int:
 def is_blocked(address: str) -> bool:
     """Whether the firewall refuses `address`. For the tests: the kernel reads `RULES` itself."""
     ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:10.0.0.1 leaves the machine as an IPv4 packet
     return any(ip in ipaddress.ip_network(net) for net in (BLOCKED_V4 if ip.version == 4 else BLOCKED_V6))
 
 

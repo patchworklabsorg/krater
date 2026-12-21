@@ -46,6 +46,23 @@
   </div>
 {% endif %}
 
+{% if definitions %}
+  <h2 id="definitions">Definition files</h2>
+  <section class="card card--flush" aria-label="Definition files to review">
+    <ul class="project-list">
+      {% for each in definitions %}
+        <li class="project-list__item">
+          <div class="project-list__main">
+            <a class="project-list__title" href="/projects/{{ each.project_id }}/definitions/{{ each.id }}">{{ each.project.title or "Untitled proposal" }}</a>
+            <span class="project-list__meta">Version {{ each.version }} &middot; submitted {{ each.created_at.strftime("%Y-%m-%d") }}</span>
+          </div>
+          <a class="button button--small" href="/projects/{{ each.project_id }}/definitions/{{ each.id }}">Review</a>
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
 {% if us_residents and approved_residents %}
   <h2>Approved projects with a whole team of verified US residents</h2>
   <section class="card card--flush" aria-label="Approved projects with a whole team of US residents">

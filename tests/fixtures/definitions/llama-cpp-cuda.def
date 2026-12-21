@@ -46,9 +46,8 @@ Stage: run
 %environment
     export LC_ALL=C.UTF-8
     export PATH=/opt/llama/bin:$PATH
-    export MODEL_DIR="${MODEL_DIR:-/krater-shared/models}"
+    export MODEL_DIR="${MODEL_DIR:-/krater-shared}"
     export MODEL_FILE="${MODEL_FILE:-model.gguf}"
-    export RESULTS_DIR="${RESULTS_DIR:-${KRATER_OUTPUT_DIR:-/tmp/results}}"
 
 %test
     test -x /opt/llama/bin/llama-server
@@ -57,4 +56,4 @@ Stage: run
     org.opencontainers.image.title llama.cpp-cuda12.8
 
 %help
-    Set MODEL_DIR, MODEL_FILE and RESULTS_DIR to run it on other paths.
+    Set MODEL_DIR and MODEL_FILE to use another model.

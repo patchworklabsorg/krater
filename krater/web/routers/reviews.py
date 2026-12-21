@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from krater.db import get_session
 from krater.models import Project, ProjectStatus
+from krater.services import definition_files, residency
 from krater.services import projects as project_service
-from krater.services import residency
 from krater.services.actor import Actor
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.deps import require_reviewer
@@ -30,6 +30,7 @@ def review_queue(
 ):
     queue = project_service.review_queue(db_session, actor)
     context = {"queue": queue, "us_residents": us_residents, "residency_unavailable": False, "approved_residents": []}
+    context["definitions"] = definition_files.pending_for(db_session, actor)
     if us_residents:
         # Picking OSPool projects (`krater.services.residency`): the pending queue and the approved projects, each
         # kept only when the whole team is verified US residents. The lookups run only with the filter on.

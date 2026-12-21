@@ -52,6 +52,7 @@
   </div>
   {% if compute_on %}
     <div class="page-actions">
+      {% if definitions_on %}<a class="button" href="/projects/{{ project.id }}/definitions">Definition files</a>{% endif %}
       <a class="button button--primary" href="/projects/{{ project.id }}/compute">Compute</a>
     </div>
   {% endif %}

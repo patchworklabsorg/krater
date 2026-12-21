@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
@@ -163,3 +164,9 @@ def test_it_is_off_by_default() -> None:
     from krater.config import Settings
 
     assert Settings.model_fields["compute_definition_files"].default is False
+
+
+def test_the_guides_sample_is_the_tested_fixture() -> None:
+    root = Path(__file__).parents[2]
+    sample = (root / "tests/fixtures/definitions/llama-cpp-cuda.def").read_text()
+    assert f"```singularity\n{sample}```" in (root / "docs/guides/compute-jobs.md").read_text()

@@ -383,3 +383,16 @@ def test_the_privacy_check_asks_both_addresses_without_a_login() -> None:
     assert all(client.meta.config.signature_version is UNSIGNED for client in asked)
     local = _settings().model_copy(update={"s3_public_endpoint_url": "http://localhost:8333"})
     assert [client.meta.endpoint_url for client in S3ObjectStore(local)._anonymous] == ["http://internal-storage:8333"]
+
+
+def test_iter_bytes_reads_in_pieces_and_names_a_missing_object(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    content = b"x" * ((1 << 20) + 5)
+    with Stubber(internal) as stub:
+        body = StreamingBody(io.BytesIO(content), len(content))
+        stub.add_response("get_object", {"Body": body}, {"Bucket": "krater-screenshots", "Key": "k"})
+        assert [len(piece) for piece in store.iter_bytes("k")] == [1 << 20, 5]
+        stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
+        with pytest.raises(StorageUnavailableError):
+            list(store.iter_bytes("k"))
