@@ -921,15 +921,14 @@ def _upload_code(
     stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
     prefix = found.input_name
     files = [(path, prefix + rel) for path, rel in found.files]
-    if not allow_keys:
-        private_keys.refuse(found.files)
-    if all(stored.get(name) == os.path.getsize(path) for path, name in files):
+    new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
+    if not new:
         say(f"Code: {found.folder} ({code_mod.describe(found)}) is already on Krater as {prefix}")
         return
-    for path, name in files:
-        size = os.path.getsize(path)
-        if stored.get(name) != size:
-            _send_input(krater, http, base, path, name, size)
+    if not allow_keys:
+        private_keys.refuse([(path, name.removeprefix(prefix)) for path, name in new])
+    for path, name in new:
+        _send_input(krater, http, base, path, name, os.path.getsize(path))
     say(f"Code: uploaded {found.folder} ({code_mod.describe(found)}) as the input {prefix}")
 
 
@@ -1870,21 +1869,17 @@ def _upload_inputs(
     allow_keys: bool = False,
 ) -> int:
     files = _input_files(paths, as_name)
-    if not allow_keys:
-        private_keys.refuse(files)
     stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
-    sent = skipped = 0
-    for path, name in files:
+    new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
+    if not allow_keys:
+        private_keys.refuse(new)  # all of them, before the first one goes out
+    for path, name in new:
         size = os.path.getsize(path)
-        if stored.get(name) == size:
-            skipped += 1
-            continue
         _send_input(krater, http, base, path, name, size)
-        sent += 1
         say(f"Uploaded {name} ({_size(size)})")
-    if skipped:
+    if skipped := len(files) - len(new):
         say(f"{skipped} already there at the same size, skipped.")
-    if not sent and not skipped:
+    if not files:
         say("No files to upload.")
     return 0
 

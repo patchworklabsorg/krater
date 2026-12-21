@@ -18,14 +18,24 @@ from collections.abc import Iterable, Mapping
 
 from krater.services.errors import ValidationFailed
 
-#: A block's first line, whatever kind of key it names, then its contents: a run of base64 soon after it, past any
-#: headers (`Proc-Type`, `DEK-Info`, `Comment`). An editor may turn the hyphens into dashes. The last two find an
-#: OpenSSH key whose first line was left out (every one starts with this base64) and a PuTTY key file.
+#: What may stand between the parts of a key: line breaks (real, or written as `\\n`), spaces and quote marks.
+_GAP = r"(?:[\s\"'`>\u2018-\u201f]|\\{1,4}[nrt])"
+#: A header line (`Comment: ...`), up to its line break. It never runs into another block, so a text full of first
+#: lines stays quick to check. The two PEM headers may also share a line with the contents.
+_HEADER = (
+    r"(?:Proc-Type: ?4,ENCRYPTED|DEK-Info: ?[A-Z0-9-]{1,40},[0-9A-Fa-f]{16,64}(?![0-9A-Fa-f])"
+    r"|(?!Proc-Type:|DEK-Info:)[A-Za-z][A-Za-z0-9-]{0,40}: "
+    r"(?:(?!BEGIN )(?:[^\r\n\\]|\\(?!\\{0,3}[nr])))*(?=[\r\n]|\\{1,4}[nr]))"
+)
+#: A block's first line, whatever kind of key it names, then its contents: a line's worth of base64 with nothing but
+#: gaps and headers before it. So a sentence that names the first line is fine, whatever follows, and so is a commit's
+#: hash (it's all hex). An editor may turn the hyphens into dashes. The last two find an OpenSSH key whose first line
+#: was left out (every one starts with this base64) and a PuTTY key file.
 PATTERN = (
     r"[-\u2010-\u2015]{2,5} ?BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)? ?[-\u2010-\u2015]{2,5}"
-    r"[\s\S]{0,200}?[A-Za-z0-9+/]{32}"
+    rf"(?:{_GAP}|{_HEADER})*(?![0-9A-Fa-f]{{48}})[A-Za-z0-9+/]{{48}}"
     r"|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{16}"
-    r"|PuTTY-User-Key-File-[0-9]+: ?[A-Za-z0-9-]+\s{1,4}Encryption:"
+    rf"|PuTTY-User-Key-File-[0-9]+: ?[A-Za-z0-9@.-]+{_GAP}+Encryption:"
 )
 _KEY = re.compile(PATTERN)
 

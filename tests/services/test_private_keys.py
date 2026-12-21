@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import time
 from pathlib import Path
 
 import pytest
@@ -61,13 +62,8 @@ def _refused(field: str, key: str, call) -> str:
 def test_every_kind_of_key_block_is_found(kind, form, password) -> None:
     key = private_key(kind, form, password=password)
 
-    assert private_keys.contains(key)
-    assert private_keys.contains(f"My setup:\n\n```\n{key}```\nThanks!")
-    assert private_keys.contains(key.replace("\n", "\r\n"))
-    assert private_keys.contains("\n".join(f"> {line}" for line in key.splitlines()))
-    assert private_keys.contains(f"echo '{key}' > key && python train.py")
-    assert private_keys.contains(key.replace("\n", "\\n"))  # one line, as in a .env or JSON file
-    assert private_keys.contains(" ".join(key.split("\n")))
+    for shape, text in _shapes(key).items():
+        assert private_keys.contains(text), shape
 
 
 def test_an_openssh_key_without_its_first_line_is_found(key) -> None:
@@ -82,10 +78,67 @@ def test_an_openssh_key_with_a_passphrase_is_found() -> None:
     assert private_keys.contains(body)
 
 
-def test_pgp_and_putty_keys_are_found() -> None:
-    body = "A" * 64
-    assert private_keys.contains(f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: X\n\n{body}\n")
-    assert private_keys.contains(f"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPrivate-Lines: 1\n{body}")
+def _shapes(key: str) -> dict[str, str]:
+    """The ways a key ends up in a text."""
+    lines = key.splitlines()
+    return {
+        "as it is": key,
+        "in a fence": f"My setup:\n\n```\n{key}```\nThanks!",
+        "CRLF": key.replace("\n", "\r\n"),
+        "quoted": "\n".join(f"> {line}" for line in lines),
+        "indented": "\n".join(f"    {line}" for line in lines),
+        "in a command": f"echo '{key}' > key && python train.py",
+        "literal \\n": key.replace("\n", "\\n"),
+        "literal \\r\\n": key.replace("\n", "\\r\\n"),
+        "one line": " ".join(lines),
+        "a string per line": "\n".join(f'"{line}\\n"' for line in lines),
+    }
+
+
+def _putty(kind: str = "ssh-ed25519", encryption: str = "none") -> str:
+    return (
+        f"PuTTY-User-Key-File-3: {kind}\nEncryption: {encryption}\nComment: laptop\nPublic-Lines: 1\n{'B' * 64}\n"
+        f"Private-Lines: 1\n{'A' * 64}\nPrivate-MAC: {'0a' * 32}\n"
+    )
+
+
+@pytest.mark.parametrize("shape", _shapes(""))
+@pytest.mark.parametrize(
+    "key", [_putty(), _putty("rsa2", "aes256-cbc"), _putty("ssh-ed25519-cert-v01@openssh.com")], ids=["", "aes", "cert"]
+)
+def test_a_putty_key_is_found_in_every_shape(key, shape) -> None:
+    assert private_keys.contains(_shapes(key)[shape])
+
+
+@pytest.mark.parametrize("headers", [0, 1, 40])
+def test_a_pgp_key_is_found_whatever_its_headers(headers) -> None:
+    comments = "".join(f"Comment: line {n} of a long note, C:\\keys and https://example.com\n" for n in range(headers))
+    key = f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n{comments}\n{'lQOYBF' + 'A' * 58}\n"
+    assert private_keys.contains(key)
+    assert private_keys.contains("\n".join(f"> {line}" for line in key.splitlines()))
+    assert private_keys.contains(key.replace("\n", "\\n"))
+
+
+HEADER = "-----BEGIN PRIVATE KEY-----"
+SHA = "bf8738c215fbe0e52e23e11bb463a16a8c2b7c8b"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"We look for `{HEADER}` in a repository, see https://example.com/patchwork/tools/scanner/rules/private/keys",
+        f"We look for `{HEADER}` (scanner/rules/private/keys/openssh/and/pkcs8/and/all/the/others/too).",
+        f"We look for {HEADER} since {SHA}",
+        f"{HEADER} {SHA}",
+        f"{HEADER}\n{SHA}\n",
+        f"{HEADER}\n{SHA}{SHA[:24]}\n",  # a SHA-256
+        f"The marker is '{HEADER}': PrivateKeyBlockScannerConfigurationFactoryBeanDefinitionReader finds it.",
+        f"{HEADER}\n\nThen PrivateKeyBlockScannerConfigurationFactoryBeanDefinitionReader reads it.",
+        "A file that starts with PuTTY-User-Key-File-3: is a PuTTY key. Encryption: we don't support it.",
+    ],
+)
+def test_text_that_names_a_header_is_not_a_key(text) -> None:
+    assert not private_keys.contains(text)
 
 
 def test_public_keys_certificates_and_talk_of_keys_are_not() -> None:
@@ -105,8 +158,31 @@ def test_public_keys_certificates_and_talk_of_keys_are_not() -> None:
         assert not private_keys.contains(text)
 
 
-def test_a_long_text_of_headers_is_checked_quickly() -> None:
-    assert not private_keys.contains("-----BEGIN PRIVATE KEY-----\n" * 20_000)
+@pytest.mark.parametrize(
+    "unit",
+    [
+        f"{HEADER}\n",
+        f"{HEADER} ",
+        f"{HEADER}\nComment: a\n",
+        f"Comment: {HEADER}\n",
+        f"{HEADER}\\n",
+        "Proc-Type: 4,ENCRYPTED ",
+        "PuTTY-User-Key-File-3: ssh-ed25519\n",
+        "DEK-Info: A," + "A" * 40 + "Comment: ",
+        "-",
+        "\\",
+        " ",
+        "\n",
+        "A",
+        "a-",
+    ],
+)
+def test_a_megabyte_is_checked_quickly_whatever_it_repeats(unit) -> None:
+    for start in ("", f"{HEADER}\n", f"{HEADER}\nComment: ", "PuTTY-User-Key-File-3: a"):
+        text = start + unit * (1_000_000 // len(unit))
+        started = time.process_time()
+        private_keys.contains(text)
+        assert time.process_time() - started < 0.5
 
 
 def test_the_cli_looks_for_the_same_thing() -> None:

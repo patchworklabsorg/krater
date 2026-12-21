@@ -2116,6 +2116,32 @@ def test_inputs_upload_refuses_a_private_key_before_sending_anything(http, fake,
     assert len(fake.put_bodies) == 2
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-8-sig", "utf-8"])
+def test_a_key_file_is_found_in_the_encodings_windows_writes(tmp_path, encoding) -> None:
+    text = _private_key()
+    path = tmp_path / "key"
+    path.write_bytes(("\ufeff" + text if encoding == "utf-16-be" else text).encode(encoding))
+    assert main.private_keys.in_file(str(path))
+
+
+def test_inputs_already_uploaded_arent_read_again(http, fake, tmp_path) -> None:
+    _login(http, [])
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "old.pem").write_text(_private_key())
+    (data / "z.csv").write_bytes(b"1,2\n")
+    fake.inputs = {"data/old.pem": len(_private_key())}
+
+    assert run(["inputs", "upload", PROJECT, str(data)], http=http, say=lambda _: None) == 0
+    assert fake.put_bodies == {"/put/data/z.csv": b"1,2\n"}
+
+    (data / "a.csv").write_bytes(b"3\n")
+    (data / "zz.pem").write_text(_private_key())  # the last file: nothing before it goes out either
+    fake.put_bodies.clear()
+    assert run(["inputs", "upload", PROJECT, str(data)], http=http, say=lambda _: None) == 2
+    assert fake.put_bodies == {}
+
+
 def test_submit_with_code_refuses_a_private_key(http, fake, tmp_path) -> None:
     _login(http, [])
     folder = _code_folder(tmp_path, {"train.py": "print(1)\n", "conf/deploy.py": f'KEY = """{_private_key()}"""\n'})
