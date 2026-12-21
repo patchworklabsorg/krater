@@ -105,7 +105,9 @@ when two projects use the same image.
   Any error is a failed try, kept as the import's `error`; a try the worker never finished counts too. The next
   tries come after 2, 10, 30 and 60 minutes. After the fifth the import fails and the worker opens an admin alert (`image_import`, at the first failure).
 - **The scheduler.** A job whose import is pending stays queued ("Waiting: Krater is building its image for this
-  provider."), before any search, and its max wait starts only once the SIF is ready. One whose import failed fails.
+  provider."), before any search, and its max wait starts only once the SIF is ready. Its
+  `queued_at` becomes the end of the build, so the admin pages show that time, and jobs queued during the build start
+  before it. Jobs that waited for the same import start in the order they were submitted. One whose import failed fails.
   With imports turned off again, a job still waiting for its SIF fails. The machine is launched with `Launch.sif_key`,
   and `image_digest` is the digest the job was queued with: a tag the member moves later changes nothing.
 
