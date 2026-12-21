@@ -73,6 +73,12 @@ type Config struct {
 	Metrics *Metrics
 	// Called with Krater's answer to /start, before anything else is done with it; optional.
 	OnStart func(*StartInfo)
+	// With a Sandbox the runner is on the host, outside the command's container (sandbox.go): Files keeps it inside
+	// the job's folder, the command gets none of the runner's own environment, and its output goes only to the job's
+	// log. All nil in a rented container.
+	Sandbox Sandbox
+	Files   tree
+	Stops   <-chan StopRequest
 }
 
 func configFromEnv() (Config, error) {
@@ -251,7 +257,12 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 	<-stopped
 }
 
-func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
+func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
+	// A stop from outside ends the setup at once, and once the command runs, stops that.
+	ctx, cancelSetup := context.WithCancel(whole)
+	defer cancelSetup()
+	stops := watchStops(cfg.Stops, cancelSetup)
+	defer stops.close()
 	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
 	if cfg.SelfStop != nil {
 		api.Contact = cfg.SelfStop.Contact
@@ -262,6 +273,9 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		info, err = api.Start(ctx)
 		return err
 	})
+	if stops.interrupted() {
+		return ExitInterrupted, errInterrupted
+	}
 	if err != nil {
 		return -1, fmt.Errorf("could not start: %w", err)
 	}
@@ -272,7 +286,7 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 	cfg.SelfStop.Configure(info)
 	if cfg.Metrics != nil {
 		// Until Krater refuses the token: after the job ends too, while the machine waits to be destroyed.
-		go cfg.Metrics.Run(ctx, api)
+		go cfg.Metrics.Run(whole, api)
 	}
 
 	for _, dir := range []*string{&cfg.CheckpointDir, &cfg.OutputDir} {
@@ -284,11 +298,13 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		*dir = usable
 	}
 	checkpoints := NewSyncer(api, "checkpoints", cfg.CheckpointDir, storageHTTP)
+	checkpoints.Files = cfg.Files
 	if cfg.StateDir != "" {
 		// Not in the checkpoint folder: the member's code reads it (an emptiness check, the newest file).
 		checkpoints.StampPath = filepath.Join(cfg.StateDir, "checkpoints-uploaded.json")
 	}
 	outputs := NewSyncer(api, "outputs", cfg.OutputDir, storageHTTP)
+	outputs.Files = cfg.Files
 	beatEvery := seconds(info.HeartbeatSeconds, 60)
 	whileRestoring(ctx, api, beatEvery, func() {
 		if n, err := checkpoints.Restore(ctx); err != nil {
@@ -302,11 +318,18 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		var code int
 		var err error
 		whileRestoring(ctx, api, beatEvery, func() { code, err = restoreInputs(ctx, api, &cfg, storageHTTP) })
+		if err != nil && stops.interrupted() {
+			return ExitInterrupted, errInterrupted
+		}
 		if err != nil {
 			return code, err
 		}
 	}
 
+	if cfg.Sandbox != nil && (info.Kind == "box" || info.Command == "") {
+		_ = api.Exit(ctx, SetupFailed)
+		return SetupFailed, errors.New("this machine runs jobs with a command only")
+	}
 	if info.Kind == "box" {
 		// A box runs no command, but the runner's own lines (restores, saves, why a save failed) go to the box's log,
 		// uploaded every minute, so its team and admins can read them in Krater.
@@ -349,8 +372,10 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		return 0, nil
 	}
 
-	cmd := exec.Command("sh", "-c", info.Command)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	stdout, stderr := io.Writer(os.Stdout), io.Writer(os.Stderr)
+	if cfg.Sandbox != nil {
+		stdout, stderr = io.Discard, io.Discard // the job's output doesn't belong in the machine's own journal
+	}
 	logDir := cfg.LogDir
 	if logDir == "" {
 		logDir = filepath.Join(fallbackBases()[0], "krater-logs")
@@ -361,35 +386,60 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 	} else {
 		defer out.Close()
 		previous := log.Writer()
-		log.SetOutput(io.MultiWriter(previous, out))
+		own := io.Writer(out)
+		if cfg.Sandbox != nil {
+			own = &scrubWriter{w: out}
+		}
+		log.SetOutput(io.MultiWriter(previous, own))
 		defer log.SetOutput(previous)
-		cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, out), io.MultiWriter(os.Stderr, out)
-		// With pipes, Wait also waits for the output to close: don't hang on a background process that keeps it.
-		cmd.WaitDelay = 10 * time.Second
+		stdout, stderr = io.MultiWriter(stdout, out), io.MultiWriter(stderr, out)
 		logs = NewSyncer(api, "logs", logDir, storageHTTP)
 	}
 	secrets := secretEnv(info.Secrets)
 	if len(secrets) > 0 {
 		logf("%d project secrets in the command's environment", len(secrets))
 	}
-	cmd.Env = append(append(os.Environ(), secrets...),
+	inJob := func(dir string) string { return dir }
+	env := os.Environ()
+	if cfg.Sandbox != nil {
+		inJob = cfg.Sandbox.Path
+		env = []string{"KRATER_JOB_ID=" + info.JobID, fmt.Sprintf("KRATER_ATTEMPT=%d", info.Attempt)}
+	}
+	env = append(append(env, secrets...),
 		"KRATER_RESUMED="+boolEnv(info.Resumed),
-		"KRATER_CHECKPOINT_DIR="+cfg.CheckpointDir,
-		"KRATER_OUTPUT_DIR="+cfg.OutputDir,
-		"KRATER_INPUT_DIR="+cfg.InputDir,
+		"KRATER_CHECKPOINT_DIR="+inJob(cfg.CheckpointDir),
+		"KRATER_OUTPUT_DIR="+inJob(cfg.OutputDir),
+		"KRATER_INPUT_DIR="+inJob(cfg.InputDir),
 	)
 	if info.SmokeSeconds > 0 {
-		cmd.Env = append(cmd.Env, "KRATER_SMOKE=1")
+		env = append(env, "KRATER_SMOKE=1")
 	}
 	// Python buffers stdout when it isn't a terminal, so a job's log would stay empty for minutes and then arrive in
 	// a block. Unbuffered unless the job or image says otherwise.
-	if _, set := os.LookupEnv("PYTHONUNBUFFERED"); !set && !hasEnv(secrets, "PYTHONUNBUFFERED") {
-		cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
+	if !hasEnv(env, "PYTHONUNBUFFERED") {
+		env = append(env, "PYTHONUNBUFFERED=1")
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		_ = api.Exit(ctx, 127)
-		return 127, fmt.Errorf("could not start the command: %w", err)
+	var cmd *exec.Cmd
+	if cfg.Sandbox != nil {
+		cmd, err = cfg.Sandbox.Start(info.Command, env, stdout)
+		if err != nil {
+			// Not the job's fault, and nothing ran: no exit report, so that Krater moves the job.
+			return ExitUnsafe, fmt.Errorf("%w: %w", errUnsafe, err)
+		}
+	} else {
+		cmd = startPlain(info.Command, env, stdout, stderr)
+		// With pipes, Wait also waits for the output to close: don't hang on a background process that keeps it.
+		cmd.WaitDelay = 10 * time.Second
+		if err := cmd.Start(); err != nil {
+			_ = api.Exit(ctx, 127)
+			return 127, fmt.Errorf("could not start the command: %w", err)
+		}
+	}
+	terminate := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	kill := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if cfg.Sandbox != nil {
+		terminate = func() { cfg.Sandbox.Terminate(cmd) }
+		kill = func() { cfg.Sandbox.Kill(cmd) }
 	}
 
 	done := make(chan struct{})
@@ -402,16 +452,18 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 				smokeStopped.Store(true)
 			}
 			logf("%s", why)
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			terminate()
 			go func() {
 				select {
 				case <-done:
 				case <-time.After(30 * time.Second):
-					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					kill()
 				}
 			}()
 		})
 	}
+	ctx = whole // from here a stop from outside stops the command, not the uploads
+	stops.running(stop)
 	// Stopping itself, the machine first stops the command and gives it a moment to save a last checkpoint.
 	cfg.SelfStop.Before(func() {
 		stop("stopping the command: this machine is stopping itself")
@@ -456,6 +508,9 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 
 	code := exitCode(cmd.Wait())
 	close(done)
+	if cfg.Sandbox != nil {
+		kill() // whatever the command left running, before the last look at its files
+	}
 	cancelLoops()
 	wg.Wait()
 	if cfg.SelfStop.Fired() {
@@ -463,6 +518,19 @@ func Run(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu
 		// and Krater starts it again; the command then resumes from its checkpoints.
 		logf("the command stopped (code %d) because this machine is stopping itself", code)
 		return code, nil
+	}
+	if stops.interrupted() {
+		// The machine is taken back: keep what the job saved, report no exit, and Krater starts it elsewhere.
+		logf("the command stopped (code %d) because this machine is needed", code)
+		for _, s := range []*Syncer{checkpoints, logs} {
+			if s == nil {
+				continue
+			}
+			if err := retry(ctx, interruptedPushWindow, func() error { _, err := s.Push(ctx); return err }); err != nil {
+				logf("the last upload of %s failed: %v", s.Area, err)
+			}
+		}
+		return ExitInterrupted, errInterrupted
 	}
 	if smokeStopped.Load() {
 		logf("smoke test passed: the command ran its time without failing (it stopped with code %d)", code)
@@ -530,6 +598,57 @@ func boxLog(cfg Config, info *StartInfo, api *API, storageHTTP *http.Client) (*S
 		out.Close()
 	}
 }
+
+// interruptedPushWindow bounds the retries of the last uploads on a machine that is taken back.
+var interruptedPushWindow = 2 * time.Minute
+
+// stopWatch turns stop requests into the end of the setup or, once the command runs, into a stop of the command.
+type stopWatch struct {
+	mu     sync.Mutex
+	req    *StopRequest
+	early  bool // the request came before the command ran
+	stop   func(why string)
+	cancel func()
+	quit   chan struct{}
+}
+
+func watchStops(requests <-chan StopRequest, cancelSetup func()) *stopWatch {
+	w := &stopWatch{cancel: cancelSetup, quit: make(chan struct{})}
+	go func() {
+		select {
+		case <-w.quit:
+		case req := <-requests:
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.req, w.early = &req, w.stop == nil
+			if w.early {
+				w.cancel()
+			} else {
+				w.stop(req.Why)
+			}
+		}
+	}()
+	return w
+}
+
+// running says how to stop the command now that it runs, and stops it if a request came just before.
+func (w *stopWatch) running(stop func(why string)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stop = stop
+	if w.req != nil {
+		stop(w.req.Why)
+	}
+}
+
+// interrupted says the job goes on elsewhere: the machine is taken back, or a stop came before the command ran.
+func (w *stopWatch) interrupted() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.req != nil && (w.req.Interrupted || w.early)
+}
+
+func (w *stopWatch) close() { close(w.quit) }
 
 // smokeStopWhy is the runner's log line when a smoke test's timer stops the command (and how `stop` knows it was).
 const smokeStopWhy = "smoke test: the command ran its time without failing; stopping it"
@@ -655,7 +774,9 @@ func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Cli
 	if err == nil {
 		cfg.InputDir = dir
 		var n int
-		n, err = NewSyncer(api, "inputs", cfg.InputDir, storage).Restore(ctx)
+		inputs := NewSyncer(api, "inputs", cfg.InputDir, storage)
+		inputs.Files = cfg.Files
+		n, err = inputs.Restore(ctx)
 		if err == nil {
 			logf("copied %d input files into %s", n, cfg.InputDir)
 			return 0, nil
