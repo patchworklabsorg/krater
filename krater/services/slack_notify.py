@@ -590,7 +590,7 @@ def announce_archive(session: Session, slack_client: SlackClient, *, project: Pr
     )
     files_on = project.files_delete_on
     if files_on is not None and compute_watch.has_compute_files(session, project):
-        archived = result_archive.for_project(session, project) is not None
+        archived = result_archive.is_kept(session, project)
         copy = f"and {result_archive.TEAM_NOTICE}" if archived else "and keeps no copy"
         text += (
             f" Krater deletes the project's checkpoints and outputs on {files_on:%B} {files_on.day}, {files_on:%Y}, "

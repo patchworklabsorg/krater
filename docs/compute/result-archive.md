@@ -28,13 +28,15 @@ Not kept: box workspaces, other inputs, secret values, and anything of a withdra
 hold a secret that the job printed or wrote.
 
 Marking a final run is a label. It decides what is kept only when an admin chooses "only the runs marked final" for a
-project over the cap.
+project over the cap. The marks can't change after that choice, or after the results have moved.
 
 ## Where it is
 
 In the compute bucket, under `archive/<project id>/`. Members and rented machines get URLs only under `projects/`.
 
-The files are moved on the deletion date, not copied at completion, so at most one file is stored twice. The archive
+The files are moved on the deletion date, not copied at completion, so at most one file is stored twice. SeaweedFS
+frees a deleted file's space only when it compacts a volume, so disk use can still rise by the project's size for a
+while. Each copy is read back and compared by SHA-256 before the original is deleted. The archive
 is on the **same disk** as the originals, with no backup: it protects against deletion, not against losing the host. It
 only grows, so set `KRATER_COMPUTE_STORE_CAPACITY_GB` for the "storage nearly full" alert.
 
@@ -63,4 +65,4 @@ another in the finish message. `/admin/archives` lists the projects to remind.
 
 The worker task `result_archive` runs three times an hour and starts no new file after 10 minutes. A storage error keeps
 the project's files, shows on the archive's page, and is tried again. Repeated failures open the `result_archive` alert.
-A project over the cap opens `result_archive_waiting`.
+A project over the cap opens `result_archive_waiting`. The same task deletes the files of an archive that an admin removed.

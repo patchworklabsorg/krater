@@ -235,6 +235,12 @@ def test_over_the_cap_everything_waits_for_an_admin(db_session, member, admin, a
     result_archive.mark_final(db_session, member, job=final, now=NOW)
     result_archive.decide(db_session, admin, archive=archive, final_only=True, reason="space")
 
+    # The marks now say what is deleted, so nobody can change them.
+    with pytest.raises(InvalidState):
+        result_archive.unmark_final(db_session, member, job=final, now=NOW)
+    with pytest.raises(InvalidState):
+        result_archive.mark_final(db_session, member, job=other, now=NOW)
+
     assert run(db_session, store, project, cap=9) == (1, [])
     kept = names(store, result_archive.archive_prefix(project.id))
     assert kept == [f"jobs/{final.id}/outputs/a", "manifest.json"]
@@ -280,7 +286,8 @@ def test_only_admins_read_it_and_a_download_is_recorded(
     put(store, project, f"jobs/{job.id}/outputs/a")
     run(db_session, store, project)
     archive = result_archive.for_project(db_session, project)
-    (row,) = result_archive.list_files(db_session, admin, archive)
+    row, manifest = result_archive.list_files(db_session, admin, archive)
+    assert manifest.name == "manifest.json"
 
     for actor in (member, reviewer):
         with pytest.raises(NotAllowed):
@@ -290,7 +297,7 @@ def test_only_admins_read_it_and_a_download_is_recorded(
         with pytest.raises(NotAllowed):
             result_archive.download_url(db_session, store, actor, archive=archive, file_id=row.id)
         with pytest.raises(NotAllowed):
-            result_archive.remove(db_session, store, actor, archive=archive, reason="x", now=NOW)
+            result_archive.remove(db_session, actor, archive=archive, reason="x", now=NOW)
 
     url = result_archive.download_url(db_session, store, admin, archive=archive, file_id=row.id)
     assert f"archive/{project.id}/jobs/{job.id}/outputs/a" in url
@@ -308,13 +315,17 @@ def test_an_admin_removes_an_archive(db_session, member, admin, approved, comple
     run(db_session, store, project)
     archive = result_archive.for_project(db_session, project)
 
-    result_archive.remove(db_session, store, admin, archive=archive, reason="the team asked", now=NOW)
+    result_archive.remove(db_session, admin, archive=archive, reason="the team asked", now=NOW)
+    assert not result_archive.is_kept(db_session, project)
+    store.create_multipart_upload(f"archive/{project.id}/half")
 
+    assert result_archive.purge_removed(db_session, store) == 2
+    assert store.multipart_uploads == {}
     assert names(store, "archive/") == []
     assert result_archive.list_files(db_session, admin, archive) == []
     assert archive.state is ResultArchiveState.REMOVED
     with pytest.raises(InvalidState):
-        result_archive.remove(db_session, store, admin, archive=archive, reason="again", now=NOW)
+        result_archive.remove(db_session, admin, archive=archive, reason="again", now=NOW)
 
 
 def test_removing_before_the_date_lets_the_files_be_deleted(db_session, member, admin, approved, complete) -> None:
@@ -323,7 +334,7 @@ def test_removing_before_the_date_lets_the_files_be_deleted(db_session, member, 
     store = FakeObjectStore()
     put(store, project, f"jobs/{job.id}/outputs/a")
     archive = result_archive.for_project(db_session, project)
-    result_archive.remove(db_session, store, admin, archive=archive, reason="the team asked", now=NOW)
+    result_archive.remove(db_session, admin, archive=archive, reason="the team asked", now=NOW)
 
     assert run(db_session, store, project) == (0, [])
     assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == [project.id]
@@ -387,3 +398,64 @@ def test_the_code_a_real_run_used_outlives_the_code_cleanup(db_session, member, 
 
     storage_cleanup.prune_code_inputs(db_session, store, now=NOW)
     assert names(store, f"projects/{approved.id}/inputs/code/") == ["ran/t.py"]
+
+
+def test_keeping_only_final_runs_never_archives_nothing(db_session, member, admin, approved, complete) -> None:
+    job = make_job(db_session, approved, member, final_run_at=NOW)
+    project = complete(approved)
+    store = FakeObjectStore()
+    put(store, project, f"jobs/{job.id}/outputs/a", b"12345")
+    run(db_session, store, project, cap=1)
+    archive = result_archive.for_project(db_session, project)
+    result_archive.decide(db_session, admin, archive=archive, final_only=True, reason="space")
+    job.final_run_at = None
+    db_session.flush()
+
+    assert run(db_session, store, project, cap=1) == (0, [])
+    assert archive.state is ResultArchiveState.NEEDS_DECISION
+    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == []
+
+
+def test_switching_it_off_keeps_the_code_already_promised(db_session, member, approved, complete, monkeypatch) -> None:
+    long_ago = NOW - timedelta(days=90)
+    make_job(db_session, approved, member, input_names=["code/ran/t.py"], queued_at=long_ago)
+    project = complete(approved)
+    monkeypatch.setattr(get_settings(), "result_archive_enabled", False)
+    store = FakeObjectStore()
+    put(store, project, "inputs/code/ran/t.py", modified=long_ago)
+
+    assert storage_cleanup.prune_code_inputs(db_session, store, now=NOW) == 0
+    assert run(db_session, store, project) == (1, [])
+    assert "inputs/code/ran/t.py" in names(store, result_archive.archive_prefix(project.id))
+
+
+def test_an_original_that_changed_after_its_copy_is_copied_again(
+    db_session, member, approved, complete, monkeypatch
+) -> None:
+    job = make_job(db_session, approved, member)
+    project = complete(approved)
+    store = FakeObjectStore()
+    name = f"jobs/{job.id}/outputs/a"
+    put(store, project, name, b"old")
+    db_session.commit()
+    real = store.delete
+
+    def refuse(key):
+        raise StorageUnavailableError("down")
+
+    monkeypatch.setattr(store, "delete", refuse)
+    assert run(db_session, store, project)[0] == 0
+    monkeypatch.setattr(store, "delete", real)
+    put(store, project, name, b"newer")
+
+    assert run(db_session, store, project) == (1, [])
+    assert store.read_prefix(result_archive.archive_prefix(project.id) + name, 9) == b"newer"
+
+
+def test_nobody_is_told_results_are_kept_when_they_are_not(db_session, member, approved, complete, monkeypatch) -> None:
+    make_job(db_session, approved, member)
+    monkeypatch.setattr(get_settings(), "result_archive_enabled", False)
+    project = complete(approved)
+    monkeypatch.setattr(get_settings(), "result_archive_enabled", True)
+    assert not result_archive.is_kept(db_session, project)
+    assert result_archive.projects_to_remind(db_session) == []

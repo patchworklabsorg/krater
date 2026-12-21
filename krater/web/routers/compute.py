@@ -791,7 +791,7 @@ def job_page(
             and job.state is ComputeJobState.RUNNING
             and job.end_requested_at is None,
             "can_rerun": is_team and actor.is_member,
-            "can_mark_final": result_archive.enabled() and result_archive.can_mark(actor, job),
+            "can_mark_final": result_archive.enabled() and result_archive.can_mark(db_session, actor, job),
             "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
             "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,
@@ -875,7 +875,7 @@ def project_files_page(
             "areas": project_files.JOB_AREAS,
             "finished_files_days": compute_settings.org_limits(db_session).finished_files_days,
             # The notice for a project still going, and for one that finished: only a completed one is archived.
-            "results_archived": result_archive.for_project(db_session, project) is not None
+            "results_archived": result_archive.is_kept(db_session, project)
             if project.finished_at is not None
             else result_archive.enabled(),
         },

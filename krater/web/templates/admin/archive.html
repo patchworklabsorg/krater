@@ -22,7 +22,7 @@
   <section class="card" aria-labelledby="decide">
     <h2 id="decide">Over the size cap</h2>
     <p>These results come to {{ archive.measured_bytes | filesize }}, and the cap is {{ max_gb }} GB. Nothing is deleted
-      until you decide.</p>
+      until you decide. Moving them needs up to the same space again for a while, so check the free storage first.</p>
     <form method="post" action="/admin/archives/{{ archive.id }}/decide" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label><input type="radio" name="keep" value="all" required> Keep everything</label>

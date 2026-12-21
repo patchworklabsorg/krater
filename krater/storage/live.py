@@ -156,6 +156,8 @@ class S3ObjectStore:
             if _is_not_found(exc):
                 return None
             raise StorageUnavailableError(f"could not head {key!r}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageUnavailableError(f"could not head {key!r}: {exc}") from exc
         return ObjectMeta(size_bytes=int(response["ContentLength"]), content_type=response.get("ContentType"))
 
     def read_prefix(self, key: str, n: int) -> bytes | None:
@@ -185,7 +187,7 @@ class S3ObjectStore:
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         try:
             self._internal.put_object(Bucket=self._bucket, Key=key, Body=content, ContentType=content_type)
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
 
     @contextmanager
@@ -213,7 +215,7 @@ class S3ObjectStore:
     def delete(self, key: str) -> None:
         try:
             self._internal.delete_object(Bucket=self._bucket, Key=key)
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not delete {key!r}: {exc}") from exc
 
     def presign_put(self, key: str, *, content_length: int, expires: int = DEFAULT_UPLOAD_EXPIRES_SECONDS) -> str:

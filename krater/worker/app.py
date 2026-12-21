@@ -422,9 +422,11 @@ def result_archive_run(timestamp: int) -> None:
     deadline = time.monotonic() + RESULT_ARCHIVE_SECONDS
     session = get_sessionmaker()()
     try:
+        store = get_compute_store()
+        result_archive.purge_removed(session, store)
         done, failed = result_archive.run_due(
             session,
-            get_compute_store(),
+            store,
             now=now,
             cap_bytes=get_settings().result_archive_max_gb * 1024**3,
             stop=lambda: time.monotonic() > deadline,

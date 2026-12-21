@@ -17,7 +17,7 @@ from krater.db import get_session
 from krater.services import result_archive
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, ValidationFailed
-from krater.storage import ObjectStore, StorageError, get_compute_store
+from krater.storage import ObjectStore, get_compute_store
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash
@@ -71,10 +71,9 @@ def download(archive_id: uuid.UUID, file_id: uuid.UUID, db_session: Db, actor: A
 def _change(request: Request, db_session: Session, archive_id: uuid.UUID, change, done: str) -> RedirectResponse:
     try:
         change()
-    except (InvalidState, ValidationFailed, StorageError) as exc:
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        storage = "Storage didn't answer. Try again in a minute."
-        flash(request, storage if isinstance(exc, StorageError) else exc.message, "error")
+        flash(request, exc.message, "error")
     else:
         db_session.commit()
         flash(request, done, "success")
@@ -106,12 +105,11 @@ def remove(
     archive_id: uuid.UUID,
     db_session: Db,
     actor: Admin,
-    store: Store,
     reason: Annotated[str, Form()] = "",
 ):
     archive = result_archive.get_archive(db_session, actor, archive_id)
 
     def change() -> None:
-        result_archive.remove(db_session, store, actor, archive=archive, reason=reason, now=datetime.now(UTC))
+        result_archive.remove(db_session, actor, archive=archive, reason=reason, now=datetime.now(UTC))
 
-    return _change(request, db_session, archive_id, change, "Removed.")
+    return _change(request, db_session, archive_id, change, "Removed. The worker deletes its files within the hour.")

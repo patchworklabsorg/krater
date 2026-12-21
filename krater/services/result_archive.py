@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 AREAS = ("outputs", "checkpoints", "logs")
 MANIFEST = "manifest.json"
+_READ_BYTES = 1024 * 1024
 #: An admin's download link works this long.
 DOWNLOAD_EXPIRES_SECONDS = 15 * 60
 
@@ -66,7 +67,6 @@ REMINDER = (
 
 #: States in which the project's files must not be deleted yet.
 UNFINISHED = (ResultArchiveState.PENDING, ResultArchiveState.NEEDS_DECISION)
-_REMINDED = (ProjectStatus.PENDING_COMPLETION_REVIEW, ProjectStatus.COMPLETED)
 
 
 def archive_prefix(project_id: uuid.UUID) -> str:
@@ -95,7 +95,14 @@ def _runs(session: Session, project: Project) -> list[ComputeJob]:
     )
 
 
-def can_mark(actor: Actor, job: ComputeJob) -> bool:
+def _marks_open(session: Session, project: Project) -> bool:
+    """Whether final run marks may still change. Not once an admin chose to keep only the marked runs: the marks then
+    say what is deleted. Nor once the results have moved."""
+    archive = for_project(session, project)
+    return archive is None or (archive.state in UNFINISHED and not archive.final_runs_only)
+
+
+def can_mark(session: Session, actor: Actor, job: ComputeJob) -> bool:
     return (
         (actor.is_admin or teams.on_team(job.project, actor.user.id))
         and job.kind is ComputeJobKind.JOB
@@ -103,14 +110,19 @@ def can_mark(actor: Actor, job: ComputeJob) -> bool:
         and job.state in FINISHED_JOB_STATES
         and job.project.status is not ProjectStatus.WITHDRAWN
         and job.project.files_deleted_at is None
+        and _marks_open(session, job.project)
     )
 
 
 def _set_final(session: Session, actor: Actor, job: ComputeJob, value: datetime | None) -> ComputeJob:
     if not (actor.is_admin or teams.on_team(job.project, actor.user.id)):
         raise NotAllowed("Only the project's team or an admin can mark its final run.")
-    if not can_mark(actor, job):
-        raise InvalidState("Only a finished job whose files are still stored can be marked, and not a smoke test.")
+    archive = for_project(session, job.project)
+    if archive is not None:
+        # An admin's decision may be reading the marks now.
+        session.refresh(archive, with_for_update=True)
+    if not can_mark(session, actor, job):
+        raise InvalidState("This job's final run mark can't be changed (any more).")
     job.final_run_at = value
     session.flush()
     return job
@@ -135,10 +147,15 @@ def needs_final_run(session: Session, project: Project) -> bool:
 
 
 def projects_to_remind(session: Session) -> list[Project]:
-    """Projects in completion review, or completed with their files still there, with no run marked final."""
+    """Projects with no run marked final whose results are, or will be, archived: in completion review with the archive
+    on, or completed with an archive that hasn't been made yet."""
+    waiting = sa.exists().where(ResultArchive.project_id == Project.id, ResultArchive.state.in_(UNFINISHED))
+    due = sa.and_(Project.status == ProjectStatus.COMPLETED, waiting)
+    if enabled():
+        due = sa.or_(due, Project.status == ProjectStatus.PENDING_COMPLETION_REVIEW)
     projects = session.scalars(
         sa.select(Project)
-        .where(Project.status.in_(_REMINDED), Project.files_deleted_at.is_(None))
+        .where(due, Project.files_deleted_at.is_(None))
         .order_by(Project.files_delete_on.asc().nulls_last(), Project.created_at)
     )
     return [project for project in projects if needs_final_run(session, project)]
@@ -164,11 +181,28 @@ def for_project(session: Session, project: Project) -> ResultArchive | None:
     return session.scalar(sa.select(ResultArchive).where(ResultArchive.project_id == project.id))
 
 
+def is_kept(session: Session, project: Project) -> bool:
+    """Whether admins have, or will have, a copy of the finished project's results: what the team is told."""
+    archive = for_project(session, project)
+    return archive is not None and archive.state is not ResultArchiveState.REMOVED
+
+
+def code_folder(input_name: str) -> str | None:
+    """`code/<hash>/` for an input that is a `--code` folder or something in one; None for any other input."""
+    parts = input_name.split("/")
+    return f"code/{parts[1]}/" if len(parts) > 1 and parts[0] == "code" and parts[1] else None
+
+
+def promised(session: Session) -> set[uuid.UUID]:
+    """The projects whose archive is promised and not made: the code their runs used must stay until it is."""
+    return set(session.scalars(sa.select(ResultArchive.project_id).where(ResultArchive.state.in_(UNFINISHED))))
+
+
 def _results(store: ObjectStore, project: Project, runs: list[ComputeJob]) -> list[tuple[str, ListedObject]]:
     """The files to keep, as `(name under the project's prefix, object)`."""
     wanted = [f"jobs/{job.id}/{area}/" for job in runs for area in AREAS]
-    code = {name for job in runs for name in job.input_names or () if name.startswith("code/")}
-    wanted += [f"inputs/{name.rstrip('/')}/" for name in sorted(code)]
+    code = {folder for job in runs for name in job.input_names or () if (folder := code_folder(name))}
+    wanted += [f"inputs/{folder}" for folder in sorted(code)]
     if not wanted:
         return []
     prefix = f"projects/{project.id}/"
@@ -192,14 +226,17 @@ class _Hashing:
 
 
 def _copy(store: ObjectStore, source: ListedObject, target: str) -> str:
-    """Copy `source` to `target`, check the copy's size, and return the sha256 of what was read."""
+    """Copy `source` to `target`, read the copy back to check it, and return its sha256."""
     with store.open_stream(source.key) as body:
         reader = _Hashing(body)
         store.put_stream(target, reader, size_bytes=source.size_bytes)
-    copied = store.head(target)
-    if reader.size != source.size_bytes or copied is None or copied.size_bytes != source.size_bytes:
+    with store.open_stream(target) as body:
+        copy = _Hashing(body)
+        while copy.read(_READ_BYTES):
+            pass
+    if not reader.size == copy.size == source.size_bytes or copy.sha256.digest() != reader.sha256.digest():
         raise StorageError(f"the copy of {source.key!r} is not complete")
-    return reader.sha256.hexdigest()
+    return copy.sha256.hexdigest()
 
 
 def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[ResultArchiveFile], now: datetime) -> bytes:
@@ -244,6 +281,21 @@ def _files(session: Session, archive: ResultArchive) -> list[ResultArchiveFile]:
     )
 
 
+def _keep(
+    session: Session,
+    archive: ResultArchive,
+    row: ResultArchiveFile | None,
+    name: str,
+    size_bytes: int,
+    sha256: str,
+    now: datetime,
+) -> None:
+    if row is None:
+        row = ResultArchiveFile(archive_id=archive.id, name=name)
+        session.add(row)
+    row.size_bytes, row.sha256, row.archived_at = size_bytes, sha256, now
+
+
 def _lock_pending(session: Session, archive: ResultArchive) -> bool:
     """Lock the row until the next commit, and say whether the archive is still wanted: an admin may have removed it
     since the last file."""
@@ -268,9 +320,19 @@ def _archive_one(
     runs = _runs(session, project)
     if archive.final_runs_only:
         runs = [job for job in runs if job.final_run_at is not None]
+        if not runs:  # nothing to keep would mean deleting everything: ask again
+            archive.state, archive.final_runs_only, archive.allow_over_cap = (
+                ResultArchiveState.NEEDS_DECISION,
+                False,
+                False,
+            )
+            session.commit()
+            return False
     results = _results(store, project, runs)
-    kept = {row.name: row.size_bytes for row in _files(session, archive)}
-    total = sum(kept.values()) + sum(item.size_bytes for name, item in results if name not in kept)
+    kept = {row.name: row for row in _files(session, archive)}
+    still = {name for name, _ in results}
+    total = sum(item.size_bytes for _, item in results)
+    total += sum(row.size_bytes for name, row in kept.items() if name not in still)
     archive.measured_bytes = total
     if total > cap_bytes and not archive.allow_over_cap:
         archive.state = ResultArchiveState.NEEDS_DECISION
@@ -288,13 +350,9 @@ def _archive_one(
         if stop() or not _lock_pending(session, archive):
             session.commit()
             return False
-        if name not in kept:
-            digest = _copy(store, item, target + name)
-            session.add(
-                ResultArchiveFile(
-                    archive_id=archive.id, name=name, size_bytes=item.size_bytes, sha256=digest, archived_at=now
-                )
-            )
+        # A file with a row whose original is still here (a delete that failed) is copied again: it may have changed.
+        digest = _copy(store, item, target + name)
+        _keep(session, archive, kept.get(name), name, item.size_bytes, digest, now)
         session.commit()
         # Only now, with the copy checked and its row committed.
         store.delete(item.key)
@@ -302,13 +360,31 @@ def _archive_one(
         session.commit()
         return False
     files = _files(session, archive)
-    store.put_bytes(target + MANIFEST, _manifest(archive, runs, files, now), content_type="application/json")
+    manifest = _manifest(archive, runs, files, now)
+    store.put_bytes(target + MANIFEST, manifest, content_type="application/json")
+    _keep(session, archive, None, MANIFEST, len(manifest), hashlib.sha256(manifest).hexdigest(), now)
     archive.state = ResultArchiveState.ARCHIVED
     archive.archived_at = now
     archive.last_error = None
     audit.record(session, None, AUDIT_ARCHIVED, project=project, payload={"objects": len(files), "bytes": total})
     session.commit()
     return True
+
+
+def purge_removed(session: Session, store: ObjectStore) -> int:
+    """Delete the stored files of removed archives, and any unfinished copy. Safe to run again after an error."""
+    gone = 0
+    ids = session.scalars(
+        sa.select(ResultArchive.project_id).where(ResultArchive.state == ResultArchiveState.REMOVED)
+    ).all()
+    for project_id in ids:
+        prefix = archive_prefix(project_id)
+        for item in store.list_prefix(prefix):
+            store.delete(item.key)
+            gone += 1
+        for upload in store.list_multipart_uploads(prefix):
+            store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+    return gone
 
 
 def run_due(
@@ -425,19 +501,16 @@ def decide(session: Session, actor: Actor, *, archive: ResultArchive, final_only
     )
 
 
-def remove(
-    session: Session, store: ObjectStore, actor: Actor, *, archive: ResultArchive, reason: str, now: datetime
-) -> None:
-    """Delete an archive for good, for example when the team asks. Before its files were moved this only cancels it,
-    and the project's files are deleted on their date. The caller commits."""
+def remove(session: Session, actor: Actor, *, archive: ResultArchive, reason: str, now: datetime) -> None:
+    """Remove an archive for good, for example when the team asks. Nobody can open its files from now on, and
+    the worker deletes them (`purge_removed`). Before its files were moved this only cancels it, and the project's files
+    are deleted on their date. The caller commits."""
     _require_admin(actor)
     reason = _reason(reason)
     _lock_now(session, archive)
     if archive.state is ResultArchiveState.REMOVED:
         raise InvalidState("This archive is already removed.")
-    removed = store.list_prefix(archive_prefix(archive.project_id))
-    for item in removed:
-        store.delete(item.key)
+    removed = _files(session, archive)
     session.execute(sa.delete(ResultArchiveFile).where(ResultArchiveFile.archive_id == archive.id))
     archive.state = ResultArchiveState.REMOVED
     archive.removed_at = now

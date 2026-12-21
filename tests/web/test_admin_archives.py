@@ -76,7 +76,8 @@ def test_an_admin_downloads_and_removes(client, db_session, login_as, archive, s
     client.post(f"/admin/archives/{row.id}/remove", data=data)
     assert row.state is ResultArchiveState.ARCHIVED  # no reason
     client.post(f"/admin/archives/{row.id}/remove", data={**data, "reason": "the team asked"})
-    assert row.state is ResultArchiveState.REMOVED and store.list_prefix("archive/") == []
+    assert row.state is ResultArchiveState.REMOVED
+    assert "jobs/j/outputs/a.pt" not in client.get(f"/admin/archives/{row.id}").text
 
 
 def test_an_admin_decides_on_one_over_the_cap(client, db_session, login_as, archive) -> None:

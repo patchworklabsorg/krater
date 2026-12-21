@@ -11,6 +11,7 @@ import json
 import boto3
 import pytest
 from botocore.client import Config as BotoConfig
+from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
@@ -336,3 +337,27 @@ def test_list_and_abort_multipart_uploads(clients) -> None:
         store.abort_multipart_upload("projects/a/old", upload_id="u1")
 
     assert [(u.key, u.upload_id, u.initiated) for u in uploads] == [("projects/a/old", "u1", None)]
+
+
+def test_a_connection_failure_is_a_storage_error(clients, monkeypatch) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+
+    def down(*args, **kwargs):
+        raise EndpointConnectionError(endpoint_url="http://internal-storage:8333")
+
+    monkeypatch.setattr(internal, "_make_api_call", down)
+
+    def stream() -> None:
+        with store.open_stream("k"):
+            pass
+
+    for call in (
+        lambda: store.head("k"),
+        lambda: store.delete("k"),
+        lambda: store.put_bytes("k", b""),
+        lambda: store.put_stream("k", io.BytesIO(b"x"), size_bytes=1),
+        stream,
+    ):
+        with pytest.raises(StorageUnavailableError):
+            call()

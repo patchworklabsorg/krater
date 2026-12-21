@@ -63,20 +63,23 @@ CODE_LOOKBACK = timedelta(days=60)
 def prune_code_inputs(session: Session, store: ObjectStore, *, now: datetime) -> int:
     """Delete the `code/<hash>/` input folders that no unfinished job asks for and whose newest file is older than
     `CODE_KEEP`. Returns how many folders went. A folder whose files carry no time is kept."""
-    # With the result archive on, the code every real run used is kept with its results (`result_archive`), so every
-    # job counts.
-    archiving = result_archive.enabled()
+    # The code every real run used is kept with its results (`result_archive`) while the archive is on, and for a
+    # project already promised one whatever the switch says now. Those projects' jobs count however old.
+    archiving, promised = result_archive.enabled(), result_archive.promised(session)
     # Every unfinished job counts, however old; recent jobs only say which projects to look at.
     recent = sa.or_(ComputeJob.queued_at >= now - CODE_LOOKBACK, ComputeJob.state.not_in(FINISHED_JOB_STATES))
-    jobs = session.scalars(sa.select(ComputeJob).where(sa.true() if archiving else recent)).all()
+    jobs = session.scalars(
+        sa.select(ComputeJob).where(sa.true() if archiving else sa.or_(recent, ComputeJob.project_id.in_(promised)))
+    ).all()
     projects: dict[uuid.UUID, set[str]] = {}
     for job in jobs:
         code = {name for name in job.input_names or () if name.startswith(CODE_PREFIX)}
         if not code:
             continue
         used = projects.setdefault(job.project_id, set())
-        if (archiving and not job.smoke_minutes) or job.state not in FINISHED_JOB_STATES:
-            used.update(name.rstrip("/") + "/" for name in code)
+        kept = (archiving or job.project_id in promised) and not job.smoke_minutes
+        if kept or job.state not in FINISHED_JOB_STATES:
+            used.update(folder for name in code if (folder := result_archive.code_folder(name)))
     gone = 0
     for project_id, used in projects.items():
         prefix = runner_api.inputs_prefix(project_id)
