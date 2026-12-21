@@ -399,6 +399,45 @@ def test_a_compute_halt_after_the_build_doesnt_use_up_the_max_wait(
     assert job.queued_at == NOW + timedelta(hours=2)
 
 
+def test_jobs_that_waited_for_one_import_start_in_the_order_they_were_submitted(
+    db_session,
+    member,
+    project,
+    fake,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    later = _submit(db_session, member, project, registry, name="later")
+    first = _submit(db_session, member, project, registry, name="first")
+    _import(db_session, registry, now=NOW + timedelta(hours=1))
+    # Written in the other order, one at a time, so that a query without the tie-breaker can't pass by luck.
+    for job, submitted in ((later, NOW + timedelta(minutes=1)), (first, NOW)):
+        db_session.refresh(job)
+        job.created_at = submitted
+        db_session.commit()
+    assert later.queued_at == first.queued_at
+
+    started = []
+
+    class Recorder(scheduler.Scheduler):
+        def _start_one(self, job, taken):
+            started.append(job.name)
+            return False
+
+    Recorder(
+        db_session,
+        fake.client(),
+        SETTINGS,
+        now=NOW + timedelta(hours=1),
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        registry=registry,
+        provider=providers.registered()["cloud"],
+    )._start_queued()
+    assert started == ["first", "later"]
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_run_that_another_took_over_from_changes_nothing(
     db_session,

@@ -1863,7 +1863,8 @@ class Scheduler:
         stmt = (
             sa.select(ComputeJob)
             .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
-            .order_by(ComputeJob.queued_at)
+            # Jobs that waited for one image import all got its end as `queued_at`.
+            .order_by(ComputeJob.queued_at, ComputeJob.created_at)
         )
         taken: set[str] = set()
         try:
