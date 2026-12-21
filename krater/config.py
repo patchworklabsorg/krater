@@ -314,8 +314,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _imports_need_pinning(self) -> Settings:
-        # With imports on, every machine runs exactly the digest its job was queued with, on every provider. Turn
-        # pinning on first (docs/compute/images.md, "Before turning pinning on").
+        # A SIF is one exact digest. The same image on a Docker provider must be a digest too, not whatever a tag points
+        # to, so turn pinning on first (docs/compute/images.md, "Before turning pinning on").
         if self.compute_image_imports and not self.compute_pin_image_digest:
             raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
         return self

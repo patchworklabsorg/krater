@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import boto3
 from boto3.exceptions import Boto3Error, S3UploadFailedError
@@ -82,7 +83,7 @@ class S3ObjectStore:
         bucket: str | None = None,
         internal_client: Any = None,
         public_client: Any = None,
-        anonymous_client: Any = None,
+        anonymous_clients: list[Any] | None = None,
     ) -> None:
         self._bucket = bucket or settings.s3_bucket
         self._internal = (
@@ -94,8 +95,21 @@ class S3ObjectStore:
             else self._build_client(settings, settings.s3_public_endpoint_url)
         )
 
-        self._anonymous = anonymous_client
-        self._endpoint_url, self._region = settings.s3_endpoint_url, settings.s3_region
+        self._anonymous = anonymous_clients if anonymous_clients is not None else self._anonymous_clients(settings)
+
+    @staticmethod
+    def _anonymous_clients(settings: Settings) -> list[Any]:
+        """Clients without a login, for each address the bucket answers on. A proxy at the public one could serve what
+        the storage itself refuses. A loopback public address (development) is left out: no one else can reach it, nor
+        can a worker in a container."""
+        endpoints = {settings.s3_endpoint_url}
+        if urlsplit(settings.s3_public_endpoint_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+            endpoints.add(settings.s3_public_endpoint_url)
+        config = BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"})
+        return [
+            boto3.client("s3", endpoint_url=url, region_name=settings.s3_region, config=config)
+            for url in sorted(endpoints)
+        ]
 
     @staticmethod
     def _build_client(settings: Settings, endpoint_url: str) -> Any:
@@ -227,16 +241,12 @@ class S3ObjectStore:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
 
     def refuses_anonymous_reads(self, key: str) -> bool:
-        if self._anonymous is None:
-            self._anonymous = boto3.client(
-                "s3",
-                endpoint_url=self._endpoint_url,
-                region_name=self._region,
-                config=BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"}),
-            )
         self.put_bytes(key, b"")
+        return all(self._refuses(client, key) for client in self._anonymous)
+
+    def _refuses(self, client: Any, key: str) -> bool:
         try:
-            self._anonymous.get_object(Bucket=self._bucket, Key=key)
+            client.get_object(Bucket=self._bucket, Key=key)
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (401, 403):
                 return True

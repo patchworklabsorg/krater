@@ -25,7 +25,7 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 
 import sqlalchemy as sa
@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater.config import Settings
-from krater.models import ImageImport
+from krater.models import ComputeJob, ComputeJobState, ImageImport
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import Registry, RegistryError, parse_reference
 from krater.storage import ObjectStore, StorageError
@@ -44,14 +44,19 @@ logger = logging.getLogger(__name__)
 IMAGES_PREFIX = "images/"
 #: The empty object each import asks for without a login before it writes anything.
 PRIVACY_CHECK_KEY = f"{IMAGES_PREFIX}privacy-check"
-#: Tries before an import fails its jobs: a registry or the storage can be down for a while.
-MAX_ATTEMPTS = 3
+#: How long to wait after each failed try, since a registry or the storage can be down for a while. The try after the
+#: last wait fails the import, and its jobs.
+RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30), timedelta(hours=1))
+MAX_ATTEMPTS = len(RETRY_AFTER) + 1
 #: The longest one tool may run: a 10 GB CUDA image downloads and builds in well under this on a normal link.
 TOOL_TIMEOUT_SECONDS = 3 * 60 * 60
 #: How much of a tool's error output an import keeps.
 ERROR_CHARS = 500
 #: What a tool sees of the worker's environment, which holds its secrets.
-PASSED_ENV = ("PATH", "LANG", "SSL_CERT_FILE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+PASSED_ENV = (
+    *("PATH", "LANG", "SSL_CERT_FILE"),
+    *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"),
+)
 
 
 class ImportFailed(Exception):
@@ -64,8 +69,10 @@ class Builder(Protocol):
         ...
 
 
-def sif_key(project_id: uuid.UUID, digest: str) -> str:
-    return f"{IMAGES_PREFIX}{project_id}/{digest.removeprefix('sha256:')}.sif"
+def sif_key(project_id: uuid.UUID, digest: str, sif_sha256: str) -> str:
+    """Named by its own checksum too: two builds of one image differ, and a later one never replaces the file that a
+    ready import's `sif_sha256` describes."""
+    return f"{IMAGES_PREFIX}{project_id}/{digest.removeprefix('sha256:')}/{sif_sha256}.sif"
 
 
 def request(session: Session, project_id: uuid.UUID, image: str, digest: str, *, now: datetime) -> ImageImport:
@@ -90,7 +97,7 @@ def request(session: Session, project_id: uuid.UUID, image: str, digest: str, *,
         .with_for_update()
     ).one()
     if row.state == IMPORT_FAILED:
-        row.state, row.attempts, row.error, row.finished_at = IMPORT_PENDING, 0, None, None
+        row.state, row.attempts, row.error, row.finished_at, row.next_try_at = IMPORT_PENDING, 0, None, None, None
         row.source_image = image
     return row
 
@@ -106,10 +113,16 @@ def run_next(
 ) -> ImageImport | None:
     """Import the oldest pending image, if any. The worker's `image_import` task runs one at a time (its lock), so no
     row lock is held through a build that can take many minutes. Any error counts as a failed try, so one image can't
-    hold up the rest; a try that never finished (the worker was stopped) counts too. `clock` is read again when the
-    try ends: a job's max wait starts then. Commits."""
+    hold up the rest; a try that never finished (the worker was stopped) counts too. A run that another took over from
+    (its worker looked dead) writes nothing. `clock` is read again when the try ends. Commits."""
     row = session.scalars(
-        sa.select(ImageImport).where(ImageImport.state == IMPORT_PENDING).order_by(ImageImport.created_at).limit(1)
+        sa.select(ImageImport)
+        .where(
+            ImageImport.state == IMPORT_PENDING,
+            sa.or_(ImageImport.next_try_at.is_(None), ImageImport.next_try_at <= clock()),
+        )
+        .order_by(ImageImport.created_at)
+        .limit(1)
     ).first()
     if row is None:
         return None
@@ -119,22 +132,47 @@ def run_next(
         session.commit()
         return row
     row.attempts += 1
+    attempt = row.attempts
     session.commit()
     try:
         sif = _build(row, builder, store, registry, settings)
     except Exception as exc:
+        if not _still_ours(session, row, attempt):
+            return None
         # The log names the import, not the image or the tool's words: those stay on the row.
         logger.warning("krater.image_import: import %s, try %d failed (%s)", row.id, row.attempts, type(exc).__name__)
         row.error = _reason(exc).replace("\x00", "")[:ERROR_CHARS]
         if row.attempts >= MAX_ATTEMPTS:
             row.state, row.finished_at = IMPORT_FAILED, clock()
+        else:
+            row.next_try_at = clock() + RETRY_AFTER[row.attempts - 1]
         session.commit()
         return row
+    if not _still_ours(session, row, attempt):
+        return None
     row.state, row.finished_at, row.error = IMPORT_READY, clock(), None
     row.sif_key, row.sif_sha256, row.sif_bytes = sif
+    # A job's max wait is for offers, and it can't look for one until now. `queued_at` starts that wait (as when a
+    # compute halt ends, `krater.services.compute_halt`).
+    session.execute(
+        sa.update(ComputeJob)
+        .where(ComputeJob.image_import_id == row.id, ComputeJob.state == ComputeJobState.QUEUED)
+        .values(queued_at=sa.func.greatest(ComputeJob.queued_at, row.finished_at))
+        .execution_options(synchronize_session=False)
+    )
     session.commit()
     logger.info("krater.image_import: import %s ready", row.id)
     return row
+
+
+def _still_ours(session: Session, row: ImageImport, attempt: int) -> bool:
+    """Lock the import, and whether this try is still its latest."""
+    session.refresh(row, with_for_update=True)
+    if row.state == IMPORT_PENDING and row.attempts == attempt:
+        return True
+    logger.warning("krater.image_import: import %s, try %d was overtaken", row.id, attempt)
+    session.rollback()
+    return False
 
 
 def _reason(exc: Exception) -> str:
@@ -145,13 +183,11 @@ def _build(
     row: ImageImport, builder: Builder, store: ObjectStore, registry: Registry, settings: Settings
 ) -> tuple[str, str, int]:
     """The stored SIF's key, sha256 and size."""
-    if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
-        raise ImportFailed("The compute bucket answers without a login, so Krater won't put an image in it.")
+    _require_private(store)
     # The image checks at submit may have answered from the digest cache without asking this host, so the guard
     # against internal hosts runs again here, before the tool reaches it.
     registry.check_host(row.source_image)
     source = parse_reference(row.source_image).pinned(row.source_digest)
-    key = sif_key(row.project_id, row.source_digest)
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:
         path = os.path.join(work, "image.sif")
         builder.build_sif(source, path)
@@ -160,11 +196,18 @@ def _build(
             while chunk := file.read(1 << 20):
                 digest.update(chunk)
                 size += len(chunk)
+        key = sif_key(row.project_id, row.source_digest, digest.hexdigest())
+        _require_private(store)  # again: the build may have taken hours
         try:
             store.upload_file(key, path)
         except StorageError as exc:
             raise ImportFailed(f"Krater couldn't store the image's SIF: {exc}") from exc
     return key, digest.hexdigest(), size
+
+
+def _require_private(store: ObjectStore) -> None:
+    if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
+        raise ImportFailed("The compute bucket answers without a login, so Krater won't put an image in it.")
 
 
 @dataclass

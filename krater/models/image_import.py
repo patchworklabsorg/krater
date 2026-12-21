@@ -46,6 +46,8 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     # Why it failed, for admins: a tool's output can name hosts and images.
     error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    # After a failed try: when to try again.
+    next_try_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 

@@ -206,6 +206,18 @@ def test_jobs_stuck_behind_a_lock_open_an_alert(db_session: Session) -> None:
     assert "cleared" in _texts(slack)[-1]
 
 
+def test_an_image_import_waiting_behind_a_long_build_is_normal(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    slack = FakeSlackClient()
+    _job(db_session, "image_import", "todo", NOW - timedelta(hours=1))
+    running = _job(db_session, "image_import", "doing", NOW - timedelta(hours=2))
+    assert _watch(db_session, slack, NOW) == []
+
+    # With none running, no worker takes the `images` queue.
+    db_session.execute(sa.text("UPDATE procrastinate_jobs SET status = 'succeeded' WHERE id = :id"), {"id": running})
+    assert _watch(db_session, slack, NOW) == ["jobs_waiting"]
+
+
 def test_one_job_cut_off_by_its_worker_opens_an_alert(db_session: Session) -> None:
     _fresh_prices(db_session)
     slack = FakeSlackClient()
