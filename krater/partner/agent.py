@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import PartnerAssignment, PartnerMachine
+from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
 from krater.partner.client import AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
@@ -189,16 +189,20 @@ def poll(
         )
     }
     reported = {item.id for item in report.jobs}
-    # An ended job's GPUs are free once the agent stops reporting it.
+    # An ended job's GPUs are free once the agent stops reporting it, and held again if it reports the job after all
+    # (one it had lost track of): its processes still run on them.
+    stopping: set[int] = set()
     for row in session.scalars(
         sa.select(PartnerAssignment).where(
             PartnerAssignment.machine_id == machine.id,
             PartnerAssignment.ended_at.is_not(None),
-            PartnerAssignment.released_at.is_(None),
+            sa.or_(PartnerAssignment.released_at.is_(None), PartnerAssignment.id.in_(reported)),
         )
     ):
-        if row.id not in reported:
-            row.released_at = now
+        row.released_at = None if row.id in reported else now
+        if row.id in reported:
+            stopping.update(row.gpu_indexes)
+    started = _started(session, live)
     stop = []
     for item in report.jobs:
         row = live.get(item.id)
@@ -229,7 +233,10 @@ def poll(
             if row.id in reported:
                 stop.append(str(row.id))
             continue
-        if runner_sha256 is not None and row.running_at is None and row.launch.get("runner_sha256") != runner_sha256:
+        if row.agent_seen_at is None and stopping.intersection(row.gpu_indexes):
+            continue  # assigned while its GPUs looked free: the agent gets it once the old job is gone
+        ran = row.running_at is not None or row.id in started
+        if runner_sha256 is not None and not ran and row.launch.get("runner_sha256") != runner_sha256:
             # A deploy since the assignment: only the new runner can be downloaded.
             row.launch = {**row.launch, "runner_sha256": runner_sha256}
         job = {
@@ -239,7 +246,7 @@ def poll(
             "disk_gb": row.disk_gb,
             **{key: value for key, value in row.launch.items() if not key.startswith("sif_")},
             "runner_sha256": row.launch.get("runner_sha256"),
-            "sif": _sif(row, store, now),
+            "sif": _sif(row, store, now, link=not ran),
         }
         if row.launch_env is not None:
             job["env"] = row.launch_env
@@ -262,8 +269,20 @@ def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> boo
     return seen is not None and seen < previous_poll and now - seen >= LOST_AFTER
 
 
-def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime) -> dict[str, Any] | None:
-    """The job's image as the agent gets it: what to check the file against, and until the job runs a link to it.
+def _started(session: Session, live: dict[uuid.UUID, PartnerAssignment]) -> set[uuid.UUID]:
+    """The assignments in `live` whose runner has reported to Krater, whatever the agent says of them."""
+    if not live:
+        return set()
+    stmt = sa.select(ComputeInstance.provider_instance_id).where(
+        ComputeInstance.provider == "partner",
+        ComputeInstance.provider_instance_id.in_([str(key) for key in live]),
+        ComputeInstance.runner_starts > 0,
+    )
+    return {uuid.UUID(key) for key in session.scalars(stmt)}
+
+
+def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: bool) -> dict[str, Any] | None:
+    """The job's image as the agent gets it: what to check the file against, and until the job runs a `link` to it.
 
     The link is made for each answer and is nowhere else, neither in the database nor in the log: whoever has it can
     read a private image until it expires. It reads that one file, and only a live job's own machine gets it."""
@@ -271,7 +290,7 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime) -> dict[str,
     if key is None:
         return None
     url = None
-    if row.running_at is None:  # not `agent_phase`: a job that ran and says `starting` again has its image
+    if link:
         try:
             url = store.presign_download(key, expires=SIF_URL_SECONDS)
         except Exception as exc:  # noqa: BLE001 - the poll also says what to stop: storage must not break it

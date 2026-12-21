@@ -1193,6 +1193,39 @@ def test_cancelling_destroys_the_machine_on_the_next_pass(db_session, member, pr
     assert fake.instances == {}
 
 
+@pytest.mark.parametrize("was", ["starting", "paused"])
+def test_a_cancel_while_the_machine_comes_up_is_kept(
+    db_session, member, project, client, fake, monkeypatch, was
+) -> None:  # noqa: F811
+    """The cancel commits after the pass read the job, and before it writes that the machine runs."""
+    if was == "paused":
+        job, row = _running_job(db_session, member, project, client, fake)
+        fake.set_status(row.provider_instance_id, "stopped")
+        _pass(db_session, client, NOW + timedelta(minutes=6))
+        assert job.state is ComputeJobState.PAUSED
+    else:
+        job = _submit(db_session, member, project)
+        _pass(db_session, client)
+        row = _instance(db_session, job)
+    fake.set_status(row.provider_instance_id, "running")
+
+    def cancelled_meanwhile(self, *args):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return False
+
+    monkeypatch.setattr(scheduler.Scheduler, "_ending", cancelled_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=7))
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
+
+
 def test_a_destroy_vast_does_not_confirm_is_retried(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake)
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))

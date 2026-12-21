@@ -847,6 +847,10 @@ class Scheduler:
             self._destroy(row, "never started")
             return
         if seen.phase is Phase.RUNNING:
+            if row.state is not ComputeInstanceState.RUNNING and not self._still_active(job):
+                # Cancelled since this pass read it: writing that it runs would undo that.
+                self._destroy(row, f"job {job.state.value}")
+                return
             if row.state is ComputeInstanceState.PROVISIONING:
                 row.state = ComputeInstanceState.RUNNING
                 row.running_since = self.now
@@ -1061,10 +1065,12 @@ class Scheduler:
             found.append(each)
         return found
 
-    def _never_starts(self, row: ComputeInstance, job: ComputeJob, why: str) -> bool:
-        """Fail `job`, and end `row`, when too many attempts in a row ended before the runner started. An attempt that
-        no machine took up doesn't count: nothing was downloaded, so it says nothing about the job. `why` is how this
-        one ended, in words a member may read."""
+    def _never_starts(
+        self, row: ComputeInstance, job: ComputeJob, why: str, *, reason: str = ENDED_BY_PROVIDER
+    ) -> bool:
+        """Fail `job`, and end `row` for `reason`, when too many attempts in a row ended before the runner started. An
+        attempt that no machine took up doesn't count: nothing was downloaded, so it says nothing about the job. `why`
+        is how this one ended, in words a member may read."""
         if not self.downloads or row.runner_starts > 0 or row.last_provider_status == NOT_TAKEN_UP:
             return False
         ends = 1 + sum(
@@ -1082,7 +1088,7 @@ class Scheduler:
             now=self.now,
         )
         _event(self.session, job, "never_started", job.state_reason, now=self.now, instance=row)
-        self._destroy(row, ENDED_BY_PROVIDER)
+        self._destroy(row, reason)
         return True
 
     def _price_moved(self, row: ComputeInstance, job: ComputeJob, hourly: Decimal) -> bool:
@@ -1460,6 +1466,8 @@ class Scheduler:
             )
             self._destroy(row, FETCH_TOO_SLOW)
             return
+        if self._never_starts(row, job, f"the image download took over {limit}", reason=FETCH_TOO_SLOW):
+            return
         if self._destroy(row, FETCH_TOO_SLOW) and self._still_active(job):
             _requeue(self.session, job, "The image download took too long. Waiting to try it once more.", now=self.now)
 
@@ -1485,6 +1493,9 @@ class Scheduler:
                 now=self.now,
             )
             self._destroy(row, RUNNER_NOT_STARTED)
+            return
+        said = f"Krater's runner didn't start within {minutes} minutes"
+        if self._never_starts(row, job, said, reason=RUNNER_NOT_STARTED):
             return
         # Destroyed first, so the requeued job can't be rented back onto it in the same pass.
         if self._destroy(row, RUNNER_NOT_STARTED) and self._still_active(job):

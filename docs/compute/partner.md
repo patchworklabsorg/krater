@@ -202,7 +202,8 @@ The request:
   first poll without it. An agent that stops reporting a job too soon lets another job start on the same GPUs.
 - When two polls in a row leave out a job that the agent has reported, 60 seconds or more after its last report, Krater
   counts the job as lost: it ends it and queues it again. So the agent keeps its list of jobs on disk, and reads it
-  before the first poll after a restart.
+  before the first poll after a restart. If the agent reports a lost job after all, Krater answers `stop` and holds its
+  GPUs again until a poll leaves it out. A new job for those GPUs comes in an answer only after that.
 - A job that was `running` stays running for Krater, also when the agent says `starting` again. The same goes for a
   job whose runner has reported to Krater: the machine's word never holds off a job's runtime or spend cap.
 
@@ -237,8 +238,9 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 - `sha256` and `bytes` describe exactly the stored file. The agent checks both before every run, also for a file it
   already has, and may keep files between jobs by their `sha256`.
 - `url` is a presigned link that reads this one file. Krater makes a new one for each answer until the agent reports
-  the job `running`, and then sends `null`. It works for 5 minutes (`url_expires_at`). A download that has started goes
-  on after that; one that broke off continues with the link from the latest answer.
+  the job `running` or the job's runner reports to Krater, and then sends `null`. It works for 5 minutes
+  (`url_expires_at`). A download that has started goes on after that; one that broke off continues with the link from
+  the latest answer.
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
   not either. Only the machine that has the live job gets it. No storage key ever goes to a machine.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
@@ -256,8 +258,9 @@ its budget. A machine that stops polling is still lost after 5 minutes, and the 
   another machine of that site. It still gets the slow machine when nothing else is free.
 - **Other endings before the start.** Krater fails a job after 4 attempts in a row (`MAX_UNSTARTED_ENDS`) that ended
   after the agent had reported the job but before the runner started: the window closed, the partner took the machine
-  back, or the machine gave the job back or lost it. The job's reason names the last one. An attempt that the agent
-  never reported doesn't count, and an attempt that ran starts the count again.
+  back, the machine gave the job back or lost it, the download was too slow or the runner didn't start. The job's
+  reason names the last one. An attempt that the agent never reported doesn't count, and an attempt that ran starts the
+  count again.
 
 ## Usage
 

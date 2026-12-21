@@ -288,6 +288,43 @@ def test_a_job_the_agent_lost_is_moved_at_once_but_not_after_one_poll(db_session
     assert poll(db_session, sites, late + MINUTE, jobs=report(first, "starting"))["stop"] == [first["jobs"][0]["id"]]
 
 
+@pytest.mark.parametrize("assigned_before", [False, True])
+def test_a_lost_job_reported_again_holds_its_gpus_until_it_is_gone(
+    db_session, member, project, always, assigned_before
+) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+    poll(db_session, sites, NOW, gpus=1)
+    _run(db_session, client, NOW)
+    first = poll(db_session, sites, NOW + MINUTE, gpus=1)
+    poll(db_session, sites, NOW + MINUTE, gpus=1, jobs=report(first, "starting"))
+    poll(db_session, sites, NOW + 2 * MINUTE, gpus=1)
+    poll(db_session, sites, NOW + 3 * MINUTE, gpus=1)
+    _run(db_session, client, NOW + 3 * MINUTE)
+    old = db_session.get(PartnerAssignment, uuid.UUID(first["jobs"][0]["id"]))
+    assert old.ended_at is not None and job.state is ComputeJobState.QUEUED
+    poll(db_session, sites, NOW + 4 * MINUTE, gpus=1)
+    assert old.released_at is not None
+    if assigned_before:  # the next job got the GPU while it looked free
+        _run(db_session, client, NOW + 4 * MINUTE)
+        assert job.state is ComputeJobState.STARTING
+
+    # The agent finds the job after all: it still runs on the GPU.
+    for minute in (5, 6):
+        answer = poll(db_session, sites, NOW + minute * MINUTE, gpus=1, jobs=report(first, "starting"))
+        _run(db_session, client, NOW + minute * MINUTE)
+        assert answer["stop"] == [str(old.id)] and answer["jobs"] == []
+        assert old.released_at is None
+        assert job.state is (ComputeJobState.STARTING if assigned_before else ComputeJobState.QUEUED)
+
+    # Gone: the next job gets the GPU.
+    poll(db_session, sites, NOW + 7 * MINUTE, gpus=1)
+    assert old.released_at is not None
+    _run(db_session, client, NOW + 7 * MINUTE)
+    [given] = poll(db_session, sites, NOW + 8 * MINUTE, gpus=1)["jobs"]
+    assert given["id"] != str(old.id) and given["gpu_indexes"] == [0] and "env" in given
+
+
 def test_two_polls_in_quick_succession_dont_lose_a_job(db_session, member, project, always) -> None:
     sites, _, _ = always
     _, first = _started(db_session, member, project, always)
@@ -367,6 +404,37 @@ def test_a_job_whose_machines_keep_giving_it_back_fails(db_session, member, proj
 
     assert job.state is ComputeJobState.FAILED and len(job.instances) == scheduler.MAX_UNSTARTED_ENDS == 4
     assert "4 machines in a row" in job.state_reason and "gave the job back" in job.state_reason
+
+
+@pytest.mark.parametrize(
+    ("phase", "after", "reason", "said"),
+    [
+        ("starting", 3 * HOUR, scheduler.FETCH_TOO_SLOW, "download took over 3 hours"),
+        ("running", 30 * MINUTE, scheduler.RUNNER_NOT_STARTED, "runner didn't start"),
+    ],
+)
+def test_the_fourth_ending_fails_the_job_however_it_ends(
+    db_session, member, project, always, phase, after, reason, said
+) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+    for attempt in range(scheduler.MAX_UNSTARTED_ENDS - 1):
+        _end(db_session, sites, client, job, NOW + 5 * attempt * MINUTE, "interrupted")
+    start = NOW + 20 * MINUTE
+    poll(db_session, sites, start, gpus=1)
+    _run(db_session, client, start)
+    given = poll(db_session, sites, start + MINUTE, gpus=1)
+
+    now = start + MINUTE
+    while now <= start + after + MINUTE and job.is_active:
+        poll(db_session, sites, now, gpus=1, jobs=report(given, phase))
+        _run(db_session, client, now)
+        now += MINUTE if phase == "running" else 4 * MINUTE
+
+    assert job.state is ComputeJobState.FAILED, job.state_reason
+    assert len(job.instances) == scheduler.MAX_UNSTARTED_ENDS
+    assert job.instances[-1].destroy_reason == reason
+    assert "4 machines in a row" in job.state_reason and said in job.state_reason
 
 
 def test_attempts_that_ran_dont_count_towards_that(db_session, member, project, always) -> None:
@@ -524,6 +592,17 @@ def test_starting_after_running_gets_no_new_link(db_session, member, project, al
     assert given["sif"]["url"] is None
 
 
+def test_a_job_whose_runner_reported_gets_no_new_link(db_session, member, project, always) -> None:
+    sites, _, _ = always
+    job, first = _started(db_session, member, project, always)
+    _instance(db_session, job).runner_starts = 1
+    db_session.flush()
+
+    [given] = poll(db_session, sites, NOW + MINUTE, jobs=report(first, "starting"))["jobs"]
+
+    assert given["sif"]["url"] is None and given["sif"]["sha256"] == "a" * 64
+
+
 def test_the_runners_checksum_is_the_current_one_until_the_job_runs(db_session, member, project, always) -> None:
     sites, _, _ = always
     _, first = _started(db_session, member, project, always)
@@ -534,7 +613,9 @@ def test_the_runners_checksum_is_the_current_one_until_the_job_runs(db_session, 
     assert running["runner_sha256"] == "e" * 64
 
 
-@pytest.mark.parametrize("after", [4 * MINUTE, 3 * HOUR])
+@pytest.mark.parametrize(
+    ("after", "phase"), [(4 * MINUTE, "starting"), (3 * HOUR, "starting"), (4 * MINUTE, "running")]
+)
 def test_a_members_cancel_during_the_download_keeps_its_reason(
     db_session,
     member,
@@ -542,6 +623,7 @@ def test_a_members_cancel_during_the_download_keeps_its_reason(
     always,
     monkeypatch,
     after,
+    phase,
 ) -> None:
     sites, _, client = always
     job, first = _started(db_session, member, project, always)
@@ -550,7 +632,7 @@ def test_a_members_cancel_during_the_download_keeps_its_reason(
         db_session.add(_copy_as_slow(row))
         db_session.flush()
         db_session.expire(job, ["instances"])
-    poll(db_session, sites, NOW + after, jobs=report(first, "starting"))
+    poll(db_session, sites, NOW + after, jobs=report(first, phase))
 
     # The cancel lands after the pass read the job, before it acts on it.
     def cancelled_meanwhile(self, *args):
@@ -567,6 +649,7 @@ def test_a_members_cancel_during_the_download_keeps_its_reason(
 
     db_session.refresh(job)
     assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert row.state is ComputeInstanceState.DESTROYED
 
 
 def _copy_as_slow(row) -> ComputeInstance:
