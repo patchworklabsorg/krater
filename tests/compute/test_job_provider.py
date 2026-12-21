@@ -127,7 +127,9 @@ def test_a_provider_that_runs_only_sif_files_takes_no_job_yet(db_session, member
     monkeypatch.setitem(providers._REGISTRY, "cloud", dataclasses.replace(cloud, runs_sif=True))
     with pytest.raises(ValidationFailed) as refused:
         _submit(db_session, member, project, provider="cloud", on_outbid=_move())
-    assert refused.value.errors["provider"] == "Test Cloud runs only Apptainer images, and Krater can't build them yet."
+    assert refused.value.errors["provider"] == (
+        "Test Cloud runs only Apptainer images, and Krater doesn't build them here."
+    )
     # Vast runs the Docker image.
     assert not providers.registered()["vast"].runs_sif
     assert _submit(db_session, member, project, provider="vast").provider == "vast"

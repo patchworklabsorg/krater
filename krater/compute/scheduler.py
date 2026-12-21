@@ -42,7 +42,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
-from krater.compute import launch, market, offers, runner_api, search_quota, spend, ssh_reach
+from krater.compute import image_import, launch, market, offers, runner_api, search_quota, spend, ssh_reach
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
@@ -57,6 +57,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
+from krater.models.image_import import IMPORT_FAILED, ImageImport
 from krater.providers import (
     ComputeProvider,
     Phase,
@@ -1930,6 +1931,16 @@ class Scheduler:
                 )
         return self._held[project.id]
 
+    def _wait_for_import(self, job: ComputeJob, row: ImageImport) -> None:
+        """Before any search: a job whose image Krater is still copying waits, and one whose copy failed fails, since
+        every machine would lack the image the same way."""
+        if row.state == IMPORT_FAILED:
+            reason = f"Krater couldn't copy its image into Patchwork's registry: {row.error or 'no reason given'}"
+            _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+            _event(self.session, job, "image_import_failed", reason, now=self.now, import_id=str(row.id))
+            return
+        job.state_reason = "Waiting: Krater is copying its image into Patchwork's registry."
+
     def _plan(self, job: ComputeJob) -> tuple[RentalType, int] | None:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
@@ -1970,6 +1981,9 @@ class Scheduler:
         if held is not None:
             job.state_reason = held
             return False  # it stays queued and starts once Weave clears the team
+        if job.image_import is not None and not job.image_import.ready:
+            self._wait_for_import(job, job.image_import)
+            return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
         if in_use >= limit_machines:
@@ -2255,7 +2269,10 @@ class Scheduler:
 
     def _image_for(self, job: ComputeJob) -> tuple[str | None, str]:
         """(the digest `job.image` points to now, the image to launch). The digest is looked up once per pass per
-        image and is None when the registry can't say; then, or with pinning off, the machine gets the tag."""
+        image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
+        a ready import (`krater.compute.image_import`) gets Patchwork's copy, at the digest it was queued with."""
+        if job.image_import is not None and job.image_import.ready:
+            return job.image_import.source_digest, image_import.launch_image(job.image_import)
         if self.registry is None:
             return None, job.image
         if job.image not in self._digests:
@@ -2352,6 +2369,7 @@ class Scheduler:
                 env=launch.job_env(job, attempt, runner_url=self.runner_url, token=token),
                 runner_sha256=self.runner_sha256,
                 image=image,
+                sif_key=job.image_import.sif_key if self.provider.runs_sif and job.image_import is not None else None,
                 wait=not self.provider.ends_on_exit,
             )
         )

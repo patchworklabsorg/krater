@@ -15,6 +15,7 @@ import procrastinate
 
 from krater import net_errors, providers
 from krater.compute import checkpoint_watch
+from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
 from krater.compute import reconcile as compute_reconciler
@@ -439,6 +440,36 @@ def result_archive_run(timestamp: int) -> None:
         logger.exception("krater.result_archive failed")
         session.rollback()
         _report_failure("result_archive", _failure(exc))
+    finally:
+        session.close()
+
+
+#: One import at a time: each pulls and builds an image of up to tens of GB on the worker's disk.
+IMAGE_IMPORT_LOCK = "image_import"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK)
+def image_import(timestamp: int) -> None:
+    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: copy the next waiting image into Patchwork's registry and
+    build its SIF (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine
+    with `--queue images` and keep it off the main worker with `--queue default`."""
+    settings = get_settings()
+    if not settings.compute_image_imports:
+        return
+    session = get_sessionmaker()()
+    try:
+        compute_image_import.run_next(
+            session,
+            compute_image_import.importer_for(settings),
+            get_compute_store(),
+            settings,
+            now=max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
+        )
+    except Exception as exc:
+        logger.exception("krater.image_import failed")
+        session.rollback()
+        _report_failure("image_import", _failure(exc))
     finally:
         session.close()
 

@@ -31,6 +31,7 @@ from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.compute_workspace import ComputeWorkspace
+    from krater.models.image_import import ImageImport
     from krater.models.project import Project
 
 
@@ -103,6 +104,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     min_cuda_major: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
     # The image's compressed size when it was queued, if its registry said: a machine that never starts names it.
     image_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    # Patchwork's copy of the image (`krater.compute.image_import`), with `KRATER_COMPUTE_IMAGE_IMPORTS` on: the job
+    # waits until it's ready and then runs only the copy. Null: the job runs `image` as named.
+    image_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("image_imports.id"), nullable=True, index=True
+    )
 
     state: Mapped[ComputeJobState] = mapped_column(pg_enum(ComputeJobState, name="compute_job_state"), nullable=False)
     # Why the job is where it is, for the member: "waiting for an RTX 4090 bid at or under $0.20/h", ...
@@ -138,6 +144,7 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     project: Mapped[Project] = relationship()
     workspace: Mapped[ComputeWorkspace | None] = relationship()
+    image_import: Mapped[ImageImport | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property

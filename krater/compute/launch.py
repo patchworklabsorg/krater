@@ -93,6 +93,7 @@ def launch_for(
     env: dict[str, str],
     runner_sha256: str,
     image: str | None = None,
+    sif_key: str | None = None,
     wait: bool = True,
 ) -> Launch:
     """What to start for a job or a box; the provider decides how (`ProviderInfo.create_request`). `image` is the
@@ -101,6 +102,7 @@ def launch_for(
     box = job.kind is ComputeJobKind.BOX
     return Launch(
         image=image or job.image,
+        sif_key=sif_key,
         disk_gb=job.disk_gb,
         label=label,
         bootstrap=bootstrap_script(runner_sha256, box=box, wait=wait),

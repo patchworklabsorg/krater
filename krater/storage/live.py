@@ -23,7 +23,7 @@ from contextlib import closing, contextmanager
 from typing import Any
 
 import boto3
-from boto3.exceptions import Boto3Error
+from boto3.exceptions import Boto3Error, S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
@@ -213,6 +213,12 @@ class S3ObjectStore:
         try:
             self._internal.upload_fileobj(body, self._bucket, key, Config=config)
         except (ClientError, BotoCoreError, Boto3Error) as exc:
+            raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    def upload_file(self, key: str, path: str) -> None:
+        try:
+            self._internal.upload_file(path, self._bucket, key)
+        except (ClientError, BotoCoreError, S3UploadFailedError) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
 
     def delete(self, key: str) -> None:
