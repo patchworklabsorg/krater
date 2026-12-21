@@ -185,6 +185,10 @@ class ProviderInfo:
     #: doesn't). Without it the GPU bills only while running and billing ends when the machine is gone (Vast).
     #: `krater.compute.spend.accrue` reads it.
     bills_up_to_terminate: bool = False
+    #: It runs Apptainer SIF files, not Docker images (OSPool, a self-hosted provider with rootless Apptainer): a job
+    #: on it runs the SIF Krater builds from its image (docs/compute/images.md, "One image for every provider"). A
+    #: `ProviderInfo` flag, not a `Capabilities` one, for the same reason as `cpu_only`.
+    runs_sif: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
