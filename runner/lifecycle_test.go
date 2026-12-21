@@ -286,3 +286,10 @@ func (f *fakeKrater) beatCount() int {
 	defer f.mu.Unlock()
 	return len(f.heartbeats)
 }
+
+// object is a stored object's content now.
+func (f *fakeKrater) object(key string) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.objects[key]
+}

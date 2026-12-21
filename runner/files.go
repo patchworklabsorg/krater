@@ -39,6 +39,9 @@ type Syncer struct {
 	// StampPath, when set, keeps `uploaded` in a file (outside Dir) so that a restart on the same machine knows which
 	// local files it already uploaded and which the command changed since (see restoreFiles).
 	StampPath string
+	// Files is how the runner reaches Dir; nil means plain file calls. It is a jailTree when untrusted code outside
+	// the runner's own container can write there (tree.go).
+	Files tree
 	// One push at a time: the timed sync and a save Krater asks for can overlap.
 	mu sync.Mutex
 }
@@ -54,6 +57,13 @@ func stampOf(info fs.FileInfo) fileStamp {
 
 func NewSyncer(api *API, area, dir string, storage *http.Client) *Syncer {
 	return &Syncer{API: api, Area: area, Dir: dir, Storage: storage, uploaded: map[string]fileStamp{}}
+}
+
+func (s *Syncer) files() tree {
+	if s.Files == nil {
+		return osTree{}
+	}
+	return s.Files
 }
 
 // Restore downloads every stored file that isn't already here at the same size (with Manifest: see restore).
@@ -90,7 +100,7 @@ func (s *Syncer) restoreFiles(ctx context.Context, files []RemoteFile, onlyMissi
 			logf("skipping stored file %q: %v", f.Name, err)
 			continue
 		}
-		info, statErr := os.Stat(local)
+		info, statErr := s.files().Stat(local)
 		if statErr == nil && s.StampPath != "" && !onlyMissing {
 			stamp := stampOf(info)
 			prev, ok := recorded[f.Name]
@@ -124,7 +134,7 @@ func (s *Syncer) restoreFiles(ctx context.Context, files []RemoteFile, onlyMissi
 			}
 			continue
 		}
-		if info, err := os.Stat(targets[i].local); err == nil {
+		if info, err := s.files().Stat(targets[i].local); err == nil {
 			s.uploaded[names[i]] = stampOf(info)
 		}
 		restored++
@@ -244,7 +254,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	var names []string
 	stamps := map[string]fileStamp{}
-	err := filepath.WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
+	err := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -364,7 +374,7 @@ func (s *Syncer) localPath(name string) (string, error) {
 }
 
 func (s *Syncer) download(ctx context.Context, url, local string) error {
-	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+	if err := s.files().MkdirAll(filepath.Dir(local)); err != nil {
 		return err
 	}
 	reqCtx, p, stop := watchStall(ctx)
@@ -382,19 +392,19 @@ func (s *Syncer) download(ctx context.Context, url, local string) error {
 		return fmt.Errorf("storage answered %d", resp.StatusCode)
 	}
 	tmp := local + ".krater-partial"
-	out, err := os.Create(tmp)
+	out, err := s.files().Create(tmp)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, progressReader{resp.Body, p, transfers.counter(s.Area, false)}); err != nil {
 		out.Close()
-		os.Remove(tmp)
+		_ = s.files().Remove(tmp)
 		return stallError(reqCtx, err)
 	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, local)
+	return s.files().Rename(tmp, local)
 }
 
 // uploadFile stores the local file `local` as `name`.
@@ -528,7 +538,7 @@ func (s *Syncer) put(ctx context.Context, url, local string, offset, length int6
 }
 
 func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length int64) (string, int, error) {
-	file, err := os.Open(local)
+	file, err := s.files().Open(local)
 	if err != nil {
 		// Not a storage error: trying again won't help (the file was deleted or renamed since the scan).
 		return "", http.StatusBadRequest, err
