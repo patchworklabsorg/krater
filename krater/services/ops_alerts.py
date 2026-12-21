@@ -224,7 +224,10 @@ def _jobs_waiting(session: Session, now: datetime) -> str | None:
         sa.text(
             "SELECT j.task_name, min(greatest(e.at, coalesce(j.scheduled_at, e.at))) AS due "
             "FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'deferred' "
-            "WHERE j.status = 'todo' GROUP BY j.task_name "
+            "WHERE j.status = 'todo' "
+            # The next image import waits while one runs, which can take hours; that run has its own time limit.
+            "AND NOT (j.task_name = 'image_import' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
+            "WHERE running.task_name = 'image_import' AND running.status = 'doing')) GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
         {"cutoff": now - JOBS_WAITING_AGE},

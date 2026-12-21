@@ -1923,11 +1923,7 @@ class Scheduler:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
         limit = job.target_microusd
-        # The max wait is for offers: time spent waiting for Krater to build the SIF doesn't count.
-        waiting_since = job.queued_at
-        if job.image_import is not None and job.image_import.finished_at is not None:
-            waiting_since = max(waiting_since, job.image_import.finished_at)
-        if self.now - waiting_since >= timedelta(minutes=job.max_wait_minutes):
+        if self.now - job.queued_at >= timedelta(minutes=job.max_wait_minutes):
             match job.on_max_wait:
                 case ComputeEscalation.CANCEL:
                     return None

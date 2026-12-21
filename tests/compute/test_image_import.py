@@ -212,7 +212,7 @@ def test_the_import_builds_the_sif_into_the_private_bucket(
     row = _import(db_session, registry, builder, store)
 
     assert row.state == IMPORT_READY and builder.builds == [PINNED]
-    assert row.sif_key == f"images/{project.id}/{'d' * 64}.sif"
+    assert row.sif_key == f"images/{project.id}/{'d' * 64}/{row.sif_sha256}.sif"
     # The machine refuses a file whose checksum differs, so both describe exactly what is stored.
     stored = store.read_prefix(row.sif_key, 100)
     assert stored == b"a sif"
@@ -235,6 +235,26 @@ def test_nothing_is_built_or_stored_while_the_bucket_is_public(
 
     assert row.state == IMPORT_PENDING and "without a login" in row.error
     assert builder.builds == [] and store.list_prefix("") == []
+
+
+def test_a_bucket_made_public_during_the_build_gets_no_sif(
+    db_session,
+    member,
+    project,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    _submit(db_session, member, project, registry)
+    store = FakeObjectStore()
+
+    class Slow(image_import.FakeBuilder):
+        def build_sif(self, source: str, path: str) -> None:
+            super().build_sif(source, path)
+            store.public = True
+
+    row = _import(db_session, registry, Slow(), store)
+    assert row.state == IMPORT_PENDING and store.list_prefix("") == []
 
 
 def test_an_import_whose_storage_refuses_is_tried_again(
@@ -333,7 +353,7 @@ def test_a_job_waits_for_its_sif_then_launches_with_it(
 
     db_session.refresh(job)
     assert job.state is ComputeJobState.STARTING
-    assert [(launch.image, launch.sif_key) for launch in launches] == [(PINNED, f"images/{project.id}/{'d' * 64}.sif")]
+    assert [(launch.image, launch.sif_key) for launch in launches] == [(PINNED, job.image_import.sif_key)]
     instance = _instance(db_session, job)
     assert instance.image_digest == DIGEST and instance.image_pinned is True
 
@@ -364,6 +384,52 @@ def test_the_wait_for_the_sif_doesnt_count_toward_the_max_wait(
     assert job.state is ComputeJobState.STARTING
 
 
+def test_a_compute_halt_after_the_build_doesnt_use_up_the_max_wait(
+    db_session,
+    member,
+    project,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    job = _submit(db_session, member, project, registry)
+    _import(db_session, registry, now=NOW + timedelta(hours=2))
+    db_session.refresh(job)
+    # The halt moves `queued_at` on, so the wait must already count from the build's end there.
+    assert job.queued_at == NOW + timedelta(hours=2)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_run_that_another_took_over_from_changes_nothing(
+    db_session,
+    member,
+    project,
+    registry,
+    sif_cloud,
+    imports_on,
+    fails,  # noqa: F811
+) -> None:
+    _submit(db_session, member, project, registry)
+    store, done = FakeObjectStore(), []
+
+    class Overtaken(image_import.FakeBuilder):
+        """Its worker looked dead, so a second run built the same image while this one was still going."""
+
+        def build_sif(self, source: str, path: str) -> None:
+            done.append(_import(db_session, registry, image_import.FakeBuilder(sif=b"second"), store))
+            if fails:
+                raise OSError("late")
+            super().build_sif(source, path)
+
+    assert _import(db_session, registry, Overtaken(sif=b"first"), store) is None
+
+    row = done[0]
+    db_session.refresh(row)
+    assert row.state == IMPORT_READY and row.error is None
+    assert row.sif_sha256 == hashlib.sha256(b"second").hexdigest()
+    assert store.read_prefix(row.sif_key, 100) == b"second"
+
+
 def test_an_import_that_keeps_failing_fails_its_jobs(
     db_session,
     member,
@@ -376,12 +442,18 @@ def test_an_import_that_keeps_failing_fails_its_jobs(
     job = _submit(db_session, member, project, registry)
     builder = image_import.FakeBuilder(fail="apptainer build failed: dial tcp 10.0.0.5:443: refused")
 
+    now = NOW
     for attempt in range(1, image_import.MAX_ATTEMPTS + 1):
-        row = _import(db_session, registry, builder)
+        row = _import(db_session, registry, builder, now=now)
         assert row.attempts == attempt
+        if attempt < image_import.MAX_ATTEMPTS:
+            # Not every minute: an outage of a few minutes would use up every try.
+            assert _import(db_session, registry, builder, now=row.next_try_at - timedelta(seconds=1)) is None
+            now = row.next_try_at
         assert row.state == (IMPORT_FAILED if attempt == image_import.MAX_ATTEMPTS else IMPORT_PENDING)
     assert row.error == "apptainer build failed: dial tcp 10.0.0.5:443: refused"
-    assert _import(db_session, registry, builder) is None  # nothing left to try
+    assert _import(db_session, registry, builder, now=now + timedelta(days=1)) is None  # nothing left to try
+    assert now - NOW > timedelta(hours=1)
 
     _pass(db_session, fake, registry)
     db_session.refresh(job)
@@ -437,12 +509,14 @@ def test_apptainer_gets_the_pinned_image_and_none_of_the_workers_secrets(tmp_pat
     _tool(bin_dir, "apptainer", f'echo "$*" > {log}\nenv >> {log}\nprintf SIF > "$5"\n')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("KRATER_VAST_API_KEY", "s3cret")
+    monkeypatch.setenv("https_proxy", "http://egress:3128")
     monkeypatch.setenv("HOME", "/home/with-a-docker-login")
 
     image_import.ApptainerBuilder(work_dir=str(tmp_path)).build_sif(PINNED, str(tmp_path / "out.sif"))
 
     said = log.read_text()
     assert said.splitlines()[0] == f"build --force --arch amd64 {tmp_path / 'out.sif'} docker://{PINNED}"
+    assert "https_proxy=http://egress:3128" in said
     assert "s3cret" not in said and "/home/with-a-docker-login" not in said
     assert (tmp_path / "out.sif").read_bytes() == b"SIF"
 

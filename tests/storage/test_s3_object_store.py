@@ -10,6 +10,7 @@ import json
 
 import boto3
 import pytest
+from botocore import UNSIGNED
 from botocore.client import Config as BotoConfig
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
@@ -347,7 +348,7 @@ def test_list_and_abort_multipart_uploads(clients) -> None:
 def test_refuses_anonymous_reads(clients, status, private) -> None:
     settings, internal, public = clients
     anonymous = _client(settings.s3_endpoint_url)
-    store = S3ObjectStore(settings, internal_client=internal, public_client=public, anonymous_client=anonymous)
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public, anonymous_clients=[anonymous])
     asked = {"Bucket": "krater-screenshots", "Key": "images/privacy-check"}
     with Stubber(internal) as inside, Stubber(anonymous) as outside:
         inside.add_response("put_object", {}, {**asked, "Body": b"", "ContentType": "application/octet-stream"})
@@ -360,3 +361,25 @@ def test_refuses_anonymous_reads(clients, status, private) -> None:
                 store.refuses_anonymous_reads("images/privacy-check")
         else:
             assert store.refuses_anonymous_reads("images/privacy-check") is private
+
+
+def test_the_public_address_must_refuse_too(clients) -> None:
+    settings, internal, public = clients
+    inner, outer = _client(settings.s3_endpoint_url), _client(settings.s3_public_endpoint_url)
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public, anonymous_clients=[inner, outer])
+    with Stubber(internal) as inside, Stubber(inner) as first, Stubber(outer) as second:
+        inside.add_response("put_object", {})
+        first.add_client_error("get_object", http_status_code=403)
+        second.add_response("get_object", {"Body": StreamingBody(io.BytesIO(b""), 0)})  # a proxy that serves it
+        assert store.refuses_anonymous_reads("images/privacy-check") is False
+
+
+def test_the_privacy_check_asks_both_addresses_without_a_login() -> None:
+    asked = S3ObjectStore(_settings())._anonymous
+    assert {client.meta.endpoint_url for client in asked} == {
+        "http://internal-storage:8333",
+        "https://public-storage.example.com",
+    }
+    assert all(client.meta.config.signature_version is UNSIGNED for client in asked)
+    local = _settings().model_copy(update={"s3_public_endpoint_url": "http://localhost:8333"})
+    assert [client.meta.endpoint_url for client in S3ObjectStore(local)._anonymous] == ["http://internal-storage:8333"]
