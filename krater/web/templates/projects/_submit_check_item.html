@@ -1,0 +1,13 @@
+{#- One item of the "Before you can submit" list (`krater.services.submit_checks.Item`). Also the whole response of
+    /projects/<id>/submit-checks/repository, which `submit-checks.js` swaps in; empty when there's nothing to check. -#}
+{%- if item %}
+<li class="submit-check submit-check--{{ item.state }}" data-submit-check="{{ item.key }}">
+  <span class="submit-check__mark" aria-hidden="true">{% if item.state == "done" %}✓{% elif item.state == "todo" %}!{% else %}…{% endif %}</span>
+  <span class="submit-check__body">
+    <span class="visually-hidden">{% if item.state == "done" %}Done: {% elif item.state == "todo" %}To do: {% else %}Not known yet: {% endif %}</span>
+    <strong>{{ item.title }}</strong>
+    {%- if item.detail %} <span class="submit-check__detail">{{ item.detail }}</span>{% endif %}
+    {%- if item.link %} <a href="{{ item.link }}">{{ item.link_text }}</a>{% endif %}
+  </span>
+</li>
+{%- endif %}

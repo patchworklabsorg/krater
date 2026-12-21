@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_macros.html" as macros %}
+{% import "projects/_submit_checklist.html" as checks %}
 
 {% block title %}{{ project.title or "Untitled proposal" }}{% endblock %}
 
@@ -78,7 +79,11 @@
   {# Many proposals sat as drafts because their teams took "Save draft" for sending: say so above everything else. #}
   <div class="notice notice--warn draft-notice" role="status">
     <p><strong>Not submitted yet.</strong> This {{ "write-up" if can_submit_completion else "draft" }} isn't sent to
-      reviewers, and they can't decide on it, until you submit it.</p>
+      reviewers, and they can't decide on it, until you submit it.
+      {%- if submit_checklist and not submit_checklist.ready %}
+        {% set n = submit_checklist.blockers | length %} {{ n }} thing{{ "s" if n != 1 }} to do first: see
+        <strong>Before you can submit</strong> below.
+      {%- endif %}</p>
     <div class="action-row">
       <a class="button button--primary" href="#your-actions">Submit it</a>
       {% if can_edit_draft %}<a class="button" href="/projects/{{ project.id }}/edit">Edit draft</a>{% endif %}
@@ -533,6 +538,7 @@
       and submit it again.
     {% endif %}
   </p>
+  {{ checks.submit_checklist(submit_checklist, project) }}
   {% if can_submit %}
     {# The same box as the edit page's submit form: `projects.submit` refuses a submission without it. #}
     <form method="post" action="/projects/{{ project.id }}/submit" class="form submit-form">
@@ -812,4 +818,5 @@
 
 {% block scripts %}
   {% if can_admin_adjust_compute %}<script src="/static/js/admin-compute.js" defer></script>{% endif %}
+  {% if submit_checklist %}<script src="/static/js/submit-checks.js" defer></script>{% endif %}
 {% endblock %}

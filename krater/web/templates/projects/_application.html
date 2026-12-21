@@ -8,6 +8,7 @@
   instead, hides "Estimate", and fills the amount unless the team typed their own. application-form.js counts words; budget-estimator.js shows the
   "another card" and "CPU only" fields.
 #}
+{% import "projects/_submit_checklist.html" as checks %}
 
 {% macro text_field(name, label, values, errors, hint="", rows=0, limit=0, maxlength=0, placeholder="") %}
   <div class="field">
@@ -266,13 +267,14 @@
   box that submitting needs. Submitting saves the edits first, so nothing typed is left out. "Save draft" comes first:
   the first submit button is what Enter presses, and Enter shouldn't send an application.
 #}
-{% macro submit_actions(errors) %}
+{% macro submit_actions(errors, checklist=None, project=None) %}
   <div class="form-actions form-actions--submit">
     <h2 class="form-actions__title">Ready to send it?</h2>
     <p class="field-hint">
       Your application goes to reviewers only once you submit it. Until then it's a draft, and
       <strong>Save draft</strong> keeps it for later.
     </p>
+    {% if checklist %}{{ checks.submit_checklist(checklist, project) }}{% endif %}
     <div class="field">
       <label class="choice">
         <input type="checkbox" name="criteria_read" value="yes"

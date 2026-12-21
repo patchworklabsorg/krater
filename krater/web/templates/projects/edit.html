@@ -130,7 +130,7 @@
       >Preview in the gallery</button>
     </div>
     {% else %}
-      {{ application.submit_actions(errors) }}
+      {{ application.submit_actions(errors, submit_checklist, project) }}
     {% endif %}
   </form>
 
@@ -197,5 +197,6 @@
   {% else %}
     <script src="/static/js/budget-estimator.js" defer></script>
     <script src="/static/js/application-form.js" defer></script>
+    {% if submit_checklist %}<script src="/static/js/submit-checks.js" defer></script>{% endif %}
   {% endif %}
 {% endblock %}
