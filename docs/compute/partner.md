@@ -118,8 +118,9 @@ live site.
 - **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
   [#132](https://github.com/patchworklabsorg/krater/issues/132). The plan for the network: a job gets internet access,
   and the machine blocks the partner's network and every private, link-local and metadata address. Not built or
-  proven yet: no team's job may run on a partner machine before that block is tested there. Until Krater builds SIF images, submit refuses every
-  partner compute job (`runs_sif`).
+  proven yet: no team's job may run on a partner machine before that block is tested there. While image imports are
+  off, submit refuses every partner compute job (`runs_sif`,
+  [images.md](images.md#one-image-for-every-provider)).
 - **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
   enough free GPUs of the job's model, at a site whose window stays open for at least 60 more minutes. A machine runs
   several jobs when it has the GPUs: each job gets its own GPUs (`gpu_indexes`). Its machine id is
