@@ -258,14 +258,21 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 }
 
 func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
+	if cfg.Sandbox != nil {
+		scrubJournal() // for good: what this program logs after the job is about the job too
+	}
+	code, err := run(whole, cfg, apiHTTP, storageHTTP, gpu)
+	if cfg.Sandbox != nil && err != nil {
+		err = scrubbedError{err}
+	}
+	return code, err
+}
+
+func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
 	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
 	fallbacks := fallbackBases()
 	if cfg.Sandbox != nil {
-		// On a host: these lines go to the machine's journal, and every job of the site shares its temp folder.
-		previous := log.Writer()
-		log.SetOutput(&scrubWriter{w: previous})
-		defer log.SetOutput(previous)
-		fallbacks = nil
+		fallbacks = nil // every job of the site shares the machine's temp folder
 		if cfg.LogDir == "" || cfg.Files == nil {
 			return SetupFailed, errors.New("a sandboxed job needs a log folder and a jailed file tree of its own")
 		}
@@ -277,6 +284,13 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	defer cancelUploads()
 	stops := watchStops(cfg.Stops, cancelSetup, cancelUploads)
 	defer stops.close()
+	// giveUp ends the job without a run of its command.
+	giveUp := func(why error) (int, error) {
+		if err := retry(uploads, time.Minute, func() error { return api.Exit(uploads, SetupFailed) }); err != nil {
+			logf("could not report that the job can't run: %v", err)
+		}
+		return SetupFailed, why
+	}
 	// stopped says what to return when a stop came before the command ran. Without this a stop during a restore would
 	// start the command without its checkpoints, and it would save new ones over them.
 	stopped := func() (int, error) {
@@ -287,8 +301,7 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		if req.Interrupted {
 			return ExitInterrupted, errInterrupted
 		}
-		_ = api.Exit(whole, SetupFailed)
-		return SetupFailed, errors.New(req.Why)
+		return giveUp(errors.New(req.Why))
 	}
 	if cfg.SelfStop != nil {
 		api.Contact = cfg.SelfStop.Contact
@@ -339,9 +352,6 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			logf("restored %d checkpoint files", n)
 		}
 	})
-	if code, err := stopped(); err != nil {
-		return code, err
-	}
 	if info.Inputs {
 		// The job asked for project inputs: without them it would run (and bill) for nothing, so it fails instead.
 		var code int
@@ -465,20 +475,20 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			if errors.Is(err, errJobFault) {
 				logf("%v", err)
 				_, _ = logs.Push(ctx)
-				_ = api.Exit(ctx, SetupFailed)
-				return SetupFailed, err
+				return giveUp(err)
 			}
 			// Not the job's fault, and nothing ran: no exit report, so that Krater moves the job.
 			return ExitUnsafe, fmt.Errorf("%w: %w", errUnsafe, err)
 		}
 	} else {
 		cmd = startPlain(info.Command, env, stdout, stderr)
+		// With pipes, Wait also waits for the output to close: don't hang on a background process that keeps it.
+		cmd.WaitDelay = 10 * time.Second
 		if err := cmd.Start(); err != nil {
 			_ = api.Exit(ctx, 127)
 			return 127, fmt.Errorf("could not start the command: %w", err)
 		}
 	}
-	cmd.WaitDelay = outputDelay
 	terminate := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	kill := func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	if cfg.Sandbox != nil {
@@ -501,9 +511,16 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			logf("%s", why)
 			terminate()
 			go func() {
+				for end := time.Now().Add(30 * time.Second); time.Now().Before(stops.killBy(end)); {
+					select {
+					case <-done:
+						return
+					case <-time.After(min(time.Second, max(time.Until(stops.killBy(end)), 0))):
+					}
+				}
 				select {
 				case <-done:
-				case <-time.After(30 * time.Second):
+				default:
 					kill()
 				}
 			}()
@@ -591,6 +608,7 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	// the log goes last so that line reaches the job's log too. The /exit wire format has no field for it.
 	end := time.Now().Add(finalPushWindow)
 	var lost []string
+	cut := false // the machine must be clear before everything is saved
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
 		err := retry(uploads, time.Until(end), func() error {
@@ -601,12 +619,14 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		if err != nil {
 			logf("final upload of %s FAILED after retrying: %v", s.Area, err)
 			lost = append(lost, s.Area)
+			cut = cut || (uploads.Err() != nil && errors.Is(err, context.Canceled))
 		} else if n > 0 {
 			logf("uploaded %d %s files", n, s.Area)
 		}
 	}
-	if len(lost) > 0 && uploads.Err() != nil {
-		// Reported as done, the job would have lost its results. Unreported, it runs again from its checkpoints.
+	if cut && code == 0 && stops.request() == nil {
+		// Reported as done, the job would have lost its results. Unreported, it runs again from its checkpoints. One that
+		// failed, or was stopped for what it did, has ended all the same.
 		logf("this machine is needed before the results are saved: the job runs again elsewhere")
 		return ExitInterrupted, errInterrupted
 	}
@@ -652,48 +672,74 @@ func boxLog(cfg Config, info *StartInfo, api *API, storageHTTP *http.Client) (*S
 	}
 }
 
-// outputDelay is how long the end of a command waits for its output: a process that it left running keeps that open.
-const outputDelay = 10 * time.Second
-
 // interruptedPushWindow bounds the retries of the last uploads on a machine that is taken back.
 var interruptedPushWindow = 2 * time.Minute
 
-// uploadMargin is the time before a machine must be clear at which the last uploads are cut off.
-const uploadMargin = 20 * time.Second
+// uploadMargin is the time before a machine must be clear at which the last uploads are cut off, and killMargin the
+// time before that at which a command that is still there is killed. Variables so that tests can shorten them.
+var (
+	uploadMargin = 20 * time.Second
+	killMargin   = 10 * time.Second
+)
 
 // stopWatch turns stop requests into the end of the setup or, once the command runs, into a stop of the command. A
 // request after the command ended changes nothing of the job's outcome, only how long its uploads may take.
 type stopWatch struct {
-	mu   sync.Mutex
-	req  *StopRequest // came before the command ended
-	stop func(why string)
-	over bool
-	quit chan struct{}
+	mu            sync.Mutex
+	req           *StopRequest // came before the command ended; one that takes the machine back wins
+	by            time.Time    // the earliest of all requests, or zero
+	cutoff        *time.Timer
+	stop          func(why string)
+	over          bool
+	quit          chan struct{}
+	cancelSetup   func()
+	cancelUploads func()
 }
 
 func watchStops(requests <-chan StopRequest, cancelSetup, cancelUploads func()) *stopWatch {
-	w := &stopWatch{quit: make(chan struct{})}
+	w := &stopWatch{quit: make(chan struct{}), cancelSetup: cancelSetup, cancelUploads: cancelUploads}
 	go func() {
-		select {
-		case <-w.quit:
-		case req := <-requests:
-			if !req.By.IsZero() {
-				time.AfterFunc(time.Until(req.By.Add(-uploadMargin)), cancelUploads)
-			}
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			if w.over {
+		for {
+			select {
+			case <-w.quit:
 				return
-			}
-			w.req = &req
-			if w.stop == nil {
-				cancelSetup()
-			} else {
-				go w.stop(req.Why)
+			case req := <-requests:
+				w.take(req)
 			}
 		}
 	}()
 	return w
+}
+
+func (w *stopWatch) take(req StopRequest) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !req.By.IsZero() && (w.by.IsZero() || req.By.Before(w.by)) {
+		w.by = req.By
+		if w.cutoff != nil {
+			w.cutoff.Stop()
+		}
+		w.cutoff = time.AfterFunc(time.Until(req.By.Add(-uploadMargin)), w.cancelUploads)
+	}
+	if w.over || (w.req != nil && (w.req.Interrupted || !req.Interrupted)) {
+		return
+	}
+	w.req = &req
+	if w.stop == nil {
+		w.cancelSetup()
+	} else {
+		go w.stop(req.Why)
+	}
+}
+
+// killBy is when a command that was asked to end is killed: at `end`, or sooner when the machine must be clear.
+func (w *stopWatch) killBy(end time.Time) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if at := w.by.Add(-uploadMargin - killMargin); !w.by.IsZero() && at.Before(end) {
+		return at
+	}
+	return end
 }
 
 // running says how to stop the command now that it runs, and stops it if a request came just before.
@@ -822,7 +868,7 @@ func pushOnce(ctx context.Context, s *Syncer) {
 }
 
 func exitCode(err error) int {
-	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // that one: it ended well, and left something running
+	if err == nil {
 		return 0
 	}
 	var exitErr *exec.ExitError

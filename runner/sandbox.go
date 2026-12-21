@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"io"
+	"log"
 	"net/netip"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -18,7 +20,8 @@ import (
 type Sandbox interface {
 	// Start runs `command` with `sh -c` in the container, with only `env` set, and its output to `out`. It starts
 	// nothing, and says why, unless every protection is in place; the error is an errJobFault when the job's own image
-	// is the reason.
+	// is the reason. The command's Wait returns when the command ends, not when its output does (pipeOutput): something
+	// it left running can keep that open. Kill ends the output too.
 	Start(command string, env []string, out io.Writer) (*exec.Cmd, error)
 	// Path is where the container sees a folder of the host's job folder.
 	Path(host string) string
@@ -56,6 +59,48 @@ func startPlain(command string, env []string, stdout, stderr io.Writer) *exec.Cm
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
+}
+
+// pipeOutput starts a command that writes to the two writers through pipes of our own: with exec's, Wait would go on
+// until everything the command left running has closed them, and nobody could tell when the command itself ended. The
+// returned function waits for the rest of the output, but no longer than `limit`.
+func pipeOutput(cmd *exec.Cmd, stdout, stderr io.Writer) (drain func(limit time.Duration), err error) {
+	var ours, theirs []*os.File
+	closeAll := func(files []*os.File) {
+		for _, f := range files {
+			f.Close()
+		}
+	}
+	for range 2 {
+		r, w, err := os.Pipe()
+		if err != nil {
+			closeAll(append(ours, theirs...))
+			return nil, err
+		}
+		ours, theirs = append(ours, r), append(theirs, w)
+	}
+	cmd.Stdout, cmd.Stderr = theirs[0], theirs[1]
+	err = cmd.Start()
+	closeAll(theirs)
+	if err != nil {
+		closeAll(ours)
+		return nil, err
+	}
+	var copying sync.WaitGroup
+	for i, to := range []io.Writer{stdout, stderr} {
+		copying.Add(1)
+		go func() {
+			defer copying.Done()
+			_, _ = io.Copy(to, ours[i])
+		}()
+	}
+	return func(limit time.Duration) {
+		timer := time.AfterFunc(limit, func() { closeAll(ours) })
+		copying.Wait()
+		if timer.Stop() {
+			closeAll(ours)
+		}
+	}, nil
 }
 
 // The job's log is for its team, and members must not learn where a partner's machine is. So on a host the runner's
@@ -111,3 +156,18 @@ func (s *scrubWriter) Write(p []byte) (int, error) {
 func oneLogLine(line string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(line, "\n"), "\n", `\n`) + "\n"
 }
+
+// scrubJournal puts a scrubWriter before the log package's output, once.
+func scrubJournal() {
+	if _, already := log.Writer().(*scrubWriter); !already {
+		log.SetOutput(&scrubWriter{w: log.Writer()})
+	}
+}
+
+// scrubbedError is an error whose text can go to the machine's journal.
+type scrubbedError struct{ error }
+
+func (e scrubbedError) Error() string {
+	return strings.TrimSuffix(oneLogLine(scrub(e.error.Error())), "\n")
+}
+func (e scrubbedError) Unwrap() error { return e.error }
