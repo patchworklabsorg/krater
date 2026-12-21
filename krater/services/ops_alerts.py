@@ -100,9 +100,8 @@ FAILURE_RULES = {
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
     # The worker's `stalled_jobs_sweep`: one is enough, since a job cut off mid-run may have left work half done.
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
-    # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`), and only this alert
-    # says why (a private package to make public, a registry that refused).
-    "image_import": FailureRule("Copying a job's image into Patchwork's registry failed", 1, timedelta(hours=24)),
+    # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).
+    "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
 }
 #: The conditions `check` watches, by key.
 CONDITION_TITLES = {

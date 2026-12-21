@@ -495,7 +495,7 @@ def submit_job(
     estimate = transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
-    imported = _image_import(session, spec, report, now=now)
+    imported = _image_import(session, project, spec, report, now=now)
     job = ComputeJob(
         project_id=project.id,
         submitter_id=actor.user.id,
@@ -559,25 +559,21 @@ def submit_job(
 
 
 def _image_import(
-    session: Session, spec: JobSpec, report: image_checks.ImageReport, *, now: datetime
+    session: Session, project: Project, spec: JobSpec, report: image_checks.ImageReport, *, now: datetime
 ) -> ImageImport | None:
-    """Patchwork's copy of the job's image (`krater.compute.image_import`), with imports on. Without a digest there is
-    nothing to copy: a Docker provider runs the image as named, as with imports off, but a provider that runs only SIF
-    files has nothing to run."""
-    if not get_settings().compute_image_imports:
-        return None
+    """The SIF for a job on a provider that runs SIF files (`krater.compute.image_import`). Every other job runs its
+    image as named."""
     provider = spec_provider(spec)
-    runs_sif = provider is not None and provider.runs_sif
-    if report.digest is None:
-        if runs_sif:
-            raise ValidationFailed(
-                {
-                    "image": f"Krater couldn't look up {spec.image} in its registry to build it for {provider.title}. "
-                    "Try again in a few minutes."
-                }
-            )
+    if provider is None or not provider.runs_sif:
         return None
-    return image_import.request(session, spec.image, report.digest, needs_sif=runs_sif, now=now)
+    if report.digest is None:
+        raise ValidationFailed(
+            {
+                "image": f"Krater couldn't look up {spec.image} in its registry to build it for {provider.title}. "
+                "Try again in a few minutes."
+            }
+        )
+    return image_import.request(session, project.id, spec.image, report.digest, now=now)
 
 
 def _who(actor: Actor, job: ComputeJob) -> str:

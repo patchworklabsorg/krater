@@ -104,8 +104,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     min_cuda_major: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
     # The image's compressed size when it was queued, if its registry said: a machine that never starts names it.
     image_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
-    # Patchwork's copy of the image (`krater.compute.image_import`), with `KRATER_COMPUTE_IMAGE_IMPORTS` on: the job
-    # waits until it's ready and then runs only the copy. Null: the job runs `image` as named.
+    # The SIF built from the image (`krater.compute.image_import`), for a job on a provider that runs SIF files: the job
+    # waits until it's ready. Null: the job runs `image` as named.
     image_import_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("image_imports.id"), nullable=True, index=True
     )

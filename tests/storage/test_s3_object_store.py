@@ -336,3 +336,27 @@ def test_list_and_abort_multipart_uploads(clients) -> None:
         store.abort_multipart_upload("projects/a/old", upload_id="u1")
 
     assert [(u.key, u.upload_id, u.initiated) for u in uploads] == [("projects/a/old", "u1", None)]
+
+
+# --------------------------------------------------------------------------------------------------
+# The check that the bucket is private, before an image's SIF goes in it.
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "private"), [(403, True), (401, True), (200, False), (404, None), (503, None)])
+def test_refuses_anonymous_reads(clients, status, private) -> None:
+    settings, internal, public = clients
+    anonymous = _client(settings.s3_endpoint_url)
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public, anonymous_client=anonymous)
+    asked = {"Bucket": "krater-screenshots", "Key": "images/privacy-check"}
+    with Stubber(internal) as inside, Stubber(anonymous) as outside:
+        inside.add_response("put_object", {}, {**asked, "Body": b"", "ContentType": "application/octet-stream"})
+        if status == 200:
+            outside.add_response("get_object", {"Body": StreamingBody(io.BytesIO(b""), 0)}, asked)
+        else:
+            outside.add_client_error("get_object", http_status_code=status, expected_params=asked)
+        if private is None:  # it can't tell, so the import must not go on
+            with pytest.raises(StorageUnavailableError):
+                store.refuses_anonymous_reads("images/privacy-check")
+        else:
+            assert store.refuses_anonymous_reads("images/privacy-check") is private

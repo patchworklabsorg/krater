@@ -22,6 +22,7 @@ from typing import Any
 
 import boto3
 from boto3.exceptions import S3UploadFailedError
+from botocore import UNSIGNED
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -74,6 +75,7 @@ class S3ObjectStore:
         bucket: str | None = None,
         internal_client: Any = None,
         public_client: Any = None,
+        anonymous_client: Any = None,
     ) -> None:
         self._bucket = bucket or settings.s3_bucket
         self._internal = (
@@ -84,6 +86,9 @@ class S3ObjectStore:
             if public_client is not None
             else self._build_client(settings, settings.s3_public_endpoint_url)
         )
+
+        self._anonymous = anonymous_client
+        self._endpoint_url, self._region = settings.s3_endpoint_url, settings.s3_region
 
     @staticmethod
     def _build_client(settings: Settings, endpoint_url: str) -> Any:
@@ -186,6 +191,25 @@ class S3ObjectStore:
             self._internal.upload_file(path, self._bucket, key)
         except (ClientError, BotoCoreError, S3UploadFailedError) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    def refuses_anonymous_reads(self, key: str) -> bool:
+        if self._anonymous is None:
+            self._anonymous = boto3.client(
+                "s3",
+                endpoint_url=self._endpoint_url,
+                region_name=self._region,
+                config=BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"}),
+            )
+        self.put_bytes(key, b"")
+        try:
+            self._anonymous.get_object(Bucket=self._bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (401, 403):
+                return True
+            raise StorageUnavailableError(f"could not check that {key!r} is private: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageUnavailableError(f"could not check that {key!r} is private: {exc}") from exc
+        return False
 
     def delete(self, key: str) -> None:
         try:

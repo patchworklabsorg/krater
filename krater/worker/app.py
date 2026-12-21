@@ -408,16 +408,17 @@ def compute_storage_cleanup(timestamp: int) -> None:
         session.close()
 
 
-#: One import at a time: each pulls and builds an image of up to tens of GB on the worker's disk.
+#: One at a time: each downloads and builds an image of up to tens of GB on the worker's disk.
 IMAGE_IMPORT_LOCK = "image_import"
 
 
 @app.periodic(cron="* * * * *")
 @app.task(name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK)
 def image_import(timestamp: int) -> None:
-    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: copy the next waiting image into Patchwork's registry and
-    build its SIF (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine
-    with `--queue images` and keep it off the main worker with `--queue default`."""
+    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: build the next waiting SIF
+    (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine with
+    `--queue images` and keep it off the main worker with `--queue default`."""
+    del timestamp
     settings = get_settings()
     if not settings.compute_image_imports:
         return
@@ -425,18 +426,23 @@ def image_import(timestamp: int) -> None:
     try:
         row = compute_image_import.run_next(
             session,
-            compute_image_import.importer_for(settings),
+            compute_image_import.builder_for(settings),
             get_compute_store(),
             get_registry(),
             settings,
-            now=max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
+            clock=lambda: datetime.now(UTC),
         )
         if row is not None and row.state == IMPORT_FAILED:
-            _report_failure("image_import", f"Importing {row.source_image} ({row.source_digest}) failed: {row.error}")
+            # The alert goes to Slack, so it names the import, never the image or the tool's words.
+            _report_failure(
+                "image_import",
+                f"Import {row.id} for project {row.project_id} failed. Its error is in `image_imports`.",
+            )
     except Exception as exc:
-        logger.exception("krater.image_import failed")
+        # As above: a database error's text quotes the row it was writing.
+        logger.error("krater.image_import failed (%s)", type(exc).__name__)
         session.rollback()
-        _report_failure("image_import", _failure(exc))
+        _report_failure("image_import", f"The import task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 

@@ -1,4 +1,4 @@
-"""add image_imports and compute_jobs.image_import_id: Patchwork's own copy of each job's image
+"""add image_imports and compute_jobs.image_import_id: the SIF built from a job's image
 
 Revision ID: d4a9e2c7f1b3
 Revises: c8e1f4a7b2d6
@@ -26,11 +26,11 @@ def upgrade() -> None:
     op.create_table(
         "image_imports",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("project_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("source_digest", sa.String(length=80), nullable=False),
         sa.Column("source_image", sa.String(length=500), nullable=False),
         sa.Column("state", sa.String(length=16), nullable=False),
         sa.Column("needs_sif", sa.Boolean(), nullable=False, server_default=sa.false()),
-        sa.Column("patchwork_ref", sa.String(length=500), nullable=True),
         sa.Column("sif_key", sa.String(length=300), nullable=True),
         sa.Column("sif_sha256", sa.String(length=64), nullable=True),
         sa.Column("sif_bytes", sa.BigInteger(), nullable=True),
@@ -40,7 +40,8 @@ def upgrade() -> None:
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint("state IN ('pending', 'ready', 'failed')", name=op.f("ck_image_imports_state")),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_image_imports")),
-        sa.UniqueConstraint("source_digest", name=op.f("uq_image_imports_source_digest")),
+        sa.ForeignKeyConstraint(["project_id"], ["projects.id"], name=op.f("fk_image_imports_project_id_projects")),
+        sa.UniqueConstraint("project_id", "source_digest", name=op.f("uq_image_imports_project_id")),
     )
     op.add_column("compute_jobs", sa.Column("image_import_id", postgresql.UUID(as_uuid=True), nullable=True))
     op.create_index(op.f("ix_compute_jobs_image_import_id"), "compute_jobs", ["image_import_id"])

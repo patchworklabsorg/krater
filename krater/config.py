@@ -91,16 +91,10 @@ class Settings(BaseSettings):
     # admin inspects is what ran. Off until a real rental shows the provider pulls a digest reference
     # (docs/compute/images.md); Krater records the digest either way.
     compute_pin_image_digest: bool = False
-    # Copy each job's image into Patchwork's registry and build a SIF from it before the job runs, and run only the
-    # copy (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: jobs run the
-    # image as named, and providers that run only SIF files take no jobs. The worker that runs the `images` queue
-    # needs crane and apptainer, and a login for the namespace below.
+    # Build an Apptainer SIF from the image of each job on a provider that runs only SIF files, into the private compute
+    # bucket (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: such providers
+    # take no jobs. The worker that runs the `images` queue needs apptainer.
     compute_image_imports: bool = False
-    # Where the copies go: `<namespace>/<source registry>/<source repository>@sha256:...`.
-    compute_image_namespace: str = "ghcr.io/patchworklabsorg/jobs"
-    # A login that can push to the namespace (for ghcr.io: a user and a token with write:packages). Secrets.
-    compute_image_registry_user: str = ""
-    compute_image_registry_token: str = ""
     # Where the import pulls and builds; a CUDA image needs about three times its compressed size free. Blank: the
     # system's temporary folder.
     compute_image_work_dir: str = ""
@@ -315,8 +309,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _imports_need_pinning(self) -> Settings:
-        # A machine always gets an import's copy by digest, so imports skip the check pinning waits for
-        # (docs/compute/images.md, "Before turning pinning on"). Turn pinning on first.
+        # With imports on, every machine runs exactly the digest its job was queued with, on every provider. Turn
+        # pinning on first (docs/compute/images.md, "Before turning pinning on").
         if self.compute_image_imports and not self.compute_pin_image_digest:
             raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
         return self
