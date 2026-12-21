@@ -176,6 +176,8 @@ MOVED_BY_MEMBER = "moved by member"
 HALTED = "compute stopped"
 #: `destroy_reason` of a machine the provider ended for good (`Phase.GONE`). Its job goes back in the queue.
 ENDED_BY_PROVIDER = "ended by the provider"
+#: How long before a provider takes a machine back (`Instance.ends_at`) a job saves and moves, at most.
+ENDING_LEAD_MAX = timedelta(minutes=30)
 #: `destroy_reason` of a machine whose price rose over its job's max (`Instance.current_hourly`). Its job goes back in
 #: the queue.
 PRICE_OVER_MAX = "price over the job's max"
@@ -756,6 +758,8 @@ class Scheduler:
         if self.halt is not None:
             self._halt_one(row, job, policy)
             return
+        if self._ending(row, job, seen, policy):
+            return
         if job.kind is ComputeJobKind.JOB and row.stop_requested_at is not None:
             row.stop_requested_at = None  # a halt ended while the job was saving: it carries on
         if row.state is ComputeInstanceState.STOPPED:
@@ -979,6 +983,37 @@ class Scheduler:
                 now=self.now,
             )
 
+    def _ending(self, row: ComputeInstance, job: ComputeJob, seen: Instance, policy: ComputePolicy) -> bool:
+        """The provider takes the machine back at `seen.ends_at` (a partner's window closing). From the box sync
+        deadline before then, a running job saves its checkpoints first; then the machine is ended and the job queued
+        again, to resume from them elsewhere or in the next window. Returns `True` when it acted."""
+        if seen.ends_at is None or job.kind is not ComputeJobKind.JOB:
+            return False
+        # At most `ENDING_LEAD_MAX` ahead, below the hour a partner offer needs left (`MIN_WINDOW_LEFT`): a longer box
+        # sync deadline would end each new job in the pass after it starts.
+        lead = min(timedelta(minutes=policy.box_sync_deadline_minutes), ENDING_LEAD_MAX)
+        if seen.ends_at - self.now > lead:
+            return False
+        # No clock time: when a partner's machines are free is private.
+        why = f"{self.provider.title_for(self.session, job.project)} takes the machine back soon"
+        saved = None
+        if row.state is ComputeInstanceState.RUNNING:
+            saved = self._save_first(row, job, policy, why=why, reason=ENDED_BY_PROVIDER)
+            if saved is None and self.now < seen.ends_at:
+                return True  # still saving
+        note = {True: " Its checkpoints were saved first.", False: " Its checkpoints weren't confirmed saved."}
+        _event(
+            self.session, job, "ending", f"Ending the machine: {why}.{note.get(saved, '')}", now=self.now, instance=row
+        )
+        if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
+            _requeue(
+                self.session,
+                job,
+                f"{why[:1].upper()}{why[1:]}. Waiting for another machine; it resumes from its last checkpoint.",
+                now=self.now,
+            )
+        return True
+
     def _price_moved(self, row: ComputeInstance, job: ComputeJob, hourly: Decimal) -> bool:
         """The provider's price for a running machine moved (a spot price): bill the new one, at the rental's
         multiplier. Over the job's max, destroy the machine and queue the job again; returns `True` then."""
@@ -1055,15 +1090,22 @@ class Scheduler:
         """A regular stop: the next heartbeat asks the job's runner to upload its checkpoints now. Returns `None`
         while it saves, then whether the runner confirmed the save before the box sync deadline. Without this the
         job lost whatever it had written since the last timed sync (every 10 minutes by default)."""
+        return self._save_first(row, job, policy, why=self.halt, reason=HALTED)
+
+    def _save_first(
+        self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy, *, why: str, reason: str
+    ) -> bool | None:
+        """Ask the job's runner to upload its checkpoints before its machine stops (`why`, as members read it), as
+        `_save_before_halt` says."""
         if row.stop_requested_at is None:
             row.stop_requested_at = self.now
-            row.stop_reason = f"{HALTED}: {self.halt}"
-            job.state_reason = f"Stopping ({self.halt}): saving its checkpoints first."
+            row.stop_reason = f"{reason}: {why}"
+            job.state_reason = f"Stopping ({why}): saving its checkpoints first."
             _event(
                 self.session,
                 job,
                 "save_requested",
-                f"Saving checkpoints before the machine stops: {self.halt}.",
+                f"Saving checkpoints before the machine stops: {why}.",
                 now=self.now,
                 instance=row,
             )
@@ -2107,6 +2149,11 @@ class Scheduler:
             limit_microusd=limit,
         )
 
+    def _bid_margin(self, policy: ComputePolicy) -> int:
+        """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
+        own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
+        return policy.bid_margin_percent if self.provider.capabilities.bids else 0
+
     @property
     def free(self) -> bool:
         """Whether this provider bills nothing (`ProviderInfo.funding == "free"`)."""
@@ -2143,11 +2190,6 @@ class Scheduler:
         return self._org
 
     def _credit_out(self, *, live: bool = False) -> bool:
-    def _bid_margin(self, policy: ComputePolicy) -> int:
-        """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
-        own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
-        return policy.bid_margin_percent if self.provider.capabilities.bids else 0
-
         """Whether the provider account has run out of credit, so the provider has stopped every machine and rents
         nothing. Asked of the provider at most once a pass: when `live` (a machine stopped without Krater stopping it),
         or when the last reading says it's out, so a top-up is seen on the next pass. Otherwise the last reading

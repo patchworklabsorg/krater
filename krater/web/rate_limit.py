@@ -142,6 +142,8 @@ _POST_GENERAL_LIMIT = RateLimit(capacity=120, per_seconds=60)
 #: session; generous, because several machines can share an address.
 _RUNNER_LIMIT = RateLimit(capacity=600, per_seconds=60)
 _RUNNER_PREFIX = "/runner/"
+#: Partner machines' agents poll every 30 seconds, and a site's machines share an address: counted as runners.
+_PARTNER_PREFIX = "/partner/"
 #: The CLI's API, every method: each request is checked with Weave (cached a minute), so this also shields Weave.
 _API_LIMIT = RateLimit(capacity=120, per_seconds=60)
 _API_PREFIX = "/api/"
@@ -159,7 +161,7 @@ def _classify(request: Request) -> tuple[str, RateLimit, bool] | None:
         return "auth", _LOGIN_LIMIT, True
     if path == _SLACK_PATH:
         return "slack", _SLACK_LIMIT, True
-    if path.startswith(_RUNNER_PREFIX):
+    if path.startswith(_RUNNER_PREFIX) or path.startswith(_PARTNER_PREFIX):
         return "runner", _RUNNER_LIMIT, True
     if path.startswith(_API_PREFIX):
         return "api", _API_LIMIT, True

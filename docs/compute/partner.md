@@ -60,3 +60,105 @@ does not parse, Krater keeps the last good file and logs an error.
   function returns `(start, end)` pairs of busy times, with time zones. Krater subtracts them like blackouts and keeps
   each answer for 10 minutes. When the source fails, Krater uses its last answer, and tries again after 10 minutes.
   When it has no answer yet, Krater starts nothing at that site. Keep the module itself out of this repository.
+
+## The provider
+
+Partner compute is the provider `partner` (`krater.partner`), behind the same seam as Vast and Lambda
+([providers.md](providers.md)). It is off until `KRATER_COMPUTE_PROVIDERS` names `partner` and the sites file lists a
+live site.
+
+| Flag            | Value | Why                                          |
+| --------------- | ----- | -------------------------------------------- |
+| `on_demand`     | no    | only inside windows                          |
+| `interruptible` | yes   | windows close, and the partner's use comes first |
+| `bids`          | no    | no market                                    |
+| `stop_start`    | no    | no boxes                                     |
+| `self_stop`     | no    | the agent stops its jobs at the window's end |
+| `charges`       | no    | Krater's notional record is the spend        |
+
+`ProviderInfo` also sets `funding="credits"`, `ends_on_exit`, `runs_sif` and `opt_in`.
+
+- **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
+  `partner` among its providers (`opt_in`). A project with no list of its own may not use it.
+- **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
+  [#132](https://github.com/patchworklabsorg/krater/issues/132). Until Krater builds SIF images, submit refuses every
+  partner compute job (`runs_sif`).
+- **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
+  enough free GPUs of the job's model, at a site whose window stays open for at least 60 more minutes. A machine runs
+  several jobs when it has the GPUs: each job gets its own GPUs (`gpu_indexes`). Its machine id is
+  `PTN-1234/<machine key>`, so admins see the site code on every instance row and event.
+- **Moving a job.** A job moves to another machine, and resumes from its last checkpoint, when:
+  - the site's window is about to close: from the box sync deadline before the end (30 minutes at most, so less than
+    the hour a new job needs), the scheduler asks the runner to upload its checkpoints, then ends the machine
+    (`Instance.ends_at`). A project whose box sync deadline is longer gets only these 30 minutes on partner compute;
+    its checkpoints must upload in that time;
+  - the partner takes the machine back (the agent says `available: false`, or reports the job `interrupted`);
+  - the agent stops polling for 5 minutes;
+  - no site is live any more (every site ended, or the sites file can't be read when the worker starts).
+- **GPUs and disk.** An ended job's GPUs stay held until the agent's next poll no longer reports it, so a new job never
+  shares a GPU with one still stopping. A job the agent hasn't picked up yet counts against
+  the machine's free disk.
+- **What members see.** Only fixed text about a job's machine, and never the window's times in words. The times of a
+  job's events still show roughly when a window ended; Krater accepts that. What the agent says about
+  a job (`detail`) may name the partner's hosts or paths, so Krater keeps it on the assignment and in the worker's log.
+
+## Notional value
+
+Partner compute costs Patchwork nothing, but each GPU-hour has a notional value, so a project can't use unlimited free
+compute and grant reports can say what it was worth.
+
+- **The rate** (`krater.partner.notional`) is the median interruptible price of the same GPU model in Krater's price
+  history (`/pricing/history`) over the day before the rental, or the latest price in the 30 days before. The price
+  history's figures include its basis disk (32 GB). Krater offers no machine of a model with no price.
+- **Each rental stores its rate** on its `compute_instances` row (`gpu_microusd`), as for every provider. A job asking
+  for 2 GPUs pays twice the rate. Disk and data are free.
+- **Budgets.** The notional spend counts against the project's budget like real spend: Krater holds budget before it
+  starts a job and stops the project's jobs at its budget. Because the provider's funding is `credits`, it stays out of
+  cash spend (`spend_snapshots.cash_spend_cents`), so Quilt sees no cash for it.
+
+## The agent
+
+An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds with its site's token in
+`Authorization: Bearer`. Nothing connects into the partner's network. The machine agent itself waits for the
+host-side runner of #132: it stages the job, runs the runner on the host and the job under `apptainer exec` with the
+fixed sandbox flags.
+
+The request:
+
+```json
+{
+  "machine": "m-7f3a",
+  "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}, {"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}],
+  "cuda": "12.4",
+  "disk_free_gb": 380,
+  "available": true,
+  "agent_version": "0.1.0",
+  "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}]
+}
+```
+
+- `machine` is an opaque id the agent chooses. Never use a host name.
+- Every GPU of a machine is one model.
+- `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
+- A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
+  machine of its site: that stays inside the partner's own trust.
+- A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took it back).
+
+The answer:
+
+```json
+{
+  "poll_seconds": 30,
+  "stop_by": "2027-01-05T12:00:00+00:00",
+  "jobs": [{"id": "...", "label": "krater-prod-...", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}}],
+  "stop": ["<assignment id>"]
+}
+```
+
+- `jobs` is the work Krater gives the machine now. `env` holds the runner's token. It comes with every answer until
+  the agent first reports the job, and then Krater drops its copy.
+  The same job comes back in each answer until it ends: start a job only once, by its `id`.
+- `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
+  `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
+- `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
+  can't reach Krater.

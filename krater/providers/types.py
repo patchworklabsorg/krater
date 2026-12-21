@@ -108,6 +108,9 @@ class Instance:
     #: For an interruptible machine, the lowest price that would keep it running now (Vast's `min_bid`), if the
     #: provider says. Recorded on a "paused" event as evidence of an outbid.
     going_price: Decimal | None = None
+    #: When the provider takes the machine back, if it says ahead (a partner's window closing). The scheduler saves a
+    #: running job's checkpoints in time, then ends the machine and queues the job again.
+    ends_at: datetime | None = None
 
     @property
     def is_running(self) -> bool:

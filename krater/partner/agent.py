@@ -1,0 +1,248 @@
+"""What a partner machine's agent may ask Krater, and nothing more (docs/compute/partner.md "The agent").
+
+The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. It
+authenticates with its site's agent token (the sites file keeps only its hash), and each poll:
+
+- says what the machine is (an opaque machine key, never a host name; its GPUs, CUDA and free disk) and whether the
+  partner lets Krater use it now (`available`; false takes back every job on it);
+- reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`;
+- gets back the work Krater gives the machine, and which jobs to stop. A job's environment, which holds its runner's
+  token, is sent until the agent first reports the job, and Krater drops its copy then.
+
+`stop_by` is when the site's window closes (now, while it's closed): the agent stops its jobs by then even when Krater
+can't be reached. All machines of a site share its token, so one agent could speak for another machine of the same
+site; that stays inside the partner's own trust.
+Framework-free; `krater.web.routers.partner_agent` maps it onto HTTP.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from krater.models import PartnerAssignment, PartnerMachine
+from krater.partner.client import AGENT_PHASES, ENDING_PHASES
+from krater.partner.sites import BusyTimes, Sites
+from krater.providers import gpus
+from krater.services.errors import NotAllowed, ValidationFailed
+
+logger = logging.getLogger(__name__)
+
+#: How often the agent polls.
+POLL_SECONDS = 30
+MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+MAX_GPUS = 16
+MAX_JOBS = 16
+#: Machines one site may register; a new machine key past it is refused.
+MAX_MACHINES = 256
+#: The largest GPU memory (MB) and free disk (GB) Krater records; past them a figure is surely wrong.
+MAX_MEMORY_MB = 1_000_000
+MAX_DISK_GB = 1_000_000
+
+#: Busy times for `stop_by`, kept between requests to this process.
+_busy = BusyTimes()
+
+
+@dataclass(frozen=True)
+class Report:
+    """One of the machine's jobs, as the agent says."""
+
+    id: uuid.UUID
+    phase: str
+    detail: str | None
+
+
+@dataclass(frozen=True)
+class Poll:
+    machine_key: str
+    gpu_name: str
+    num_gpus: int
+    gpu_ram_mb: int | None
+    cuda: str | None
+    disk_free_gb: int | None
+    available: bool
+    agent_version: str | None
+    jobs: tuple[Report, ...]
+
+
+def _text(value: object, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:limit] or None
+
+
+def _whole(value: object, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def parse(body: dict[str, Any]) -> Poll:
+    """The poll's body, checked. Raises `ValidationFailed`."""
+    errors: dict[str, str] = {}
+    machine_key = body.get("machine")
+    if not isinstance(machine_key, str) or not MACHINE_KEY_RE.match(machine_key):
+        errors["machine"] = "Give the machine key: 1 to 64 letters, digits, dots, dashes or underscores."
+    raw_gpus = body.get("gpus")
+    if not isinstance(raw_gpus, list) or not 1 <= len(raw_gpus) <= MAX_GPUS:
+        errors["gpus"] = f"List the machine's GPUs (1 to {MAX_GPUS})."
+        raw_gpus = []
+    names, memory = set(), []
+    for item in raw_gpus:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            errors["gpus"] = "Each GPU needs a name."
+            break
+        names.add(gpus.canonical(item["name"]) or item["name"].strip()[:64])
+        if _whole(item.get("memory_mb"), 1, MAX_MEMORY_MB):
+            memory.append(item["memory_mb"])
+    if len(names) > 1:
+        errors["gpus"] = "Krater runs machines with one GPU model each."
+    raw_jobs = body.get("jobs") or []
+    reports = []
+    if not isinstance(raw_jobs, list) or len(raw_jobs) > MAX_JOBS:
+        errors["jobs"] = f"List at most {MAX_JOBS} jobs."
+        raw_jobs = []
+    for item in raw_jobs:
+        try:
+            job_id = uuid.UUID(str(item.get("id")))
+        except (ValueError, AttributeError):
+            errors["jobs"] = "Each job needs the id Krater gave it."
+            break
+        if item.get("phase") not in AGENT_PHASES:
+            errors["jobs"] = f"A job's phase is one of {', '.join(AGENT_PHASES)}."
+            break
+        reports.append(Report(id=job_id, phase=item["phase"], detail=_text(item.get("detail"), 300)))
+    disk = body.get("disk_free_gb")
+    available = body.get("available", True)
+    if not isinstance(available, bool):
+        errors["available"] = "Say true or false."
+    if errors:
+        raise ValidationFailed(errors)
+    return Poll(
+        machine_key=machine_key,
+        gpu_name=next(iter(names)),
+        num_gpus=len(raw_gpus),
+        gpu_ram_mb=min(memory) if memory else None,
+        cuda=_text(body.get("cuda"), 16),
+        disk_free_gb=disk if _whole(disk, 0, MAX_DISK_GB) else None,
+        available=available,
+        agent_version=_text(body.get("agent_version"), 32),
+        jobs=tuple(reports),
+    )
+
+
+def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """Record what the agent says and answer with the machine's work. Raises `NotAllowed` for a token of no live site,
+    `ValidationFailed` for a body Krater can't read."""
+    site = sites.for_token(token)
+    if site is None:
+        raise NotAllowed("No live partner site has this token.")
+    report = parse(body)
+    # Before any lock: a busy source may be slow.
+    busy, _ = _busy.get(site, now)
+    closes = site.open_until(now, busy)
+    machine = _machine(session, site.code, report, now)
+    machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
+    machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
+    machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
+    session.flush()
+
+    live = {
+        row.id: row
+        for row in session.scalars(
+            sa.select(PartnerAssignment)
+            .where(PartnerAssignment.machine_id == machine.id, PartnerAssignment.ended_at.is_(None))
+            .order_by(PartnerAssignment.created_at)
+            # Against a destroy in the meantime: it would free the GPUs of a job this answer still hands out.
+            .with_for_update(of=PartnerAssignment)
+        )
+    }
+    reported = {item.id for item in report.jobs}
+    # An ended job's GPUs are free once the agent stops reporting it.
+    for row in session.scalars(
+        sa.select(PartnerAssignment).where(
+            PartnerAssignment.machine_id == machine.id,
+            PartnerAssignment.ended_at.is_not(None),
+            PartnerAssignment.released_at.is_(None),
+        )
+    ):
+        if row.id not in reported:
+            row.released_at = now
+    stop = []
+    for item in report.jobs:
+        row = live.get(item.id)
+        if row is None:
+            stop.append(str(item.id))  # ended, or never this machine's
+            continue
+        row.agent_phase, row.agent_detail, row.agent_seen_at = item.phase, item.detail, now
+        # The agent has the job: Krater no longer keeps its runner's token.
+        row.launch_env = None
+        if item.phase == "running" and row.running_at is None:
+            row.running_at = now
+        if not report.available:
+            # Told to stop below: it stays ended even if the machine is free again before the next pass.
+            row.agent_phase = "interrupted"
+        if item.detail and item.phase in ENDING_PHASES:
+            logger.info("krater.partner: %s: %s %s: %s", site.code, row.label, item.phase, item.detail)
+    jobs = []
+    for row in live.values():
+        if not report.available or row.agent_phase in ENDING_PHASES:
+            # Ended on the machine, or the partner took it back: the next pass ends it in Krater too.
+            if row.id in reported:
+                stop.append(str(row.id))
+            continue
+        job = {
+            "id": str(row.id),
+            "label": row.label,
+            "gpu_indexes": row.gpu_indexes,
+            "disk_gb": row.disk_gb,
+            **row.launch,
+        }
+        if row.launch_env is not None:
+            job["env"] = row.launch_env
+            row.delivered_at = row.delivered_at or now
+        jobs.append(job)
+    session.commit()
+    return {
+        "poll_seconds": POLL_SECONDS,
+        "stop_by": (closes or now).isoformat(),
+        "jobs": jobs,
+        "stop": stop,
+    }
+
+
+def _machine(session: Session, code: str, report: Poll, now: datetime) -> PartnerMachine:
+    """The reporting machine's row, locked; new machines are added (two first polls at once add one row)."""
+    where = (PartnerMachine.site_code == code, PartnerMachine.machine_key == report.machine_key)
+    machine = session.scalar(sa.select(PartnerMachine).where(*where).with_for_update())
+    if machine is not None:
+        return machine
+    count = session.scalar(sa.select(sa.func.count()).where(PartnerMachine.site_code == code))
+    if count >= MAX_MACHINES:
+        raise ValidationFailed({"machine": f"A site has at most {MAX_MACHINES} machines."})
+    session.execute(
+        insert(PartnerMachine)
+        .values(
+            id=uuid.uuid4(),
+            site_code=code,
+            machine_key=report.machine_key,
+            gpu_name=report.gpu_name,
+            num_gpus=report.num_gpus,
+            available=False,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["site_code", "machine_key"])
+    )
+    logger.info("krater.partner: %s: new machine %s", code, report.machine_key)
+    return session.scalar(sa.select(PartnerMachine).where(*where).with_for_update())
+
+
+__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "parse", "poll"]

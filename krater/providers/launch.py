@@ -27,6 +27,9 @@ class Launch:
     #: The job's SIF in the compute bucket (`krater.compute.image_import`), for a provider that runs SIF files
     #: (`ProviderInfo.runs_sif`). `None` everywhere else.
     sif_key: str | None = None
+    #: The GPUs the job asked for. A provider that rents whole machines of the offer's size ignores it; one that
+    #: shares a machine between jobs (partner compute) gives the job this many.
+    num_gpus: int = 1
 
     def __repr__(self) -> str:
         # `env` carries the runner's token; never put values in a repr or a log line.
