@@ -122,6 +122,12 @@ the file, restart, run `python -m krater.rotate_project_secrets` in the portal c
 `KRATER_PROJECT_SECRETS_KEY_FILE`: a Fernet key file (an agenix secret) mounted into the portal only. Without it the
 feature is off. Losing the key loses every stored secret, so back it up with the other agenix secrets.
 
+**Image imports** need two more containers on weft, which infra's module doesn't have yet: the import worker and its
+egress proxy (`docker-compose.yml`, and [images.md](../compute/images.md#running-the-imports)). Until then the one
+worker serves every queue, and with imports on it builds nothing and alerts. CI pushes the import worker's image as
+`ghcr.io/patchworklabsorg/krater:<full sha>-import`. Start the import worker before giving the main worker
+`--queues=default`, so that the `images` queue always has one.
+
 ### 0.4 Open decisions
 
 Production runs `hosts/weft/krater-production.nix` with compute off, and ships by the `production` branch (section

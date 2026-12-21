@@ -7,6 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+import yaml
+
 from krater.config import get_settings
 from krater.models.image_import import IMPORT_FAILED, IMPORT_READY
 from krater.services import ops_alerts
@@ -83,3 +86,40 @@ def test_one_failed_import_opens_the_alert(db_session) -> None:
     db_session.flush()
     row = db_session.get(OpsAlert, "task:image_import") or db_session.query(OpsAlert).one()
     assert row.opened_at is not None
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+def test_in_production_only_a_worker_behind_the_egress_proxy_builds(monkeypatch, guarded: bool) -> None:
+    monkeypatch.setattr(get_settings(), "env", "production")
+    monkeypatch.setattr(get_settings(), "compute_image_imports", True)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", guarded)
+    with (
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.compute_image_import.run_next", return_value=None) as run_next,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        worker_app.image_import(0)
+    assert run_next.called is guarded
+    assert report.called is not guarded
+
+
+def test_every_queue_has_a_worker_and_a_build_never_shares_the_schedulers() -> None:
+    services = yaml.safe_load(Path("docker-compose.yml").read_text())["services"]
+    served = {
+        name: {each.removeprefix("--queues=") for each in service["command"] if each.startswith("--queues=")}
+        for name, service in services.items()
+        if "worker" in (service.get("command") or [])
+    }
+    assert served == {"worker": {"default"}, "import-worker": {"images"}}
+    used = {task.queue for task in worker_app.app.tasks.values()} - {"builtin"}  # procrastinate's own, never deferred
+    assert used == {"default", "images"}
+
+
+def test_the_import_worker_has_no_way_out_but_the_proxy() -> None:
+    compose = yaml.safe_load(Path("docker-compose.yml").read_text())
+    assert compose["networks"]["imports"]["internal"] is True
+    on_it = {name for name, service in compose["services"].items() if "imports" in service.get("networks", [])}
+    assert on_it == {"import-worker", "egress-proxy"}
+    assert compose["services"]["import-worker"]["networks"] == ["imports"]

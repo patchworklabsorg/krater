@@ -737,3 +737,11 @@ def test_whatever_goes_wrong_is_a_registry_error() -> None:
 
     with pytest.raises(RegistryError, match="OverflowError"):
         _registry(handler).resolve_digest("ghcr.io:99999/me/x:1")
+
+
+def test_behind_the_egress_proxy_names_are_left_to_it_and_addresses_are_not() -> None:
+    registry = _registry(lambda request: httpx.Response(200), resolve=None)
+    registry.check_host("ghcr.io/me/train:v3")
+    for image in ("169.254.169.254/me/x:1", "localhost/me/x:1", "db.internal/me/x:1"):
+        with pytest.raises(UnsafeHostError):
+            registry.check_host(image)

@@ -17,11 +17,15 @@ tool; tests use `FakeBuilder`. Only the worker runs this. Providers that pull Do
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -50,6 +54,8 @@ RETRY_AFTER = (timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30
 MAX_ATTEMPTS = len(RETRY_AFTER) + 1
 #: The longest one tool may run: a 10 GB CUDA image downloads and builds in well under this on a normal link.
 TOOL_TIMEOUT_SECONDS = 3 * 60 * 60
+#: How often a running tool's disk use is checked.
+DISK_CHECK_SECONDS = 2.0
 #: How much of a tool's error output an import keeps.
 ERROR_CHARS = 500
 #: What a tool sees of the worker's environment, which holds its secrets.
@@ -216,7 +222,10 @@ class ApptainerBuilder:
     worker's settings or secrets: only `PASSED_ENV`, and an empty home folder."""
 
     work_dir: str | None = None
-    timeout: int = TOOL_TIMEOUT_SECONDS
+    timeout: float = TOOL_TIMEOUT_SECONDS
+    #: The most of the work disk one build may use, and what it must leave free, in bytes.
+    max_bytes: int | None = None
+    min_free_bytes: int = 0
 
     def build_sif(self, source: str, path: str) -> None:
         with tempfile.TemporaryDirectory(prefix="krater-apptainer-", dir=self.work_dir) as scratch:
@@ -228,28 +237,59 @@ class ApptainerBuilder:
 
     def _run(self, command: list[str], env: dict[str, str]) -> None:
         name = " ".join(command[:2])
+        free_before = self._free()
+        self._check_disk(free_before)
         try:
-            done = subprocess.run(
+            tool = subprocess.Popen(
                 command,
                 env=env,
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 errors="replace",
-                timeout=self.timeout,
-                check=False,
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise ImportFailed(f"{command[0]} isn't installed on the worker that imports images.") from None
-        except subprocess.TimeoutExpired:
-            raise ImportFailed(f"{name} took longer than {self.timeout // 60} minutes.") from None
-        if done.returncode != 0:
-            said = (done.stderr or done.stdout).strip()[-ERROR_CHARS:]
+        deadline = time.monotonic() + self.timeout
+        try:
+            while True:
+                try:
+                    out, err = tool.communicate(timeout=DISK_CHECK_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > deadline:
+                        raise ImportFailed(f"{name} took longer than {self.timeout / 60:.0f} minutes.") from None
+                    self._check_disk(free_before)
+        finally:
+            # The tool's own children too (mksquashfs): they would go on writing.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(tool.pid, signal.SIGKILL)
+            tool.wait()
+        if tool.returncode != 0:
+            said = (err or out).strip()[-ERROR_CHARS:]
             raise ImportFailed(f"{name} failed: {said}")
+
+    def _free(self) -> int:
+        return shutil.disk_usage(self.work_dir or tempfile.gettempdir()).free
+
+    def _check_disk(self, free_before: int) -> None:
+        """Measured as the disk's free space, which is quick for any number of files. Anything else writing there counts
+        too, so give imports a disk or volume of their own."""
+        free = self._free()
+        if free < self.min_free_bytes:
+            raise ImportFailed(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
+        if self.max_bytes is not None and free_before - free > self.max_bytes:
+            raise ImportFailed(f"The image needs more than the {self.max_bytes / 1e9:.0f} GB an import may use.")
 
 
 def builder_for(settings: Settings) -> ApptainerBuilder:
-    return ApptainerBuilder(work_dir=settings.compute_image_work_dir or None)
+    return ApptainerBuilder(
+        work_dir=settings.compute_image_work_dir or None,
+        max_bytes=settings.compute_image_work_max_gb * 10**9,
+        min_free_bytes=settings.compute_image_work_min_free_gb * 10**9,
+    )
 
 
 @dataclass

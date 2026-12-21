@@ -453,11 +453,19 @@ IMAGE_IMPORT_LOCK = "image_import"
 @app.task(name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK)
 def image_import(timestamp: int) -> None:
     """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: build the next waiting SIF
-    (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine with
-    `--queue images` and keep it off the main worker with `--queue default`."""
+    (`krater.compute.image_import`). On its own `images` queue, which the import worker serves (docker-compose.yml), so
+    a long build never holds up the scheduler. In production it runs only there, behind the egress proxy."""
     del timestamp
     settings = get_settings()
     if not settings.compute_image_imports:
+        return
+    if settings.env == "production" and not settings.compute_image_egress_guarded:
+        _report_failure(
+            "image_import",
+            "The `images` queue is served by a worker that isn't behind the egress proxy, so it builds nothing. Run "
+            "the import worker, and the main worker with `--queues=default` (docs/compute/images.md, "
+            '"Running the imports").',
+        )
         return
     session = get_sessionmaker()()
     try:

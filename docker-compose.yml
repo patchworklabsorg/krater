@@ -48,7 +48,8 @@ services:
     env_file: ${KRATER_ENV_FILE:-.env}
     # Two at a time: the price-history run takes over a minute (its searches are paced for Vast's rate limit), and the
     # compute scheduler must still run every minute. The scheduler and reconciliation share a lock, so never overlap.
-    command: ["procrastinate", "--app=krater.worker.app.app", "worker", "--concurrency=2"]
+    # Every queue but `images`, which the import worker serves.
+    command: ["procrastinate", "--app=krater.worker.app.app", "worker", "--concurrency=2", "--queues=default"]
     # The Vast key, for Krater Compute (KRATER_COMPUTE_MODE=vast): mounted into the worker only, never the portal.
     # Point KRATER_VAST_KEY_FILE at the key on the host and set KRATER_VAST_API_KEY_FILE=/run/secrets/vast_api_key.
     volumes:
@@ -56,6 +57,63 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # Builds SIFs from members' images (docs/compute/images.md, "Running the imports"): the `images` queue, away from the
+  # scheduler. It idles while KRATER_COMPUTE_IMAGE_IMPORTS is off. `apptainer` fetches from hosts a member chose, so
+  # its network has only egress-proxy on it, and no route out.
+  import-worker:
+    build:
+      context: .
+      target: import-worker
+    restart: unless-stopped
+    env_file: ${KRATER_ENV_FILE:-.env}
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      KRATER_COMPUTE_IMAGE_EGRESS_GUARDED: "true"
+      KRATER_COMPUTE_IMAGE_WORK_DIR: /work
+      # It needs the database and the storage, not the rest of the env file. Krater refuses to start in production
+      # without some of these, so those hold a placeholder.
+      KRATER_SECRET_KEY: not-used-by-the-import-worker-not-used
+      KRATER_WEAVE_CLIENT_SECRET: not-used
+      KRATER_SLACK_SIGNING_SECRET: not-used
+      KRATER_SLACK_BOT_TOKEN: ""
+      KRATER_VAST_API_KEY: ""
+      KRATER_LAMBDA_API_KEY: ""
+      KRATER_PROJECT_SECRETS_KEY: ""
+    # Two at a time: builds take turns (the task's lock), and other work on the queue doesn't wait for one.
+    command: ["procrastinate", "--app=krater.worker.app.app", "worker", "--queues=images", "--concurrency=2"]
+    networks: [imports]
+    # What it calls the database and the storage is the proxy, which passes just those two ports on.
+    links: ["egress-proxy:db", "egress-proxy:storage"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    cpus: 2
+    mem_limit: 4g
+    pids_limit: 512
+    # /tmp and /work must allow programs to run: `apptainer` starts its tools from them.
+    tmpfs: ["/tmp:exec,size=256m"]
+    volumes:
+      - krater_import_work:/work
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      egress-proxy:
+        condition: service_started
+
+  # The import worker's way out (krater/egress_proxy.py): HTTPS to public hosts, the database and the storage. No
+  # settings, no secrets.
+  egress-proxy:
+    build: .
+    restart: unless-stopped
+    command: ["python", "-m", "krater.egress_proxy", "--forward=5432:db:5432", "--forward=8333:storage:8333"]
+    networks: [default, imports]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 128
 
   # Temporary self-hosted S3-compatible storage (gallery screenshots) until a real provider is chosen; see
   # docs/SPEC.md "Open questions". SeaweedFS rather than MinIO: MinIO stopped publishing community images in 2025.
@@ -151,8 +209,17 @@ services:
     depends_on:
       - portal
 
+networks:
+  # No route out. `isolated` also takes away the host's own address on it, or a container here could reach whatever the
+  # host listens on.
+  imports:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
 volumes:
   krater_db_data:
   krater_storage_data:
+  krater_import_work:
   krater_caddy_data:
   krater_caddy_config:

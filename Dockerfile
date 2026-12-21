@@ -10,7 +10,16 @@ WORKDIR /src
 COPY runner/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/krater-runner-linux-amd64 .
 
-FROM python:3.12-slim
+# Apptainer, for the `import-worker` target only: the upstream package for Debian, at a version and checksum.
+FROM scratch AS apptainer-amd64
+ADD --checksum=sha256:d860e47bad0fc271415d68fe8529ad9ab47cb01dc2c23c204aa646174f4a69de \
+    https://github.com/apptainer/apptainer/releases/download/v1.6.1/apptainer_1.6.1-trixie+_amd64.deb /apptainer.deb
+FROM scratch AS apptainer-arm64
+ADD --checksum=sha256:7269d5c3648ba28e3712530bea9b7ce64eee6c026fbe939804d8c579ae5ae26d \
+    https://github.com/apptainer/apptainer/releases/download/v1.6.1/apptainer_1.6.1-trixie+_arm64.deb /apptainer.deb
+FROM apptainer-${TARGETARCH} AS apptainer
+
+FROM python:3.12-slim AS app
 
 # Copy the `uv` and `uvx` binaries from Astral's official image rather than installing via pip.
 COPY --from=ghcr.io/astral-sh/uv:0.8.17 /uv /uvx /usr/local/bin/
@@ -50,3 +59,23 @@ EXPOSE 8000
 
 # The portal is the default; docker-compose.yml overrides `command` for `migrate` and `worker`.
 CMD ["uvicorn", "krater.web.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+
+# `docker build --target import-worker`: the app plus Apptainer, for the `images` queue
+# (krater/compute/image_import.py, docs/compute/images.md). mksquashfs is held to the import worker's CPUs and memory;
+# by default it takes every CPU and a quarter of the host's memory. /work is where docker-compose.yml mounts the volume.
+FROM app AS import-worker
+USER root
+COPY --from=apptainer /apptainer.deb /tmp/apptainer.deb
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/apptainer.deb \
+    && rm -rf /tmp/apptainer.deb /var/lib/apt/lists/* \
+    && sed -i -e 's/^mksquashfs procs = .*/mksquashfs procs = 2/' -e 's/^# mksquashfs mem = .*/mksquashfs mem = 1G/' \
+        /etc/apptainer/apptainer.conf \
+    && grep -qx 'mksquashfs procs = 2' /etc/apptainer/apptainer.conf \
+    && grep -qx 'mksquashfs mem = 1G' /etc/apptainer/apptainer.conf \
+    && install -d -o krater -g krater /work
+USER krater
+CMD ["procrastinate", "--app=krater.worker.app.app", "worker", "--queues=images"]
+
+# Last, so a build with no target is the app.
+FROM app

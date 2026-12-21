@@ -120,15 +120,32 @@ Quilt and Stash carry no image names.
 
 ### Running the imports
 
-The worker that runs the `images` queue needs `apptainer` on its `PATH` and free disk of about three times the largest
-image's compressed size in `KRATER_COMPUTE_IMAGE_WORK_DIR` (default: the system's temporary folder). It needs no
-registry login. Krater's own Docker image doesn't have `apptainer` yet.
+The import worker (`import-worker` in `docker-compose.yml`, `docker build --target import-worker`) serves the `images`
+queue, and the main worker every other one (`--queues=default`), so a long build never holds up the scheduler. A new
+queue needs a worker too: `tests/worker/test_image_import_task.py` compares the queues tasks use with the compose file.
 
-Run them on a worker of their own: start the main worker with `--queue default` and a second one with
-`--queue images`. A build can take up to 3 hours, and a main worker that also runs builds has only two slots for them,
-the compute scheduler and everything else. If no worker takes the `images` queue, the "Background jobs are stuck
-waiting" alert opens after 15 minutes. The shell submitter (`krater.compute.submit`) asks no registry, so it can't queue
-a job on a SIF provider.
+If no worker takes the `images` queue, the "Background jobs are stuck waiting" alert opens after 15 minutes. The shell
+submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on a SIF provider.
+
+- **The image** is Krater's plus `apptainer`, the upstream Debian package at a pinned version and checksum. Patchwork's
+  fork has no release to install yet.
+- **Permissions.** The build only unpacks and packs files, so it needs no root, no capabilities, no user namespaces and
+  no device: the container runs as `krater` with every capability dropped, `no-new-privileges`, Docker's default
+  seccomp profile and a read-only root. `/tmp` and the work folder must allow programs to run (no `noexec`).
+- **The network.** `apptainer` fetches from a registry the member chose, resolves its name itself and follows its
+  redirects. So the container is alone with the egress proxy (`krater/egress_proxy.py`) on a network with no route out.
+  The proxy takes HTTPS on port 443 only, looks a name up once, refuses it unless every address is public, and connects
+  to the address it checked. A tool that ignores the proxy reaches nothing. The database and the storage are two fixed
+  ports the proxy passes on. A registry on another port than 443 can't be imported from.
+- **`KRATER_COMPUTE_IMAGE_EGRESS_GUARDED=true`** says the worker is behind that proxy. In production, a worker without it
+  builds nothing and opens the `image_import` alert. Set it on the import worker only.
+- **Disk.** Builds use `KRATER_COMPUTE_IMAGE_WORK_DIR`, about three times the image's compressed size. One stops when
+  it has used `KRATER_COMPUTE_IMAGE_WORK_MAX_GB` (100), or when under `KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB` (10) is
+  left on that disk. Krater looks every 2 seconds, so keep a few GB of margin.
+- **Secrets.** It gets the database and the storage, and placeholders for what else Krater needs to start.
+
+To check a deployed import worker (no SIF is stored): `docker compose exec import-worker python -m
+krater.compute.check_imports`.
 
 Proof on 2026-12-21:
 
@@ -140,17 +157,18 @@ Proof on 2026-12-21:
   host.
 - In the same setup, `ApptainerBuilder` itself, with its empty home folder and short environment, built an amd64 SIF
   from Docker Hub's `alpine:3.20` by digest.
+- With the compose file's import worker, on the same Mac: SIFs built from Docker Hub, ghcr.io and quay.io through the
+  proxy, and a waiting import of `python:3.12` stored its 386 MB SIF in 79 s while the scheduler ran every minute. A
+  registry that redirected a layer to a private address, a name for one or the metadata address failed the build, and so
+  did one whose DNS answer turned private between requests; the private server got no request.
 
 ### Before turning imports on
 
 - Turn digest pinning on first ([Before turning pinning on](#before-turning-pinning-on)).
 - Make room in the compute bucket, and build the guard that stops imports before they fill it. Nothing limits or
   deletes SIFs yet, and they share the store with checkpoints and outputs: a full store stops every job's uploads.
-- Give the imports a worker of their own, with `apptainer` and the disk above.
-- Run the `images` queue where outbound traffic to private, link-local and metadata addresses is blocked (a firewall
-  or an egress proxy). Krater checks the source registry's host before `apptainer` runs, but `apptainer` resolves the
-  name again and follows a registry's redirects to any host, so a member's registry could make the worker send requests
-  inside Krater's network.
+- Run the import worker, and `krater.compute.check_imports` in it.
+- Keep `KRATER_COMPUTE_IMAGE_IMPORTS` the same for the portal and both workers.
 
 ### Not built yet (#132 follow-ups)
 
