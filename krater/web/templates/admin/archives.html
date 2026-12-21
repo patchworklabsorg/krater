@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block title %}Result archive{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin">&larr; Admin</a>
+    <h1>Result archive</h1>
+    <p class="page-subtitle">
+      The outputs, checkpoints and logs of completed projects, kept when the project's files are deleted. Only admins
+      can open this, and every download is recorded.
+      {% if not enabled %}New projects aren't archived: <code>KRATER_RESULT_ARCHIVE_ENABLED</code> is off.{% endif %}
+    </p>
+  </div>
+</div>
+
+<section aria-labelledby="remind">
+  <div class="section-head">
+    <h2 id="remind">Remind these teams</h2>
+    <p>They have finished jobs and none is marked as the final run. Their results are archived either way, unless they are over the size cap.</p>
+  </div>
+  {% if remind %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Files deleted on</th></tr></thead>
+        <tbody>
+          {% for project in remind %}
+            <tr>
+              <td class="cell-title"><a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a></td>
+              <td>{{ project.status.value.replace('_', ' ') | capitalize }}</td>
+              <td class="nowrap">{{ project.files_delete_on.strftime("%Y-%m-%d") if project.files_delete_on else "No date" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state"><p>Nobody to remind.</p></div>
+  {% endif %}
+</section>
+
+<section aria-labelledby="archives">
+  <div class="section-head"><h2 id="archives">Archives</h2></div>
+  {% if archives %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Project</th>
+            <th scope="col">State</th>
+            <th scope="col" class="num">Size</th>
+            <th scope="col">Date</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for archive in archives %}
+            <tr>
+              <td class="cell-title"><a href="/admin/archives/{{ archive.id }}">{{ archive.project.title or "Untitled proposal" }}</a></td>
+              <td>
+                {{ archive.state.value.replace('_', ' ') | capitalize }}
+                {% if archive.state.value == "needs_decision" %}<div class="field-error">Over {{ max_gb }} GB</div>{% endif %}
+                {% if archive.last_error %}<div class="field-error">The last try failed</div>{% endif %}
+              </td>
+              <td class="num">{{ archive.measured_bytes | filesize if archive.measured_bytes is not none else "Not measured" }}</td>
+              <td class="nowrap">
+                {% if archive.archived_at %}{{ archive.archived_at.strftime("%Y-%m-%d") }}
+                {% elif archive.project.files_delete_on %}Due {{ archive.project.files_delete_on.strftime("%Y-%m-%d") }}{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state"><p>No archives yet.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}Archive: {{ project.title or "Untitled proposal" }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin/archives">&larr; Result archive</a>
+    <h1>{{ project.title or "Untitled proposal" }}</h1>
+    <p class="page-subtitle">
+      {{ archive.state.value.replace('_', ' ') | capitalize }}{% if archive.archived_at %} on {{ archive.archived_at.strftime("%Y-%m-%d") }}{% elif archive.state.value == "pending" and project.files_delete_on %}: its results are moved here on {{ project.files_delete_on.strftime("%Y-%m-%d") }}{% endif %}.
+      <a href="/projects/{{ project.id }}">Project page</a>
+    </p>
+  </div>
+</div>
+
+{% if archive.last_error %}
+  <p class="notice notice--warn" role="alert">The last try failed, and nothing was lost. It tries again within the hour. {{ archive.last_error }}</p>
+{% endif %}
+
+{% if archive.state.value == "needs_decision" %}
+  <section class="card" aria-labelledby="decide">
+    <h2 id="decide">Over the size cap</h2>
+    <p>These results come to {{ archive.measured_bytes | filesize }}, and the cap is {{ max_gb }} GB. Nothing is deleted
+      until you decide. Moving them needs up to the same space again for a while, so check the free storage first.</p>
+    <form method="post" action="/admin/archives/{{ archive.id }}/decide" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label><input type="radio" name="keep" value="all" required> Keep everything</label>
+      <label><input type="radio" name="keep" value="final"> Keep only the runs marked final, and delete the others</label>
+      <label>Reason <input type="text" name="reason" required></label>
+      <button type="submit" class="button button--primary">Save</button>
+    </form>
+  </section>
+{% endif %}
+
+<section aria-labelledby="files">
+  <div class="section-head"><h2 id="files">Files</h2></div>
+  {% if files %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col" class="num">Size</th>
+            <th scope="col">SHA-256</th>
+            <th scope="col"><span class="visually-hidden">Download</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for file in files %}
+            <tr>
+              <td><code>{{ file.name }}</code></td>
+              <td class="num">{{ file.size_bytes | filesize }}</td>
+              <td><code title="{{ file.sha256 }}">{{ file.sha256[:12] }}</code></td>
+              <td>
+                <form method="post" action="/admin/archives/{{ archive.id }}/files/{{ file.id }}" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="button button--small">Download</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state"><p>No files.</p></div>
+  {% endif %}
+</section>
+
+{% if archive.state.value != "removed" %}
+  <section class="card" aria-labelledby="remove">
+    <h2 id="remove">Remove this archive</h2>
+    <p class="muted">Deletes the archived files for good, for example when the team asks.
+      {% if archive.state.value != "archived" %}The project's own files are then deleted on their date.{% endif %}</p>
+    <form method="post" action="/admin/archives/{{ archive.id }}/remove" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Reason <input type="text" name="reason" required></label>
+      <button type="submit" class="button button--danger">Remove</button>
+    </form>
+  </section>
+{% endif %}
+{% endblock %}
