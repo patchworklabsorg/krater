@@ -432,6 +432,9 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
             errors["num_gpus"] = "Krater Compute has no CPU-only machines here: choose a GPU."
         return
     can, title = provider.capabilities, provider.title
+    if provider.runs_sif:
+        # Its machines run only a SIF built from the job's image, and Krater builds none yet (#132).
+        errors["provider"] = f"{title} runs only Apptainer images, and Krater can't build them yet."
     if spec.kind is ComputeJobKind.BOX and not can.boxes:
         errors["kind"] = f"{title} machines can't be boxes: run a job instead."
     if spec.interruptible and not can.interruptible:
