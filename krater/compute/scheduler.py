@@ -2506,7 +2506,13 @@ def run_all(
     result = PassResult()
     passes: list[Scheduler] = []
     for info in providers.enabled(settings):
-        client = clients.get(info.name) if clients is not None else info.client(settings)
+        try:
+            client = clients.get(info.name) if clients is not None else info.client(settings)
+        except Exception as exc:  # noqa: BLE001 - one provider's own config must not stop the others
+            logger.exception("krater.compute: %s: no client", info.name)
+            result.errors += 1
+            result.problems.append(f"{info.title}: connecting to it: {net_errors.describe(exc, limit=400)}")
+            continue
         if client is None:
             continue
         passes.append(

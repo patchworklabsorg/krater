@@ -4,6 +4,7 @@ credit holds only itself, and what's kept per account (credit, search quota) is 
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import timedelta
 from decimal import Decimal
 
@@ -105,6 +106,32 @@ def test_one_provider_down_doesnt_stop_the_other(db_session, member, project, cl
     assert result.errors == 1 and result.problems[0].startswith("Fake Cloud: watching its machines")
     # Its starts still run: the cloud's search and create work, only its listing failed.
     assert on_cloud.state is ComputeJobState.STARTING
+
+
+def test_a_provider_whose_client_cant_be_made_doesnt_stop_the_others(
+    db_session,
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+    cloud,
+    monkeypatch,
+) -> None:
+    on_vast = _on_vast(db_session, member, project)
+    on_cloud = _on_cloud(db_session, member, project)
+
+    def broken(settings):
+        raise RuntimeError("its private config can't be read")
+
+    for name, make in {"vast": lambda settings: client, "cloud": broken}.items():
+        monkeypatch.setitem(providers._REGISTRY, name, dataclasses.replace(providers.registered()[name], client=make))
+    result = scheduler.run_all(
+        db_session, RUN_SETTINGS, now=NOW, runner_sha256=RUNNER_SHA, weave_client=current_weave[0]
+    )
+
+    assert on_vast.state is ComputeJobState.STARTING
+    assert on_cloud.state is ComputeJobState.QUEUED
+    assert result.errors == 1 and result.problems[0].startswith("Fake Cloud: connecting to it")
 
 
 def test_a_job_whose_provider_is_off_waits_and_says_so(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
