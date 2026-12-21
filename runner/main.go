@@ -463,6 +463,7 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		env = append(env, "PYTHONUNBUFFERED=1")
 	}
 	var cmd *exec.Cmd
+	var drain func(limit time.Duration)
 	if cfg.Sandbox != nil {
 		if code, err := stopped(); err != nil {
 			return code, err
@@ -481,10 +482,8 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 			return ExitUnsafe, fmt.Errorf("%w: %w", errUnsafe, err)
 		}
 	} else {
-		cmd = startPlain(info.Command, env, stdout, stderr)
-		// With pipes, Wait also waits for the output to close: don't hang on a background process that keeps it.
-		cmd.WaitDelay = 10 * time.Second
-		if err := cmd.Start(); err != nil {
+		cmd = startPlain(info.Command, env)
+		if drain, err = pipeOutput(cmd, stdout, stderr); err != nil {
 			_ = api.Exit(ctx, 127)
 			return 127, fmt.Errorf("could not start the command: %w", err)
 		}
@@ -575,6 +574,11 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	close(done)
 	if cfg.Sandbox != nil {
 		kill() // whatever the command left running, before the last look at its files
+	} else {
+		drain(10 * time.Second)
+		if leftRunning(cmd.Process.Pid) {
+			logf("the command ended but left a process running; Krater stops it now, and anything it writes later is lost")
+		}
 	}
 	cancelLoops()
 	wg.Wait()

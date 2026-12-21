@@ -7,7 +7,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,12 +55,29 @@ var (
 	errJobFault    = errors.New("the job's image can't run here")
 )
 
-// startPlain runs the command in the runner's own container, in a process group of its own.
-func startPlain(command string, env []string, stdout, stderr io.Writer) *exec.Cmd {
+// startPlain is the command in the runner's own container, in a process group of its own.
+func startPlain(command string, env []string) *exec.Cmd {
 	cmd := exec.Command("sh", "-c", command)
-	cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
+}
+
+// leftRunning says if a process group still has a process that runs, after its first one ended. One that has ended too
+// but that nobody waited for doesn't count.
+func leftRunning(group int) bool {
+	if syscall.Kill(-group, 0) != nil {
+		return false
+	}
+	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
+	for _, path := range stats {
+		data, _ := os.ReadFile(path)
+		f := strings.Fields(string(data[strings.LastIndexByte(string(data), ')')+1:])) // state, parent, group
+		if len(f) > 2 && f[2] == strconv.Itoa(group) && f[0] != "Z" {
+			return true
+		}
+	}
+	return len(stats) == 0
 }
 
 // pipeOutput starts a command that writes to the two writers through pipes of our own: with exec's, Wait would go on

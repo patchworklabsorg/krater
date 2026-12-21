@@ -31,7 +31,10 @@ The runner then:
    from `files/inputs/list`. If that fails it reports exit code 125 and runs nothing: a job without its data would
    bill for nothing. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
    since the job was queued, and refuses a machine's upload to `inputs` (403);
-3. runs the command with `sh -c`;
+3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
+   the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
+   about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
+   machine. Before this, such a job was reported as failed, with exit code -1, when that process held the output open;
 4. sends a heartbeat every minute, with the mean GPU use from `nvidia-smi` sampled every 15 s, and stops the
    command (SIGTERM, then SIGKILL after 30 s) when Krater answers `stop`. For a smoke test `start` says
    `smoke_seconds` (`krater/services/smoke.py`): the command gets `KRATER_SMOKE=1` and is stopped the same way once it

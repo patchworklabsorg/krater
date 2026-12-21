@@ -28,7 +28,7 @@ func (s *plainSandbox) Start(command string, env []string, out io.Writer) (*exec
 		return nil, s.refuse
 	}
 	s.env = env
-	cmd := startPlain(command, append(env, "PATH=/usr/bin:/bin"), nil, nil)
+	cmd := startPlain(command, append(env, "PATH=/usr/bin:/bin"))
 	drain, err := pipeOutput(cmd, out, out)
 	s.drain = drain
 	return cmd, err
@@ -400,5 +400,23 @@ func TestTheMachinesJournalGetsScrubbedLines(t *testing.T) {
 	logf("after the job: 10.1.2.3")
 	if text := out.String(); strings.Contains(text, "sig=1") || strings.Contains(text, "10.1.2.3") || strings.Contains(text, "\nFORGED") {
 		t.Errorf("the journal has:\n%s", text)
+	}
+}
+
+func TestARentedContainersCommandThatLeavesAProcessBehindEndsWell(t *testing.T) {
+	for command, left := range map[string]bool{
+		"sleep 60 & exit 0": true, "sleep 60 >/dev/null 2>&1 & exit 0": true, "sleep 0.5 & exit 0": false, "exit 0": false,
+	} {
+		t.Run(command, func(t *testing.T) {
+			f := newFakeKrater(t)
+			f.command = command
+			code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+			if code != 0 || err != nil || len(f.exitCodes) != 1 || f.exitCodes[0] != 0 {
+				t.Errorf("Run = %d, %v; Krater got %v", code, err, f.exitCodes)
+			}
+			if said := strings.Contains(string(f.object("logs/attempt-1.log")), "left a process running"); said != left {
+				t.Errorf("the log says so: %v, want %v", said, left)
+			}
+		})
 	}
 }
