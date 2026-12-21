@@ -2094,6 +2094,41 @@ def test_a_big_input_goes_up_in_parts(http, fake, tmp_path) -> None:
     assert fake.completed == [{"name": "big.bin", "upload_id": "u1", "etags": ['"etag-4"', '"etag-4"', '"etag-2"']}]
 
 
+def _private_key() -> str:
+    """The shape of an OpenSSH private key, put together here so no key block is in the repo."""
+    kind = "OPENSSH PRIVATE KEY"
+    return f"-----BEGIN {kind}-----\n{'b3BlbnNzaC1rZXktdjE' + 'A' * 51}\n-----END {kind}-----\n"
+
+
+def test_inputs_upload_refuses_a_private_key_before_sending_anything(http, fake, tmp_path) -> None:
+    _login(http, [])
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.csv").write_bytes(b"1,2\n")
+    (data / "id_ed25519").write_text(_private_key())
+    said: list[str] = []
+
+    assert run(["inputs", "upload", PROJECT, str(data)], http=http, say=said.append) == 2
+
+    assert fake.put_bodies == {}
+    assert "data/id_ed25519" in said[0] and "krater secrets set" in said[0] and "b3Blb" not in said[0]
+    assert run(["inputs", "upload", PROJECT, str(data), "--allow-private-keys"], http=http, say=said.append) == 0
+    assert len(fake.put_bodies) == 2
+
+
+def test_submit_with_code_refuses_a_private_key(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "print(1)\n", "conf/deploy.py": f'KEY = """{_private_key()}"""\n'})
+    said: list[str] = []
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4"], http=http, say=said.append) == 2
+
+    assert fake.put_bodies == {} and fake.jobs == []
+    assert "conf/deploy.py" in said[-1]
+    allowed = [*SUBMIT_CODE, "--code", folder, "--limit", "0.4", "--allow-private-keys"]
+    assert run(allowed, http=http, say=said.append) == 0
+
+
 def test_inputs_list_and_rm(http, fake) -> None:
     _login(http, [])
     fake.inputs = {"data/a.csv": 2048, "data/b.csv": 10, "vocab.txt": 5}

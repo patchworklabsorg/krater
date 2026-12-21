@@ -327,6 +327,15 @@ Submitting a proposal or amendment also needs the box *I've read the Ganymede Su
 meets them* ticked, next to the Submit button; it links the criteria document (`KRATER_SUBMISSION_CRITERIA_URL`). It
 is asked again on every submission, and when it was ticked is kept on the revision (`criteria_read_at`).
 
+### Private keys
+
+Krater refuses a private key (PEM, OpenSSH, PGP or PuTTY, encrypted or not) in anything a member writes, before it is
+stored: every answer, link and tag of a draft, a completion or an edit in review, an edit's note, an update, a top-up's
+reason, a withdrawal's reason, and a job's name and command (`krater.services.private_keys`). The message says to
+replace the key and never repeats it. Project secrets aren't checked: that is where a job's key belongs. The CLI checks
+the files it uploads as inputs, which go straight to storage. Files a machine saves, and text stored before this rule,
+aren't checked.
+
 ### Before you can submit
 
 A draft's project page (under *Your actions*) and its edit page (in the submit box) list everything a submit checks

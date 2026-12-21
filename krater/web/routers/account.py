@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from krater.db import get_session
-from krater.services import ssh_keys
+from krater.services import private_keys, ssh_keys
 from krater.services.actor import Actor
 from krater.services.errors import NotAllowed, NotFound, ValidationFailed
 from krater.web.csrf import verify_csrf_token
@@ -56,7 +56,9 @@ def add_ssh_key(
         ssh_keys.add_key(db_session, actor, name=name, text=key)
     except ValidationFailed as exc:
         db_session.rollback()
-        return _page(request, db_session, actor, errors=exc.errors, posted={"name": name, "key": key}, status_code=422)
+        # A private key pasted by mistake isn't sent back in the page.
+        posted = {field: "" if private_keys.contains(text) else text for field, text in (("name", name), ("key", key))}
+        return _page(request, db_session, actor, errors=exc.errors, posted=posted, status_code=422)
     except NotAllowed:
         db_session.rollback()
         raise

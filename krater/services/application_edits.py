@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import AuditEvent, Project, ProjectRevision, RevisionKind, RevisionOutcome
-from krater.services import audit, quilt_events, reviewer_notes, stash_archives, stash_follows
+from krater.services import audit, private_keys, quilt_events, reviewer_notes, stash_archives, stash_follows
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.projects import (
@@ -183,6 +183,7 @@ def _clean(posted: dict, changed: tuple[str, ...]) -> dict:
             values["links"] = clean_links(values["links"])
         except ValidationFailed as exc:
             errors.update(exc.errors)
+    errors |= private_keys.errors({field: values[field] for field in _TEXT_FIELDS if field in changed})
     if errors:
         raise ValidationFailed(errors)
     return values
@@ -229,6 +230,7 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
         raise ValidationFailed({"reason": "Say why you're changing it. The team reads this."})
     if len(reason) > REASON_MAX_CHARS:
         raise ValidationFailed({"reason": f"Keep it to {REASON_MAX_CHARS:,} characters."})
+    private_keys.refuse({"reason": reason})
 
     for field in changed:
         value = values[field]

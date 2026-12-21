@@ -126,6 +126,7 @@
         <label for="tags">Tags</label>
         <input type="text" id="tags" name="tags" value="{{ values.tags }}" placeholder="robotics, ganymede">
         <p class="field-hint">Comma-separated.</p>
+        {% if errors.tags %}<p class="field-error">{{ errors.tags }}</p>{% endif %}
       </div>
 
     {% endif %}

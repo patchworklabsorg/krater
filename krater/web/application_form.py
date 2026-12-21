@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings
 from krater.models import Project, ProjectRevision
+from krater.services import private_keys
 from krater.services import projects as project_service
 from krater.services.errors import ValidationFailed
 from krater.web import estimator_form
@@ -136,6 +137,7 @@ def parse(
         posted.errors["summary"] = f"Keep it to one sentence: {project_service.SUMMARY_MAX_CHARS} characters at most."
     posted.errors |= project_service.link_errors(repo_url=values["repo_url"])
     posted.errors |= links_errors(values["links"])
+    posted.errors |= private_keys.errors({name: values[name] for name in ANSWERS})
 
     for prefix, (estimate_field, amount_field) in SECTIONS.items():
         estimate = None

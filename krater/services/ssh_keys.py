@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import User, UserSshKey
+from krater.services import private_keys
 from krater.services.actor import Actor
 from krater.services.errors import NotAllowed, NotFound, ValidationFailed
 
@@ -24,6 +25,10 @@ ALLOWED_TYPES = frozenset(
     {"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"}
 )
 MAX_KEYS_PER_USER = 10
+PRIVATE_KEY_PASTED = (
+    "That's a private key. Krater didn't save it, but don't use that key again: make a new one with `ssh-keygen`, "
+    "and paste the contents of its .pub file here."
+)
 _MAX_BLOB_BYTES = 8192
 
 
@@ -36,6 +41,8 @@ class ParsedKey:
 
 
 def parse_public_key(text: str) -> ParsedKey:
+    if private_keys.contains(text):
+        raise ValidationFailed({"key": PRIVATE_KEY_PASTED})
     line = text.strip()
     if not line or "\n" in line or "\r" in line or "\x00" in line:
         raise ValidationFailed({"key": "Paste one public key, on one line."})
@@ -75,6 +82,7 @@ def add_key(session: Session, actor: Actor, *, name: str, text: str) -> UserSshK
     if not actor.is_member:
         raise NotAllowed("Only Ganymede members can add SSH keys.")
     parsed = parse_public_key(text)
+    private_keys.refuse({"key": name}, message=PRIVATE_KEY_PASTED)  # pasted in the name box; `name` has no error line
     existing = list_keys(session, actor.user)
     if len(existing) >= MAX_KEYS_PER_USER:
         raise ValidationFailed({"key": f"You can have up to {MAX_KEYS_PER_USER} keys. Remove one first."})

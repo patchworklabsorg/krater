@@ -76,7 +76,8 @@ Check these, in order. Each one stops a job from starting.
 4. **You're on the team.** Only the lead and members who accepted their invitation can queue jobs. Reviewers can see
    your jobs, but not their files or output.
 5. **For a box: an SSH key.** Add your public key under **SSH keys** (in the top bar, `/account/ssh-keys`). It's the
-   contents of a `.pub` file, such as `~/.ssh/id_ed25519.pub`. Never paste a private key.
+   contents of a `.pub` file, such as `~/.ssh/id_ed25519.pub`. Never paste a private key: Krater refuses it,
+   and you should replace a key you've pasted anywhere.
 
 ## Preparing your image
 
@@ -98,6 +99,9 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
   100 MB is refused: that's data, which you upload once as an input instead.
 - In a job file, `code = "."` is relative to the file. `krater run` mounts the folder in the same place, so a local
   try runs the same command. `krater init` writes a starter job set up this way.
+- A folder that holds a private key (an SSH key, a `.pem` file) isn't sent, because everyone on the team could download
+  it. Move the key out of the folder, and use [project secrets](#secrets) if the job needs one. For a key that only your
+  tests use, add `--allow-private-keys`.
 - It's for jobs; a box keeps its own `/workspace`. On the web form, use an image.
 
 Old versions stay in the project's inputs for a while and count toward its storage quota. Krater deletes a
@@ -442,7 +446,7 @@ Download big datasets once per machine, not once per step. Keep checkpoints smal
 
 Inputs are files the team uploads to the project once, for any job to copy in: a dataset, a tokenizer, starting
 weights. Upload them from a terminal (a folder keeps its name, and files already there at the same size are skipped,
-so running it again finishes an interrupted upload):
+so running it again finishes an interrupted upload). As with `--code`, a file that holds a private key stops the upload:
 
 ```bash
 krater inputs upload vision data/          # data/train.csv, data/val.csv, ...
@@ -684,6 +688,11 @@ putting it in your image or command:
   underscores (`HF_TOKEN`) and a value. Saving the same name again replaces the value.
 - **From a terminal:** `krater secrets set <project> HF_TOKEN`. It reads the value without echoing it, so it never
   lands in your shell history.
+
+A **private key** (an SSH deploy key, say) goes in from a terminal, since the web form takes one line:
+`krater secrets set <project> DEPLOY_KEY < deploy_key`. In the job, write it back to a file with its last line break:
+`printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key && chmod 600 /tmp/deploy_key`. Make a key for this project alone, with
+read-only access. Krater refuses a private key in a job's command, a proposal or an update.
 
 Every job and box of the project gets every secret as an environment variable. Up to 20 per project, 8 KB each.
 Names starting with `KRATER_`, `VAST_` or `CONTAINER_`, and system names such as `PATH` and `HOME`, are refused.
