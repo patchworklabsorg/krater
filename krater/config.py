@@ -91,6 +91,19 @@ class Settings(BaseSettings):
     # admin inspects is what ran. Off until a real rental shows the provider pulls a digest reference
     # (docs/compute/images.md); Krater records the digest either way.
     compute_pin_image_digest: bool = False
+    # Copy each job's image into Patchwork's registry and build a SIF from it before the job runs, and run only the
+    # copy (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: jobs run the
+    # image as named, and providers that run only SIF files take no jobs. The worker that runs the `images` queue
+    # needs crane and apptainer, and a login for the namespace below.
+    compute_image_imports: bool = False
+    # Where the copies go: `<namespace>/<source registry>/<source repository>@sha256:...`.
+    compute_image_namespace: str = "ghcr.io/patchworklabsorg/jobs"
+    # A login that can push to the namespace (for ghcr.io: a user and a token with write:packages). Secrets.
+    compute_image_registry_user: str = ""
+    compute_image_registry_token: str = ""
+    # Where the import pulls and builds; a CUDA image needs about three times its compressed size free. Blank: the
+    # system's temporary folder.
+    compute_image_work_dir: str = ""
     # The runner binary the portal serves and the worker checksums (built by the Dockerfile's runner stage).
     compute_runner_binary_path: str = "/app/runner/dist/krater-runner-linux-amd64"
     # How long Krater keeps the minute-by-minute resource use runners report (krater.compute.metrics), in days.

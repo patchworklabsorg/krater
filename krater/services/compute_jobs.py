@@ -20,6 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute import image_import
 from krater.config import get_settings
 from krater.models import (
     ComputeEscalation,
@@ -30,6 +31,7 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
+    ImageImport,
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
@@ -181,6 +183,7 @@ def check_image(
         warnings=warnings,
         cuda=image_checks.cuda_version(details, image),
         size_bytes=details.size_bytes if details is not None else None,
+        digest=details.digest if details is not None else None,
     )
 
 
@@ -432,9 +435,9 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
             errors["num_gpus"] = "Krater Compute has no CPU-only machines here: choose a GPU."
         return
     can, title = provider.capabilities, provider.title
-    if provider.runs_sif:
-        # Its machines run only a SIF built from the job's image, and Krater builds none yet (#132).
-        errors["provider"] = f"{title} runs only Apptainer images, and Krater can't build them yet."
+    if provider.runs_sif and not get_settings().compute_image_imports:
+        # Its machines run only a SIF built from the job's image (`krater.compute.image_import`), which is off here.
+        errors["provider"] = f"{title} runs only Apptainer images, and Krater doesn't build them here."
     if spec.kind is ComputeJobKind.BOX and not can.boxes:
         errors["kind"] = f"{title} machines can't be boxes: run a job instead."
     if spec.interruptible and not can.interruptible:
@@ -492,6 +495,7 @@ def submit_job(
     estimate = transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
+    imported = _image_import(session, spec, report, now=now)
     job = ComputeJob(
         project_id=project.id,
         submitter_id=actor.user.id,
@@ -522,6 +526,7 @@ def submit_job(
         max_spend_cents=spec.max_spend_cents,
         min_cuda_major=spec.min_cuda_major,
         image_bytes=report.size_bytes,
+        image_import_id=imported.id if imported is not None else None,
         state=ComputeJobState.QUEUED,
         # While compute is stopped, say so from the start, as the scheduler's next pass would.
         state_reason=f"Waiting: {halted}."
@@ -551,6 +556,27 @@ def submit_job(
             workspaces.start_new(session, job, name=spec.workspace_name)
     session.flush()
     return job
+
+
+def _image_import(
+    session: Session, spec: JobSpec, report: image_checks.ImageReport, *, now: datetime
+) -> ImageImport | None:
+    """Patchwork's copy of the job's image (`krater.compute.image_import`), with imports on. Without a digest there is
+    nothing to copy: a Docker provider runs the image as named, as with imports off, but a provider that runs only SIF
+    files has nothing to run."""
+    if not get_settings().compute_image_imports:
+        return None
+    if report.digest is None:
+        provider = spec_provider(spec)
+        if provider is not None and provider.runs_sif:
+            raise ValidationFailed(
+                {
+                    "image": f"Krater couldn't look up {spec.image} in its registry to build it for {provider.title}. "
+                    "Try again in a few minutes."
+                }
+            )
+        return None
+    return image_import.request(session, spec.image, report.digest, now=now)
 
 
 def _who(actor: Actor, job: ComputeJob) -> str:

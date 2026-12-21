@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 import boto3
+from boto3.exceptions import S3UploadFailedError
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -178,6 +179,12 @@ class S3ObjectStore:
         try:
             self._internal.put_object(Bucket=self._bucket, Key=key, Body=content, ContentType=content_type)
         except ClientError as exc:
+            raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    def upload_file(self, key: str, path: str) -> None:
+        try:
+            self._internal.upload_file(path, self._bucket, key)
+        except (ClientError, BotoCoreError, S3UploadFailedError) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
 
     def delete(self, key: str) -> None:

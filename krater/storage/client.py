@@ -54,6 +54,11 @@ class ObjectStore(Protocol):
         """Write a small object from Krater itself (the starter job's script). Raises `StorageError`."""
         ...
 
+    def upload_file(self, key: str, path: str) -> None:
+        """Write a large file from Krater itself (an image's SIF), in parts where it needs them. Raises
+        `StorageError`."""
+        ...
+
     def delete(self, key: str) -> None:
         """Delete `key`. Safe to call on a key that's already gone (S3's own `DeleteObject` semantics)."""
         ...

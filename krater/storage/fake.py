@@ -59,6 +59,10 @@ class FakeObjectStore:
         self._objects[key] = ObjectMeta(size_bytes=len(content), content_type=content_type)
         self._content[key] = content
 
+    def upload_file(self, key: str, path: str) -> None:
+        with open(path, "rb") as file:
+            self.put_bytes(key, file.read())
+
     def delete(self, key: str) -> None:
         self._objects.pop(key, None)
         self._content.pop(key, None)
