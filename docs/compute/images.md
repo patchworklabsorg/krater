@@ -107,7 +107,8 @@ when two projects use the same image.
 - **The scheduler.** A job whose import is pending stays queued ("Waiting: Krater is building its image for this
   provider."), before any search, and its max wait starts only once the SIF is ready. Its
   `queued_at` becomes the end of the build, so the admin pages show that time, and jobs queued during the build start
-  before it. Jobs that waited for the same import start in the order they were submitted. One whose import failed fails.
+  before it. Jobs that waited for the same import start in the order they were submitted. A job whose import failed
+  fails.
   With imports turned off again, a job still waiting for its SIF fails. The machine is launched with `Launch.sif_key`,
   and `image_digest` is the digest the job was queued with: a tag the member moves later changes nothing.
 
@@ -137,12 +138,15 @@ Proof on 2026-12-21:
 - In Ubuntu 24.04 in Docker on an arm64 Mac, with apptainer 1.6.1 and `registry:2` as the source registry: a SIF built
   by digest from `alpine:3.20` ran. With `--arch amd64`, apptainer built an amd64 SIF and refused to run it on the arm64
   host.
+- In the same setup, `ApptainerBuilder` itself, with its empty home folder and short environment, built an amd64 SIF
+  from Docker Hub's `alpine:3.20` by digest.
 
 ### Before turning imports on
 
 - Turn digest pinning on first ([Before turning pinning on](#before-turning-pinning-on)).
-- Give the imports a worker of their own, with `apptainer` and the disk above. The compute bucket also needs room for the SIFs: nothing deletes them
-  yet.
+- Make room in the compute bucket, and build the guard that stops imports before they fill it. Nothing limits or
+  deletes SIFs yet, and they share the store with checkpoints and outputs: a full store stops every job's uploads.
+- Give the imports a worker of their own, with `apptainer` and the disk above.
 - Run the `images` queue where outbound traffic to private, link-local and metadata addresses is blocked (a firewall
   or an egress proxy). Krater checks the source registry's host before `apptainer` runs, but `apptainer` resolves the
   name again and follows a registry's redirects to any host, so a member's registry could make the worker send requests
