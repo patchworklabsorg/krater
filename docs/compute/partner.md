@@ -216,6 +216,20 @@ The answer:
   can't reach Krater. While Krater can't read the site's busy source, it is at most 30 minutes ahead and moves on with
   each poll. So start to stop jobs only shortly before it.
 
+## Usage
+
+`krater.services.partner_usage` reads partner compute's use from Krater's own rental records (`compute_instances` of
+the provider `partner`). GPU-hours are each rental's run time times the GPUs its job had. The notional value is what
+the rental accrued at its stored rate.
+
+- **The project page** shows "Partner compute" with the project's GPU-hours and their notional value, once the
+  project has used it. Members never see a site code: the machine id is on no page they can open.
+- **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
+  jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
+  started.
+- **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
+  with no site codes.
+
 ## Turning it on
 
 Not ready yet: the machine agent and the host-side runner don't exist. Do these in order, on staging first.

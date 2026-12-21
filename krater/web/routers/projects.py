@@ -43,6 +43,7 @@ from krater.services import (
     funding_holds,
     grants,
     ospool_grants,
+    partner_usage,
     people,
     pricing,
     private_keys,
@@ -962,6 +963,7 @@ def _build_detail_context(
     return {
         "project": project,
         "summary": summary,
+        "partner_usage": partner_usage.for_project(session, project),
         "stash_archives": archives,
         "stash_follows": follows,
         "stash_problems": stash_problems,
