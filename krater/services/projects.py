@@ -349,6 +349,8 @@ def apply_answers(
 ) -> None:
     """Set the application's answers on `revision` (and the title and repository link on `project`): the rules of
     `update_draft`, without its checks of who may and when. `team_edits` uses it on an application in review."""
+    if summary is not None and len(summary) > SUMMARY_MAX_CHARS:
+        raise ValidationFailed({"summary": f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."})
     private_keys.refuse(
         {
             "title": title,
@@ -368,8 +370,6 @@ def apply_answers(
         project.repo_url = _clean_url("repo_url", repo_url)
     if affiliation is not None and affiliation not in AFFILIATIONS:
         raise ValidationFailed({"affiliation": "Choose one of the answers."})
-    if summary is not None and len(summary) > SUMMARY_MAX_CHARS:
-        raise ValidationFailed({"summary": f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."})
     for field, value in (
         ("summary", summary),
         ("experience", experience),

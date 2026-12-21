@@ -183,7 +183,7 @@ def _clean(posted: dict, changed: tuple[str, ...]) -> dict:
             values["links"] = clean_links(values["links"])
         except ValidationFailed as exc:
             errors.update(exc.errors)
-    errors |= private_keys.errors({field: values[field] for field in _TEXT_FIELDS if field in changed})
+    errors |= private_keys.errors({f: values[f] for f in _TEXT_FIELDS if f in changed}, refused=errors)
     if errors:
         raise ValidationFailed(errors)
     return values

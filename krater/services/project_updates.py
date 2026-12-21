@@ -132,7 +132,7 @@ def request_topup(
         errors["reason"] = f"Keep it to {REASON_MAX_CHARS:,} characters."
     if not criteria_read:
         errors["criteria_read"] = "Read the Ganymede Submission Criteria, then tick the box."
-    errors |= private_keys.errors({"reason": reason})
+    errors |= private_keys.errors({"reason": reason}, refused=errors)
     if errors:
         raise ValidationFailed(errors)
     if not can_request_topup(project):

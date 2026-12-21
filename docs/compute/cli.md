@@ -116,7 +116,7 @@ submit.
   relative to the file. `krater run --code` mounts it read-only at the same path instead of uploading.
 - Before `--code` or `krater inputs upload` sends anything, `krater_cli.private_keys` reads each file of up to 1 MB and
   refuses the upload if one holds a private key (`--allow-private-keys` sends it anyway). Files go straight to storage,
-  so the server can't check them. Its pattern is the same as `krater.services.private_keys`, which refuses keys in the
+  so the server can't check them. Its scan is the same as `krater.services.private_keys`, which refuses keys in the
   text members write; a test compares the two.
 - `krater init [FOLDER]` (`krater_cli.init`) writes the starter job from the package's `starter/` folder, a copy of
   `examples/starter` (dot files stored without the dot); `tests/test_cli.py` fails if the two differ. It works

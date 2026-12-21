@@ -594,7 +594,7 @@ async def update_draft(
             values["links"] = "\n".join(draft.links)
         errors = project_service.link_errors(repo_url=values["repo_url"], demo_url=values["demo_url"])
         errors |= application_form.links_errors(values["links"])
-        errors |= private_keys.errors(values)
+        errors |= private_keys.errors(values, refused=errors)
         if errors:
             context = _edit_context(
                 db_session, weave_client, store, actor, project, draft, values=values, errors=errors

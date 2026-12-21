@@ -346,10 +346,8 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
         errors["command"] = "Enter the command to run."
     if spec.command is not None and len(spec.command) > 2000:
         errors["command"] = "The command can be up to 2,000 characters; put longer scripts in the image."
-    errors |= private_keys.errors(
-        {"name": spec.name, "command": spec.command, "workspace_name": spec.workspace_name},
-        message=private_keys.FOUND_IN_JOB,
-    )
+    written = {"name": spec.name, "command": spec.command, "workspace_name": spec.workspace_name}
+    errors |= private_keys.errors(written, message=private_keys.FOUND_IN_JOB, refused=errors)
     if spec.num_gpus == 0:
         # CPU only: its cores instead of GPU models (docs/compute/multi-cloud.md 4.9).
         if spec.gpu_names:

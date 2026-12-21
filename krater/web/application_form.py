@@ -137,7 +137,7 @@ def parse(
         posted.errors["summary"] = f"Keep it to one sentence: {project_service.SUMMARY_MAX_CHARS} characters at most."
     posted.errors |= project_service.link_errors(repo_url=values["repo_url"])
     posted.errors |= links_errors(values["links"])
-    posted.errors |= private_keys.errors({name: values[name] for name in ANSWERS})
+    posted.errors |= private_keys.errors({name: values[name] for name in ANSWERS}, refused=posted.errors)
 
     for prefix, (estimate_field, amount_field) in SECTIONS.items():
         estimate = None
