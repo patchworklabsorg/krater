@@ -39,7 +39,7 @@ from urllib.parse import quote
 
 import httpx
 
-from krater_cli import __version__, auth, follow, jobfile, local, resolve, store
+from krater_cli import __version__, auth, follow, jobfile, local, private_keys, resolve, store
 from krater_cli import code as code_mod
 from krater_cli import init as init_mod
 from krater_cli.api import Krater, KraterError
@@ -118,6 +118,9 @@ def _positive(text: str) -> float:
     if value <= 0:
         raise argparse.ArgumentTypeError("must be above zero")
     return value
+
+
+ALLOW_KEYS_HELP = "upload files even if one holds a private key (a test key, say): the whole team can download them"
 
 
 def _add_job_options(parser: argparse.ArgumentParser) -> None:
@@ -242,6 +245,7 @@ def _parser() -> argparse.ArgumentParser:
     submit = commands.add_parser("submit", help="queue a job or a box (or a sweep of jobs)")
     submit.set_defaults(submit_parser=submit)
     _add_job_options(submit)
+    submit.add_argument("--allow-private-keys", action="store_true", help=ALLOW_KEYS_HELP)
     submit.add_argument(
         "--confirm-transfer-cost",
         action="store_true",
@@ -409,6 +413,7 @@ def _parser() -> argparse.ArgumentParser:
     inputs_upload.add_argument("project", help=project_help)
     inputs_upload.add_argument("paths", nargs="+", metavar="PATH")
     inputs_upload.add_argument("--as", dest="as_name", metavar="NAME", help="store one file or folder under this name")
+    inputs_upload.add_argument("--allow-private-keys", action="store_true", help=ALLOW_KEYS_HELP)
     inputs_rm = input_commands.add_parser("rm", help="delete an input, or a folder of them (ending in /)")
     inputs_rm.add_argument("project", help=project_help)
     inputs_rm.add_argument("name")
@@ -908,19 +913,22 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
     return found
 
 
-def _upload_code(krater: Krater, http: httpx.Client, project_id: str, found: code_mod.Code, say) -> None:
+def _upload_code(
+    krater: Krater, http: httpx.Client, project_id: str, found: code_mod.Code, say, *, allow_keys: bool = False
+) -> None:
     """Send the folder as the project input `code/<hash>/`, skipping what's already there (an unchanged folder)."""
     base = f"/projects/{project_id}/inputs"
     stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
     prefix = found.input_name
     files = [(path, prefix + rel) for path, rel in found.files]
-    if all(stored.get(name) == os.path.getsize(path) for path, name in files):
+    new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
+    if not new:
         say(f"Code: {found.folder} ({code_mod.describe(found)}) is already on Krater as {prefix}")
         return
-    for path, name in files:
-        size = os.path.getsize(path)
-        if stored.get(name) != size:
-            _send_input(krater, http, base, path, name, size)
+    if not allow_keys:
+        private_keys.refuse([(path, name.removeprefix(prefix)) for path, name in new])
+    for path, name in new:
+        _send_input(krater, http, base, path, name, os.path.getsize(path))
     say(f"Code: uploaded {found.folder} ({code_mod.describe(found)}) as the input {prefix}")
 
 
@@ -1255,7 +1263,11 @@ def run(
         if getattr(args, "code_warning", None):
             say(args.code_warning)
         if found is not None:
-            _upload_code(krater, http, project_id, found, say)
+            try:
+                _upload_code(krater, http, project_id, found, say, allow_keys=args.allow_private_keys)
+            except private_keys.PrivateKeyFound as exc:
+                say(str(exc))
+                return 2
         path = f"/projects/{project_id}/jobs"
         queued = _queue(krater, path, runs, args, say=say, prompt=prompt, out=out, sleep=sleep)
         if queued != 0 or not args.follow:
@@ -1534,7 +1546,13 @@ def run(
             rows = [["NAME", "SIZE"]] + [[f["name"], _size(f["size_bytes"])] for f in data["inputs"]]
             out(data, lambda: _table(rows, say) if data["inputs"] else say("No inputs yet."))
         elif args.inputs_command == "upload":
-            return _upload_inputs(krater, http, base, args.paths, args.as_name, say)
+            try:
+                return _upload_inputs(
+                    krater, http, base, args.paths, args.as_name, say, allow_keys=args.allow_private_keys
+                )
+            except private_keys.PrivateKeyFound as exc:
+                say(str(exc))
+                return 2
         else:
             data = krater.delete(f"{base}/{quote(args.name, safe='/')}")
             count = data["deleted"]
@@ -1841,22 +1859,27 @@ def _input_files(paths: list[str], as_name: str | None) -> list[tuple[str, str]]
 
 
 def _upload_inputs(
-    krater: Krater, http: httpx.Client, base: str, paths: list[str], as_name: str | None, say: Callable[[str], None]
+    krater: Krater,
+    http: httpx.Client,
+    base: str,
+    paths: list[str],
+    as_name: str | None,
+    say: Callable[[str], None],
+    *,
+    allow_keys: bool = False,
 ) -> int:
     files = _input_files(paths, as_name)
     stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
-    sent = skipped = 0
-    for path, name in files:
+    new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
+    if not allow_keys:
+        private_keys.refuse(new)  # all of them, before the first one goes out
+    for path, name in new:
         size = os.path.getsize(path)
-        if stored.get(name) == size:
-            skipped += 1
-            continue
         _send_input(krater, http, base, path, name, size)
-        sent += 1
         say(f"Uploaded {name} ({_size(size)})")
-    if skipped:
+    if skipped := len(files) - len(new):
         say(f"{skipped} already there at the same size, skipped.")
-    if not sent and not skipped:
+    if not files:
         say("No files to upload.")
     return 0
 

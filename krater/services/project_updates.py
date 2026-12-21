@@ -30,7 +30,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
-from krater.services import budget, grants, projects, stash_archives, stash_follows, teams
+from krater.services import budget, grants, private_keys, projects, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 
@@ -132,6 +132,7 @@ def request_topup(
         errors["reason"] = f"Keep it to {REASON_MAX_CHARS:,} characters."
     if not criteria_read:
         errors["criteria_read"] = "Read the Ganymede Submission Criteria, then tick the box."
+    errors |= private_keys.errors({"reason": reason}, refused=errors)
     if errors:
         raise ValidationFailed(errors)
     if not can_request_topup(project):
@@ -179,7 +180,7 @@ def _body_errors(body: str, *, required: bool) -> dict[str, str]:
         return {"body": "Say what you've done since the last update."}
     if len(body) > BODY_MAX_CHARS:
         return {"body": f"{len(body):,} characters: keep it to {BODY_MAX_CHARS:,}."}
-    return {}
+    return private_keys.errors({"body": body})
 
 
 def _new_update(

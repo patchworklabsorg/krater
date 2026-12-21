@@ -51,6 +51,7 @@ from krater.services import (
     compute_requests,
     compute_watch,
     grants,
+    private_keys,
     quilt_events,
     result_archive,
     stash_archives,
@@ -176,6 +177,7 @@ MAX_LINKS = 10
 def clean_links(values: list[str]) -> list[str]:
     """The revision's other links: each one checked like `_clean_url`, blanks and repeats dropped, in order, at most
     `MAX_LINKS`. `ValidationFailed` keyed `links` names the first bad one."""
+    private_keys.refuse({"links": values})  # before the message below, which quotes the line it refuses
     links: list[str] = []
     for value in values:
         try:
@@ -223,6 +225,7 @@ def create_project(
     if not actor.is_member:
         raise NotAllowed("Only Ganymede members may create a project.")
 
+    private_keys.refuse({"title": title, "write_up": write_up})  # `update_draft` checks the rest
     repo_url = _clean_url("repo_url", repo_url)
     project = Project(title=title, submitter_id=actor.user.id, status=ProjectStatus.DRAFT, repo_url=repo_url)
     session.add(project)
@@ -347,14 +350,27 @@ def apply_answers(
 ) -> None:
     """Set the application's answers on `revision` (and the title and repository link on `project`): the rules of
     `update_draft`, without its checks of who may and when. `team_edits` uses it on an application in review."""
+    if summary is not None and len(summary) > SUMMARY_MAX_CHARS:
+        raise ValidationFailed({"summary": f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."})
+    private_keys.refuse(
+        {
+            "title": title,
+            "summary": summary,
+            "experience": experience,
+            "write_up": write_up,
+            "affiliation_detail": affiliation_detail,
+            "compute_use": compute_use,
+            "training_data": training_data,
+            "open_source_obstacles": open_source_obstacles,
+            "tags": tags,
+        }
+    )
     if title is not None:
         project.title = title
     if repo_url is not None:
         project.repo_url = _clean_url("repo_url", repo_url)
     if affiliation is not None and affiliation not in AFFILIATIONS:
         raise ValidationFailed({"affiliation": "Choose one of the answers."})
-    if summary is not None and len(summary) > SUMMARY_MAX_CHARS:
-        raise ValidationFailed({"summary": f"Keep it to one sentence: {SUMMARY_MAX_CHARS} characters at most."})
     for field, value in (
         ("summary", summary),
         ("experience", experience),
@@ -1356,6 +1372,7 @@ def withdraw(session: Session, actor: Actor, *, project: Project, reason: str | 
         raise InvalidState(f"Cannot withdraw a project that is already {project.status.value!r}.")
     if not is_self and not (reason and reason.strip()):
         raise ValidationFailed({"reason": "A reason is required for an admin withdrawal."})
+    private_keys.refuse({"reason": reason})
 
     remaining = budget.remaining_cents(session, project)
     if remaining > 0:

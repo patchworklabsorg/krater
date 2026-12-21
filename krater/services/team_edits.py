@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectRevision, ProjectStatus, RevisionKind, RevisionOutcome
-from krater.services import audit, quilt_events, stash_archives, stash_follows, teams
+from krater.services import audit, private_keys, quilt_events, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.application_edits import (
     AUDIT_TEAM_EDIT,
@@ -149,6 +149,7 @@ def edit(session: Session, actor: Actor, project: Project, *, changes: dict[str,
         raise ValidationFailed({"note": "Say in a line what you changed. Reviewers read it in the channel."})
     if len(note) > REASON_MAX_CHARS:
         raise ValidationFailed({"note": f"Keep it to {REASON_MAX_CHARS:,} characters."})
+    private_keys.refuse({"note": note})
 
     audit.record(
         session,
