@@ -160,6 +160,10 @@ class Settings(BaseSettings):
     lambda_ssh_key_name: str = ""
     lambda_regions: Annotated[list[str], NoDecode] = []
     lambda_timeout_seconds: float = 30.0
+    # Partner compute (docs/compute/partner.md): the private file of partner sites, their agent tokens' hashes and the
+    # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the
+    # worker (windows) read it. It never goes in this repository. Blank: no sites.
+    partner_sites_file: str = ""
     # Project secrets (an HF_TOKEN a job needs) are stored encrypted with these Fernet keys
     # (`krater.services.project_secrets`): a file of one key per line, newest first, so a key can be rotated. Keep it
     # apart from the database and KRATER_SECRET_KEY. Without a key, project secrets are switched off.

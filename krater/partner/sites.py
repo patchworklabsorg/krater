@@ -1,0 +1,389 @@
+"""Partner sites: who may run partner compute, and when (docs/compute/partner.md).
+
+A site is one partner's set of machines. Krater knows it only by its code, `PTN-` and four random digits: random, so
+the codes don't count the partners, and never used again after a site ends. Which partner a code means is kept out of
+this repository; it lives only in the private sites file (`KRATER_PARTNER_SITES_FILE`), with:
+
+- the sha256 of the site's agent token (the agent on each machine sends the token; Krater keeps only the hash);
+- the site's time zone and its weekly windows, when its machines are free for Krater;
+- one-off blackouts, when they aren't (the partner's own scheduled use);
+- optionally a busy source: `module:function`, a private module on the Python path that returns more busy times (a
+  room booking system, say). It is called as `function(code, start, end)` with UTC datetimes and returns
+  `(start, end)` pairs.
+
+The file is JSON:
+
+    {"sites": [{"code": "PTN-1234", "token_sha256": "...", "timezone": "America/New_York",
+                "windows": [{"days": ["mon", "tue"], "start": "22:00", "end": "07:00"}],
+                "blackouts": [{"start": "2027-01-10T18:00:00-05:00", "end": "2027-01-10T23:00:00-05:00"}],
+                "busy_source": "private_module:busy", "ended": false}]}
+
+A window starts on each of its `days` and ends at `end` that day, or the next day when `end` is at or before `start`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import importlib
+import json
+import logging
+import os
+import re
+import secrets
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+logger = logging.getLogger(__name__)
+
+CODE_RE = re.compile(r"^PTN-\d{4}$")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+#: How far ahead Krater looks for a window's end: a site open for longer than this is treated as closing then.
+HORIZON = timedelta(days=8)
+#: How long one answer from a busy source is used.
+BUSY_CACHE = timedelta(minutes=10)
+
+#: `(start, end)` in UTC.
+Span = tuple[datetime, datetime]
+BusyFunction = Callable[[str, datetime, datetime], Iterable[tuple[datetime, datetime]]]
+
+
+class SitesError(ValueError):
+    """The sites file is missing, unreadable or wrong. The message never holds a token."""
+
+
+@dataclass(frozen=True)
+class Window:
+    days: frozenset[int]  # 0 is Monday
+    start: time
+    end: time
+
+
+@dataclass(frozen=True)
+class Site:
+    code: str
+    token_sha256: str = field(repr=False)
+    timezone: ZoneInfo
+    windows: tuple[Window, ...]
+    blackouts: tuple[Span, ...] = ()
+    busy_source: str | None = None
+    ended: bool = False
+
+    def windows_between(self, start: datetime, end: datetime) -> list[Span]:
+        """The weekly windows that overlap `start` to `end`, in UTC, before blackouts and busy times."""
+        found: list[Span] = []
+        day = start.astimezone(self.timezone).date() - timedelta(days=1)
+        last = end.astimezone(self.timezone).date()
+        while day <= last:
+            for window in self.windows:
+                if day.weekday() not in window.days:
+                    continue
+                opens = datetime.combine(day, window.start, self.timezone)
+                closes_on = day if window.end > window.start else day + timedelta(days=1)
+                closes = datetime.combine(closes_on, window.end, self.timezone)
+                span = (opens.astimezone(UTC), closes.astimezone(UTC))
+                if span[1] > start and span[0] < end:
+                    found.append(span)
+            day += timedelta(days=1)
+        return found
+
+    def open_spans(self, start: datetime, end: datetime, busy: Iterable[Span] = ()) -> list[Span]:
+        """When the site is free for Krater between `start` and `end`: its windows, joined where they touch, less its
+        blackouts and `busy`."""
+        return _subtract(_merge(self.windows_between(start, end)), [*self.blackouts, *busy])
+
+    def open_until(self, at: datetime, busy: Iterable[Span] = ()) -> datetime | None:
+        """When the open span `at` is in ends, or `None` when the site isn't open at `at`. A span that runs past the
+        horizon ends at the horizon."""
+        for opens, closes in self.open_spans(at, at + HORIZON, busy):
+            if opens <= at < closes:
+                return closes
+        return None
+
+    def token_matches(self, token: str) -> bool:
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        return hmac.compare_digest(digest, self.token_sha256)
+
+
+@dataclass(frozen=True)
+class Sites:
+    sites: tuple[Site, ...] = ()
+
+    def get(self, code: str) -> Site | None:
+        return next((site for site in self.sites if site.code == code), None)
+
+    def for_token(self, token: str) -> Site | None:
+        """The live site whose agent token is `token`, or `None`. An ended site's token no longer works."""
+        if not token or len(token) > 200:
+            return None
+        for site in self.sites:
+            if not site.ended and site.token_matches(token):
+                return site
+        return None
+
+    @property
+    def codes(self) -> set[str]:
+        """Every code in the file, ended sites included: none of them is given out again."""
+        return {site.code for site in self.sites}
+
+
+def _merge(spans: list[Span]) -> list[Span]:
+    merged: list[Span] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _subtract(spans: list[Span], holes: list[Span]) -> list[Span]:
+    result = spans
+    for hole_start, hole_end in holes:
+        if hole_end <= hole_start:
+            continue
+        cut: list[Span] = []
+        for start, end in result:
+            if hole_end <= start or hole_start >= end:
+                cut.append((start, end))
+                continue
+            if start < hole_start:
+                cut.append((start, hole_start))
+            if hole_end < end:
+                cut.append((hole_end, end))
+        result = cut
+    return result
+
+
+def new_code(taken: Iterable[str]) -> str:
+    """A fresh site code that isn't in `taken` (every code ever given, ended sites included)."""
+    used = set(taken)
+    if len(used) >= 10_000:
+        raise SitesError("every PTN- code is taken")
+    while True:
+        code = f"PTN-{secrets.randbelow(10_000):04d}"
+        if code not in used:
+            return code
+
+
+# -- Reading the file --------------------------------------------------------------------------------------------
+
+
+def _clock(text: object, where: str) -> time:
+    if not isinstance(text, str) or not re.fullmatch(r"\d{2}:\d{2}", text):
+        raise SitesError(f"{where}: give times as HH:MM")
+    try:
+        return time.fromisoformat(text)
+    except ValueError:
+        raise SitesError(f"{where}: {text!r} isn't a time of day") from None
+
+
+def _instant(text: object, where: str) -> datetime:
+    try:
+        value = datetime.fromisoformat(str(text))
+    except ValueError:
+        raise SitesError(f"{where}: {text!r} isn't a date and time") from None
+    if value.tzinfo is None:
+        raise SitesError(f"{where}: give a UTC offset with {text!r}")
+    return value.astimezone(UTC)
+
+
+def _site(raw: object, index: int) -> Site:
+    if not isinstance(raw, dict):
+        raise SitesError(f"site {index}: expected an object")
+    code = raw.get("code")
+    if not isinstance(code, str) or not CODE_RE.match(code):
+        raise SitesError(f"site {index}: the code must be PTN- and four digits")
+    token_sha256 = raw.get("token_sha256")
+    if not isinstance(token_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", token_sha256):
+        raise SitesError(f"{code}: token_sha256 must be a lowercase hex sha256")
+    try:
+        zone = ZoneInfo(str(raw.get("timezone", "")))
+    except (ZoneInfoNotFoundError, ValueError):
+        raise SitesError(f"{code}: unknown timezone {raw.get('timezone')!r}") from None
+    windows = []
+    for n, item in enumerate(raw.get("windows") or []):
+        where = f"{code} window {n}"
+        days = item.get("days") if isinstance(item, dict) else None
+        if not isinstance(days, list) or not days or any(day not in DAYS for day in days):
+            raise SitesError(f"{where}: days must be a list of {', '.join(DAYS)}")
+        start, end = _clock(item.get("start"), where), _clock(item.get("end"), where)
+        windows.append(Window(days=frozenset(DAYS.index(day) for day in days), start=start, end=end))
+    blackouts = []
+    for n, item in enumerate(raw.get("blackouts") or []):
+        where = f"{code} blackout {n}"
+        if not isinstance(item, dict):
+            raise SitesError(f"{where}: expected an object")
+        start, end = _instant(item.get("start"), where), _instant(item.get("end"), where)
+        if end <= start:
+            raise SitesError(f"{where}: it ends before it starts")
+        blackouts.append((start, end))
+    busy_source = raw.get("busy_source") or None
+    if busy_source is not None and (not isinstance(busy_source, str) or ":" not in busy_source):
+        raise SitesError(f"{code}: busy_source must be module:function")
+    return Site(
+        code=code,
+        token_sha256=token_sha256,
+        timezone=zone,
+        windows=tuple(windows),
+        blackouts=tuple(blackouts),
+        busy_source=busy_source,
+        ended=bool(raw.get("ended", False)),
+    )
+
+
+def parse(data: object) -> Sites:
+    if not isinstance(data, dict) or not isinstance(data.get("sites", []), list):
+        raise SitesError('the sites file must be {"sites": [...]}')
+    sites = tuple(_site(raw, index) for index, raw in enumerate(data.get("sites", [])))
+    codes = [site.code for site in sites]
+    if len(set(codes)) != len(codes):
+        raise SitesError("a code is listed twice")
+    hashes = [site.token_sha256 for site in sites]
+    if len(set(hashes)) != len(hashes):
+        raise SitesError("two sites share a token")
+    return Sites(sites)
+
+
+def load(path: str) -> Sites:
+    """The sites in the file at `path`; none when `path` is blank."""
+    if not path:
+        return Sites()
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SitesError(f"can't read the partner sites file: {exc.strerror}") from None
+    except json.JSONDecodeError as exc:
+        raise SitesError(f"the partner sites file isn't JSON: line {exc.lineno}") from None
+    return parse(data)
+
+
+_loaded: tuple[str, float, Sites] | None = None
+
+
+def current(path: str) -> Sites:
+    """The sites file at `path`, read again when it changes, so a new window takes effect without a restart. A file
+    that stops parsing keeps the last good one, with an error in the log."""
+    global _loaded
+    if not path:
+        return Sites()
+    try:
+        mtime = Path(path).stat().st_mtime
+    except OSError:
+        mtime = -1.0
+    if _loaded is not None and _loaded[0] == path and _loaded[1] == mtime:
+        return _loaded[2]
+    try:
+        sites = load(path)
+    except SitesError as exc:
+        if _loaded is not None and _loaded[0] == path:
+            logger.error("krater.partner: %s; keeping the last good sites file", exc)
+            return _loaded[2]
+        raise
+    _loaded = (path, mtime, sites)
+    return sites
+
+
+# -- Busy sources ------------------------------------------------------------------------------------------------
+
+
+class BusyTimes:
+    """Busy times from each site's busy source, cached for `BUSY_CACHE`. When a source fails, its last answer is used;
+    with none, `known` is false and the caller doesn't start anything there. A failure is not tried again for
+    `BUSY_CACHE` either, so a source that can't be imported doesn't fill the log."""
+
+    def __init__(self, resolve: Callable[[str], BusyFunction] | None = None) -> None:
+        self._resolve = resolve or _import_source
+        self._cache: dict[str, tuple[datetime, list[Span]]] = {}
+        self._failed: dict[str, datetime] = {}
+
+    def get(self, site: Site, now: datetime) -> tuple[list[Span], bool]:
+        if site.busy_source is None:
+            return [], True
+        cached = self._cache.get(site.code)
+        if cached is not None and now - cached[0] < BUSY_CACHE:
+            return cached[1], True
+        failed = self._failed.get(site.code)
+        if failed is not None and now - failed < BUSY_CACHE:
+            return (cached[1], True) if cached is not None else ([], False)
+        try:
+            source = self._resolve(site.busy_source)
+            spans = [
+                (_utc(start), _utc(end))
+                for start, end in source(site.code, now - timedelta(days=1), now + HORIZON)
+                if end > start
+            ]
+        except Exception:  # noqa: BLE001 - a private module may raise anything; it must not stop the pass
+            logger.exception("krater.partner: %s: the busy source failed", site.code)
+            self._failed[site.code] = now
+            if cached is not None:
+                return cached[1], True
+            return [], False
+        self._cache[site.code] = (now, spans)
+        self._failed.pop(site.code, None)
+        return spans, True
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        raise ValueError("a busy time has no time zone")
+    return value.astimezone(UTC)
+
+
+def _import_source(spec: str) -> BusyFunction:
+    module_name, _, attr = spec.partition(":")
+    return getattr(importlib.import_module(module_name), attr)
+
+
+def new_site(path: str) -> tuple[str, str, dict]:
+    """A new site for the file at `path` (blank: no file yet): its code, its agent token, and the entry to add to the
+    file. The token is shown once; the file keeps only its hash."""
+    code = new_code(load(path).codes if path and os.path.exists(path) else ())
+    token = secrets.token_urlsafe(32)
+    entry = {
+        "code": code,
+        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+        "timezone": "UTC",
+        "windows": [],
+        "blackouts": [],
+    }
+    return code, token, entry
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m krater.partner.sites new [FILE]`: print a new site's entry and its agent token."""
+    import sys
+
+    args = sys.argv[1:] if argv is None else argv
+    if not args or args[0] != "new" or len(args) > 2:
+        print("usage: python -m krater.partner.sites new [SITES_FILE]", file=sys.stderr)
+        return 2
+    code, token, entry = new_site(args[1] if len(args) == 2 else "")
+    print(f"Add this to the sites file, then give {code}'s agents the token below.")
+    print(json.dumps(entry, indent=2))
+    print(f"Agent token (shown once): {token}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "BUSY_CACHE",
+    "CODE_RE",
+    "HORIZON",
+    "BusyTimes",
+    "Site",
+    "Sites",
+    "SitesError",
+    "Span",
+    "Window",
+    "current",
+    "load",
+    "new_code",
+    "parse",
+]
