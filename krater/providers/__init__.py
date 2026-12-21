@@ -180,6 +180,11 @@ class ProviderInfo:
     #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
     #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
     funding: str = "cash"
+    #: Once a machine is up, the provider bills its full price in every state until Krater's terminate call, and not
+    #: after it (Lambda: an unhealthy machine, or one shut down from inside, still bills; one listed as `terminating`
+    #: doesn't). Without it the GPU bills only while running and billing ends when the machine is gone (Vast).
+    #: `krater.compute.spend.accrue` reads it.
+    bills_up_to_terminate: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -341,5 +346,6 @@ register(
         machine_is_host=False,
         cpu_only=True,
         funding="credits",
+        bills_up_to_terminate=True,
     )
 )

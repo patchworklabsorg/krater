@@ -148,3 +148,74 @@ def test_next_minute_counts_running_gpu_and_paused_disk(db_session, member, proj
     assert spend.next_minute_cents(db_session, project) == 1  # ceil($0.0638 / 60)
     assert scheduler.MICROUSD_PER_CENT == spend.MICROUSD_PER_CENT
     assert SETTINGS.budget_warn_percents == (80, 95)
+
+
+# -- When the GPU bills -----------------------------------------------------------------------------------------
+
+
+def _up_to_terminate(monkeypatch, name: str) -> None:
+    """Make `name` bill as Lambda does: from the machine coming up to the terminate call, in every state."""
+    import dataclasses
+
+    from krater import providers
+
+    monkeypatch.setitem(
+        providers._REGISTRY, name, dataclasses.replace(providers._REGISTRY[name], bills_up_to_terminate=True)
+    )
+
+
+def _microusd(rate: int, seconds: int) -> int:
+    return round(rate * seconds / 3600)
+
+
+def test_a_started_runner_bills_the_gpu_before_krater_sees_the_machine_running(
+    db_session, member, project, client, fake
+) -> None:  # noqa: F811
+    job = _submit(db_session, member, project)
+    _pass(db_session, client)  # rented at NOW; the provider hasn't said it's running yet
+    row = _instance(db_session, job)
+    assert row.state is ComputeInstanceState.PROVISIONING
+    _runner_starts(db_session, fake, row, NOW + timedelta(minutes=4))  # so it is
+
+    spend.accrue(db_session, now=NOW + timedelta(minutes=6))
+
+    assert row.state is ComputeInstanceState.PROVISIONING
+    assert row.est_gpu_microusd == _microusd(row.gpu_microusd, 120)
+    assert row.accrued_microusd == _microusd(row.disk_microusd, 360) + _microusd(row.gpu_microusd, 120)
+
+
+def test_a_machine_billed_up_to_terminate_bills_while_paused_and_stops_at_the_terminate_call(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    job, row = _running(db_session, member, project, client, fake)
+    _up_to_terminate(monkeypatch, row.provider)
+    _pass(db_session, client, NOW + timedelta(minutes=5))
+    fake.set_status(row.provider_instance_id, "stopped")
+    _pass(db_session, client, NOW + timedelta(minutes=6))  # unhealthy, say: still billed in full
+    assert row.state is ComputeInstanceState.PAUSED
+    before = row.accrued_microusd
+
+    spend.accrue(db_session, now=NOW + timedelta(minutes=8))
+    assert row.accrued_microusd - before == _microusd(row.disk_microusd + row.gpu_microusd, 120)
+
+    row.destroy_requested_at = NOW + timedelta(minutes=9)  # still listed as terminating after it
+    before = row.accrued_microusd
+    spend.accrue(db_session, now=NOW + timedelta(minutes=10))
+    spend.accrue(db_session, now=NOW + timedelta(minutes=11))
+
+    assert row.accrued_microusd - before == _microusd(row.disk_microusd + row.gpu_microusd, 60)
+    assert row.accrued_until == NOW + timedelta(minutes=9)
+
+
+def test_a_machine_billed_up_to_terminate_bills_nothing_before_it_comes_up(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    job = _submit(db_session, member, project)
+    _pass(db_session, client)
+    row = _instance(db_session, job)
+    _up_to_terminate(monkeypatch, row.provider)
+    row.disk_microusd = 0  # Lambda's disk is in the instance price
+
+    spend.accrue(db_session, now=NOW + timedelta(minutes=3))
+
+    assert row.accrued_microusd == 0
