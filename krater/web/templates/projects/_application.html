@@ -290,3 +290,23 @@
     </div>
   </div>
 {% endmacro %}
+
+{#
+  The buttons for the team's edit of its application in review (`krater.services.team_edits`): a note for reviewers
+  and "Save changes". There's nothing to submit: it's already in review.
+#}
+{% macro in_review_actions(errors, note) %}
+  <div class="form-actions form-actions--submit">
+    <h2 class="form-actions__title">Save your changes</h2>
+    <div class="field">
+      <label for="note">What did you change?</label>
+      <textarea id="note" name="note" rows="2" maxlength="2000"
+                {% if errors.note %}aria-invalid="true" aria-describedby="note-error"{% endif %}>{{ note }}</textarea>
+      <p class="field-hint">One line for reviewers: they read it in the project's channel.</p>
+      {% if errors.note %}<p class="field-error" id="note-error">{{ errors.note }}</p>{% endif %}
+    </div>
+    <div class="action-row">
+      <button type="submit" name="form_action" value="save" class="button button--primary">Save changes</button>
+    </div>
+  </div>
+{% endmacro %}

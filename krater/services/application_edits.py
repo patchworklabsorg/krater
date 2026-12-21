@@ -21,6 +21,7 @@ a clearer answer, or what a funder needs to read while the project waits on them
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -41,6 +42,8 @@ from krater.services.projects import (
 )
 
 AUDIT_EDIT = "reviewer_edit_application"
+#: The team's own edit of its application in review (`krater.services.team_edits`), listed with these.
+AUDIT_TEAM_EDIT = "team_edit_application"
 REASON_MAX_CHARS = 2_000
 TITLE_MAX_CHARS = 255  # the column's length, as the team's form allows
 
@@ -74,6 +77,11 @@ LABELS = {
     "open_source_blocked": "Anything stopping it being open source",
     "open_source_obstacles": "What stops it being open source",
     "links": "Other links",
+    # The team may change its budget too (`krater.services.team_edits`); reviewers can't.
+    "budget_estimate": "Proof of concept estimate",
+    "budget_requested_cents": "Amount asked for",
+    "full_budget_estimate": "Finished product estimate",
+    "full_budget_cents": "Finished product amount",
 }
 
 
@@ -188,6 +196,8 @@ class Edited:
     fields: tuple[str, ...]
     draft_fields: tuple[str, ...] = ()  # also carried into the team's open draft
     approved_fields: tuple[str, ...] = ()  # also carried into the approved revision, under an amendment in review
+    #: A team edit's changed amounts, `(before, after)` in cents, by field.
+    amounts: dict[str, tuple[int | None, int | None]] = dc_field(default_factory=dict)
 
 
 def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reason: str) -> Edited:
@@ -294,6 +304,7 @@ class EditRecord:
     actor_id: object
     fields: tuple[str, ...]
     reason: str | None
+    by_team: bool = False
 
     @property
     def labels(self) -> list[str]:
@@ -301,10 +312,11 @@ class EditRecord:
 
 
 def edits_by_revision(session: Session, project: Project) -> dict[str, list[EditRecord]]:
-    """Every reviewer edit of `project`'s revisions, oldest first, keyed by revision id (as a string)."""
+    """Every edit of `project`'s revisions, by reviewers and by the team (`team_edits`), oldest first, keyed by
+    revision id (as a string)."""
     events = session.scalars(
         sa.select(AuditEvent)
-        .where(AuditEvent.project_id == project.id, AuditEvent.action == AUDIT_EDIT)
+        .where(AuditEvent.project_id == project.id, AuditEvent.action.in_((AUDIT_EDIT, AUDIT_TEAM_EDIT)))
         .order_by(AuditEvent.created_at)
     )
     result: dict[str, list[EditRecord]] = {}
@@ -313,8 +325,9 @@ def edits_by_revision(session: Session, project: Project) -> dict[str, list[Edit
         record = EditRecord(
             at=event.created_at,
             actor_id=event.actor_id,
-            fields=tuple(f for f in FIELDS if f in (payload.get("changes") or {})),
+            fields=tuple(f for f in LABELS if f in (payload.get("changes") or {})),
             reason=event.reason,
+            by_team=event.action == AUDIT_TEAM_EDIT,
         )
         result.setdefault(payload.get("revision_id", ""), []).append(record)
     return result
@@ -328,6 +341,7 @@ def describe(edited: Edited) -> str:
 
 __all__ = [
     "AUDIT_EDIT",
+    "AUDIT_TEAM_EDIT",
     "FIELDS",
     "LABELS",
     "REASON_MAX_CHARS",

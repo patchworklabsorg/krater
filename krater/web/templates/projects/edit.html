@@ -1,18 +1,20 @@
 {% extends "base.html" %}
 {% import "projects/_application.html" as application with context %}
 
-{% block title %}Edit draft{% endblock %}
+{% block title %}{{ "Edit application" if in_review else "Edit draft" }}{% endblock %}
 
 {% block content %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}">&larr; Back to project</a>
-    <h1>Edit draft</h1>
+    <h1>{{ "Edit your application" if in_review else "Edit draft" }}</h1>
     <p class="page-subtitle">
       {% if draft.kind.value == "completion" %}
         Completion write-up for &ldquo;{{ project.title }}&rdquo;.
       {% elif draft.kind.value == "amendment" %}
         Amendment to &ldquo;{{ project.title }}&rdquo;.
+      {% elif in_review %}
+        Proposal for &ldquo;{{ project.title }}&rdquo;, waiting for review.
       {% else %}
         Proposal draft.
       {% endif %}
@@ -22,7 +24,16 @@
 
 <section class="card form-card">
 
-  <form method="post" action="/projects/{{ project.id }}/edit" class="form" novalidate>
+  {% if in_review %}
+    {% if not_saved %}
+      <p class="flash flash--error" role="alert">Not saved: fix what's marked below. Reviewers still see the application as it was.</p>
+    {% endif %}
+    <div class="notice" role="status">
+      <p>Reviewers are already reading this. Your changes replace what they see, the reviews given so far stand, and
+        the project's Slack channel is told what you changed.</p>
+    </div>
+  {% endif %}
+  <form method="post" action="{{ form_url | default('/projects/' ~ project.id ~ '/edit') }}" class="form" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     {% if draft.kind.value == "completion" %}
@@ -129,6 +140,8 @@
         formtarget="_blank"
       >Preview in the gallery</button>
     </div>
+    {% elif in_review %}
+      {{ application.in_review_actions(errors, note) }}
     {% else %}
       {{ application.submit_actions(errors, submit_checklist, project) }}
     {% endif %}
