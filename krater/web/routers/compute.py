@@ -791,7 +791,8 @@ def job_page(
             and job.state is ComputeJobState.RUNNING
             and job.end_requested_at is None,
             "can_rerun": is_team and actor.is_member,
-            "can_mark_final": result_archive.enabled() and result_archive.can_mark(db_session, actor, job),
+            "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
+            and result_archive.can_mark(db_session, actor, job),
             "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
             "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,

@@ -196,8 +196,11 @@ class S3ObjectStore:
             response = self._internal.get_object(Bucket=self._bucket, Key=key)
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
-        with closing(response["Body"]) as body:
-            yield body
+        try:
+            with closing(response["Body"]) as body:
+                yield body
+        except BotoCoreError as exc:  # the connection failed partway through the body
+            raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
 
     def put_stream(self, key: str, body: ByteReader, *, size_bytes: int) -> None:
         # One part at a time: the worker copies big files beside the scheduler, and shouldn't hold many parts of one.

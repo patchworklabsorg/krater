@@ -361,3 +361,14 @@ def test_a_connection_failure_is_a_storage_error(clients, monkeypatch) -> None:
     ):
         with pytest.raises(StorageUnavailableError):
             call()
+
+
+def test_a_body_that_fails_partway_is_a_storage_error(clients, monkeypatch) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    short = StreamingBody(io.BytesIO(b"abc"), content_length=10)
+    monkeypatch.setattr(internal, "_make_api_call", lambda *args, **kwargs: {"Body": short})
+
+    with pytest.raises(StorageUnavailableError), store.open_stream("k") as body:
+        while body.read(2):
+            pass

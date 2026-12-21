@@ -120,7 +120,7 @@ def _set_final(session: Session, actor: Actor, job: ComputeJob, value: datetime 
     archive = for_project(session, job.project)
     if archive is not None:
         # An admin's decision may be reading the marks now.
-        session.refresh(archive, with_for_update=True)
+        _lock_now(session, archive)
     if not can_mark(session, actor, job):
         raise InvalidState("This job's final run mark can't be changed (any more).")
     job.final_run_at = value
@@ -188,9 +188,12 @@ def is_kept(session: Session, project: Project) -> bool:
 
 
 def code_folder(input_name: str) -> str | None:
-    """`code/<hash>/` for an input that is a `--code` folder or something in one; None for any other input."""
+    """`code/<hash>/` for an input that is a `--code` folder or something in one, `code/` for an input that is all of
+    them, a file's own name for one straight under `code/`; None for any other input."""
+    if not input_name.startswith("code/"):
+        return None
     parts = input_name.split("/")
-    return f"code/{parts[1]}/" if len(parts) > 1 and parts[0] == "code" and parts[1] else None
+    return f"code/{parts[1]}/" if len(parts) > 2 else input_name
 
 
 def promised(session: Session) -> set[uuid.UUID]:
@@ -320,17 +323,16 @@ def _archive_one(
     runs = _runs(session, project)
     if archive.final_runs_only:
         runs = [job for job in runs if job.final_run_at is not None]
-        if not runs:  # nothing to keep would mean deleting everything: ask again
-            archive.state, archive.final_runs_only, archive.allow_over_cap = (
-                ResultArchiveState.NEEDS_DECISION,
-                False,
-                False,
-            )
-            session.commit()
-            return False
     results = _results(store, project, runs)
     kept = {row.name: row for row in _files(session, archive)}
     still = {name for name, _ in results}
+    if archive.final_runs_only and not any(name.startswith("jobs/") for name in still | set(kept)):
+        # The marked runs left no files. Going on would keep nothing and let everything be deleted: ask again.
+        archive.state = ResultArchiveState.NEEDS_DECISION
+        archive.final_runs_only = archive.allow_over_cap = False
+        archive.last_error = "The runs marked final have no stored files, so nothing was moved. Decide again."
+        session.commit()
+        return False
     total = sum(item.size_bytes for _, item in results)
     total += sum(row.size_bytes for name, row in kept.items() if name not in still)
     archive.measured_bytes = total
@@ -371,20 +373,25 @@ def _archive_one(
     return True
 
 
-def purge_removed(session: Session, store: ObjectStore) -> int:
-    """Delete the stored files of removed archives, and any unfinished copy. Safe to run again after an error."""
-    gone = 0
+def purge_removed(session: Session, store: ObjectStore) -> tuple[int, list[str]]:
+    """Delete the stored files of removed archives, and any unfinished copy. Returns how many files went, and what
+    failed: the next run tries that again."""
+    gone, failed = 0, []
     ids = session.scalars(
         sa.select(ResultArchive.project_id).where(ResultArchive.state == ResultArchiveState.REMOVED)
     ).all()
     for project_id in ids:
         prefix = archive_prefix(project_id)
-        for item in store.list_prefix(prefix):
-            store.delete(item.key)
-            gone += 1
-        for upload in store.list_multipart_uploads(prefix):
-            store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
-    return gone
+        try:
+            for item in store.list_prefix(prefix):
+                store.delete(item.key)
+                gone += 1
+            for upload in store.list_multipart_uploads(prefix):
+                store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+        except StorageError as exc:
+            logger.exception("krater.result_archive: deleting the removed archive of %s failed", project_id)
+            failed.append(f"{project_id} (removed): {exc}")
+    return gone, failed
 
 
 def run_due(
@@ -445,7 +452,7 @@ def _lock_now(session: Session, archive: ResultArchive) -> None:
         with session.begin_nested():
             session.refresh(archive, with_for_update={"nowait": True})
     except OperationalError as exc:
-        raise InvalidState("Krater is copying a file of this archive now. Try again in a few minutes.") from exc
+        raise InvalidState("Krater is moving this project's results now. Try again in a few minutes.") from exc
 
 
 def list_archives(session: Session, actor: Actor) -> list[ResultArchive]:

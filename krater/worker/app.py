@@ -423,7 +423,6 @@ def result_archive_run(timestamp: int) -> None:
     session = get_sessionmaker()()
     try:
         store = get_compute_store()
-        result_archive.purge_removed(session, store)
         done, failed = result_archive.run_due(
             session,
             store,
@@ -431,6 +430,7 @@ def result_archive_run(timestamp: int) -> None:
             cap_bytes=get_settings().result_archive_max_gb * 1024**3,
             stop=lambda: time.monotonic() > deadline,
         )
+        failed += result_archive.purge_removed(session, store)[1]
         if done:
             logger.info("krater result_archive: archived the results of %d projects", done)
         if failed:

@@ -319,7 +319,7 @@ def test_an_admin_removes_an_archive(db_session, member, admin, approved, comple
     assert not result_archive.is_kept(db_session, project)
     store.create_multipart_upload(f"archive/{project.id}/half")
 
-    assert result_archive.purge_removed(db_session, store) == 2
+    assert result_archive.purge_removed(db_session, store) == (2, [])
     assert store.multipart_uploads == {}
     assert names(store, "archive/") == []
     assert result_archive.list_files(db_session, admin, archive) == []
@@ -402,14 +402,16 @@ def test_the_code_a_real_run_used_outlives_the_code_cleanup(db_session, member, 
 
 def test_keeping_only_final_runs_never_archives_nothing(db_session, member, admin, approved, complete) -> None:
     job = make_job(db_session, approved, member, final_run_at=NOW)
+    other = make_job(db_session, approved, member)
     project = complete(approved)
     store = FakeObjectStore()
     put(store, project, f"jobs/{job.id}/outputs/a", b"12345")
     run(db_session, store, project, cap=1)
     archive = result_archive.for_project(db_session, project)
     result_archive.decide(db_session, admin, archive=archive, final_only=True, reason="space")
-    job.final_run_at = None
-    db_session.flush()
+    # Its files are gone since; another run's are still there.
+    store.delete(f"projects/{project.id}/jobs/{job.id}/outputs/a")
+    put(store, project, f"jobs/{other.id}/outputs/b", b"12345")
 
     assert run(db_session, store, project, cap=1) == (0, [])
     assert archive.state is ResultArchiveState.NEEDS_DECISION
@@ -459,3 +461,43 @@ def test_nobody_is_told_results_are_kept_when_they_are_not(db_session, member, a
     monkeypatch.setattr(get_settings(), "result_archive_enabled", True)
     assert not result_archive.is_kept(db_session, project)
     assert result_archive.projects_to_remind(db_session) == []
+
+
+def test_a_failing_purge_is_reported_and_does_not_raise(
+    db_session, member, admin, approved, complete, monkeypatch
+) -> None:
+    make_job(db_session, approved, member)
+    project = complete(approved)
+    archive = result_archive.for_project(db_session, project)
+    result_archive.remove(db_session, admin, archive=archive, reason="asked", now=NOW)
+    store = FakeObjectStore()
+
+    def down(prefix):
+        raise StorageUnavailableError("down")
+
+    monkeypatch.setattr(store, "list_prefix", down)
+    gone, failed = result_archive.purge_removed(db_session, store)
+    assert gone == 0 and "down" in failed[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "folder"),
+    [
+        ("code/abc/", "code/abc/"),
+        ("code/abc/src/t.py", "code/abc/"),
+        ("code/", "code/"),
+        ("code/t.py", "code/t.py"),
+        ("data/code/", None),
+    ],
+)
+def test_code_folder(name, folder) -> None:
+    assert result_archive.code_folder(name) == folder
+
+
+def test_a_mark_does_not_wait_for_the_worker(db_session, member, approved, complete, monkeypatch) -> None:
+    job = make_job(db_session, approved, member)
+    complete(approved)
+    asked = []
+    monkeypatch.setattr(result_archive, "_lock_now", lambda session, archive: asked.append(archive))
+    result_archive.mark_final(db_session, member, job=job, now=NOW)
+    assert len(asked) == 1

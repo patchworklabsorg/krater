@@ -92,7 +92,7 @@ def prune_code_inputs(session: Session, store: ObjectStore, *, now: datetime) ->
             folders.setdefault(f"{parts[0]}/{parts[1]}/", []).append(item)
         for folder, items in folders.items():
             times = [i.last_modified for i in items]
-            if folder in used or any(t is None for t in times) or now - max(times) < CODE_KEEP:
+            if folder in used or CODE_PREFIX in used or any(t is None for t in times) or now - max(times) < CODE_KEEP:
                 continue
             for item in items:
                 store.delete(item.key)
