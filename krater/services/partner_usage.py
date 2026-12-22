@@ -19,6 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
+from krater.partner.client import AGENT_FRESH
 from krater.partner.notional import rate_microusd
 
 PROVIDER = "partner"
@@ -111,6 +112,8 @@ class MachineLine:
     gpus_in_use: int
     #: The notional rate of one of its GPUs now, or `None` when the price history has none: it gets no work then.
     rate_microusd: int | None
+    #: Whether its agent reported so lately that the scheduler gives it new jobs.
+    polling: bool
 
 
 def machines(session: Session, *, now: datetime) -> list[MachineLine]:
@@ -132,7 +135,10 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
     rates = {name: rate_microusd(session, name, now) for name in {row.gpu_name for row in rows}}
-    return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name]) for row in rows]
+    return [
+        MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], row.last_seen_at >= now - AGENT_FRESH)
+        for row in rows
+    ]
 
 
 __all__ = [

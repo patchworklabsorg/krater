@@ -337,19 +337,34 @@ def test_the_pages_show_what_a_scan_found_as_text(client, login_as, job, scan, m
     assert "Image scan" not in client.get(job_page).text
 
 
-def test_a_scan_names_its_image(client, login_as, job, scan, db_session) -> None:
+def test_a_scan_names_its_image(client, login_as, job, scan, approved_project, db_session) -> None:
     other = ImageScan(project_id=job.project_id, digest="sha256:other", created_at=scan.created_at)
     own = ImageScan(project_id=job.project_id, digest=f"sha256:{'a' * 64}", created_at=scan.created_at)
-    db_session.add_all([other, own])
-    db_session.add(
-        SifUpload(
-            project_id=job.project_id, name="lab.sif", uploaded_by_id=login_as(MEMBER_SUB).id, sif_sha256="a" * 64,
-            created_at=scan.created_at, expires_at=scan.created_at,
-        )
+    built = ImageScan(project_id=job.project_id, digest=f"sha256:{'b' * 64}", created_at=scan.created_at)
+    imported = ImageScan(project_id=job.project_id, digest="sha256:imported", created_at=scan.created_at)
+    db_session.add_all([other, own, built, imported])
+    another = approved_project(login_as(MEMBER_SUB), login_as(REVIEWER_SUB), title="Other")
+    at = {"created_at": scan.created_at, "expires_at": scan.created_at}
+    definition = DefinitionFile(
+        project_id=job.project_id, version=4, content="x", content_sha256="c" * 64, state="approved",
+        submitted_by_id=job.submitter_id, created_at=scan.created_at,
     )  # fmt: skip
+    db_session.add_all([
+        # The same file in another project, with a name that sorts first: it names no scan of this one.
+        *(SifUpload(project_id=where, name=name, uploaded_by_id=job.submitter_id, sif_sha256="a" * 64, **at)
+          for where, name in ((job.project_id, "lab.sif"), (another.id, "a.sif"))),
+        DefinitionBuild(
+            definition=definition, state="failed", sif_sha256="b" * 64, started_by_id=job.submitter_id, **at
+        ),
+        ImageImport(
+            project_id=job.project_id, source_digest="sha256:imported", source_image="quay.io/lab/own:1",
+            created_at=scan.created_at,
+        ),
+    ])  # fmt: skip
     login_as(ADMIN_SUB)
     page = client.get("/admin/images").text
-    for row, title in ((scan, IMAGE), (other, "sha256:other"), (own, "lab.sif")):
+    for row, title in ((scan, IMAGE), (other, "sha256:other"), (own, "Uploaded SIF lab.sif"),
+                       (built, "Definition file version 4"), (imported, "quay.io/lab/own:1")):  # fmt: skip
         card = page.split(f'id="scan-{row.id}"')[1].split("</section>")[0]
         assert f'<h3><code class="break">{title}</code></h3>' in card and row.digest in card
     assert "1 stops jobs." in page

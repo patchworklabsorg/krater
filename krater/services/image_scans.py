@@ -39,15 +39,15 @@ def list_scans(session: Session, actor: Actor, *, page: int = 1) -> tuple[list[t
 
 
 def names(session: Session, scans: list[ImageScan]) -> dict[uuid.UUID, str]:
-    """What the team calls the image of each scan: its reference, or its file for a SIF of their own. A scan whose
-    image Krater no longer has a row for is left out."""
+    """What the team calls the image of each scan: its reference, or, in words that no reference can have,
+    their own SIF or definition file. A scan whose image Krater no longer has a row for is left out."""
     if not scans:
         return {}
     sha256 = sa.literal("sha256:")
     named = sa.union_all(
         sa.select(ImageImport.project_id, ImageImport.source_digest.label("digest"), ImageImport.source_image),
         sa.select(ImageCopy.project_id, ImageCopy.source_digest, ImageCopy.source_image),
-        sa.select(SifUpload.project_id, sha256 + SifUpload.sif_sha256, SifUpload.name),
+        sa.select(SifUpload.project_id, sha256 + SifUpload.sif_sha256, "Uploaded SIF " + SifUpload.name),
         sa.select(
             DefinitionFile.project_id,
             sha256 + DefinitionBuild.sif_sha256,

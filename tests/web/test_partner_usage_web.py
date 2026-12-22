@@ -139,10 +139,11 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
     page = client.get("/admin/compute/partner").text
     assert "<td>Yes</td>" in page and "Not polling" not in page
 
-    machine.last_seen_at = now - timedelta(minutes=6)
-    db_session.flush()
-    page = client.get("/admin/compute/partner").text
-    assert "Not polling" in page and "<td>Yes</td>" not in page
+    for minutes in (3, 6):  # it gets no new jobs after 2, and loses the ones it has after 5
+        machine.last_seen_at = now - timedelta(minutes=minutes)
+        db_session.flush()
+        page = client.get("/admin/compute/partner").text
+        assert "Not polling" in page and "<td>Yes</td>" not in page
 
 
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:
