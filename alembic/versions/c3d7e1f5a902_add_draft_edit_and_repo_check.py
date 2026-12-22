@@ -1,7 +1,7 @@
 """add a draft's last edit and its last repository check
 
 Revision ID: c3d7e1f5a902
-Revises: 5aa19493e056
+Revises: e7b3c5d9a1f4
 Create Date: 2026-12-22 14:00:00.000000
 
 `project_revisions.edited_at` is when the team last saved the draft, and `project_revisions.repo_check` what Stash
@@ -18,7 +18,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c3d7e1f5a902"
-down_revision: str | Sequence[str] | None = "5aa19493e056"
+down_revision: str | Sequence[str] | None = "e7b3c5d9a1f4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
