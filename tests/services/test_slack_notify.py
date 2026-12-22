@@ -9,7 +9,15 @@ from datetime import timedelta
 import pytest
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, FundingHold, ProjectStatus, ReviewDecision, ReviewSource, RevisionOutcome
+from krater.models import (
+    AuditEvent,
+    FundingHold,
+    ProjectRevision,
+    ProjectStatus,
+    ReviewDecision,
+    ReviewSource,
+    RevisionOutcome,
+)
 from krater.services import grants, projects, slack_notify
 from krater.services.actor import GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.slack.errors import SlackRequestFailedError
@@ -158,7 +166,7 @@ def test_notify_decision_updates_the_message_and_drops_the_buttons(
     db_session.refresh(revision)
     assert revision.outcome is RevisionOutcome.APPROVED
 
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     updated = slack_client.messages[(revision.slack_message_channel_id, revision.slack_message_ts)]
     assert not any(block.get("type") == "actions" for block in updated["blocks"])
@@ -187,7 +195,7 @@ def test_notify_decision_says_when_less_was_granted_and_why(
         budget_cents=5_000,
     )
     db_session.refresh(revision)
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     updated = slack_client.messages[(revision.slack_message_channel_id, revision.slack_message_ts)]
     assert "Approved for $50.00 of the $180.00 asked for." in updated["text"]
@@ -213,7 +221,7 @@ def test_notify_decision_says_an_approval_is_awaiting_funding(
     )
     db_session.refresh(revision)
 
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     updated = slack_client.messages[(revision.slack_message_channel_id, revision.slack_message_ts)]
     assert "Approved · awaiting funding" in updated["text"]
@@ -229,7 +237,7 @@ def test_notify_decision_is_a_no_op_while_still_pending(
     slack_notify.notify_revision_submitted(db_session, slack_client, weave, revision=revision, feed_channel_id=None)
 
     before = dict(slack_client.messages)
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     assert slack_client.messages == before
 
@@ -295,6 +303,7 @@ def test_sync_reviewer_invites_invites_reviewers_to_open_channels(
     slack_client = FakeSlackClient()
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
     reviewer.user.slack_user_id = "U_NEW_REVIEWER"
+    db_session.flush()
 
     slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
 
@@ -309,6 +318,7 @@ def test_sync_reviewer_invites_skips_archived_channels(
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
     project.slack_channel_archived = True
     reviewer.user.slack_user_id = "U_NEW_REVIEWER"
+    db_session.flush()
 
     slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
 
@@ -607,6 +617,7 @@ def test_sync_missed_archives_archives_finished_projects(db_session: Session, me
     slack_client = FakeSlackClient()
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
     project.status = ProjectStatus.COMPLETED
+    db_session.flush()
 
     slack_notify.sync_missed_archives(db_session, slack_client)
 
@@ -838,7 +849,7 @@ def test_notify_decision_escapes_the_title_and_reject_reason(
     )
     db_session.refresh(revision)
 
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     updated = slack_client.messages[(revision.slack_message_channel_id, revision.slack_message_ts)]
     all_block_text = " ".join(block["text"]["text"] for block in updated["blocks"] if "text" in block)
@@ -1071,7 +1082,7 @@ def test_notify_decision_says_an_unverified_teams_approval_is_awaiting_verificat
     )
     db_session.refresh(revision)
 
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     updated = slack_client.messages[(revision.slack_message_channel_id, revision.slack_message_ts)]
     assert "Approved · awaiting verification" in updated["text"]
@@ -1111,3 +1122,132 @@ def test_a_transfer_warning_mentions_the_jobs_owner_once(db_session: Session, me
     assert "*Data transfer cost*: <@U_OWNER>" in text
     assert "has cost $11.00 so far, 11% of this project's $100.00 budget" in text
     assert "/compute/00000000-0000-0000-0000-000000000002|Check the job>" in text
+
+
+def _submitted_with_channels(
+    db_session: Session, member: Actor, weave: StubWeaveClient, minutes_ago: int = 30
+) -> tuple[FakeSlackClient, ProjectRevision]:
+    revision = _submitted_minutes_ago(db_session, member, minutes_ago)
+    slack_client = FakeSlackClient()
+    slack_notify.notify_revision_submitted(db_session, slack_client, weave, revision=revision, feed_channel_id=None)
+    db_session.commit()
+    return slack_client, revision
+
+
+def test_a_deleted_reviewer_channel_is_replaced_and_the_waiting_review_posted_again(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    project = revision.project
+    gone = project.slack_review_channel_id
+    slack_client.delete_channel(gone)
+
+    assert slack_notify.reconcile(db_session, slack_client, weave) == []
+
+    db_session.refresh(revision)
+    assert project.slack_review_channel_id not in (None, gone)
+    assert revision.slack_message_channel_id == project.slack_review_channel_id
+    assert (revision.slack_message_channel_id, revision.slack_message_ts) in slack_client.messages
+
+
+def test_a_submission_after_the_reviewer_channel_was_deleted_makes_a_new_one(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    slack_client = FakeSlackClient()
+    project.slack_review_channel_id = gone = slack_client.create_channel("ganymede-rev-rover")
+    slack_client.delete_channel(gone)
+
+    channel_id = slack_notify.ensure_review_channel(db_session, slack_client, weave, project=project)
+
+    assert channel_id != gone
+    assert project.slack_review_channel_id == channel_id
+
+
+def test_a_deleted_project_channel_is_replaced_while_the_project_is_open(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    gone = revision.project.slack_channel_id
+    slack_client.delete_channel(gone)
+
+    slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
+
+    assert revision.project.slack_channel_id not in (None, gone)
+    assert revision.project.slack_channel_id in slack_client.channels
+
+
+def test_a_finished_project_whose_channels_are_gone_counts_as_archived(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    project = revision.project
+    project.status = ProjectStatus.WITHDRAWN
+    project.finished_at = None
+    slack_client.delete_channel(project.slack_channel_id)
+    slack_client.delete_channel(project.slack_review_channel_id)
+    db_session.commit()
+    before = set(slack_client.channels)
+
+    assert slack_notify.reconcile(db_session, slack_client, weave) == []
+
+    assert project.slack_channel_archived
+    assert set(slack_client.channels) == before
+
+
+def test_a_decision_still_reaches_the_team_when_the_reviewer_channel_is_gone(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    slack_client.delete_channel(revision.slack_message_channel_id)
+    revision.outcome = RevisionOutcome.APPROVED
+    db_session.flush()
+
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
+
+    notice = slack_client.messages[(revision.project.slack_channel_id, revision.slack_team_message_ts)]
+    assert "Outcome" in str(notice["blocks"])
+
+
+@pytest.mark.parametrize("replaced_first", [True, False])
+def test_a_decision_is_posted_anew_when_the_team_channel_was_deleted(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient, replaced_first: bool
+) -> None:
+    """The notice went with the old channel. The replacement is made by the periodic job, or else by the decision."""
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    db_session.flush()
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    gone = revision.project.slack_channel_id
+    slack_client.delete_channel(gone)
+    if replaced_first:
+        slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
+        assert revision.project.slack_channel_id != gone
+    revision.outcome = RevisionOutcome.APPROVED
+    db_session.flush()
+
+    for _ in range(2):  # a repeat changes the same message
+        slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
+
+    channel_id = revision.project.slack_channel_id
+    assert channel_id != gone
+    (notice,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+    assert "Outcome" in str(notice["blocks"])
+
+
+def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
+    db_session: Session, member: Actor, weave: StubWeaveClient
+) -> None:
+    slack_client, revision = _submitted_with_channels(db_session, member, weave)
+    channel_id = revision.project.slack_channel_id
+    del slack_client.messages[(channel_id, revision.slack_team_message_ts)]
+    revision.outcome = RevisionOutcome.APPROVED
+    db_session.flush()
+
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
+
+    assert "Outcome" in str(slack_client.messages[(channel_id, revision.slack_team_message_ts)]["blocks"])

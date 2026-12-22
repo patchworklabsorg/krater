@@ -11,7 +11,12 @@ from functools import lru_cache
 
 from krater.config import get_settings
 from krater.slack.client import SlackClient
-from krater.slack.errors import SlackError, SlackRequestFailedError, SlackUnavailableError
+from krater.slack.errors import (
+    SlackChannelMissingError,
+    SlackError,
+    SlackRequestFailedError,
+    SlackUnavailableError,
+)
 from krater.slack.fake import FakeSlackClient
 from krater.slack.live import LiveSlackClient
 from krater.slack.types import SlackUserInfo
@@ -19,6 +24,7 @@ from krater.slack.types import SlackUserInfo
 __all__ = [
     "FakeSlackClient",
     "LiveSlackClient",
+    "SlackChannelMissingError",
     "SlackClient",
     "SlackError",
     "SlackRequestFailedError",

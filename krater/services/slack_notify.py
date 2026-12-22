@@ -63,7 +63,7 @@ from krater.services.compute_jobs import (
 from krater.services.grants import AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED
 from krater.services.slack_membership import slack_id_for
 from krater.slack.client import SlackClient
-from krater.slack.errors import SlackError, SlackRequestFailedError
+from krater.slack.errors import SlackChannelMissingError, SlackError, SlackRequestFailedError
 from krater.weave import links as weave_links
 from krater.weave.client import WeaveClient
 from krater.weave.errors import WeaveUnavailableError
@@ -181,18 +181,23 @@ def _team_slack_ids(
 def ensure_channel(session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project) -> str:
     """Ensure `project` has a Slack channel, invite the current team to it, and return the channel id.
 
-    Idempotent: creates the channel only if `project.slack_channel_id` is unset. Always (re-)invites the
+    Idempotent: creates the channel only if `project.slack_channel_id` is unset, or names a channel Slack no longer
+    has for Krater (someone deleted it, or took Krater's app out of it). Always (re-)invites the
     current team -- cheap, and safe to re-run (`docs/SPEC.md`: "safe to retry: already_in_channel counts
     as success") -- so a team change (a new reviewer, a teammate who just joined) is picked up every call.
     """
-    if project.slack_channel_id is None:
-        channel_id = slack_client.create_channel(channel_name_for(project))
-        project.slack_channel_id = channel_id
-        session.flush()
-
     team_ids = _team_slack_ids(session, slack_client, weave_client, project=project)
-    if team_ids:
-        slack_client.invite_users(project.slack_channel_id, team_ids)
+    if project.slack_channel_id is not None:
+        try:
+            slack_client.invite_users(project.slack_channel_id, team_ids)
+            return project.slack_channel_id
+        except SlackChannelMissingError:
+            logger.warning("krater.slack channel of project %s is gone from Slack; making a new one", project.id)
+        for revision in project.revisions:
+            revision.slack_team_message_ts = None  # it went with the channel: a decision posts anew
+    project.slack_channel_id = slack_client.create_channel(channel_name_for(project))
+    session.flush()
+    slack_client.invite_users(project.slack_channel_id, team_ids)
     return project.slack_channel_id
 
 
@@ -239,16 +244,38 @@ def ensure_review_channel(
     session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project
 ) -> str:
     """Ensure `project` has its reviewers-only channel, with every current reviewer not on its team, and return its
-    id. Idempotent: created only if `project.slack_review_channel_id` is unset.
+    id. Idempotent: created only if `project.slack_review_channel_id` is unset, or names a channel that's gone.
 
     Only `notify_revision_submitted` calls this, when it posts a review message: a project's reviewer channel comes
     with its first submission after reviewer channels came in, never all at once for older projects."""
-    if project.slack_review_channel_id is None:
-        project.slack_review_channel_id = slack_client.create_channel(review_channel_name_for(project))
-        session.flush()
     reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    if project.slack_review_channel_id is not None:
+        try:
+            _sync_review_channel_members(session, slack_client, project, reviewer_ids)
+            return project.slack_review_channel_id
+        except SlackChannelMissingError:
+            _forget_review_channel(session, project)
+    project.slack_review_channel_id = slack_client.create_channel(review_channel_name_for(project))
+    session.flush()
     _sync_review_channel_members(session, slack_client, project, reviewer_ids)
     return project.slack_review_channel_id
+
+
+def _forget_review_channel(session: Session, project: Project) -> None:
+    """Drop a reviewer channel Slack no longer has for Krater. A review still waiting for a decision loses its message
+    too, so `sync_missed_review_messages` posts it again in a new channel; otherwise the next submission makes one."""
+    logger.warning("krater.slack reviewer channel of project %s is gone from Slack; forgetting it", project.id)
+    session.execute(
+        sa.update(ProjectRevision)
+        .where(
+            ProjectRevision.project_id == project.id,
+            ProjectRevision.outcome == RevisionOutcome.PENDING,
+            ProjectRevision.slack_message_channel_id == project.slack_review_channel_id,
+        )
+        .values(slack_message_channel_id=None, slack_message_ts=None)
+    )
+    project.slack_review_channel_id = None
+    session.flush()
 
 
 def sync_review_channel(
@@ -467,7 +494,38 @@ def _grant_reason(revision: ProjectRevision) -> str | None:
     return max(choosing, key=lambda review: review.created_at).reason
 
 
-def notify_decision(session: Session, slack_client: SlackClient, *, revision: ProjectRevision) -> None:
+def _tell_team(
+    session: Session,
+    slack_client: SlackClient,
+    weave_client: WeaveClient,
+    revision: ProjectRevision,
+    *,
+    blocks: list[dict],
+    text: str,
+) -> None:
+    """Turn the team's notice of `revision` into its outcome, or post the outcome when that notice is gone: deleted, or
+    lost with its channel, which is then replaced."""
+    project = revision.project
+    channel_id = project.slack_channel_id
+    if channel_id is None or project.slack_channel_archived or channel_id == revision.slack_message_channel_id:
+        return  # nowhere to post, or (before reviewer channels) the review message itself is in the team's channel
+    if revision.slack_team_message_ts is not None:
+        try:
+            slack_client.update_message(channel_id, revision.slack_team_message_ts, blocks=blocks, text=text)
+            return
+        except SlackRequestFailedError as exc:
+            logger.warning("krater.slack team notice of revision %s: %s; posting its outcome", revision.id, exc)
+    try:
+        revision.slack_team_message_ts = slack_client.post_message(channel_id, blocks=blocks, text=text)
+    except SlackChannelMissingError:
+        channel_id = ensure_channel(session, slack_client, weave_client, project=project)
+        revision.slack_team_message_ts = slack_client.post_message(channel_id, blocks=blocks, text=text)
+    session.flush()
+
+
+def notify_decision(
+    session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, revision: ProjectRevision
+) -> None:
     """Update `revision`'s review message to show its outcome, with the Approve/Reject buttons removed
     (Slack has no per-button disabled state; dropping the `actions` block is the equivalent).
 
@@ -516,10 +574,15 @@ def notify_decision(session: Session, slack_client: SlackClient, *, revision: Pr
     if granted:
         text = f"{text}. {granted}"
 
-    slack_client.update_message(revision.slack_message_channel_id, revision.slack_message_ts, blocks=blocks, text=text)
-    if revision.slack_team_message_ts is not None and project.slack_channel_id is not None:
-        # The review message is in the reviewers-only channel: the team's notice shows the same outcome and reason.
-        slack_client.update_message(project.slack_channel_id, revision.slack_team_message_ts, blocks=blocks, text=text)
+    try:
+        slack_client.update_message(
+            revision.slack_message_channel_id, revision.slack_message_ts, blocks=blocks, text=text
+        )
+    except SlackChannelMissingError:
+        # The reviewer channel is gone, and its message with it. The team's notice below still gets the outcome.
+        logger.warning("krater.slack review message of revision %s is gone with its channel", revision.id)
+    # The review message is in the reviewers-only channel: the team's notice shows the same outcome and reason.
+    _tell_team(session, slack_client, weave_client, revision, blocks=blocks, text=text)
 
 
 def post_admin_override(
@@ -633,13 +696,21 @@ def archive_project_channel(
     if due is not None and (now or datetime.now(UTC)) < due:
         return
     if project.slack_channel_id is not None and not project.slack_channel_archived:
-        slack_client.archive_channel(project.slack_channel_id)
+        _archive(slack_client, project, project.slack_channel_id)
         project.slack_channel_archived = True
         session.flush()
     if project.slack_review_channel_id is not None and not project.slack_review_channel_archived:
-        slack_client.archive_channel(project.slack_review_channel_id)
+        _archive(slack_client, project, project.slack_review_channel_id)
         project.slack_review_channel_archived = True
         session.flush()
+
+
+def _archive(slack_client: SlackClient, project: Project, channel_id: str) -> None:
+    try:
+        slack_client.archive_channel(channel_id)
+    except SlackChannelMissingError:
+        # Nothing left to archive. Counted as done, or every reconcile would try it again.
+        logger.warning("krater.slack channel %s of project %s is already gone from Slack", channel_id, project.id)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -663,9 +734,17 @@ def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_cli
         return
 
     stmt = sa.select(Project).where(Project.slack_channel_id.is_not(None), Project.slack_channel_archived.is_(False))
-    for project in session.scalars(stmt):
+    for project in session.scalars(stmt).all():
         try:
             slack_client.invite_users(project.slack_channel_id, sorted(reviewer_ids))
+        except SlackChannelMissingError:
+            if project.status in (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN):
+                continue  # left to `archive_project_channel`: a finished project needs no new channel
+            try:
+                # Budget warnings and decisions go there, so a project in progress gets a new one.
+                ensure_channel(session, slack_client, weave_client, project=project)
+            except SlackRequestFailedError:
+                logger.exception("krater.slack couldn't replace the channel of project %s; continuing", project.id)
         except SlackRequestFailedError:
             logger.exception("krater.slack reviewer invite failed for project %s; continuing", project.id)
 
@@ -673,9 +752,11 @@ def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_cli
     stmt = sa.select(Project).where(
         Project.slack_review_channel_id.is_not(None), Project.slack_review_channel_archived.is_(False)
     )
-    for project in session.scalars(stmt):
+    for project in session.scalars(stmt).all():
         try:
             _sync_review_channel_members(session, slack_client, project, reviewer_ids)
+        except SlackChannelMissingError:
+            _forget_review_channel(session, project)
         except SlackRequestFailedError:
             logger.exception("krater.slack reviewer channel sync failed for project %s; continuing", project.id)
 

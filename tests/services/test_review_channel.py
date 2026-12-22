@@ -92,7 +92,7 @@ def test_the_decision_updates_both_messages(
         source=ReviewSource.WEB,
         weave_client=weave,
     )
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     review = slack_client.messages[(project.slack_review_channel_id, revision.slack_message_ts)]
     notice = slack_client.messages[(project.slack_channel_id, revision.slack_team_message_ts)]
@@ -123,7 +123,7 @@ def test_a_review_message_from_before_keeps_working_in_the_team_channel(
         source=ReviewSource.WEB,
         weave_client=weave,
     )
-    slack_notify.notify_decision(db_session, slack_client, revision=revision)
+    slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     assert project.slack_review_channel_id is None
     assert len(slack_client.messages) == 1

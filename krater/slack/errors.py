@@ -30,4 +30,9 @@ class SlackRequestFailedError(SlackError):
         self.refused = refused
 
 
-__all__ = ["SlackError", "SlackRequestFailedError", "SlackUnavailableError"]
+class SlackChannelMissingError(SlackRequestFailedError):
+    """Slack has no such channel for Krater's app: someone deleted it, or removed the app from it (Slack answers
+    `channel_not_found` for both). Asking again never helps; a new channel does."""
+
+
+__all__ = ["SlackChannelMissingError", "SlackError", "SlackRequestFailedError", "SlackUnavailableError"]

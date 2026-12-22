@@ -842,7 +842,7 @@ def slack_notify_decision(revision_id: str) -> None:
         revision = session.get(ProjectRevision, uuid.UUID(revision_id))
         if revision is None:
             return
-        slack_notify.notify_decision(session, get_slack_client(), revision=revision)
+        slack_notify.notify_decision(session, get_slack_client(), get_weave_client(), revision=revision)
         session.commit()
     except SlackError as exc:
         logger.exception("krater.slack_notify_decision failed")
