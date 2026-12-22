@@ -53,6 +53,9 @@ _SKIPPABLE_INVITE_ERRORS = _ALREADY_IN_CHANNEL_ERRORS | frozenset(
     }
 )
 
+#: Those of them that mean the account is an app's bot, or from outside the workspace.
+_WRONG_ACCOUNT_ERRORS = frozenset({"app_cannot_join_channel", "invitee_cant_see_channel", "org_user_not_in_team"})
+
 #: Errors after which Slack may still have done (part of) what was asked, by its own documentation.
 _UNCLEAR_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
 
@@ -162,7 +165,9 @@ class LiveSlackClient:
             self._client.conversations_invite(channel=channel_id, users=slack_user_ids, force=True)
         except SlackApiError as exc:
             failures = _per_user_invite_errors(exc)
-            if not failures or not set(failures.values()) <= _SKIPPABLE_INVITE_ERRORS:
+            # One of several was the wrong kind of account and Slack doesn't say which: maybe nobody was invited.
+            unnamed = "?" in failures and len(slack_user_ids) > 1 and failures["?"] in _WRONG_ACCOUNT_ERRORS
+            if not failures or unnamed or not set(failures.values()) <= _SKIPPABLE_INVITE_ERRORS:
                 raise _request_failed("conversations.invite", exc) from exc
             skipped = {user: code for user, code in failures.items() if code not in _ALREADY_IN_CHANNEL_ERRORS}
             if skipped:

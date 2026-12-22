@@ -192,6 +192,8 @@ def _invite(slack_client: SlackClient, channel_id: str, people: set[str], *, kee
         except SlackChannelMissingError:
             raise
         except SlackRequestFailedError as exc:
+            if exc.code == "ratelimited":  # not about the extras, and a second call at once would make it worse
+                raise
             logger.warning("krater.slack invite with the extra members to %s: %s; trying without", channel_id, exc)
     if people:
         slack_client.invite_users(channel_id, sorted(people))
@@ -254,11 +256,32 @@ def _sync_review_channel_members(
 ) -> None:
     """Invite every current reviewer and extra member (`_invite`) who isn't on `project`'s team to its reviewer channel,
     and take out any who has since joined, or been invited to, the team. Krater only ever invites those, so they're the
-    only team members who could be in it."""
+    only team members who could be in it (or one taken off `slack_extra_member_ids`, whom an admin removes by hand).
+
+    A reviewer Slack won't take out fails the call, after the others are out, so no review is posted where they'd read
+    it. An extra member it won't take out is only logged: an admin listed that account as one that may see reviews, and
+    Slack may refuse one that was never in the channel."""
     conflicts = _conflict_slack_ids(session, slack_client, project)
     _invite(slack_client, project.slack_review_channel_id, reviewer_ids - conflicts, keep_out=conflicts)
+    failure: SlackRequestFailedError | None = None
     for slack_id in sorted((reviewer_ids | set(get_settings().slack_extra_member_ids)) & conflicts):
-        slack_client.remove_user(project.slack_review_channel_id, slack_id)
+        try:
+            slack_client.remove_user(project.slack_review_channel_id, slack_id)
+        except SlackChannelMissingError:
+            raise
+        except SlackRequestFailedError as exc:
+            if slack_id in reviewer_ids:
+                failure = failure or exc
+            else:
+                logger.error(
+                    "krater.slack couldn't take extra member %s out of reviewer channel %s, though they're on the "
+                    "project's team: %s",
+                    slack_id,
+                    project.slack_review_channel_id,
+                    exc,
+                )
+    if failure is not None:
+        raise failure
 
 
 def ensure_review_channel(

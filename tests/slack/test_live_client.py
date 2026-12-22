@@ -102,6 +102,8 @@ def test_a_bot_or_an_outsider_slack_wont_add_is_skipped(code: str) -> None:
 
     _client(_InviteWebClient(_api_error(code, errors))).invite_users("C1", ["U_BOT", "U_IN", "U_OK"])
     _client(_InviteWebClient(_api_error(code))).invite_users("C1", ["U_BOT"])
+    with pytest.raises(SlackRequestFailedError, match=code):  # one of the two, unnamed: maybe neither was invited
+        _client(_InviteWebClient(_api_error(code))).invite_users("C1", ["U_BOT", "U_OK"])
 
 
 def test_a_channel_level_failure_still_raises() -> None:

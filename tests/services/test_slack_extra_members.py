@@ -138,3 +138,64 @@ def test_one_slack_refuses_stops_neither_the_others_nor_the_review_message(
     make_actor(groups=reviewer.groups, slack_user_id="U_NEW")
     slack_notify.sync_reviewer_invites(db_session, slack, weave)
     assert all("U_NEW" in members for members in _members(slack, project))
+
+
+def test_a_rate_limited_invite_isnt_sent_again_at_once(
+    db_session: Session, member: Actor, weave: StubWeaveClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _submitted(db_session, member)
+    slack = FakeSlackClient()
+    _notify(db_session, slack, weave, project)
+    calls = []
+
+    def limited(channel_id: str, slack_user_ids: list[str]) -> None:
+        calls.append(slack_user_ids)
+        raise SlackRequestFailedError("conversations.invite failed: ratelimited", code="ratelimited")
+
+    monkeypatch.setattr(slack, "invite_users", limited)
+    with pytest.raises(SlackRequestFailedError, match="ratelimited"):
+        slack_notify.ensure_channel(db_session, slack, weave, project=project)
+    assert len(calls) == 1
+
+
+class _WontRemove(FakeSlackClient):
+    """Refuses to take `stuck` out of a channel, as a workspace that limits who may remove people."""
+
+    def __init__(self, stuck: str) -> None:
+        super().__init__()
+        self.stuck = stuck
+
+    def remove_user(self, channel_id: str, slack_user_id: str) -> None:
+        if slack_user_id == self.stuck:
+            raise SlackRequestFailedError("conversations.kick failed: restricted_action", code="restricted_action")
+        super().remove_user(channel_id, slack_user_id)
+
+
+def test_one_slack_wont_take_out_holds_up_neither_the_review_message_nor_other_removals(
+    db_session: Session, member: Actor, reviewer: Actor, make_actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"  # sorts after SHARED
+    project = _submitted(db_session, member)
+    slack = _WontRemove(SHARED)
+    add_to_team(db_session, project, make_actor(groups=frozenset({GROUP_MEMBER}), slack_user_id=SHARED))
+
+    _notify(db_session, slack, weave, project)
+
+    assert project.current_revision.slack_message_ts is not None
+    assert _members(slack, project)[1] == {"U_REVIEWER", BOT}
+
+    add_to_team(db_session, project, reviewer, accepted=False)
+    slack_notify.sync_review_channel(db_session, slack, weave, project=project)
+    assert _members(slack, project)[1] == {BOT}
+
+
+def test_a_reviewer_slack_wont_take_out_still_stops_the_review_message(
+    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
+) -> None:
+    reviewer.user.slack_user_id = "U_REVIEWER"
+    project = _submitted(db_session, member)
+    add_to_team(db_session, project, reviewer)
+
+    with pytest.raises(SlackRequestFailedError, match="restricted_action"):
+        _notify(db_session, _WontRemove("U_REVIEWER"), weave, project)
+    assert project.current_revision.slack_message_ts is None

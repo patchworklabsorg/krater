@@ -58,8 +58,12 @@ KRATER_SLACK_EXTRA_MEMBER_IDS=U0123ABCD,U0456EFGH   # optional; accounts to add 
 `KRATER_SLACK_EXTRA_MEMBER_IDS` takes Slack **user** ids (`U...`). For a person: their profile -> **...** -> **Copy
 member ID**. An app is invited by its bot's user id, which that app's own `auth.test` returns as `user_id`; its app id
 (`A...`) and bot id (`B...`) don't work, and Krater refuses to start with them. After a restart, the next reconcile
-invites them to every open project and reviewer channel. They can read those channels, so list only accounts that may
-see reviews.
+invites them to every open project and reviewer channel.
+
+They can read those channels, so list only accounts that may see reviews. Krater can't tell who uses a shared account:
+everyone who can sign in to one can read the reviewer channel of every project, their own included. The same goes for an
+app that shows channel messages to people. To take an account off the list, remove its id, restart, and then remove the
+account from the channels in Slack yourself: Krater doesn't.
 
 `KRATER_SLACK_MODE` defaults to `fake` (an in-memory Slack, `krater.slack.FakeSlackClient` -- no real
 workspace needed for ordinary dev/tests), and the app refuses to start with `fake` when

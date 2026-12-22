@@ -483,7 +483,9 @@ the submission's own job.
 channel of both kinds without being reviewers or on a team, such as the community's bot or a shared admin account.
 Krater invites them when it makes a channel, and the periodic job invites them to the open ones. They get no rights in
 Krater, and leaving a team doesn't take them out of its channel. The reviewer channel's rule still wins: one who leads
-the project or is invited to its team is kept out of it, and taken out. An account Slack refuses is logged and skipped.
+the project or is invited to its team is kept out of it, and taken out. An account Slack refuses to add or take out is
+logged, and holds up nobody else and no review message. An account taken off the list stays in the channels it's in, and
+Krater no longer takes it out of a reviewer channel: an admin does that in Slack.
 
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
 Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed), again every 6 hours
