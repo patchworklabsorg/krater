@@ -39,16 +39,7 @@ from krater.models import (
     SlackNotification,
     User,
 )
-from krater.services import (
-    boxes,
-    compute_settings,
-    compute_watch,
-    funding_holds,
-    grants,
-    ospool_grants,
-    result_archive,
-    teams,
-)
+from krater.services import boxes, compute_settings, compute_watch, funding_holds, grants, ospool_grants, teams
 from krater.services.actor import GROUP_REVIEWER
 from krater.services.budget_alerts import AUDIT_BUDGET_TEARDOWN, AUDIT_BUDGET_WARNING
 from krater.services.compute_jobs import (
@@ -409,18 +400,6 @@ def notify_revision_submitted(
         # again. The team still sees the review on the project page.
         logger.exception("krater.slack team notice for revision %s failed; not retried", revision.id)
 
-    if (
-        revision.kind is RevisionKind.COMPLETION
-        and result_archive.enabled()
-        and result_archive.needs_final_run(session, project)
-    ):
-        reminder = result_archive.REMINDER
-        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": reminder}}]
-        try:
-            slack_client.post_message(channel_id, blocks=blocks, text=reminder)
-        except SlackError:
-            logger.exception("krater.slack final run reminder for project %s failed; not retried", project.id)
-
     if feed_channel_id and revision.kind is RevisionKind.PROPOSAL and revision.number == 1:
         feed_block_text = f"New Ganymede proposal: *{_escape_mrkdwn(project.title)}*"
         feed_fallback_text = f"New Ganymede proposal: {project.title}"
@@ -590,15 +569,11 @@ def announce_archive(session: Session, slack_client: SlackClient, *, project: Pr
     )
     files_on = project.files_delete_on
     if files_on is not None and compute_watch.has_compute_files(session, project):
-        archived = result_archive.is_kept(session, project)
-        copy = f"and {result_archive.TEAM_NOTICE}" if archived else "and keeps no copy"
         text += (
             f" Krater deletes the project's checkpoints and outputs on {files_on:%B} {files_on.day}, {files_on:%Y}, "
-            f"{copy}: download what you want to keep before then (`krater download`, or each job's "
+            "and keeps no copy: download what you want to keep before then (`krater download`, or each job's "
             "page)."
         )
-        if archived and result_archive.needs_final_run(session, project):
-            text += f" {result_archive.REMINDER}"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
     channels = [
         (project.slack_channel_id, project.slack_channel_archived),

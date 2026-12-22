@@ -15,8 +15,7 @@ and the "storage nearly full" alert.
 `ComputeSettings.finished_files_days` after it finished, fixed then, and posted in its channel with the archive
 notice while the channel is still open. On that date the worker deletes everything under the project's prefix in the
 compute bucket (`delete_due_files`). Never for a project with no date (one that finished before this existed, or
-while the setting was 0), and never for one that isn't completed or withdrawn any more. A completed project with a
-`ResultArchive` waits until its results are moved to the staff archive. Images are never deleted:
+while the setting was 0), and never for one that isn't completed or withdrawn any more. Images are never deleted:
 the gallery and the proposals use them.
 """
 
@@ -30,8 +29,8 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJob, Project, ProjectStatus, ProviderAccount, ResultArchive, StorageUsage
-from krater.services import audit, compute_settings, result_archive
+from krater.models import ComputeJob, Project, ProjectStatus, ProviderAccount, StorageUsage
+from krater.services import audit, compute_settings
 from krater.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -152,8 +151,6 @@ def delete_due_files(session: Session, store: ObjectStore, *, now: datetime) -> 
         Project.files_delete_on.isnot(None),
         Project.files_delete_on <= now,
         Project.files_deleted_at.is_(None),
-        # Its results are moved to the staff archive first (`krater.services.result_archive`).
-        ~sa.exists().where(ResultArchive.project_id == Project.id, ResultArchive.state.in_(result_archive.UNFINISHED)),
     )
     done = []
     for project in list(session.scalars(stmt)):

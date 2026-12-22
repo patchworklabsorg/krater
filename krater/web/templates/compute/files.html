@@ -12,8 +12,6 @@
       Everyone on the team can see and download all of it.
       {% if project.files_delete_on %}It's all deleted on {{ project.files_delete_on.strftime("%Y-%m-%d") }}.
       {% elif finished_files_days %}It's all deleted {{ finished_files_days }} days after the project finishes.{% endif %}
-      {% if results_archived %}When a project is completed, Krater's admins keep a private copy of its jobs' results.
-      {% endif %}
       <a href="/help/compute-jobs#files">How storage works</a>.
     </p>
   </div>

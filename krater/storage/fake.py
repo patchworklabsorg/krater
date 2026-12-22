@@ -9,14 +9,10 @@ real server would otherwise report.
 
 from __future__ import annotations
 
-import io
 import itertools
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime
 
-from krater.storage.errors import StorageUnavailableError
-from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
+from krater.storage.types import ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
 
 class FakeObjectStore:
@@ -62,16 +58,6 @@ class FakeObjectStore:
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         self._objects[key] = ObjectMeta(size_bytes=len(content), content_type=content_type)
         self._content[key] = content
-
-    @contextmanager
-    def open_stream(self, key: str) -> Iterator[ByteReader]:
-        if key not in self._objects:
-            raise StorageUnavailableError(f"no object {key!r}")
-        yield io.BytesIO(self._content.get(key, b""))
-
-    def put_stream(self, key: str, body: ByteReader, *, size_bytes: int) -> None:
-        del size_bytes
-        self.put_bytes(key, body.read())
 
     def delete(self, key: str) -> None:
         self._objects.pop(key, None)
