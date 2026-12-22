@@ -115,6 +115,7 @@ FAILURE_RULES = {
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
     # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).
     "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
+    "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
 }
 #: The conditions `check` watches, by key.
 CONDITION_TITLES = {
@@ -242,7 +243,9 @@ def _jobs_waiting(session: Session, now: datetime) -> str | None:
             "FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'deferred' "
             "WHERE j.status = 'todo' "
             # The next image import waits while one runs, which can take hours, but not longer than its own limits.
-            "AND NOT (j.task_name = 'image_import' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
+            # A definition build's check waits for it too, on the same queue.
+            "AND NOT (j.task_name IN ('image_import', 'definition_builds') "
+            "AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
             "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
             "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "
             "GROUP BY j.task_name "

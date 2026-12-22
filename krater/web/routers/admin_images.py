@@ -75,6 +75,8 @@ def images_page(
             sa.func.count(sa.distinct(ComputeJob.project_id)),
             sa.func.max(ComputeJob.queued_at),
         )
+        # A job on a definition file has no image to look up: its `image` is only that version's name.
+        .where(ComputeJob.definition_build_id.is_(None))
         .group_by(ComputeJob.image)
         .order_by(sa.func.max(ComputeJob.queued_at).desc())
     ).all()

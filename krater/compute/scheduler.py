@@ -69,6 +69,7 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
+    DefinitionBuild,
     ImageCopy,
     Project,
 )
@@ -2235,11 +2236,12 @@ class Scheduler:
     def _check_stored(self, job: ComputeJob) -> None:
         """Before `job` runs a ready image, whether that image is still in the storage: if it is really gone, the
         import worker makes it again, and the job waits. Storage that doesn't answer says nothing about the image, and
-        isn't asked again in this pass. No lock is held while Krater waits for the storage."""
-        row = job.image_import or (job.image_copy if self._runs_copy(job) else None)
+        isn't asked again in this pass. No lock is held while Krater waits for the storage. Krater can't make a file
+        built from a team's definition file again: a job on a lost one fails before a machine is rented."""
+        row = job.definition_build or job.image_import or (job.image_copy if self._runs_copy(job) else None)
         if self.image_store is None or row is None or not row.ready or row.id in self._stored:
             return
-        key = image_copy.stored_key(row)
+        key = row.sif_key if isinstance(row, DefinitionBuild) else image_copy.stored_key(row)
         self.session.commit()
         try:
             found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
@@ -2249,8 +2251,22 @@ class Scheduler:
             return
         if found is not None:
             self._stored.add(row.id)
+        elif isinstance(row, DefinitionBuild):
+            self._fail_lost_build(job, row)
         else:
             image_import.rebuild_lost(self.session, row, now=self.now)
+
+    def _fail_lost_build(self, job: ComputeJob, build: DefinitionBuild) -> None:
+        if not self._still_active(job, ComputeJobState.QUEUED):
+            return  # cancelled while Krater asked the storage
+        reason = (
+            f"The file built from version {build.definition.version} of the definition file is not in Krater's storage "
+            "any more. Ask an admin to build that version again, then submit the job again."
+        )
+        logger.warning("krater.compute: definition build %s is gone from the storage", build.id)
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "definition_file_lost", reason, now=self.now, build_id=str(build.id))
+        self.session.commit()  # `_start_one` reads the job again
 
     def _copy_ready(self, job: ComputeJob) -> bool:
         """Whether Patchwork's copy of the job's image is ready (`krater.compute.image_copy`): with image imports on,
@@ -2362,7 +2378,10 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
-        if job.image_import is None and self.settings.compute_image_imports and not self._copy_ready(job):
+        if self._definition_refused(job):
+            return False
+        has_sif = job.image_import is not None or job.definition_build is not None
+        if not has_sif and self.settings.compute_image_imports and not self._copy_ready(job):
             return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
@@ -2417,7 +2436,11 @@ class Scheduler:
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
         digest, _ = self._image_for(job)
-        transfer = _transfer(job, market.image_bytes(self.session, self.registry, job.image, digest, now=self.now))
+        if job.definition_build is not None:
+            transfer = _transfer(job, job.definition_build.sif_bytes)
+        else:
+            image_bytes = market.image_bytes(self.session, self.registry, job.image, digest, now=self.now)
+            transfer = _transfer(job, image_bytes)
         choice = None
         for pool in self._by_preference(job, found):
             choice = offers.choose(
@@ -2500,6 +2523,27 @@ class Scheduler:
         """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
         own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
         return policy.bid_margin_percent if self.provider.capabilities.bids else 0
+
+    def _definition_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
+        """Fail a job whose definition file was approved when it was queued (`definition_files.build_for_job`) and
+        isn't any more, or whose file Krater deleted. With `lock`, a revoke waits until this job is committed as
+        started, and then lists it. The project's lock comes first, as in `definition_build.lock_project`."""
+        build = job.definition_build
+        if build is None:
+            return False
+        if lock:
+            self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        self.session.refresh(build.definition, with_for_update={"read": True} if lock else None)
+        self.session.refresh(build)
+        if build.definition.approved and self.settings.compute_definition_files:
+            if build.ready:
+                return False
+            self._fail_lost_build(job, build)  # deleted with its finished project (`image_cleanup.release`)
+            return True
+        reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+        return True
 
     @property
     def free(self) -> bool:
@@ -2668,8 +2712,9 @@ class Scheduler:
 
     def _runs_copy(self, job: ComputeJob) -> bool:
         # Turned off again, a job that has a copy runs the member's image, as every job on a Docker provider does then:
-        # Krater's registry is off too.
-        return self.settings.compute_image_imports and job.image_copy is not None and job.image_import is None
+        # Krater's registry is off too. A job with a SIF pulls nothing.
+        has_sif = job.image_import is not None or job.definition_build is not None
+        return self.settings.compute_image_imports and job.image_copy is not None and not has_sif
 
     def _pulls_short(self, job: ComputeJob) -> str | None:
         """Why `job`'s machine may not pull from Krater's registry now, or `None`: the registry looks broken, and each
@@ -2717,6 +2762,8 @@ class Scheduler:
         image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
         a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has. So
         does one with Patchwork's copy, and its machine gets the copy (`_copy_ready`)."""
+        if job.definition_build is not None:
+            return None, job.image  # a label, not an image in a registry
         if job.image_import is not None:
             digest = job.image_import.source_digest
             return digest, parse_reference(job.image).pinned(digest)
@@ -2744,6 +2791,8 @@ class Scheduler:
                 "An admin must remove them."
             )
             return False
+        if self._definition_refused(job, lock=True):
+            return False  # revoked while this pass searched
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
         token, token_hash = runner_api.new_token()

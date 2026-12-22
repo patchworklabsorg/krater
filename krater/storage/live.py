@@ -30,6 +30,7 @@ from boto3.s3.transfer import TransferConfig
 from botocore import UNSIGNED
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
+from urllib3.exceptions import HTTPError
 
 from krater.config import Settings
 from krater.storage.client import DEFAULT_DOWNLOAD_EXPIRES_SECONDS, DEFAULT_UPLOAD_EXPIRES_SECONDS
@@ -225,6 +226,12 @@ class S3ObjectStore:
         except BotoCoreError as exc:
             raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
 
+    def iter_bytes(self, key: str) -> Iterator[bytes]:
+        try:
+            yield from self._internal.get_object(Bucket=self._bucket, Key=key)["Body"].iter_chunks(1 << 20)
+        except (ClientError, BotoCoreError, HTTPError) as exc:
+            raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
+
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         try:
             self._internal.put_object(Bucket=self._bucket, Key=key, Body=content, ContentType=content_type)
@@ -356,6 +363,8 @@ class S3ObjectStore:
         except self._internal.exceptions.NoSuchUpload:
             return  # finished or aborted since it was listed
         except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") == "NoSuchUpload":
+                return
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 
 

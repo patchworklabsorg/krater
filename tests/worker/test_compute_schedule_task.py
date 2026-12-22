@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from krater.compute.scheduler import PassResult
 from krater.config import get_settings
@@ -61,9 +61,11 @@ def test_compute_schedule_runs_a_pass(monkeypatch) -> None:
         assert kwargs["registry"] is scheduler_registry()  # the one that leaves a slow registry alone
         session.close.assert_called_once()
         assert kwargs["image_store"] is None  # imports are off
-        monkeypatch.setattr(get_settings(), "compute_image_imports", True)
-        compute_schedule.func(timestamp=1_791_700_000)
-        assert mock_scheduler.run_pass.call_args.kwargs["image_store"] is get_job_image_store()
+        for setting in ("compute_image_imports", "compute_definition_files"):
+            monkeypatch.setattr(get_settings(), setting, True)
+            compute_schedule.func(timestamp=1_791_700_000)
+            assert mock_scheduler.run_pass.call_args.kwargs["image_store"] is get_job_image_store()
+            monkeypatch.setattr(get_settings(), setting, False)
 
 
 def test_a_pass_with_provider_errors_counts_towards_the_admin_alert(monkeypatch) -> None:
@@ -190,10 +192,13 @@ def test_unused_images_go_with_compute_off_and_an_error_still_leaves_the_storage
         patch("krater.worker.app.get_compute_store") as compute,
         patch("krater.worker.app.get_job_image_store") as images,
         patch("krater.worker.app.compute_watch") as watch,
+        patch("krater.worker.app.image_cleanup.release_builds") as release_builds,
         patch("krater.worker.app.image_cleanup.delete_unused") as delete_unused,
         patch("krater.worker.app._report_failure") as report,
     ):
         delete_unused.return_value = Deleted(objects=1)
+        # The database goes first: the files of a released build go in the same run.
+        delete_unused.side_effect = lambda *_: release_builds.assert_called() or DEFAULT
         compute_storage_cleanup.func(timestamp=1_791_700_000)
         report.assert_not_called()
         # The images' own store, when they have one.

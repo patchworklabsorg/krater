@@ -233,6 +233,8 @@ fails every running job's uploads, so images stop early (`krater.compute.image_r
 - An image goes in only while the store stays under 100% less `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` (40 by default)
   of `KRATER_COMPUTE_STORE_CAPACITY_GB`. Krater counts the buckets at that moment. It checks a SIF before the build
   (from the image's compressed size) and again before the upload, and a copy before its first layer and at each layer.
+  The files that build machines are uploading are in no bucket yet, so Krater counts those whole
+  ([definition-files.md](definition-files.md)). One image at a time asks for room.
 - With no size set, or a store that can't be counted, no image goes in.
 - A job whose image has no room waits ("Krater's storage is too full for its image"), and Krater looks again every 15
   minutes, without counting a failed try. The alert "Job images wait for room in the storage" opens. An image bigger
@@ -243,9 +245,11 @@ stops no job that is running. It's a second SeaweedFS on Patchwork's own hardwar
 
 - a container like `storage` in `docker-compose.yml`, with its own keys, data folder and port. `-volume.max` is the
   disk's size in GB less a tenth (a volume is 1 GB);
-- a public name beside the portal's, such as `krater-images.example.org`, that reaches its port 8333. Only downloads
-  with a presigned address have to pass, so the proxy can refuse everything but `GET` and `HEAD`. No request limit on
-  size or time may cut a layer of several GB off;
+- a public name beside the portal's, such as `krater-images.example.org`, that reaches its port 8333. Only requests
+  with a presigned address have to pass: `GET` and `HEAD` for downloads, and `PUT` for the parts that a build machine
+  uploads ([definition-files.md](definition-files.md)). The proxy can refuse every other method. It must have no limit on
+  the size of a body: a part has 64 MB, and nginx takes 1 MB unless it is told otherwise. It must pass the `ETag` header
+  of an answer on. No limit on size or time may cut a layer of several GB off;
 - these settings, for the portal and both workers:
 
 | Setting | Value |
@@ -361,6 +365,8 @@ message tells the team, and the audit event counts them (`image_objects`, `image
   tries again. One file that never goes doesn't keep the others. An import keeps its `sif_key` until that file is gone,
   so the file is found wherever it is in that store.
 - **A project whose other files are gone already,** deleted by a release that kept images, still loses its images.
+- **Definition builds** that no new job can run go in projects that go on, too
+  ([definition-files.md](definition-files.md), "Deletion").
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
   point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
   it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a

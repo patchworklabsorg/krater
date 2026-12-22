@@ -32,8 +32,8 @@
   </dl>
   <p>
     <progress max="100" value="{{ files.percent_used }}" aria-label="Storage used">{{ files.percent_used }}%</progress>
-    <span class="muted">{{ files.percent_used }}% of the project's storage.{% if files.percent_used >= 90 %} When it's
-      full, saves of <code>/workspace</code> and job outputs fail: delete workspaces you no longer need.{% endif %}</span>
+    <span class="muted">{{ files.percent_used }}% of the project's storage.{% if files.percent_used >= 90 %} When its
+      files fill it, saves of <code>/workspace</code> and job outputs fail: delete workspaces you no longer need.{% endif %}</span>
   </p>
 
   <section class="card" id="workspaces">
@@ -118,6 +118,9 @@
     <div class="card-head"><h2>Inputs</h2></div>
     <p>{{ "{:,}".format(files.inputs.files) }} files, {{ files.inputs.bytes | filesize }}.
       <a href="/projects/{{ project.id }}/compute#inputs">See them</a>.</p>
+    {% if files.images.files %}
+      <p class="muted">Also {{ files.images.files }} images for its jobs ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
+    {% endif %}
     {% if files.other.files %}
       <p class="muted">Also {{ "{:,}".format(files.other.files) }} other files ({{ files.other.bytes | filesize }}):
         not part of any workspace or job above (an unfinished upload, say). They go with the project's files.</p>

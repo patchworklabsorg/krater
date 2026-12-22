@@ -1,13 +1,15 @@
 """Deleting the images that nothing needs any more (docs/compute/images.md, "Deleting images"): SIFs, and the layers of
-the copies that Docker machines pull.
+the copies that Docker machines pull. The SIFs built from a team's definition file (`krater.compute.definition_build`)
+are among them.
 
-Two things leave one behind: a finished project, whose images go with its other compute files
-(`krater.services.compute_watch.delete_due_files`), and a try that stored a file, or a part of it, and then failed.
+Three things leave one behind: a finished project, whose images go with its other compute files
+(`krater.services.compute_watch.delete_due_files`), a definition build that no new job can run (`release_builds`), and a
+try that stored a file, or a part of it, and then failed.
 
 A ready image must never lack its files: a machine would be rented for it. So the database always goes first. `release`
-ends a finished project's images, and the caller commits. Only then does `delete_unused` delete the files that no ready
-image uses, which is also how leftovers go. A stop in between leaves files that the next run finds, never a ready image
-without its file.
+ends a finished project's images, `release_builds` the builds that nobody can run, and each is committed. Only then
+does `delete_unused` delete the files that no ready image uses, which is also how leftovers go. A stop in between leaves
+files that the next run finds, never a ready image without its file.
 """
 
 from __future__ import annotations
@@ -23,15 +25,23 @@ from functools import partial
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import image_copy
+from krater.compute import definition_build, image_copy
 from krater.compute.image_import import IMAGES_PREFIX, project_prefix, sif_folder
-from krater.models import ComputeJob, ImageCopy, ImageImport
+from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport
 from krater.models.compute_job import FINISHED_JOB_STATES
+from krater.models.definition_file import BUILD_FAILED, BUILD_READY, DEFINITION_REVOKED
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING
 from krater.storage import ObjectStore, StorageError
 from krater.storage.types import ListedObject, MultipartUpload
 
 logger = logging.getLogger(__name__)
+
+#: `error` of a definition build whose file went with its finished project's. Only an admin can make it again.
+BUILD_DELETED = "The project finished, so Krater deleted this file. An admin can build the version again."
+
+#: The same, for one of a project that goes on (`release_builds`).
+BUILD_REVOKED = "The version's approval was revoked, so Krater deleted this file."
+BUILD_REPLACED = "A newer build of this version is ready, so Krater deleted this file."
 
 
 @dataclass
@@ -53,11 +63,15 @@ class _Found:
 type _Keep = Callable[[], set[str] | None]
 
 
-def _needed(session: Session, row: ImageImport | ImageCopy) -> bool:
+def _needed(session: Session, row: ImageImport | ImageCopy | DefinitionBuild) -> bool:
     """Whether a finished project's image must keep its files for now. The one place for such reasons: a SIF that waits
     for its archive in Stash (issue #148) belongs here. The caller holds the row's lock, which a new job needs too
-    (`image_import.request_row`), so the answer stays true until it commits."""
-    column = ComputeJob.image_import_id if isinstance(row, ImageImport) else ComputeJob.image_copy_id
+    (`image_import.request_row`), so the answer stays true until it commits. A job on a definition build takes no such
+    lock, so the scheduler reads the build again before it rents (`Scheduler._definition_refused`)."""
+    if isinstance(row, DefinitionBuild):
+        column = ComputeJob.definition_build_id
+    else:
+        column = ComputeJob.image_import_id if isinstance(row, ImageImport) else ComputeJob.image_copy_id
     return session.scalar(sa.select(sa.exists().where(column == row.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))))
 
 
@@ -84,8 +98,68 @@ def release(session: Session, project_id: uuid.UUID, *, now: datetime) -> int:
                 row.retried_at = None
             else:
                 row.manifests = row.blobs = None
+    kept += _release_builds(session, project_id, now=now)
     session.flush()
     return kept
+
+
+def _release_builds(session: Session, project_id: uuid.UUID, *, now: datetime) -> int:
+    """`release`, for the builds of the project's definition files. An open one ends too, and its ticket with it."""
+    kept = 0
+    definition_build.lock_project(session, project_id)
+    for build in session.scalars(
+        _builds(project_id)
+        .where(DefinitionBuild.state != BUILD_FAILED)
+        .order_by(DefinitionBuild.id)
+        .with_for_update(of=DefinitionBuild)
+        .execution_options(populate_existing=True)
+    ).all():
+        if _needed(session, build):
+            kept += 1
+            continue
+        definition_build.fail(build, BUILD_DELETED, builder=definition_build.get_builder(), now=now)
+        build.sif_key = None
+    return kept
+
+
+def release_builds(session: Session, *, now: datetime) -> int:
+    """End the ready builds that no new job can run, in projects that go on: those of a revoked version, and those with
+    a newer ready build of the same version (`definition_files.build_for_job` takes the newest). They count against the
+    project's quota, and nobody can delete one by hand. One that an unfinished job runs stays until that job ends.
+    Returns how many it ended. Commits after each, before `delete_unused` deletes the files."""
+    newer = sa.orm.aliased(DefinitionBuild)
+    replaced = sa.exists().where(
+        newer.definition_id == DefinitionBuild.definition_id,
+        newer.state == BUILD_READY,
+        sa.tuple_(newer.finished_at, newer.id) > sa.tuple_(DefinitionBuild.finished_at, DefinitionBuild.id),
+    )
+    ended = (
+        sa.select(DefinitionBuild.id, DefinitionFile.project_id)
+        .join(DefinitionFile)
+        .where(DefinitionBuild.state == BUILD_READY, sa.or_(DefinitionFile.state == DEFINITION_REVOKED, replaced))
+        .order_by(DefinitionFile.project_id, DefinitionBuild.id)
+    )
+    released = 0
+    for build_id, project_id in session.execute(ended).all():
+        definition_build.lock_project(session, project_id)
+        # A job that is being submitted on it holds the build's lock (`definition_files.build_for_job`): the next run.
+        build = session.scalar(
+            sa.select(DefinitionBuild)
+            .where(DefinitionBuild.id == build_id, DefinitionBuild.state == BUILD_READY)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if build is not None and not _needed(session, build):
+            why = BUILD_REVOKED if build.definition.state == DEFINITION_REVOKED else BUILD_REPLACED
+            definition_build.fail(build, why, builder=definition_build.get_builder(), now=now)
+            build.sif_key = None
+            released += 1
+        session.commit()
+    return released
+
+
+def _builds(project_id: uuid.UUID) -> sa.Select[tuple[DefinitionBuild]]:
+    return sa.select(DefinitionBuild).join(DefinitionFile).where(DefinitionFile.project_id == project_id)
 
 
 def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID | None = None) -> Deleted:
@@ -165,15 +239,18 @@ def _folders(session: Session, project_id: uuid.UUID | None) -> dict[str, _Keep]
     `release`."""
     imports = sa.select(ImageImport.id, ImageImport.project_id, ImageImport.source_digest)
     copied = sa.select(ImageCopy.project_id).distinct()
+    defined = sa.select(DefinitionFile.project_id).distinct()
     if project_id is not None:
         imports = imports.where(ImageImport.project_id == project_id)
         copied = copied.where(ImageCopy.project_id == project_id)
+        defined = defined.where(DefinitionFile.project_id == project_id)
     folders: dict[str, _Keep] = {
         sif_folder(row.project_id, row.source_digest): partial(_keep_sif, session, row.id)
         for row in session.execute(imports)
     }
+    folders |= {image_copy.blobs_prefix(each): partial(_keep_blobs, session, each) for each in session.scalars(copied)}
     return folders | {
-        image_copy.blobs_prefix(each): partial(_keep_blobs, session, each) for each in session.scalars(copied)
+        definition_build.folder(each): partial(_keep_built, session, each) for each in session.scalars(defined)
     }
 
 
@@ -190,6 +267,13 @@ def _keep_blobs(session: Session, project_id: uuid.UUID) -> set[str] | None:
     used = image_copy.used_blobs(session, project_id)
     pending = sa.exists().where(ImageCopy.project_id == project_id, ImageCopy.state == IMPORT_PENDING)
     return None if session.scalar(sa.select(pending)) else used
+
+
+def _keep_built(session: Session, project_id: uuid.UUID) -> set[str] | None:
+    """All builds of a project share one folder. The project's lock stops a new build, and the upload of an open one."""
+    definition_build.lock_project(session, project_id)
+    builds = session.scalars(_builds(project_id).execution_options(populate_existing=True)).all()
+    return None if any(build.open for build in builds) else {build.sif_key for build in builds if build.ready}
 
 
 def _folder(key: str) -> str:

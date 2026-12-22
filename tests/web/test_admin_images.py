@@ -14,6 +14,8 @@ from krater.models import (
     ComputeInstance,
     ComputeInstanceState,
     ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
     ImageImport,
     ImageInspection,
 )
@@ -102,6 +104,29 @@ def test_the_images_page_needs_an_admin(client: TestClient, login_as) -> None:
     assert client.get("/admin/images", follow_redirects=False).status_code == 303
     login_as(REVIEWER_SUB)
     assert client.get("/admin/images").status_code == 403
+
+
+def test_a_job_on_a_definition_file_has_no_image_to_inspect(client: TestClient, login_as, job, db_session) -> None:
+    now = datetime.now(UTC)
+    definition = DefinitionFile(
+        project_id=job.project_id,
+        version=1,
+        content="x",
+        content_sha256="c" * 64,
+        state="approved",
+        submitted_by_id=job.submitter_id,
+        created_at=now,
+    )
+    job.definition_build = DefinitionBuild(
+        definition=definition, state="failed", expires_at=now, started_by_id=job.submitter_id, created_at=now
+    )
+    job.image = definition.label
+    db_session.flush()
+    login_as(ADMIN_SUB)
+
+    page = client.get("/admin/images").text
+
+    assert definition.label not in page and DIGEST not in page
 
 
 def test_the_images_page_lists_images_and_the_digests_machines_got(client: TestClient, login_as, job) -> None:

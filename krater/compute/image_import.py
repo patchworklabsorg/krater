@@ -38,6 +38,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater.compute import image_room
 from krater.compute.image_room import NoRoom, Room, TooBig, room_for
 from krater.config import Settings
 from krater.models import ComputeJob, ComputeJobState, ImageCopy, ImageImport, Project
@@ -162,7 +163,7 @@ def run_next(
     room = room or room_for(settings)
 
     def build(row: ImageImport) -> dict[str, object]:
-        key, sha256, size = _build(row, builder, store, registry, settings, room)
+        key, sha256, size = _build(session, row, builder, store, registry, settings, room)
         return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None}
 
     return run_one(
@@ -317,7 +318,13 @@ def _reason(exc: Exception) -> str:
 
 
 def _build(
-    row: ImageImport, builder: Builder, store: ObjectStore, registry: Registry, settings: Settings, room: Room
+    session: Session,
+    row: ImageImport,
+    builder: Builder,
+    store: ObjectStore,
+    registry: Registry,
+    settings: Settings,
+    room: Room,
 ) -> tuple[str, str, int]:
     """The stored SIF's key, sha256 and size."""
     require_private(store)
@@ -328,7 +335,7 @@ def _build(
     # A SIF is about as big as the image's compressed layers: don't build for hours what can't be stored.
     image_bytes = registry.image_size(source)
     require_size(image_bytes, settings)
-    room.require(image_bytes)
+    require_room(session, room, image_bytes)
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:
         path = os.path.join(work, "image.sif")
         builder.build_sif(source, path)
@@ -339,7 +346,7 @@ def _build(
                 size += len(chunk)
         key = sif_key(row.project_id, row.source_digest, digest.hexdigest())
         require_private(store)  # again, as is the room: the build may have taken hours
-        room.require(size)
+        require_room(session, room, size)
         try:
             store.upload_file(key, path)
         except StorageError as exc:
@@ -370,6 +377,13 @@ def require_disk(more_bytes: int, settings: Settings) -> None:
             f"The worker that imports images has {free / 1e9:.1f} GB of disk free, too little for a part of "
             f"{more_bytes / 1e9:.1f} GB."
         )
+
+
+def require_room(session: Session, room: Room, more_bytes: int) -> None:
+    """`image_room.require`, for the worker's own images. It commits, since the work after it takes long. Imports and
+    copies are made one at a time, so none of them has to count another."""
+    image_room.require(session, room, more_bytes)
+    session.commit()
 
 
 def require_private(store: ObjectStore) -> None:
