@@ -194,7 +194,7 @@ func TestAnImageThatCannotRunEndsItsJob(t *testing.T) {
 	f := newFakeKrater(t)
 	f.command = "true"
 	code, err := runSandboxed(t, f, &plainSandbox{refuse: errJobFault}, nil)
-	if code != SetupFailed || err == nil || len(f.exitCodes) != 1 || f.exitCodes[0] != SetupFailed {
+	if code != SetupFailed || !errors.Is(err, errTold) || len(f.exitCodes) != 1 || f.exitCodes[0] != SetupFailed {
 		t.Errorf("Run = %d, %v; Krater got %v", code, err, f.exitCodes)
 	}
 }
@@ -341,6 +341,24 @@ func TestAnErrorOfAJobNamesNoSignedURL(t *testing.T) {
 	}
 	if !errors.Is(err, cause) || !errors.Is(err, errUnsafe) {
 		t.Error("the error lost its cause")
+	}
+}
+
+type deadStorage struct{}
+
+func (deadStorage) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("dial tcp: lookup storage.example on 46.7.0.53:53: no such host")
+}
+
+func TestAFailedRestoreTellsTheTeamNoAddressOfTheMachine(t *testing.T) {
+	shortWindows(t, 50*time.Millisecond)
+	f := newFakeKrater(t)
+	f.resumed = true
+	f.objects["checkpoints/latest.pt"] = []byte("step 900")
+	code, _ := Run(context.Background(), onHost(t, f, &plainSandbox{}, nil), http.DefaultClient, &http.Client{Transport: deadStorage{}}, noGPU)
+	if code != SetupFailed || len(f.setupErrors) != 1 || !strings.Contains(f.setupErrors[0], "no such host") ||
+		strings.Contains(f.setupErrors[0], "46.7.0.53") {
+		t.Errorf("Run = %d; Krater was told %q", code, f.setupErrors)
 	}
 }
 

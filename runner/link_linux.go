@@ -1,0 +1,638 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// The network of a sandboxed job has two links: its own loopback, and a WireGuard link to Patchwork's relay
+// (docs/compute/relay.md), which is its only way out. No packet of the job's can reach the site: the encrypted side of
+// that link is in a second namespace where the only thing to reach is one socket, and this program copies what comes
+// out of it to the relay and nowhere else.
+//
+//	runner (host) ── one UDP socket, connected to the relay
+//	   │  copies datagrams, and reads nothing but the kind of each
+//	namespace A: loopback, with one UDP socket that belongs to the runner
+//	   │  krater0, encrypted side
+//	namespace B: loopback and krater0. The job
+//
+// When the runner ends, its sockets close and the job has no network. There is no path that needs a rule to be shut.
+
+// RelaySpec is one GPU's place at the relay.
+type RelaySpec struct {
+	Endpoint  string `json:"endpoint"`   // host:port. The site's setting, without a default
+	PublicKey string `json:"public_key"` // the relay's
+	KeyFile   string `json:"key_file"`   // this place's own, made on this machine
+	Address   string `json:"address"`    // this place's own, inside the tunnel
+}
+
+const (
+	jobLink = "krater0"
+	// Room for WireGuard inside Tailscale (1280). The relay has the same number.
+	linkMTU     = 1200
+	insidePort  = 51820 // both on namespace A's loopback
+	outsidePort = 51821
+	// Where the relay answers a job that starts, inside the tunnel (relay/inner.go).
+	relayInside, helloPort = "198.18.0.1", 51821
+	helloText, readyText   = "krater-relay hello 1", "krater-relay ready 1"
+	openText               = "krater-relay open 1" // the relay doesn't refuse all networks that the hello named
+)
+
+var jobRange = netip.MustParsePrefix("198.18.0.0/15")
+
+// errNoRelay: nothing is wrong with this machine or the job, but a job started now would have no internet.
+var errNoRelay = errors.New("the relay doesn't answer, so this machine can't run jobs now")
+
+func wireguardKey(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if key, err := base64.StdEncoding.DecodeString(text); err != nil || len(key) != 32 {
+		return "", errors.New("not a WireGuard key")
+	}
+	return text, nil
+}
+
+// relayPlace is a RelaySpec that was checked, with its key locked: two jobs with one key would take each other's
+// packets.
+type relayPlace struct {
+	address  netip.Addr
+	endpoint string
+	config   string // for `wg setconf`: it has the private key
+	key      *os.File
+}
+
+func openRelay(r RelaySpec) (*relayPlace, error) {
+	address, err := netip.ParseAddr(r.Address)
+	if err != nil || !jobRange.Contains(address) {
+		return nil, errors.New("the relay's settings have no address for the job")
+	}
+	if _, _, err := net.SplitHostPort(r.Endpoint); err != nil {
+		return nil, errors.New("the relay's settings have no endpoint: jobs need the relay, so none runs")
+	}
+	public, err := wireguardKey(r.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("the relay's public key: %w", err)
+	}
+	f, err := os.Open(r.KeyFile)
+	if err != nil {
+		return nil, errors.New("this machine's key for the relay can't be read")
+	}
+	refuse := func(why string) (*relayPlace, error) { f.Close(); return nil, errors.New(why) }
+	if info, err := f.Stat(); err != nil || info.Mode().Perm()&0o077 != 0 {
+		return refuse("others can read this machine's key for the relay")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return refuse("another job has this place at the relay")
+	}
+	data := make([]byte, 100)
+	n, _ := f.Read(data)
+	private, err := wireguardKey(string(data[:n]))
+	if err != nil {
+		return refuse("this machine's key for the relay isn't a WireGuard key")
+	}
+	return &relayPlace{address: address, endpoint: r.Endpoint, key: f, config: fmt.Sprintf(
+		"[Interface]\nPrivateKey = %s\nListenPort = %d\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:%d\nPersistentKeepalive = 25\n",
+		private, insidePort, public, outsidePort)}, nil
+}
+
+func (r *relayPlace) Close() { r.key.Close() }
+
+// connect resolves the endpoint each time: a relay can move.
+func (r *relayPlace) connect() (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	host, portName, _ := net.SplitHostPort(r.endpoint)
+	port, err := net.DefaultResolver.LookupPort(ctx, "udp", portName)
+	if err != nil {
+		return -1, err
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+	if err != nil || len(addrs) == 0 {
+		return -1, fmt.Errorf("%w: its name isn't found", errNoRelay)
+	}
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	if err := syscall.Connect(fd, &syscall.SockaddrInet4{Port: port, Addr: addrs[0].Unmap().As4()}); err != nil {
+		syscall.Close(fd)
+		return -1, fmt.Errorf("%w: there is no way to it", errNoRelay)
+	}
+	return fd, nil
+}
+
+// tunnel copies datagrams between the namespace's socket and the relay's.
+type tunnel struct {
+	inner, outer int
+	closed       atomic.Bool
+	copying      sync.WaitGroup
+	asked        atomic.Int64 // when the link first asked for a handshake that wasn't answered since; 0: none
+	watching     chan struct{}
+}
+
+// WireGuard's kinds of message that say if the relay is there.
+const (
+	handshakeAsked    = 1
+	handshakeAnswered = 2
+)
+
+func startTunnel(inner, outer int, say func(string)) *tunnel {
+	t := &tunnel{inner: inner, outer: outer, watching: make(chan struct{})}
+	for _, fd := range []int{inner, outer} {
+		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4<<20)
+		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 4<<20)
+		_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 300_000})
+	}
+	t.copying.Add(2)
+	go t.pump(inner, outer, jobPackets, func(kind byte) {
+		if kind == handshakeAsked {
+			t.asked.CompareAndSwap(0, time.Now().UnixNano())
+		}
+	})
+	go t.pump(outer, inner, 0, func(kind byte) {
+		if kind == handshakeAnswered {
+			t.asked.Store(0)
+		}
+	})
+	go t.watch(say)
+	return t
+}
+
+var relayPatience = 15 * time.Second // a variable for the tests
+
+// watch tells the job's log when the relay goes away and when it is back. The job runs on meanwhile: it has no
+// internet, and never the site's.
+func (t *tunnel) watch(say func(string)) {
+	away := false
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-t.watching:
+			return
+		case <-ticker.C:
+		}
+		since := t.asked.Load()
+		switch {
+		case !away && since != 0 && time.Since(time.Unix(0, since)) > relayPatience:
+			away = true
+			say("the internet isn't available to this job right now; it comes back by itself")
+		case away && since == 0:
+			away = false
+			say("the internet is available to this job again")
+		}
+	}
+}
+
+func (t *tunnel) Close() {
+	if t.closed.Swap(true) {
+		return
+	}
+	close(t.watching)
+	t.copying.Wait()
+	syscall.Close(t.inner)
+	syscall.Close(t.outer)
+}
+
+type mmsghdr struct {
+	header syscall.Msghdr
+	length uint32
+	_      [4]byte
+}
+
+var sendmmsg = map[string]uintptr{"amd64": 307, "arm64": 269}[runtime.GOARCH]
+
+// jobPackets is how many packets a job may send in a second: about 45 MB of full ones, more than a job is given. The
+// relay drops what is over its own limits, but it must decrypt a packet first, and small ones cost it as much.
+const jobPackets = 40_000
+
+// pump copies up to `rate` packets a second, or all when it is 0. Those over the rate wait in the socket, which drops
+// what it has no room for.
+func (t *tunnel) pump(from, to, rate int, saw func(kind byte)) {
+	defer t.copying.Done()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const batch, size = 64, 2048 // no packet of a link with this MTU is larger
+	data := make([]byte, batch*size)
+	parts := make([]syscall.Iovec, batch)
+	messages := make([]mmsghdr, batch)
+	for i := range messages {
+		parts[i].Base = &data[i*size]
+		messages[i].header.Iov, messages[i].header.Iovlen = &parts[i], 1
+	}
+	due := time.Now() // when what was copied so far may have been
+	for !t.closed.Load() {
+		for i := range parts {
+			parts[i].Len = size
+		}
+		if ahead := time.Until(due); ahead > time.Millisecond {
+			time.Sleep(ahead)
+		}
+		const waitForOne = 0x10000
+		n, _, e := syscall.Syscall6(syscall.SYS_RECVMMSG, uintptr(from), uintptr(unsafe.Pointer(&messages[0])), batch, waitForOne, 0, 0)
+		if e != 0 {
+			if e != syscall.EAGAIN && e != syscall.EINTR && e != syscall.ECONNREFUSED {
+				time.Sleep(50 * time.Millisecond) // the network is away; the socket reports it each time
+			}
+			continue
+		}
+		if rate > 0 {
+			const saved = 20 * time.Millisecond // a pause gives this much of a burst
+			if now := time.Now(); due.Before(now.Add(-saved)) {
+				due = now.Add(-saved)
+			}
+			due = due.Add(time.Duration(n) * time.Second / time.Duration(rate))
+		}
+		for i := range int(n) {
+			parts[i].Len = uint64(messages[i].length)
+			if messages[i].length > 0 {
+				saw(data[i*size])
+			}
+		}
+		for sent := 0; sent < int(n) && !t.closed.Load(); {
+			k, _, e := syscall.Syscall6(sendmmsg, uintptr(to), uintptr(unsafe.Pointer(&messages[sent])), n-uintptr(sent), 0, 0, 0)
+			if e != 0 || k == 0 {
+				k = 1 // lost, as packets are
+			}
+			sent += int(k)
+		}
+	}
+}
+
+// netStage is what the runner tells the stage over their socket. The stage answers with namespace A's UDP socket, and
+// then nothing if all is well, or why not.
+type netStage struct {
+	Site      []string `json:"site"`
+	Resolvers []string `json:"resolvers"`
+	WireGuard string   `json:"wireguard"`
+	Address   string   `json:"address"`
+	Argv      []string `json:"argv"` // apptainer and its arguments
+	Env       []string `json:"env"`
+}
+
+const noRelayWord = "no relay"
+
+// netStageMain starts in new user and network namespaces, where it may change the network and nothing else. It makes
+// the links and the rules, gives up its rights, and becomes Apptainer.
+func netStageMain() int {
+	runtime.LockOSThread() // this thread stays in namespace A
+	syscall.CloseOnExec(3)
+	parent := os.NewFile(3, "runner")
+	fail := func(err error) int {
+		fmt.Fprintf(parent, "%v\n", err)
+		return ExitUnsafe
+	}
+	var stage netStage
+	if err := json.NewDecoder(parent).Decode(&stage); err != nil {
+		return fail(err)
+	}
+	var plan netPlan
+	for _, s := range stage.Resolvers {
+		plan.Resolvers = append(plan.Resolvers, netip.MustParseAddr(s))
+	}
+	if err := setHostileLimits(); err != nil {
+		return fail(err)
+	}
+	if err := giveSocket(3); err != nil {
+		return fail(fmt.Errorf("can't make the job's link: %w", err))
+	}
+	entered, linked, ended := make(chan error), make(chan struct{}), make(chan error)
+	var tid int
+	go func() {
+		runtime.LockOSThread() // and this one is the job's
+		tid = syscall.Gettid()
+		const newCgroup = 0x2000000 // its own cgroup is the root of all that it sees of them
+		err := syscall.Unshare(syscall.CLONE_NEWNET | newCgroup)
+		entered <- err
+		if err != nil {
+			return
+		}
+		<-linked
+		if err := stage.enter(plan); err != nil {
+			ended <- err
+			return
+		}
+		ended <- syscall.Exec(stage.Argv[0], stage.Argv, stage.Env)
+	}()
+	if err := <-entered; err != nil {
+		return fail(fmt.Errorf("can't make the job's network: %w", err))
+	}
+	// Made here, so its encrypted side stays here; put there, for the job.
+	err := tool("", ipPath, "link", "add", jobLink, "netns", fmt.Sprintf("/proc/%d/task/%d/ns/net", os.Getpid(), tid), "type", "wireguard")
+	if err != nil {
+		return fail(err)
+	}
+	close(linked)
+	return fail(<-ended)
+}
+
+// setHostileLimits holds for this process and all that comes from it.
+func setHostileLimits() error {
+	// 1 is the one value with which the kernel starts no crash handler: that program would run on the host, as root, on
+	// what the job left behind. Before Apptainer, because its own processes are the job's to crash too.
+	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 1, Max: 1}); err != nil {
+		return err
+	}
+	// Out of the user's own number, which the agent and other jobs need too.
+	if err := os.WriteFile("/proc/sys/user/max_inotify_instances", []byte("32"), 0); err != nil {
+		return fmt.Errorf("can't limit file watches: %w", err)
+	}
+	return nil
+}
+
+func tool(stdin string, argv ...string) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env, cmd.Stdin = []string{}, strings.NewReader(stdin)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", strings.Join(argv[:min(4, len(argv))], " "), err, truncate(string(out), 300))
+	}
+	return nil
+}
+
+func giveSocket(to int) error {
+	if err := tool("", ipPath, "link", "set", "lo", "up"); err != nil {
+		return err
+	}
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(s)
+	loopback := [4]byte{127, 0, 0, 1}
+	if err := syscall.Bind(s, &syscall.SockaddrInet4{Port: outsidePort, Addr: loopback}); err != nil {
+		return err
+	}
+	if err := syscall.Connect(s, &syscall.SockaddrInet4{Port: insidePort, Addr: loopback}); err != nil {
+		return err
+	}
+	return syscall.Sendmsg(to, []byte{0}, syscall.UnixRights(s), nil, 0)
+}
+
+// enter prepares namespace B and leaves this thread without any right.
+func (stage netStage) enter(plan netPlan) error {
+	for _, step := range []struct {
+		stdin string
+		argv  []string
+	}{
+		{"", []string{ipPath, "link", "set", "lo", "up"}},
+		{stage.WireGuard, []string{wgPath, "setconf", jobLink, "/dev/stdin"}},
+		{"", []string{ipPath, "addr", "add", stage.Address + "/32", "dev", jobLink}},
+		{"", []string{ipPath, "link", "set", jobLink, "mtu", fmt.Sprint(linkMTU), "up"}},
+		{"", []string{ipPath, "route", "add", "default", "dev", jobLink}},
+	} {
+		if err := tool(step.stdin, step.argv...); err != nil {
+			return err
+		}
+	}
+	end := time.Now().Add(20 * time.Second)
+	// The relay ends what this place's last job left open, and then answers. Before the rules, which keep the job from
+	// that address; nothing but this program runs here yet. A job must not reach the site from the internet side either,
+	// or find out what the site's addresses are, so the relay is what refuses those, and here it says if it does.
+	hello, ready := strings.Join(append([]string{helloText}, stage.Site...), "\n"), false
+	for !ready && time.Now().Before(end) {
+		switch string(ask(netip.MustParseAddr(relayInside), helloPort, []byte(hello))) {
+		case readyText:
+			ready = true
+		case openText:
+			return errors.New("the relay doesn't refuse all public networks of this site: they must be in its blocked_file")
+		}
+	}
+	if err := loadRules(plan); err != nil {
+		return err
+	}
+	answered := false
+	for ready && !answered && time.Now().Before(end) {
+		for _, r := range plan.Resolvers {
+			answered = answered || nameServiceAnswers(r)
+		}
+	}
+	if !answered {
+		return errors.New(noRelayWord)
+	}
+	if err := checkRules(plan); err != nil {
+		return err
+	}
+	return dropCapabilities()
+}
+
+// nameServiceAnswers asks a resolver for the root's name servers.
+func nameServiceAnswers(resolver netip.Addr) bool {
+	answer := ask(resolver, 53, []byte{'k', 'r', 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1})
+	return len(answer) >= 12 && answer[0] == 'k' && answer[1] == 'r' && answer[2]&0x80 != 0
+}
+
+// ask sends one datagram and waits a second for the answer. With system calls of its own: Go's would run on any thread,
+// and so in any namespace.
+func ask(address netip.Addr, port int, question []byte) []byte {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer syscall.Close(fd)
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 1})
+	err = syscall.Connect(fd, &syscall.SockaddrInet4{Port: port, Addr: address.As4()})
+	if err == nil {
+		_, err = syscall.Write(fd, question)
+	}
+	if err != nil {
+		time.Sleep(200 * time.Millisecond)
+		return nil
+	}
+	answer := make([]byte, 1500)
+	n, err := syscall.Read(fd, answer)
+	if err != nil {
+		return nil
+	}
+	return answer[:n]
+}
+
+func loadRules(plan netPlan) error {
+	if err := tool(plan.script(), nftPath, "-f", "-"); err != nil {
+		return fmt.Errorf("can't set the job's network rules: %w", err)
+	}
+	return checkRules(plan)
+}
+
+func checkRules(plan netPlan) error {
+	cmd := exec.Command(nftPath, "--numeric-protocol", "list", "ruleset")
+	cmd.Env = []string{}
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("can't read the job's network rules: %w", err)
+	}
+	return plan.check(string(out))
+}
+
+const (
+	prCapAmbient         = 47
+	prCapAmbientClearAll = 4
+	capVersion3          = 0x20080522
+
+	capNetAdmin    = 12
+	capSysAdmin    = 21
+	capSysResource = 24
+)
+
+// dropCapabilities gives up every right of this thread, which then runs the next program.
+func dropCapabilities() error {
+	if _, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, prCapAmbient, prCapAmbientClearAll, 0, 0, 0, 0); e != 0 {
+		return e
+	}
+	header := struct {
+		version uint32
+		pid     int32
+	}{capVersion3, 0}
+	var none [2]struct{ effective, permitted, inheritable uint32 }
+	_, _, e := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&none)), 0)
+	if e != 0 {
+		return e
+	}
+	return nil
+}
+
+// startNetStage starts the stage in its namespaces and in the box's cgroup, and joins it to the relay. The returned
+// command is the job's: by then the stage has become Apptainer.
+func (b *apptainerBox) startNetStage(plan netPlan, argv, env []string, stdin, output *os.File) (*exec.Cmd, *tunnel, error) {
+	outer, err := b.Relay.connect()
+	if err != nil {
+		return nil, nil, err
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		syscall.Close(outer)
+		return nil, nil, err
+	}
+	ours, theirs := os.NewFile(uintptr(pair[0]), "stage"), os.NewFile(uintptr(pair[1]), "runner")
+	defer ours.Close()
+	uid, gid := os.Getuid(), os.Getgid()
+	cmd := exec.Command(b.Exe, "net-stage")
+	cmd.Env, cmd.Dir = []string{}, "/"
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, output, output
+	cmd.ExtraFiles = []*os.File{theirs}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: gid, HostID: gid, Size: 1}},
+		// Over the new namespaces only: the network, a second one, and the limit on file watches.
+		AmbientCaps: []uintptr{capNetAdmin, capSysAdmin, capSysResource},
+		Setsid:      true, // no terminal, and a process group of its own
+	}
+	box := b.Cgroup.child("box")
+	leaf, err := box.forStart()
+	if err == nil {
+		var dir *os.File
+		if dir, err = leaf.into(cmd.SysProcAttr); err == nil {
+			err = cmd.Start()
+			dir.Close()
+		}
+	}
+	theirs.Close()
+	if err != nil {
+		syscall.Close(outer)
+		return nil, nil, fmt.Errorf("can't make the job's namespaces: %w", err)
+	}
+	var link *tunnel
+	abandon := func(err error) (*exec.Cmd, *tunnel, error) {
+		if killed := box.kill(10 * time.Second); killed != nil {
+			err = errors.Join(err, killed)
+		} else {
+			_ = cmd.Wait()
+		}
+		if link != nil {
+			link.Close()
+		} else {
+			syscall.Close(outer)
+		}
+		return nil, nil, err
+	}
+	stage := netStage{Argv: argv, Env: env, WireGuard: b.Relay.config, Address: b.Relay.address.String()}
+	for _, p := range plan.Site {
+		stage.Site = append(stage.Site, p.String())
+	}
+	for _, r := range plan.Resolvers {
+		stage.Resolvers = append(stage.Resolvers, r.String())
+	}
+	// gone is for a stage that says nothing more: what it said before, and how it ended.
+	gone := func(what string, err error) error {
+		said, _ := io.ReadAll(io.LimitReader(ours, 2000))
+		return fmt.Errorf("%s: %w%s", what, errors.Join(errors.New(howItEnded(box, cmd)), err), after(string(said)))
+	}
+	if err := json.NewEncoder(ours).Encode(stage); err != nil {
+		return abandon(gone("the sandbox's first process took no order", err))
+	}
+	// The stage itself waits 20 seconds for the relay.
+	_ = syscall.SetsockoptTimeval(pair[0], syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 60})
+	said, rights := make([]byte, 2000), make([]byte, 64)
+	var n, on int
+	err = uninterrupted(func() (err error) {
+		n, on, _, _, err = syscall.Recvmsg(pair[0], said, rights, syscall.MSG_CMSG_CLOEXEC)
+		return err
+	})
+	if errors.Is(err, syscall.ECONNRESET) || (err == nil && n == 0) {
+		return abandon(gone("the job's network didn't come up", nil))
+	}
+	if err != nil {
+		return abandon(fmt.Errorf("the job's network didn't come up: %w", err))
+	}
+	inner := -1
+	if messages, err := syscall.ParseSocketControlMessage(rights[:on]); err == nil && len(messages) == 1 {
+		if fds, err := syscall.ParseUnixRights(&messages[0]); err == nil && len(fds) == 1 {
+			inner = fds[0]
+		}
+	}
+	if inner < 0 {
+		return abandon(errors.New("the job's network didn't come up: " + strings.TrimSpace(string(said[:n]))))
+	}
+	link = startTunnel(inner, outer, func(what string) { logf("%s", what) })
+
+	// Nothing more is said when all is well: the stage's end closes as it becomes Apptainer.
+	err = uninterrupted(func() (err error) { n, err = syscall.Read(pair[0], said); return err })
+	if text := strings.TrimSpace(string(said[:max(n, 0)])); text == noRelayWord {
+		return abandon(errNoRelay)
+	} else if n != 0 {
+		return abandon(errors.Join(errors.New("the job's network didn't come up: "+text), err))
+	}
+	return cmd, link, nil
+}
+
+// uninterrupted tries again after a signal: the end of any other process is one.
+func uninterrupted(call func() error) error {
+	for {
+		if err := call(); !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
+// howItEnded waits a moment for the end of a process that is about to end by itself.
+func howItEnded(box cgroup, cmd *exec.Cmd) string {
+	for range 100 {
+		if pids, err := box.pids(); err == nil && len(pids) == 0 {
+			_ = cmd.Wait()
+			return "it ended with " + cmd.ProcessState.String()
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return "it still runs"
+}
+
+func after(said string) string {
+	if said = strings.TrimSpace(said); said != "" {
+		return ": " + said
+	}
+	return ""
+}

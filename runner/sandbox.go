@@ -18,7 +18,7 @@ import (
 
 // Sandbox starts the member's command in a container of its own, with the runner outside on the host. Only the way a
 // container is started and stopped is behind it; the rest of a job (restores, heartbeats, uploads, the exit report)
-// is the same as in a rented container.
+// is the same as in a rented container. Apptainer is the only one today (apptainer_linux.go).
 type Sandbox interface {
 	// Start runs `command` with `sh -c` in the container, with only `env` set, and its output to `out`. It starts
 	// nothing, and says why, unless every protection is in place; the error is an errJobFault when the job's own image
@@ -37,6 +37,9 @@ type StopRequest struct {
 	Why string
 	// The machine is taken back: save the checkpoints and leave, but don't report an exit, so that Krater moves the job.
 	Interrupted bool
+	// Asked once the command ended, about an Interrupted stop (optional): blank, or why the job itself is at fault. Then
+	// its end is reported and it doesn't go on elsewhere.
+	Fault func() string
 	// When the machine must be clear: the last uploads end before it. Zero: no such moment.
 	By time.Time
 }
@@ -46,6 +49,10 @@ type StopRequest struct {
 const (
 	ExitInterrupted = 75 // stopped from outside: the job goes on elsewhere
 	ExitUnsafe      = 70 // a protection is missing: nothing ran
+	ExitNoRelay     = 69 // the way out to the internet is away: nothing ran, and the machine is fine
+	ExitStuck       = 71 // processes of the job don't end: the machine isn't free
+	ExitShared      = 72 // the project's shared folder is full or can't be counted: nothing ran. The agent empties it
+	ExitImage       = 73 // the image file isn't the one Krater named: nothing ran. The agent gets it again
 )
 
 // What Run returns with those codes: a job's command can end with any code itself.
@@ -53,6 +60,8 @@ var (
 	errInterrupted = errors.New("the job was stopped to go on elsewhere")
 	errUnsafe      = errors.New("the sandbox isn't safe to use")
 	errJobFault    = errors.New("the job's image can't run here")
+	errBadImage    = errors.New("the image file on this machine isn't the one Krater named")
+	errTold        = errors.New("Krater knows that the job ended")
 )
 
 // startPlain is the command in the runner's own container, in a process group of its own.

@@ -56,14 +56,6 @@ The runner then:
    carries only the code (with `smoke_stopped`, or `setup_error` when the command never ran, which the job's page then
    shows), so the job still shows as finished.
 
-### On a provider that runs SIF files
-
-Not built yet (#132). The plan: on a provider with `ProviderInfo.runs_sif` the runner runs on the host as the
-provider's user, stages inputs and checkpoints into a folder for the job, binds only that folder into the container, and
-starts the command with `apptainer exec` and a fixed set of flags members can't change. Jobs get internet access, with
-private, link-local and metadata addresses blocked; the runner work sets the exact flags and network rule. The OSPool
-differs (the runner is the HTCondor job's executable): check [ospool.md](ospool.md) first.
-
 ## Files a job can tamper with
 
 On a rented machine the runner and the command share one container, so a link in the checkpoint folder can only name
@@ -73,6 +65,206 @@ open and reaches each file relative to it (Go's `os.Root`), so a link, a `..` pa
 never leads outside. It opens regular files only (no link at all), and never waits on a FIFO. It looks at no more than
 200,000 files and folders, 48 MB of names, 64 folders deep and names of 1,024 bytes; what is past that isn't saved, and
 the job's log says so.
+
+## On a provider that runs SIF files
+
+On partner compute ([partner.md](partner.md)) the machine isn't rented and isn't ours: it holds other people's work, and
+every job is treated as hostile. So the runner stays outside the job's container. The machine's agent starts it with
+`krater-runner sif-job <job folder>`, as a normal user, and the runner starts the command with Apptainer from a SIF
+file. All else is as above: `/start`, the restores, heartbeats, uploads, metrics and the exit report.
+
+The job folder is the interface between the agent and the runner (`JobSpec` in `runner/sifjob_linux.go`):
+
+| Path | Written by | What it is |
+| --- | --- | --- |
+| `job.json` | agent | the SIF file with its size and hash as Krater named them, GPUs, limits, the site's networks, the relay, the shared folder, the job's cgroup; with a `version` that the runner checks |
+| `env.json` | agent | what Krater's assignment gave: `KRATER_RUNNER_URL`, `KRATER_JOB_TOKEN` |
+| `stop-by` | agent | when the machine must be free (RFC 3339); the agent changes it, the runner reads it every second |
+| `data/` | job, runner | `/krater` in the sandbox: `checkpoints`, `outputs`, `inputs` |
+| `work/` | job | its `/tmp` and `/var/tmp` |
+| `state/`, `run/` | runner | the job's log, and files for one start; never in the sandbox |
+
+`sif-job` ends with one of these codes. The agent reads them, Krater does not see them:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | the job ended, and Krater knows its exit code or its error |
+| 75 | the job was stopped to go on elsewhere |
+| 70 | a protection is missing. Nothing ran |
+| 69 | the relay does not answer. Nothing ran, and the machine is well |
+| 71 | processes of the job do not end. The machine is not free |
+| 72 | the project's shared folder is full, or its files can't be counted. Nothing ran. The agent empties the folder |
+| 73 | the SIF file is missing, or it is not the one that Krater named. Nothing ran. The agent gets the file again |
+| 1, 125 | the runner itself failed |
+
+For 75, 70, 69, 72 and 73 it sends no exit report, because Krater would then end the job rather than move it. When only
+the job's own image can't start, that is the job's fault, and Krater gets an exit report. The runner says this only after
+it saw that the file has the right hash, and that an image of its own starts.
+
+The runner asks the job to stop 3.5 minutes before `stop-by`: SIGTERM, SIGKILL after 30 seconds, then up to 2 minutes of
+retries for the last checkpoints and the log. This needs no answer from Krater.
+
+### The sandbox
+
+`runner/apptainer_linux.go` starts Apptainer with its own configuration file (the machine's `apptainer.conf` and its
+bind paths don't count) and an empty environment. In the sandbox:
+
+- **User.** The agent's user, without any capability, with `no_new_privs`, in a user namespace of its own. Never root.
+  No file can get a set-user-ID bit, because the job's folder is also on the machine.
+- **Files.** The image is read-only. The job can write `/krater`, `/tmp`, `/var/tmp`, `/krater-shared` when the machine has
+  shared folders, and memory. No home, `/sys` or `/run` of the machine's. No D-Bus.
+- **Processes.** Namespaces of its own for processes, IPC, mounts, network and host name (`krater`). Everything the job
+  starts is in one cgroup, which the runner ends as a whole.
+- **System calls.** An allow list (`runner/seccomp_allow.json`). Refused among others: new namespaces, `mount`, `ptrace`,
+  `bpf`, `io_uring`, `keyctl`, `perf_event_open`, and sockets other than Unix, IPv4, IPv6 and route netlink. The older
+  calls for asynchronous files (`io_setup`, libaio) say that they do not exist, because all programs of the machine share
+  one small number for them. Databases then use threads.
+- **GPUs.** Device files of the job's own GPUs only, with the driver's libraries, through a CDI file the runner writes.
+  `--nv` isn't used: it gives every GPU, the display and the driver's sockets.
+- **Limits.** The agent's service has a delegated cgroup. Each job has one in it with limits for memory (no swap), CPU
+  and processes. The runner reads them back from the kernel before each start. `--apply-cgroups` isn't used: as a normal
+  user it asks systemd for a cgroup outside the service. Each start of the sandbox (the runner's own test, then the job) has
+  a new cgroup inside the one with the limits. The reason is a fault in the kernels from about 6.14 to 7.2, such as
+  Ubuntu's 6.17: they kill each process that starts in a cgroup whose processes were ended before.
+- **Disk.** A normal user can't set a quota, so the runner counts, each 20 seconds: the job's files, and deleted files that
+  are still open. A job over its limit is stopped. Folders that nobody may open are opened first. A job with files that
+  can't be counted all the same is stopped too, with the reason in its log: folders more than 500 deep, a count of more
+  than a minute, or a program that hides its open files (one that nobody may read). `ssh-agent` hides itself in this way,
+  so it does not start. The free space is looked at each second, and never waits for the count. When it is almost gone,
+  the job is stopped first and counted after, to know whose fault it was. It is killed if it goes on writing.
+- **Shared folder.** All jobs of a project have one limit for it together. What one job writes there never counts as the
+  fault of another. Over the limit, or when it can't be counted, the jobs with that folder are given back.
+- **Crashes.** The core dump limit is 1 byte, the value with which the kernel starts no crash handler on the host. The
+  job can't change it.
+- **The runner's own end.** A small process beside the runner (`keeper`) ends the job when the runner is killed.
+
+**It says nothing about the machine.** The kernel shows a job where its folders are on the host, and on what disk.
+Apptainer leaves its settings in the environment of the sandbox's first process. Nothing can hide this. So all paths of a
+job (its folder, the SIF file, the shared folder, the runner) must be below `/var/lib/krater-agent`, without the name of
+the machine or its user in them. The runner and the guard refuse a mount that shows such a name, an address, or a file
+system of a network. In the job's log an error has a fixed sentence, and the details go to the agent's journal only. The
+shell of the image can read the job's command and environment, and nothing else of the guard's order.
+
+A name of up to 3 characters counts only as a whole part of a path. Names that many machines have (`localhost`,
+`ubuntu`, `debian`, `root`) are not looked for.
+
+**It fails closed.** The first program in the sandbox is the runner's own binary, as a guard
+(`runner/guard_linux.go`). No setting or flag turns a check off. A start has these steps:
+
+1. Apptainer sets up the sandbox and starts the guard, which waits. The image's own scripts and helper programs
+   (`/.singularity.d`) are hidden, so Apptainer can't run them.
+2. The runner looks at the waiting guard from the host: its program, rights, system call filter, namespaces, and that
+   nothing else runs in the job's cgroup. This check takes no word from the sandbox.
+3. The runner sends the guard its order: the command, the environment, and a random number.
+4. The guard checks the sandbox from inside and answers with that number. It becomes the command only when every check
+   passes. It keeps the command and the environment, and forgets the rest of the order.
+5. The image's environment scripts run now, as part of the job.
+
+Before it calls `/start`, the runner does this with an empty image of its own, so a machine that can't protect itself
+never takes a job.
+
+The command and its environment go to the guard over a pipe, not as arguments, because every user of a machine can read
+a program's arguments. The runner token is never in the sandbox. The runner's own lines in the job's log have
+addresses removed.
+
+### The network of a sandboxed job
+
+A job reaches the public internet over IPv4 through Patchwork's relay ([relay.md](relay.md)), and in no other way. Web
+sites see the relay's address and never the site's. There is no fallback: without the relay a job doesn't start, and a
+job that runs has no internet until the relay is back. The job's log says so.
+
+```text
+runner (host): one UDP socket, connected to the relay. Copies encrypted packets
+namespace A:   the encrypted side of the link, and one UDP socket that belongs to the runner
+namespace B:   the job: its own loopback, and krater0 (WireGuard)
+```
+
+The job's namespace has no link to the machine's network. The runner copies packets between two sockets, and
+one of them is connected to the relay, so a packet of the job's has nowhere else to go. When the runner ends, the
+sockets close. The job can't see the relay's address, the key or the runner. One key serves one job at a time: the runner
+locks its file.
+
+Rules in the job's namespace (nftables) also refuse, before a packet leaves the machine:
+
+- every private, link-local, metadata, carrier NAT, multicast and reserved range;
+- all IPv6, all protocols but TCP and UDP, port 25, and DNS to any server but the job's own (public) resolvers.
+
+These rules are the same on every machine. A job can find out what they refuse, and a rule for a public network of the
+site would tell where the machine is. So the relay refuses those, in silence: for a job they are like an address where
+nobody is. Each public network of the site must be in the relay's `blocked` or `blocked_file` ([relay.md](relay.md)). The
+runner takes the networks that the machine has an address in or a route to (any link, any routing table, any next hop),
+and those in the site's own list, for what the machine can't see. With each start it asks the relay if it refuses all of
+them. If it doesn't, no job starts, and the machine is reported as not safe. A route with a next hop object
+(`ip nexthop`) can't be read, and then no job starts either.
+
+The rules look at the address of each packet, so names and redirects that lead to a private address don't help. They are
+loaded after the link is up and before any program of the job is there, and read back before the job starts. The job has
+no rights over them. The guard then tries to connect to a port that the runner opened on every address of the host, and
+refuses if one answers. No answer in 2 seconds is a pass. The relay has rules of its own that refuse the same and more.
+
+`localhost` is the job's own, so a model server and its client in one job work, and no other job sees them.
+
+Things to know:
+
+- DNS goes through the relay too, to public resolvers. The machine's own resolver and search domains are not in the
+  job.
+- The link's MTU is 1200, with room for a WireGuard or Tailscale link below it.
+- Before the job's first process, the runner says hello to the relay through this link. The relay ends what this GPU's last
+  job left open, and answers. Without an answer the job does not start.
+- A job may send 40,000 packets a second. The relay has the limits for bandwidth and connections.
+
+### Shared files
+
+Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and
+`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. Otherwise neither variable is set.
+Files there can go away between jobs. Checkpoints and outputs belong in their own folders.
+
+The folder is on a disk of the machine's own. A folder on a network (a scope `site`) isn't supported: the kernel shows
+every program the server's name, and nothing would count or limit what jobs write there.
+
+Two jobs can download the same model at the same time. Download to a name of your own, then rename: a rename in one
+folder is atomic, so nobody sees half a file.
+
+```bash
+model=$KRATER_SHARED_DIR/model.gguf
+if [ ! -e "$model" ]; then
+  part=$(mktemp "$KRATER_SHARED_DIR/.model.XXXXXX")
+  curl -fL --retry 5 -o "$part" "$MODEL_URL" && echo "$MODEL_SHA256  $part" | sha256sum -c && mv "$part" "$model"
+fi
+```
+
+### Testing the sandbox
+
+On a disposable Ubuntu 24.04 machine (a virtual machine), with no GPU, partner machine or secret:
+
+```bash
+cd runner
+export CGO_ENABLED=0 GOOS=linux GOARCH=amd64      # arm64 works too
+go test -c -o runner.test . && (cd ../relay && go build -o krater-relay .)
+# copy runner.test, krater-relay and test-sandbox.sh to the machine, then on it:
+KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test krater-relay
+```
+
+It takes about 6 minutes and ends with `PASS`. CI runs the same. The first line of the output has the kernel's version: a fault
+can be in some kernels only, so for a partner's machine, use a virtual machine with the same kernel.
+
+- It gives the machine two more networks and a route in a table of its own, with a web server on each, and proves that
+  the host reaches them and a job doesn't.
+- It makes a small internet with a relay and a server that says who asks, and proves that a job is seen as the relay.
+- It builds images that attack the runner: scripts and programs that Apptainer would run, and forged verdicts.
+- It sets a crash handler on the machine, and proves that a crash in a job doesn't start it.
+- It takes protections away in turn, and proves that nothing starts.
+
+### Known limits of the sandbox
+
+- **A fault in the kernel.** All jobs use the machine's kernel. Only a virtual machine would remove that.
+- **Fast writes.** A job can pass its disk limit before the next count, down to the free space that is kept.
+- **A file in a message.** A deleted file can be on its way between two programs, in a message of a Unix socket. It takes
+  space, and no list of the kernel's shows it to a normal user. The free space still ends the job in time.
+- **The shared folder.** A job that fills it is given back, and can do so again. No other project loses anything.
+
+A project quota for each folder would close the second and the third. It needs root on the machine, and a file system
+with quotas.
 
 ## When the job is done
 
@@ -481,3 +673,5 @@ checkpoints, outputs, logs or the project's inputs. The organization's Vast key 
 ```bash
 docker run --rm -v "$PWD/runner:/src" -w /src golang:1.25 go test -race ./...
 ```
+
+The sandbox's own tests need a machine set up for them: see "Testing the sandbox".
