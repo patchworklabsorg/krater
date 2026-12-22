@@ -17,7 +17,10 @@
 </div>
 
 <section class="card form-card">
-  <form method="post" action="/projects/new" class="form" novalidate>
+  {% if unsaved and errors %}
+    <p class="flash flash--error" role="alert">Not saved yet: fix what's marked below, then save again.</p>
+  {% endif %}
+  <form method="post" action="/projects/new" class="form" novalidate data-keep-typing{% if unsaved %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {{ application.application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only) }}
     {{ application.submit_actions(errors) }}

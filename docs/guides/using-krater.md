@@ -234,6 +234,8 @@ stays approved and keeps its current budget**, so your jobs keep running. If it'
 You can't start an amendment while an earlier grant is still held for verification. A funding hold doesn't stop
 one: the budget held counts as approved, and if the amendment is approved its new total is held instead.
 
+Started one by mistake? **Discard draft**, at the bottom of the edit page, puts the project back as it was.
+
 ## Finishing: completion and the gallery
 
 When the project is done, choose **Start completion** on its page. It opens the completion form; fill in:
@@ -248,8 +250,9 @@ When the project is done, choose **Start completion** on its page. It opens the 
 **Preview in the gallery** opens your card and page as the public will see them, without saving or publishing
 anything.
 
-Choose **Submit completion for review**, and reviewers look at it in the same channel. If they ask for changes, the project becomes **Completion
-changes requested**: edit and resubmit. When it's approved:
+Choose **Save and submit for review**, and reviewers look at it in the same channel. If they ask for changes, the
+project becomes **Completion changes requested**: edit and resubmit. When it's approved:
+
 
 - the project becomes **Completed** and appears in the [gallery](/gallery), with the team, the compute it used (as an
   estimate) and your write-up;

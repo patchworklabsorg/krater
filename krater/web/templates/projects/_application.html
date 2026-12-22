@@ -46,6 +46,11 @@
         <label for="{{ f }}gpu">Card</label>
         <select id="{{ f }}gpu" name="{{ f }}gpu"{% if errors[f ~ 'gpu'] %} aria-invalid="true"{% endif %}>
           <option value="">Choose one&hellip;</option>
+          {% set chosen = values[f ~ 'gpu'] %}
+          {% if chosen and chosen not in (other_gpu, cpu_only.key) and chosen not in gpu_options | map(attribute="key") | list %}
+            {# Chosen earlier, and off the price list since: keep it, rather than show an answered question blank. #}
+            <option value="{{ chosen }}" selected>{{ chosen | replace(":", " × ") }} (no current price)</option>
+          {% endif %}
           {% for option in gpu_options %}
             <option value="{{ option.key }}" {% if values[f ~ 'gpu'] == option.key %}selected{% endif %}>{{ option.label }}</option>
           {% endfor %}

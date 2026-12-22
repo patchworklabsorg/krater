@@ -33,8 +33,19 @@
         the project's Slack channel is told what you changed.</p>
     </div>
   {% endif %}
-  <form method="post" action="{{ form_url | default('/projects/' ~ project.id ~ '/edit') }}" class="form" novalidate>
+  {% if unsaved and errors and not in_review %}
+    <p class="flash flash--error" role="alert">Not saved yet: fix what's marked below, then save again.</p>
+  {% endif %}
+  {% if changed_by_someone %}
+    <div class="notice notice--warn" role="alert">
+      <p><strong>Not saved yet.</strong> Someone else changed this draft while you were editing it. Your version is
+        below. <a href="/projects/{{ project.id }}/edit" target="_blank" rel="noopener">Open theirs in a new tab</a>
+        to compare, copy over what you want to keep, then save: that replaces their version with this one.</p>
+    </div>
+  {% endif %}
+  <form method="post" action="{{ form_url | default('/projects/' ~ project.id ~ '/edit') }}" class="form" novalidate data-keep-typing{% if unsaved %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="draft_version" value="{{ draft_version }}">
 
     {% if draft.kind.value == "completion" %}
       <div class="field">
@@ -132,14 +143,22 @@
     {% endif %}
 
     {% if draft.kind.value == "completion" %}
-    <div class="form-actions">
-      <button type="submit" name="form_action" value="save" class="button button--primary">Save draft</button>
-      <button
-        type="submit"
-        class="button"
-        formaction="/projects/{{ project.id }}/gallery-preview"
-        formtarget="_blank"
-      >Preview in the gallery</button>
+    <div class="form-actions form-actions--submit">
+      <h2 class="form-actions__title">Ready to send it?</h2>
+      <p class="field-hint">
+        Reviewers see your write-up only once you submit it. Until then it's a draft, and <strong>Save draft</strong>
+        keeps it for later. Images save as they upload.
+      </p>
+      <div class="action-row">
+        <button type="submit" name="form_action" value="save" class="button">Save draft</button>
+        <button
+          type="submit"
+          class="button"
+          formaction="/projects/{{ project.id }}/gallery-preview"
+          formtarget="_blank"
+        >Preview in the gallery</button>
+        <button type="submit" name="form_action" value="submit" class="button button--primary">Save and submit for review</button>
+      </div>
     </div>
     {% elif in_review %}
       {{ application.in_review_actions(errors, note) }}
@@ -192,16 +211,21 @@
     </div>
   {% endif %}
 
-  {% if draft.kind.value == "completion" %}
+  {% if can_discard %}
   <div class="edit-section">
-  <h2>Submit for review</h2>
-  <p class="muted">Saved changes stay a draft until you submit. Save first: submitting doesn't include unsaved edits.</p>
-  <form method="post" action="/projects/{{ project.id }}/submit-completion" class="form form--inline">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="button button--primary">Submit completion for review</button>
-  </form>
+    <h2>Changed your mind?</h2>
+    <p class="muted">
+      Discarding this draft deletes what's written here and leaves your approved project as it is. You can start
+      another {{ "completion" if draft.kind.value == "completion" else "amendment" }} at any time.
+    </p>
+    <form method="post" action="/projects/{{ project.id }}/discard-draft" class="form--inline"
+          data-confirm="Discard this draft? What's written in it can't be brought back.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="button button--danger button--small">Discard draft</button>
+    </form>
   </div>
   {% endif %}
+
 </section>
 {% endblock %}
 

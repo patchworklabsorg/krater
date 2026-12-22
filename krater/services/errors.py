@@ -31,6 +31,10 @@ class InvalidState(DomainError):
     """The action doesn't make sense given the current status/outcome of the project or revision."""
 
 
+class DraftChanged(InvalidState):
+    """Someone else changed the draft since the editor's form was loaded, so saving would undo their change."""
+
+
 class ValidationFailed(DomainError):
     """The input itself is invalid, independent of authorization or state.
 

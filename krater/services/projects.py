@@ -18,6 +18,8 @@ scope (see `docs/SPEC.md` "Amend"). To try again, the submitter calls `start_ame
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,6 +34,7 @@ from krater.models import (
     ApprovalStage,
     BudgetEntry,
     BudgetEntryKind,
+    DraftReminder,
     FundingHold,
     HeldGrant,
     Project,
@@ -59,7 +62,7 @@ from krater.services import (
     teams,
 )
 from krater.services.actor import Actor
-from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.services.errors import DraftChanged, InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.weave import WeaveClient
 
 #: "Are you doing this as part of a contest or with the help of a professor?"
@@ -275,8 +278,12 @@ def update_draft(
     links: list[str] | None = None,
     screenshot_keys: list[str] | None = None,
     tags: list[str] | None = None,
+    expected_version: str | None = None,
 ) -> Project:
     """Edit the project's current draft revision in place. The project's team only.
+
+    `expected_version` is the `draft_version` the editor started from: `DraftChanged` is raised, and nothing saved,
+    if someone else has changed the draft since. `None` saves whatever happened meanwhile.
 
     `title`/`repo_url` live on `Project`; every other field lives on the draft revision. Only fields
     passed (non-`None`) are changed; the two estimates and `full_budget_cents` can be cleared, so for them only a
@@ -288,12 +295,20 @@ def update_draft(
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team may edit it.")
 
+    # Without the lock, a save that races a teammate's submit would change the application reviewers already have.
+    _lock_project(session, project)
     draft = project.current_revision
+    if draft is not None:
+        session.refresh(draft)
     if draft is None or draft.submitted_at is not None:
         raise InvalidState("This project has no draft to edit right now.")
     # A project withdrawn (or completed) with a draft still open keeps it as history, not as something to edit.
     if project.status in _TERMINAL_STATUSES:
         raise InvalidState(f"This project is {project.status.value}, so its draft can't be edited.")
+    if expected_version is not None and expected_version != draft_version(project, draft):
+        raise DraftChanged(
+            "Someone else on your team changed this draft while you were editing it, so your changes aren't saved yet."
+        )
 
     apply_answers(
         project,
@@ -322,6 +337,50 @@ def update_draft(
     draft.edited_at = datetime.now(UTC)  # a save that changes nothing counts too: the team is still at it
     session.flush()
     return project
+
+
+def draft_version(project: Project, draft: ProjectRevision) -> str:
+    """A short fingerprint of what the edit form holds for `draft`, for `update_draft`'s `expected_version`. Images are
+    left out: they're saved on their own as they upload."""
+    held = {
+        **_answers_of(draft),
+        "id": draft.id,
+        "title": project.title,
+        "repo_url": project.repo_url,
+        "demo_url": draft.demo_url,
+        "tags": list(draft.tags),
+    }
+    return hashlib.sha256(json.dumps(held, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def discard_draft(session: Session, actor: Actor, *, project: Project) -> list[str]:
+    """Throw away an approved project's unsubmitted amendment or completion draft, which puts the project back as it
+    was before the draft was started. The project's team only. Returns the storage keys of the draft's own images, for
+    the caller to delete once this is committed.
+
+    A draft that follows a rejection (`changes_requested`, `completion_changes_requested`) can't be discarded: the
+    project is waiting for it."""
+    if not teams.on_team(project, actor.user.id):
+        raise NotAllowed("Only the project's team may discard its draft.")
+
+    _lock_project(session, project)
+    draft = project.current_revision
+    if draft is None or draft.submitted_at is not None or project.status is not ProjectStatus.APPROVED:
+        raise InvalidState("This project has no draft to discard.")
+    before = session.scalars(
+        sa.select(ProjectRevision)
+        .where(ProjectRevision.project_id == project.id, ProjectRevision.id != draft.id)
+        .order_by(ProjectRevision.number.desc())
+        .limit(1)
+    ).one()
+    images = [*draft.screenshot_keys, *draft.image_keys]
+    project.current_revision = before
+    session.flush()
+    session.execute(sa.delete(DraftReminder).where(DraftReminder.revision_id == draft.id))
+    session.delete(draft)
+    session.flush()
+    session.expire(project, ["revisions"])
+    return images
 
 
 def apply_answers(
@@ -662,7 +721,7 @@ def start_completion(session: Session, actor: Actor, *, project: Project) -> Pro
     The application's answers start out copied from the approved revision; the
     completion-only fields (`demo_url`, `screenshot_keys`, `image_keys`, `tags`) start empty
     for the submitter to fill in via `update_draft` before calling `submit_completion`. Raises
-    `InvalidState` if the project isn't `approved`, or already has an unsubmitted draft in progress.
+    `InvalidState` if the project isn't `approved`, or already has an unsubmitted draft or an amendment in review.
     """
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team may submit it for completion.")
@@ -672,6 +731,9 @@ def start_completion(session: Session, actor: Actor, *, project: Project) -> Pro
         raise InvalidState("Completion can only be started on an approved project.")
 
     _ensure_no_draft_in_progress(project)
+    if amendment_in_review(project):
+        # Submitting the completion moves the project on, and the amendment could never be decided.
+        raise InvalidState("This project has an amendment or top-up in review: wait for its decision first.")
 
     approved = project.approved_revision
     if approved is None:

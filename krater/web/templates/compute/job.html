@@ -450,7 +450,8 @@
           </form>
         {% endif %}
         {% if can_cancel %}
-          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel">
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel"
+                data-confirm="{% if box %}End this box now, without waiting for its workspace to save?{% elif job.state.value == 'queued' %}Cancel this job?{% else %}Cancel this job? Its machine is given back, and anything it hasn't uploaded is lost.{% endif %}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button button--danger">{{ "End now" if box and job.state.value == "running" else ("End box" if box else "Cancel") }}</button>
           </form>

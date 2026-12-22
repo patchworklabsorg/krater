@@ -660,3 +660,57 @@ def test_an_amendment_adds_its_estimate_to_the_approved_budget(
     client.post(f"/projects/{project.id}/review", data={"csrf_token": get_csrf_token(page.text), "decision": "approve"})
     db_session.expire_all()
     assert budget.ceiling_cents(db_session, project_service.get_project(db_session, project_id=project.id)) == 14_000
+
+
+def test_a_draft_saves_with_an_unfinished_estimate_and_says_so(
+    client: TestClient, login_as, create_project, db_session: Session
+) -> None:
+    project = create_project(login_as(MEMBER_SUB))
+    page = client.get(f"/projects/{project.id}/edit")
+    form = {"csrf_token": get_csrf_token(page.text), "title": "Rover", "experience": "Robots.", "poc_hours": "10"}
+
+    saved = client.post(f"/projects/{project.id}/edit", data=form)
+
+    assert "Draft saved" in saved.text
+    assert "The proof of concept estimate isn&#39;t finished" in saved.text
+    db_session.refresh(project.current_revision)
+    assert project.current_revision.experience == "Robots."
+
+    refused = client.post(f"/projects/{project.id}/edit", data={**form, "form_action": "submit"})
+    assert refused.status_code == 422
+    assert "Not saved yet" in refused.text and "Choose a GPU type." in refused.text
+
+
+def test_an_estimate_whose_card_left_the_price_list_is_kept(
+    client: TestClient, login_as, create_project, db_session: Session
+) -> None:
+    """The card disappearing from Krater's prices must not stop a team saving, or lose the estimate it had."""
+    project = create_project(login_as(MEMBER_SUB))
+    draft = project.current_revision
+    estimate = draft.budget_estimate
+    assert estimate, "the factory's draft has an estimate, and this database has no prices"
+    db_session.commit()
+    page = client.get(f"/projects/{project.id}/edit").text
+    assert "(no current price)" in page
+    fields = {
+        name: re.search(rf'name="poc_{name}"[^>]*?value="([^"]*)"', page, re.S)[1]
+        for name in ("hours", "margin_percent", "gpu_count")
+    }
+    card = f"{estimate['accelerator_name']}:{estimate['accelerator_count']}"
+
+    saved = client.post(
+        f"/projects/{project.id}/edit",
+        data={
+            "csrf_token": get_csrf_token(page),
+            "title": "New title",
+            "poc_gpu": card,
+            "poc_basis": estimate["basis"],
+            "poc_budget": "100",
+            **{f"poc_{name}": value for name, value in fields.items()},
+        },
+    )
+
+    assert "Draft saved" in saved.text and "estimate isn&#39;t finished" not in saved.text
+    db_session.refresh(project)
+    db_session.refresh(draft)
+    assert (project.title, draft.budget_estimate) == ("New title", estimate)

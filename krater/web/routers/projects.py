@@ -8,7 +8,9 @@ conversions), calling the service, and turning its domain errors into the right 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -67,6 +69,7 @@ from krater.services.budget_alerts import current_budget_flag
 from krater.services.errors import (
     DemographicsCheckUnavailable,
     DemographicsRequired,
+    DraftChanged,
     InvalidState,
     NotAllowed,
     NotAMember,
@@ -76,7 +79,7 @@ from krater.services.errors import (
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.slack import get_slack_client
 from krater.stash.access import AccessChecker
-from krater.storage import ObjectStore, get_object_store
+from krater.storage import ObjectStore, StorageError, get_object_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.weave import links as weave_links
 from krater.weave.links import demographics_form_url
@@ -101,6 +104,7 @@ from krater.worker.app import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 Weave = Annotated[WeaveClient, Depends(get_weave_client)]
 
@@ -315,7 +319,12 @@ def _success_redirect(
     web request commits"), flash `message`, and redirect back to the project."""
     db_session.commit()
     if after_commit is not None:
-        after_commit()
+        try:
+            after_commit()
+        except Exception:
+            # The change is saved, and an error page would have the member do it again. The periodic Slack job posts a
+            # review message or an update that was missed; a missed decision or override is only on the page.
+            logger.exception("krater: a job after a saved change to project %s wasn't queued", project_id)
     kick_quilt_delivery()
     kick_stash_archiving()
     flash(request, message, "success")
@@ -422,9 +431,11 @@ def create_project(
     fill = _fill_from_action(str(form.get("form_action", "save")))
     submitting, criteria_read = _wants_submit(form)
     posted = application_form.parse(db_session, form, get_settings(), fill=fill)
+    if submitting or fill is not None:
+        posted.require_estimates()
 
     def _again(status_code: int):
-        context = _form_context(
+        context = {"unsaved": True} | _form_context(
             db_session, actor, values=posted.values, errors=posted.errors, summaries=posted.summaries
         )
         return templates.TemplateResponse(request, "projects/new.html", context, status_code=status_code)
@@ -467,8 +478,19 @@ def create_project(
             criteria_read=criteria_read,
             saved=True,
         )
-    flash(request, _DRAFT_SAVED, "success")
+    _flash_draft_saved(request, posted)
     return RedirectResponse(f"/projects/{project.id}", status_code=303)
+
+
+def _flash_draft_saved(request: Request, posted: application_form.Posted) -> None:
+    flash(request, _DRAFT_SAVED, "success")
+    unfinished = [
+        name
+        for prefix, name in (("poc", "proof of concept"), ("full", "finished product"))
+        if any(key.startswith(f"{prefix}_") for key in posted.estimate_errors)
+    ]
+    if unfinished:
+        flash(request, f"The {' and '.join(unfinished)} estimate isn't finished, so it wasn't kept.", "info")
 
 
 def _require_editable_draft(project: Project) -> ProjectRevision | None:
@@ -507,11 +529,20 @@ def _edit_context(
     values: dict | None = None,
     errors: dict[str, str] | None = None,
     summaries: dict[str, str | None] | None = None,
+    draft_version: str | None = None,
+    changed_by_someone: bool = False,
 ) -> dict:
     """The edit page's context: the application form for a proposal or amendment, the completion form otherwise.
-    `values` defaults to what the draft holds now."""
+    `values` defaults to what the draft holds now. `draft_version` is the version `values` started from, when that
+    isn't now's; `changed_by_someone` says that saving it was just refused for that."""
+    versions = {
+        "draft_version": draft_version or project_service.draft_version(project, draft),
+        "changed_by_someone": changed_by_someone,
+        "can_discard": project.status is ProjectStatus.APPROVED,
+        "unsaved": values is not None,
+    }
     if draft.kind is RevisionKind.COMPLETION:
-        return {
+        return versions | {
             "project": project,
             "draft": draft,
             "values": values or _completion_values(project, draft),
@@ -522,7 +553,7 @@ def _edit_context(
             "max_screenshot_bytes": screenshot_service.MAX_SCREENSHOT_BYTES,
             "max_links": project_service.MAX_LINKS,
         }
-    return {
+    return versions | {
         "project": project,
         "draft": draft,
         "submit_checklist": _submit_checklist(db_session, actor, project, return_path=f"/projects/{project.id}/edit"),
@@ -594,6 +625,7 @@ def update_draft(
     project, draft = _editable(request, db_session, actor, project_id)
     if draft is None:
         return _redirect_to_project(project.id)
+    version = str(form.get("draft_version", "")) or None  # none on a form loaded before the field existed
 
     if draft.kind is RevisionKind.COMPLETION:
         values = {key: str(form.get(key, "")) for key in _COMPLETION_FIELDS}
@@ -604,34 +636,56 @@ def update_draft(
         errors |= private_keys.errors(values, refused=errors)
         if errors:
             context = _edit_context(
-                db_session, weave_client, store, actor, project, draft, values=values, errors=errors
+                db_session,
+                weave_client,
+                store,
+                actor,
+                project,
+                draft,
+                values=values,
+                errors=errors,
+                draft_version=version,
             )
             return templates.TemplateResponse(request, "projects/edit.html", context, status_code=422)
-        project_service.update_draft(
-            db_session,
-            actor,
-            project=project,
-            title=values["title"],
-            repo_url=values["repo_url"],  # "" clears it
-            write_up=values["write_up"],
-            demo_url=values["demo_url"],  # "" clears it
-            # A form loaded before the field existed leaves the draft's links as they are.
-            links=application_form.link_lines(values["links"]) if "links" in form else None,
-            tags=parse_tags(values["tags"]),
-        )
+        try:
+            project_service.update_draft(
+                db_session,
+                actor,
+                project=project,
+                title=values["title"],
+                repo_url=values["repo_url"],  # "" clears it
+                write_up=values["write_up"],
+                demo_url=values["demo_url"],  # "" clears it
+                # A form loaded before the field existed leaves the draft's links as they are.
+                links=application_form.link_lines(values["links"]) if "links" in form else None,
+                tags=parse_tags(values["tags"]),
+                expected_version=version,
+            )
+        except DraftChanged:
+            db_session.rollback()
+            context = _edit_context(
+                db_session, weave_client, store, actor, project, draft, values=values, changed_by_someone=True
+            )
+            return templates.TemplateResponse(request, "projects/edit.html", context, status_code=409)
         db_session.commit()
+        if _wants_submit(form)[0]:
+            return _submit_completion(
+                request, db_session, actor, weave_client, store, stash_access, project, saved=True
+            )
         flash(request, _DRAFT_SAVED, "success")
         return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
 
     fill = _fill_from_action(str(form.get("form_action", "save")))
     submitting, criteria_read = _wants_submit(form)
     posted = application_form.parse(
-        db_session, form, get_settings(), fill=fill, base_cents=_amendment_base(db_session, project, draft)
+        db_session, form, get_settings(), fill=fill, base_cents=_amendment_base(db_session, project, draft), draft=draft
     )
+    if submitting or fill is not None:
+        posted.require_estimates()
     if "links" not in form:  # a form loaded before the field existed: show the draft's links if it comes back
         posted.values["links"] = "\n".join(draft.links)
 
-    def _again(status_code: int):
+    def _again(status_code: int, *, changed_by_someone: bool = False):
         context = _edit_context(
             db_session,
             weave_client,
@@ -642,6 +696,9 @@ def update_draft(
             values=posted.values,
             errors=posted.errors,
             summaries=posted.summaries,
+            # After a refusal, the version now: saving again is the member's choice to replace the other change.
+            draft_version=None if changed_by_someone else version,
+            changed_by_someone=changed_by_someone,
         )
         return templates.TemplateResponse(request, "projects/edit.html", context, status_code=status_code)
 
@@ -652,7 +709,11 @@ def update_draft(
     if posted.errors:
         return _again(422)
 
-    project_service.update_draft(db_session, actor, project=project, **posted.changes)
+    try:
+        project_service.update_draft(db_session, actor, project=project, **posted.changes, expected_version=version)
+    except DraftChanged:
+        db_session.rollback()
+        return _again(409, changed_by_someone=True)
     try:
         _invite_teammates(db_session, actor, weave_client, project, posted.values["teammates"])
     except (ValidationFailed, WeaveUnavailableError) as exc:
@@ -674,7 +735,7 @@ def update_draft(
             criteria_read=criteria_read,
             saved=True,
         )
-    flash(request, _DRAFT_SAVED, "success")
+    _flash_draft_saved(request, posted)
     return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
 
 
@@ -749,7 +810,8 @@ def edit_in_review(
         return _redirect_to_project(project.id)
     note = str(form.get("note", ""))
     fill = _fill_from_action(str(form.get("form_action", "save")))
-    posted = application_form.parse(db_session, form, get_settings(), fill=fill)
+    posted = application_form.parse(db_session, form, get_settings(), fill=fill, draft=revision)
+    posted.require_estimates()
     if "links" not in form:
         posted.values["links"] = "\n".join(revision.links)
 
@@ -1011,7 +1073,10 @@ def _build_detail_context(
         and project.status is ProjectStatus.APPROVED
         and not has_draft
         and not project_service.amendment_in_review(project),
-        "can_start_completion": is_team and project.status is ProjectStatus.APPROVED and not has_draft,
+        "can_start_completion": is_team
+        and project.status is ProjectStatus.APPROVED
+        and not has_draft
+        and not project_service.amendment_in_review(project),
         "can_withdraw": is_lead and project.status not in _TERMINAL_STATUSES,
         "can_review": can_review,
         # A proposal or amendment approval may be held for funding (`krater.services.funding_holds`).
@@ -1160,7 +1225,7 @@ def _submit_application(
     if membership_error is not None:
         db_session.rollback()
         if saved:
-            flash(request, _SAVED_NOT_SUBMITTED, "info")
+            flash(request, _SAVED_NOT_SUBMITTED, "success")
         flash(request, membership_error, "error")
         return _redirect_to_project(project.id)
 
@@ -1179,12 +1244,12 @@ def _submit_application(
         answer_errors = exc.errors
     except InvalidState as exc:
         if saved:
-            flash(request, _SAVED_NOT_SUBMITTED, "info")
+            flash(request, _SAVED_NOT_SUBMITTED, "success")
         return _invalid_state_redirect(db_session, request, project.id, exc)
     if answer_errors or refusal is not None:
         db_session.rollback()
         if saved:
-            flash(request, _SAVED_NOT_SUBMITTED, "info")
+            flash(request, _SAVED_NOT_SUBMITTED, "success")
         if refusal is not None:
             flash(request, refusal.message, "error")
         if set(answer_errors) == {"criteria_read"}:
@@ -1218,7 +1283,7 @@ def _submit_application(
         return templates.TemplateResponse(request, "projects/detail.html", context, status_code=409)
     if isinstance(demographics_error, DemographicsCheckUnavailable):
         if saved:
-            flash(request, _SAVED_NOT_SUBMITTED, "info")
+            flash(request, _SAVED_NOT_SUBMITTED, "success")
         return _invalid_state_redirect(db_session, request, project.id, demographics_error)
 
     revision_id = project.current_revision_id
@@ -1259,11 +1324,26 @@ def submit_completion(
     stash_access: StashAccess,
 ):
     project = _get_visible_project(db_session, actor, project_id)
+    return _submit_completion(request, db_session, actor, weave_client, store, stash_access, project)
 
+
+def _submit_completion(
+    request: Request,
+    db_session: Session,
+    actor: Actor,
+    weave_client: WeaveClient,
+    store: ObjectStore,
+    stash_access: AccessChecker,
+    project: Project,
+    *,
+    saved: bool = False,
+):
+    """Submit the project's completion draft, with every check the submit button has. `saved` says the same request
+    just saved it, so a refusal says that nothing typed is lost."""
     membership_error = _enforce_slack_membership(db_session, actor)
     if membership_error is not None:
         db_session.rollback()
-        flash(request, membership_error, "error")
+        flash(request, f"{_SAVED_NOT_SUBMITTED} {membership_error}" if saved else membership_error, "error")
         return _redirect_to_project(project.id)
 
     # Before `submit_completion` locks the project row, as for an application.
@@ -1277,6 +1357,8 @@ def submit_completion(
         return _invalid_state_redirect(db_session, request, project.id, exc)
     if answer_errors or refusal is not None:
         db_session.rollback()
+        if saved:
+            flash(request, _SAVED_NOT_SUBMITTED, "error")
         if refusal is not None:
             flash(request, refusal.message, "error")
         if answer_errors:
@@ -1325,6 +1407,29 @@ def start_completion(
         return _invalid_state_redirect(db_session, request, project.id, exc)
     db_session.commit()
     return RedirectResponse(f"/projects/{project.id}/edit", status_code=303)
+
+
+@router.post("/projects/{project_id}/discard-draft", dependencies=[Depends(verify_csrf_token)])
+def discard_draft(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+):
+    """Throw away an amendment or completion draft (`projects.discard_draft`)."""
+    project = _get_visible_project(db_session, actor, project_id)
+    try:
+        images = project_service.discard_draft(db_session, actor, project=project)
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    db_session.commit()
+    for key in images:
+        # Best effort, as when one image is removed: a leftover file is harmless.
+        with contextlib.suppress(StorageError):
+            store.delete(key)
+    flash(request, "Draft discarded. Your approved project is unchanged.", "success")
+    return _redirect_to_project(project.id)
 
 
 @router.post("/projects/{project_id}/withdraw", dependencies=[Depends(verify_csrf_token)])

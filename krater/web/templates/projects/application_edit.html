@@ -29,7 +29,7 @@
   <p class="muted">The budget, the estimates and the amount asked for aren't edited here: they change only through a
     review or an admin's budget action.</p>
 
-  <form method="post" action="/projects/{{ project.id }}/application/edit" class="form" novalidate>
+  <form method="post" action="/projects/{{ project.id }}/application/edit" class="form" novalidate data-keep-typing{% if errors %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <fieldset class="form-fieldset">

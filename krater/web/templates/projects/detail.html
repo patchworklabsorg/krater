@@ -482,7 +482,9 @@
             {%- if person.lead %} &middot; Lead{% elif not person.accepted %} &middot; Invited{% endif %}</span>
         </span>
         {% if person.can_remove %}
-          <form method="post" action="/projects/{{ project.id }}/team/{{ person.id }}/remove" class="form--inline">
+          <form method="post" action="/projects/{{ project.id }}/team/{{ person.id }}/remove" class="form--inline"
+                {%- if person.is_me %} data-confirm="Leave this project's team? You'd need a new invitation to come back."
+                {%- elif person.accepted %} data-confirm="Remove {{ person.name }} from the team?"{% endif %}>
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button button--small">
               {%- if person.is_me %}Leave{% elif person.accepted %}Remove{% else %}Cancel invitation{% endif -%}
@@ -595,7 +597,8 @@
     {% endif %}
   </div>
   {% if can_withdraw %}
-    <form method="post" action="/projects/{{ project.id }}/withdraw" class="form--inline">
+    <form method="post" action="/projects/{{ project.id }}/withdraw" class="form--inline"
+          data-confirm="Withdraw this project? It ends for good: running jobs stop, unspent budget goes back, and it can't be reopened.">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="button button--danger button--small">Withdraw project</button>
     </form>
@@ -816,7 +819,8 @@
   {% if can_admin_withdraw %}
     <div class="admin-action">
     <h3>Withdraw project</h3>
-    <form method="post" action="/projects/{{ project.id }}/withdraw" class="form">
+    <form method="post" action="/projects/{{ project.id }}/withdraw" class="form"
+          data-confirm="Withdraw this team's project? It ends for good: running jobs stop, unspent budget goes back, and it can't be reopened.">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="field">
         <label for="admin-withdraw-reason">Reason (required)</label>
