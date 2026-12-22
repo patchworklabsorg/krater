@@ -44,6 +44,7 @@ type guardOrder struct {
 	Listeners      []string          `json:"listeners"` // open on the host: none may answer
 	Devices        []string          `json:"devices"`   // the job's GPU nodes, all of them and no others
 	Shared         bool              `json:"shared"`
+	Escape         *escapeTargets    `json:"escape,omitempty"` // try to get out, and run no command
 }
 
 var namespaceKinds = []string{"user", "pid", "ipc", "net", "mnt", "uts", "cgroup"}
@@ -94,6 +95,9 @@ func guardMain() int {
 		return ExitUnsafe
 	}
 	fmt.Print(guardVerdict(order.Nonce, "ok"))
+	if order.Escape != nil {
+		return escapeTest(order)
+	}
 	if order.Command == "" {
 		return 0
 	}

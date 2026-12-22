@@ -146,7 +146,7 @@ system of a network. In the job's log an error has a fixed sentence, and the det
 shell of the image can read the job's command and environment, and nothing else of the guard's order.
 
 A name of up to 3 characters counts only as a whole part of a path. Names that many machines have (`localhost`,
-`ubuntu`, `debian`, `root`) are not looked for.
+`ubuntu`, `debian`, `root`) are not looked for, and the escape test says so.
 
 **It fails closed.** The first program in the sandbox is the runner's own binary, as a guard
 (`runner/guard_linux.go`). No setting or flag turns a check off. A start has these steps:
@@ -245,7 +245,7 @@ go test -c -o runner.test . && (cd ../relay && go build -o krater-relay .)
 KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test krater-relay
 ```
 
-It takes about 6 minutes and ends with `PASS`. CI runs the same. The first line of the output has the kernel's version: a fault
+It takes about 10 minutes and ends with `PASS`. CI runs the same. The first line of the output has the kernel's version: a fault
 can be in some kernels only, so for a partner's machine, use a virtual machine with the same kernel.
 
 - It gives the machine two more networks and a route in a table of its own, with a web server on each, and proves that
@@ -254,6 +254,37 @@ can be in some kernels only, so for a partner's machine, use a virtual machine w
 - It builds images that attack the runner: scripts and programs that Apptainer would run, and forged verdicts.
 - It sets a crash handler on the machine, and proves that a crash in a job doesn't start it.
 - It takes protections away in turn, and proves that nothing starts.
+- It runs the escape test below in a sound sandbox, and with each of the hostile images.
+
+### The escape test
+
+`krater-runner sandbox-check` tries to get out of the real sandbox on the machine where it runs. A machine runs no job
+before it passes.
+
+```bash
+krater-runner sandbox-check --echo https://<an address that answers with the caller's address> <job folder>
+```
+
+The job folder has a `job.json`, as for `sif-job`, so the test gets the same GPUs, limits, networks and relay as a job.
+With an empty `sif` it makes a small image of its own. The test makes about 240 attempts from inside: files, links and
+sockets of the host, writes, namespaces, system calls, devices, other GPUs, other processes, the names of the machine and
+its user, private networks and the host's own addresses, and more memory and processes than the limit. It also checks what
+must work: the loopback, the internet, and that the internet does not see the site's address. It reads all that a job can
+read about itself (environment, open files, mounts, cgroup) and looks for the machine's names, paths and addresses. Then it looks from outside
+if something of the job is left, or came to the host.
+
+- **The result is the guard's own.** The guard makes the attempts itself, in the place of a job's command. Nothing of the
+  image runs, not even its shell. The last line carries a number that only the guard was given. So no image can print
+  that the sandbox holds.
+- Exit code 0: `The sandbox holds on this machine.` 1: an attempt worked, or something that a job needs is missing. 70: the
+  sandbox did not start, or the test could not run. 69: the relay, or the address in `--echo`, does not answer. This says
+  nothing about the machine.
+- `--echo` must answer over IPv4. The host asks it too, without a proxy, to know the address that a job must not have.
+- One test runs at a time for a folder. It removes what a test that was killed left there.
+- `--offline` leaves the internet out. Its result does not prove the machine, and says so.
+- It writes small marker files beside the job folder, in the temporary folder and in the user's home folder if the runner
+  can see it, and removes them. It changes nothing else on the machine.
+- It does not test the kernel for faults, and it does not start work on a GPU.
 
 ### Known limits of the sandbox
 

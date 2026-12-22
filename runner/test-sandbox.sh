@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the sandbox tests (sandbox_linux_test.go) on a disposable Ubuntu 24.04 machine: a virtual
+# Runs the sandbox tests and the escape test (sandbox*_linux_test.go, escape_linux_test.go) on a disposable Ubuntu 24.04 machine: a virtual
 # machine, or a CI runner. Not on a machine you keep: it installs packages, an AppArmor profile and a user, and gives
 # the machine extra networks. See docs/compute/runner.md "Testing the sandbox".
 #
@@ -217,6 +217,22 @@ if [ ! -e /dev/nvidiactl ]; then
 fi
 [ -e /usr/local/lib/libcuda.so.1 ] && gpu=1
 
+echo "== stand-ins for services of the machine that would do things for a job, where there are none"
+sudo systemctl stop krater-test-services 2>/dev/null || true
+cat >"$secrets/services.py" <<'P'
+import os, pathlib, socket, sys, time
+kept = []
+for path in sys.argv[1:]:
+    if os.path.exists(path) and not os.path.exists(path + ".krater-test"): continue
+    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(path).unlink(missing_ok=True); pathlib.Path(path + ".krater-test").touch()
+    s = socket.socket(socket.AF_UNIX); s.bind(path); os.chmod(path, 0o666); s.listen(50); kept.append(s)
+time.sleep(1e6)
+P
+services="/run/docker.sock /run/containerd/containerd.sock /run/tailscale/tailscaled.sock /run/dbus/system_bus_socket /tmp/.X11-unix/X0"
+sudo systemd-run --quiet --collect --unit=krater-test-services /usr/bin/python3 "$secrets/services.py" $services
+sudo install -d -m 755 /var/lib/tailscale
+
 # As the agent's service runs (docs/compute/runner.md "The sandbox"): nothing of the machine but its programs.
 as_service() {
   sudo systemd-run --quiet --wait --pipe --collect -p "User=$user" -p Delegate=yes -p AppArmorProfile=krater-sandbox-test \
@@ -225,7 +241,7 @@ as_service() {
     -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK" -p DevicePolicy=closed -p "DeviceAllow=/dev/fuse rw" \
     -p "DeviceAllow=char-195 rw" -p "TemporaryFileSystem=/:ro" -p MountAPIVFS=yes \
     -p "BindReadOnlyPaths=/usr /lib /bin /sbin -/lib64 /etc/ssl /etc/apptainer /etc/ld.so.cache /etc/nsswitch.conf /etc/hosts /etc/passwd /etc/group -/run/systemd/resolve/stub-resolv.conf:/etc/resolv.conf /var/lib/apptainer" \
-    -p "BindPaths=$state" -p WorkingDirectory=/tmp "$@"
+    -p "BindReadOnlyPaths=$services /var/lib/tailscale" -p "BindPaths=$state" -p WorkingDirectory=/tmp "$@"
 }
 
 # A machine's crash handler runs as root, outside every sandbox. This one leaves a mark.

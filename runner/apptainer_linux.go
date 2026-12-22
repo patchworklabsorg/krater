@@ -92,6 +92,9 @@ type apptainerBox struct {
 	// Tests weaken the sandbox here, to see that it is refused.
 	alter      func(args []string) []string
 	alterOrder func(*guardOrder)
+	// Set by sandbox-check: the guard tries to get out, and no command runs.
+	escape *escapeTargets
+	nonce  string // of the last start
 
 	mu       sync.Mutex
 	starting bool
@@ -259,10 +262,12 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		return nil, false, err
 	}
 	order := guardOrder{Nonce: hex.EncodeToString(nonce), Command: command, Env: slices.Concat(env, b.SharedEnv),
-		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != ""}
+		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != "",
+		Escape: b.escape}
 	if b.alterOrder != nil {
 		b.alterOrder(&order)
 	}
+	b.nonce = order.Nonce
 	data, err := json.Marshal(order)
 	if err != nil {
 		return nil, false, err
