@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan
+from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan, sif_upload
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -630,6 +630,33 @@ def definition_builds(timestamp: int) -> None:
         logger.error("krater.definition_builds failed (%s)", type(exc).__name__)
         session.rollback()
         _report_failure("definition_build", f"The definition build task stopped on a {type(exc).__name__}.")
+    finally:
+        session.close()
+
+
+SIF_UPLOAD_LOCK = "sif_uploads"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="sif_uploads", queue="images", lock=SIF_UPLOAD_LOCK, queueing_lock=SIF_UPLOAD_LOCK)
+def sif_uploads(timestamp: int) -> None:
+    """Every minute: end the uploads of SIFs that nobody finished, delete what ended ones left, and check the next
+    uploaded file (`krater.compute.sif_upload`). Also with uploads off, for the files from before. On the `images`
+    queue, since it reads files of up to 20 GB."""
+    del timestamp
+    session = get_sessionmaker()()
+    try:
+        store, now = get_job_image_store(), datetime.now(UTC)
+        sif_upload.end_expired(session, now=now)
+        session.commit()
+        if refused := sif_upload.clean_up(session, store):
+            _report_failure("sif_upload", f"Storage didn't delete the files of {refused} uploads that ended.")
+        sif_upload.check_next(session, store, now=now)
+    except Exception as exc:
+        # As for imports: only the kind of error, since a database error's text quotes the row.
+        logger.error("krater.sif_uploads failed (%s)", type(exc).__name__)
+        session.rollback()
+        _report_failure("sif_upload", f"The task that checks uploaded SIFs stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 

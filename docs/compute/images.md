@@ -368,8 +368,9 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 - **What is scanned.** The layers of a Docker image, each on its own, so a key that a later layer deletes is found. A SIF
   has only the last state, so the layers are scanned before the SIF is built, and the SIF is built from exactly the
   manifest that was scanned. A copy is scanned after its layers are stored and before it is ready. A SIF from a
-  definition file is scanned as it is (`Scanner.scan_sif`): what `%post` made and deleted again is not in it. An
-  uploaded SIF will use the same function (#147).
+  definition file, or one that a team uploaded ([sif-uploads.md](sif-uploads.md)), is scanned as it is
+  (`Scanner.scan_sif`): what its build made and deleted again is not in it. Its definition text and labels are scanned
+  too.
 - **The result** is one `ImageScan` for each project and digest, and later jobs on the digest use it. One rule keeps
   copies and SIFs apart: a private copy starts no job, and is not made, on a result from a SIF alone, since its machine
   gets the deleted files too (`layers_at`). The result holds the kind and the path of each secret, never the secret,
@@ -382,7 +383,7 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   `AuditEvent` (`image_vulnerabilities_allowed`). It covers the vulnerabilities of that scan, and the button says how many
   that is. One that a later scan finds
   blocks the image again. The team then submits the job again.
-- **Images stored before scans were turned on**, and new SIFs from definition files, get their first scan from the same
+- **Images stored before scans were turned on**, new SIFs from definition files and uploaded SIFs get their first scan from the same
   worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
   hour. When the fifth try has failed, jobs on the image fail and the alert "Scanning a stored job image failed" opens
   (the error is in `image_scans`). Until that try ends, jobs wait. Krater then tries it once a day, and jobs wait for that
@@ -397,7 +398,8 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   ran or could run, or finds a private key in a blocked one, the alert "Stored job images have new findings that block
   jobs" opens for 7 days, or until an admin allows the image. A job that has a machine goes on. One that is queued, or
   that loses its machine, fails. So 168 images are the most that get a scan every week.
-- **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay.
+- **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay. Uploaded SIFs
+  then don't run at all.
 
 **How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March
 2026. So take a new version only after a few weeks, as a file, never its action, image or install script. Check it first:
@@ -480,6 +482,7 @@ message tells the team, and the audit event counts them (`image_objects`, `image
 - **A project whose other files are gone already,** deleted by a release that kept images, still loses its images.
 - **Definition builds** that no new job can run go in projects that go on, too
   ([definition-files.md](definition-files.md), "Deletion").
+- **Uploaded SIFs** follow the same rules, and their team can delete one ([sif-uploads.md](sif-uploads.md#deletion)).
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
   point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
   it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a
@@ -514,14 +517,17 @@ off first:
 
 ### Not built yet (#132 follow-ups)
 
-Signing, uploading a SIF instead of naming an
-image, archiving SIFs to Stash, Patchwork's base images, and the runner's
-host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+Signing, archiving SIFs to Stash, Patchwork's base images, and the runner's host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 
 ## A team's own definition file
 
 Instead of an image, a job can name an Apptainer definition file that Patchwork reviewed and built:
 [definition-files.md](definition-files.md).
+
+## A team's own SIF
+
+When an admin allowed it for the project, a job can name a SIF that the team uploaded:
+[sif-uploads.md](sif-uploads.md).
 
 ## Admin review (`/admin/images`)
 

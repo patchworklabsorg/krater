@@ -564,7 +564,7 @@ class _QuotaUsage:
     row lock. `reserve` checks one more upload against the quota and counts it, so a batch checks file N with files
     1 to N-1 already counted.
 
-    `with_built` also counts the SIFs built from the project's definition files, for what a person chooses to store. A
+    `with_built` also counts the project's own SIFs (`sif.built`), for what a person chooses to store. A
     running job's checkpoints and outputs leave them out: its work must not be lost to a build. So an active
     project can store up to twice its quota. Its SIFs go with its other files (`krater.compute.image_cleanup`)."""
 
@@ -616,7 +616,7 @@ class _QuotaUsage:
         current = self.usage.get(key, 0)
         used = self.total - current
         if used + size > quota_bytes:
-            images = f", {self.built} of them images built from definition files" if self.built else ""
+            images = f", {self.built} of them the project's own SIFs" if self.built else ""
             raise ValidationFailed(
                 {
                     "size": f"The project's storage quota of {quota_bytes // 1024**3} GB is full "
@@ -637,8 +637,8 @@ class _QuotaUsage:
 
 
 def stored_total(session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> int:
-    """What the project stores, with the SIFs built from its definition files and the uploads that may still land. Takes
-    the project's row lock."""
+    """What the project stores, with its own SIFs (`sif.built`) and the uploads that may still land. Takes the project's
+    row lock."""
     return _QuotaUsage.take(session, store, project_id, now=now, with_built=True).total
 
 
@@ -646,22 +646,34 @@ def _upload_urls(store: ObjectStore, key: str, name: str, size: int) -> dict[str
     if size <= PART_BYTES:
         return {"name": name, "url": store.presign_put(key, content_length=size, expires=URL_EXPIRES_SECONDS)}
     upload_id = store.create_multipart_upload(key)
-    parts = math.ceil(size / PART_BYTES)
     return {
         "name": name,
         "upload_id": upload_id,
         "part_bytes": PART_BYTES,
-        "parts": [
-            store.presign_upload_part(
-                key,
-                upload_id=upload_id,
-                part_number=n,
-                content_length=min(PART_BYTES, size - (n - 1) * PART_BYTES),
-                expires=URL_EXPIRES_SECONDS,
-            )
-            for n in range(1, parts + 1)
-        ],
+        "parts": part_urls(store, key, upload_id, size, expires=timedelta(seconds=URL_EXPIRES_SECONDS)),
     }
+
+
+def part_urls(store: ObjectStore, key: str, upload_id: str, size: int, *, expires: timedelta) -> list[str]:
+    """The URL of each part of `PART_BYTES` (the last one is smaller) of an upload of `size` bytes."""
+    return [
+        store.presign_upload_part(
+            key,
+            upload_id=upload_id,
+            part_number=number,
+            content_length=min(PART_BYTES, size - (number - 1) * PART_BYTES),
+            expires=max(1, int(expires.total_seconds())),
+        )
+        for number in range(1, math.ceil(size / PART_BYTES) + 1)
+    ]
+
+
+def finish_parts(store: ObjectStore, key: str, upload_id: str, size: int, etags: object) -> None:
+    """End the upload that `part_urls` was for. From then on none of its URLs works."""
+    parts = math.ceil(size / PART_BYTES)
+    if not isinstance(etags, list) or len(etags) != parts:
+        raise ValidationFailed({"etags": f"Send the ETag of each of the {parts} parts, in order."})
+    finish_upload(store, key, upload_id, etags)
 
 
 def begin_uploads(

@@ -57,6 +57,10 @@ class ObjectStore(Protocol):
         end of a job's log without fetching all of it."""
         ...
 
+    def read_range(self, key: str, start: int, n: int) -> bytes | None:
+        """The `n` bytes of `key` from `start` on, for `n` over 0, or `None` if no such object exists."""
+        ...
+
     def iter_bytes(self, key: str) -> Iterator[bytes]:
         """All of `key` in chunks, never whole in memory: for hashing a file of many GB. Raises `StorageError`, also
         when there is no such object or the connection breaks half way."""

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import secrets
 import uuid
 from collections.abc import Callable
@@ -49,14 +48,9 @@ logger = logging.getLogger(__name__)
 
 #: How long a ticket lives: the build script stops a build after 3 hours, and the machine is made before that.
 TICKET_LIFE = timedelta(hours=6)
-MAX_SIF_BYTES = 20 * 1024**3
+MAX_SIF_BYTES = sif.MAX_BYTES
 AUDIT_STARTED = "definition_build_started"
 AUDIT_CANCELLED = "definition_build_cancelled"
-#: How a SIF starts (sylabs/sif `pkg/sif/sif.go`): a 32-byte launch script, the magic with its NUL, a 3-byte version
-#: and a 3-byte architecture, where "02" is amd64.
-_MAGIC, _MAGIC_AT, _ARCH_AT = b"SIF_MAGIC\x00", 32, 45
-_AMD64 = b"02\x00"
-_HEADER_BYTES = 48
 
 
 @dataclass(frozen=True)
@@ -282,7 +276,7 @@ def begin_upload(
         raise ValidationFailed(
             {
                 "size": f"The project's storage quota of {quota // 1024**3} GB doesn't have {size:,} bytes free. "
-                f"{used:,} bytes are used, {images:,} of them by images built from definition files."
+                f"{used:,} bytes are used, {images:,} of them by the project's own SIFs."
             }
         )
     key = key_for(build)
@@ -299,27 +293,14 @@ def begin_upload(
         raise ValidationFailed({"size": str(exc)}) from None
     build.upload_id, build.upload_bytes = upload_id, size
     session.flush()
-    part = runner_api.PART_BYTES
-    return [
-        store.presign_upload_part(
-            key,
-            upload_id=build.upload_id,
-            part_number=number,
-            content_length=min(part, size - (number - 1) * part),
-            expires=max(1, int((build.expires_at - now).total_seconds())),
-        )
-        for number in range(1, math.ceil(size / part) + 1)
-    ]
+    return runner_api.part_urls(store, key, upload_id, size, expires=build.expires_at - now)
 
 
 def complete(session: Session, store: ObjectStore, build: DefinitionBuild, etags: object) -> None:
     """The build machine uploaded every part. The ticket ends here, and the worker checks the file."""
     if build.upload_id is None or build.upload_bytes is None:
         raise ValidationFailed({"etags": "Start an upload first."})
-    parts = math.ceil(build.upload_bytes / runner_api.PART_BYTES)
-    if not isinstance(etags, list) or len(etags) != parts:
-        raise ValidationFailed({"etags": f"Send the ETag of each of the {parts} parts, in order."})
-    runner_api.finish_upload(store, key_for(build), build.upload_id, etags)
+    runner_api.finish_parts(store, key_for(build), build.upload_id, build.upload_bytes, etags)
     # The hash stays, for `is_completed`. `authenticate` opens only a waiting build.
     build.state, build.upload_id = BUILD_UPLOADED, None
     session.flush()
@@ -348,96 +329,25 @@ def end_expired(session: Session, builder: DefinitionBuilder, *, now: datetime) 
 
 
 def clean_up(session: Session, store: ObjectStore) -> int:
-    """Delete what failed builds left in storage. Returns how many it couldn't: each is on its own, so one that storage
-    refuses doesn't keep the others, and is tried again at the next run. Commits."""
-    left = sa.select(DefinitionBuild).where(
-        DefinitionBuild.state == BUILD_FAILED, DefinitionBuild.upload_bytes.is_not(None)
-    )
-    ids = [build.id for build in session.scalars(left.order_by(DefinitionBuild.created_at))]
-    session.commit()
-    refused = 0
-    for build_id in ids:
-        build = session.scalar(
-            left.where(DefinitionBuild.id == build_id)
-            .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
-        )
-        if build is None:
-            continue
-        key = key_for(build)
-        try:
-            if build.upload_id is not None:
-                store.abort_multipart_upload(key, upload_id=build.upload_id)
-            store.delete(key)
-        except StorageError:
-            session.rollback()
-            refused += 1
-            logger.warning("krater.definition_build: storage didn't delete what build %s left", build_id)
-            continue
-        build.upload_id = build.upload_bytes = None
-        session.commit()
-    return refused
+    """Delete what failed builds left in storage. Returns how many it couldn't (`sif.clean_up`). Commits."""
+    return sif.clean_up(session, store, DefinitionBuild, [BUILD_FAILED], key_for=key_for)
 
 
 def check_next(
     session: Session, store: ObjectStore, builder: DefinitionBuilder, *, clock: Callable[[], datetime]
 ) -> DefinitionBuild | None:
-    """Read one uploaded file, if any, and make its build ready or failed: the oldest that storage gives. One it doesn't
-    give stays for the next run, and the others don't wait for it; with none left, raises its `StorageError`. No lock is
-    held while it reads up to 20 GB, so a build that was cancelled in the meantime stays cancelled. Commits."""
-    waiting = session.scalars(
-        sa.select(DefinitionBuild)
-        .where(DefinitionBuild.state == BUILD_UPLOADED)
-        .order_by(DefinitionBuild.created_at)
-        .execution_options(populate_existing=True)
-    ).all()
-    files = [(build, key_for(build), build.upload_bytes) for build in waiting]
-    session.commit()
-    unread: StorageError | None = None
-    for build, key, expected in files:
-        try:
-            problem, digest, size = _read(store, key, expected)
-        except StorageError as exc:
-            logger.warning("krater.definition_build: storage didn't give the file of build %s", build.id)
-            unread = exc
-            continue
-        session.refresh(build, with_for_update=True)
-        if build.state != BUILD_UPLOADED:
-            session.rollback()
-            return None
-        if problem is not None:
-            fail(build, problem, builder=builder, now=clock())
-        else:
-            build.state, build.finished_at = BUILD_READY, clock()
-            build.sif_key, build.sif_sha256, build.sif_bytes, build.upload_bytes = key, digest, size, None
-            if build.builder_ref is not None:
-                builder.stop(build.builder_ref)
-        session.commit()
-        logger.info("krater.definition_build: build %s is %s", build.id, build.state)
-        return build
-    if unread is not None:
-        raise unread
-    return None
+    """Read one uploaded file, if any, and make its build ready or failed (`sif.check_next`). Commits."""
 
+    def finish(build: DefinitionBuild, stored: sif.Stored) -> None:
+        if stored.problem is not None:
+            fail(build, stored.problem, builder=builder, now=clock())
+            return
+        build.sif_key, build.sif_sha256, build.sif_bytes = key_for(build), stored.sha256, stored.bytes
+        build.state, build.finished_at, build.upload_bytes = BUILD_READY, clock(), None
+        if build.builder_ref is not None:
+            builder.stop(build.builder_ref)
 
-def _read(store: ObjectStore, key: str, expected: int | None) -> tuple[str | None, str, int]:
-    """(what's wrong with the stored file, its sha256, its size), all from the stored bytes."""
-    if store.head(key) is None:
-        return "The uploaded file isn't in storage.", "", 0
-    header, digest, size = b"", hashlib.sha256(), 0
-    for chunk in store.iter_bytes(key):
-        if len(header) < _HEADER_BYTES:
-            header += chunk[: _HEADER_BYTES - len(header)]
-        digest.update(chunk)
-        size += len(chunk)
-    problem = None
-    if size != expected:
-        problem = "The stored file has another size than the build machine said."
-    elif header[_MAGIC_AT : _MAGIC_AT + len(_MAGIC)] != _MAGIC:
-        problem = "The uploaded file isn't a SIF."
-    elif header[_ARCH_AT : _ARCH_AT + len(_AMD64)] != _AMD64:
-        problem = "The SIF isn't for amd64, which Krater's machines are."
-    return problem, digest.hexdigest(), size
+    return sif.check_next(session, store, DefinitionBuild, key_for=key_for, finish=finish)
 
 
 __all__ = [

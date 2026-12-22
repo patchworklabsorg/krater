@@ -129,6 +129,8 @@ FAILURE_RULES = {
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
+    # Never for a file that is no good: its team sees that. The task runs each minute.
+    "sif_upload": FailureRule("Checking the SIFs that teams upload keeps failing", 5, timedelta(minutes=30)),
 }
 #: The conditions `check` watches, by key.
 CONDITION_TITLES = {
@@ -258,8 +260,8 @@ def _jobs_waiting(session: Session, settings: Settings, now: datetime) -> str | 
             "FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'deferred' "
             "WHERE j.status = 'todo' "
             # The next image import waits while one runs, which can take hours, but not longer than its own limits.
-            # A definition build's check waits for it too, on the same queue.
-            "AND NOT (j.task_name IN ('image_import', 'definition_builds') "
+            # The checks of SIFs from outside wait for it too, on the same queue.
+            "AND NOT (j.task_name IN ('image_import', 'definition_builds', 'sif_uploads') "
             "AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
             "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
             "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "

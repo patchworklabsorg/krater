@@ -64,6 +64,10 @@ class FakeObjectStore:
             return None
         return content[-n:] if n else b""
 
+    def read_range(self, key: str, start: int, n: int) -> bytes | None:
+        content = self._content.get(key)
+        return None if content is None else content[start : start + n]
+
     def iter_bytes(self, key: str) -> Iterator[bytes]:
         if key not in self._content:
             raise StorageUnavailableError(f"no object {key!r}")

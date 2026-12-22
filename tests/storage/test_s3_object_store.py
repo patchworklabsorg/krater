@@ -480,6 +480,16 @@ def test_a_connection_that_breaks_in_the_body_is_a_storage_error(clients, monkey
         getattr(store, read)("k", 10)
 
 
+def test_a_range_is_read_from_its_start_on(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    with Stubber(internal) as stub:
+        body = StreamingBody(io.BytesIO(b"abc"), 3)
+        asked = {"Bucket": "krater-screenshots", "Key": "k", "Range": "bytes=700-702"}
+        stub.add_response("get_object", {"Body": body}, asked)
+        assert store.read_range("k", 700, 3) == b"abc"
+
+
 def test_iter_bytes_reads_in_pieces_and_names_a_missing_object(clients) -> None:
     settings, internal, public = clients
     store = S3ObjectStore(settings, internal_client=internal, public_client=public)
