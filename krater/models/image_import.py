@@ -17,6 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 from krater.db import Base
 from krater.models.definition_file import BUILT_FOLDER
 from krater.models.mixins import UUIDPrimaryKeyMixin
+from krater.models.sif_upload import UPLOADS_FOLDER
 
 #: `ImageImport.state` values.
 IMPORT_PENDING = "pending"
@@ -68,8 +69,8 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     @validates("sif_key")
     def _own_file(self, _name: str, key: str | None) -> str | None:
         """One row owns a stored file: `image_cleanup` deletes the file that a failed import names, wherever it is."""
-        if key is not None and f"/{BUILT_FOLDER}" in key:
-            raise ValueError("An import can't own the file of a definition build.")
+        if key is not None and (f"/{BUILT_FOLDER}" in key or f"/{UPLOADS_FOLDER}" in key):
+            raise ValueError("An import can't own the file of a definition build or of a member's upload.")
         return key
 
     def __repr__(self) -> str:

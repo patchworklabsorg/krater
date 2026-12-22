@@ -44,9 +44,12 @@ from krater.models import (
     ProjectStatus,
     ProviderAccount,
     ResultArchive,
+    SifUpload,
     StorageUsage,
 )
+from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
+from krater.models.sif_upload import ENDED_SIF_STATES
 from krater.services import audit, compute_settings, result_archive
 from krater.storage import ObjectStore, StorageError
 from krater.storage.types import ListedObject
@@ -211,6 +214,7 @@ def has_job_images(session: Session, project: Project) -> bool:
     asked.append(
         sa.exists().where(DefinitionBuild.definition_id == DefinitionFile.id, DefinitionFile.project_id == project.id)
     )
+    asked.append(sa.exists().where(SifUpload.project_id == project.id))
     return session.scalar(sa.select(sa.or_(*asked)))
 
 
@@ -225,6 +229,13 @@ def _due(now: datetime) -> sa.ColumnElement[bool]:
             *(
                 sa.exists().where(model.project_id == Project.id, model.state != IMPORT_FAILED)
                 for model in (ImageImport, ImageCopy)
+            ),
+            # The same after a rollback to a release that knows no uploads or builds, and back.
+            sa.exists().where(SifUpload.project_id == Project.id, SifUpload.state.not_in(ENDED_SIF_STATES)),
+            sa.exists().where(
+                DefinitionBuild.definition_id == DefinitionFile.id,
+                DefinitionFile.project_id == Project.id,
+                DefinitionBuild.state != BUILD_FAILED,
             ),
         ),
         # Its results are moved to the staff archive first (`krater.services.result_archive`).

@@ -71,8 +71,8 @@ header on three routes under `/build/v1/`, and opens nothing else in Krater:
 An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
 stores nothing. A `complete` that is sent again for the same build, because its answer got lost, gets the same answer.
 
-**Quota.** SIFs built from definition files count against the project's storage quota when somebody chooses to store
-more: a new build, or a member's upload of an input. No build starts while the quota is used up. They never stop a
+**Quota.** SIFs built from definition files, and [uploaded SIFs](sif-uploads.md), count against the project's storage
+quota when somebody chooses to store more: a new build, an uploaded SIF, or a member's upload of an input. No build starts while the quota is used up. They never stop a
 running job from saving its checkpoints, outputs or workspace. SIFs that Krater converted from a job's Docker image,
 and its private copies of those images, count in no quota, because the team doesn't choose them. The Files page shows
 both.
@@ -162,6 +162,6 @@ ran in an emulated amd64 container with 3 CPUs on a busy Mac, on 2026-12-21, so 
 amd64 machine.
 Not measured: the full sample, which compiles for every GPU generation, the size of the SIF, and any build on a VM.
 
-## Later
+## A finished SIF
 
-A finished SIF from a team's own computer (#147) needs another check, since there is no text to review.
+A SIF from a team's own computer has no text to review. It has rules of its own: [sif-uploads.md](sif-uploads.md).

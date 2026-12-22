@@ -43,7 +43,9 @@ from krater.compute.image_room import NoRoom, Room, TooBig, room_for
 from krater.config import Settings
 from krater.models import ComputeJob, ComputeJobState, ImageCopy, ImageImport, Project
 from krater.models.compute_job import FINISHED_JOB_STATES
+from krater.models.definition_file import BUILT_FOLDER
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
+from krater.models.sif_upload import UPLOADS_FOLDER
 from krater.registry import Registry, RegistryError, parse_reference
 from krater.storage import ObjectStore, StorageError
 
@@ -373,9 +375,9 @@ def _build(
 def abort_unfinished_uploads(store: ObjectStore) -> None:
     """Abort the uploads that a stopped worker left half done: they take space that no listing shows. Only the
     `image_import` task calls this, before its work: it runs one at a time, so none of these is still going. Members'
-    own uploads (`definitions/`) aren't its to abort."""
+    own uploads (`definitions/`, `uploads/`) aren't its to abort."""
     for upload in store.list_multipart_uploads(IMAGES_PREFIX):
-        if "/definitions/" not in upload.key:
+        if f"/{BUILT_FOLDER}" not in upload.key and f"/{UPLOADS_FOLDER}" not in upload.key:
             store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
 
 

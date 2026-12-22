@@ -8,7 +8,7 @@ scan in one of two ways:
 
 - `ImageScans.source` and `.copy`, while Krater imports an image, before anything of it is ready. Each sees every
   layer, so a key that a later layer deletes is found. A blocked image fails its import (`Blocked`).
-- `ImageScans.next`, for what is stored already: SIFs built from definition files, images from before the setting was
+- `ImageScans.next`, for what is stored already: SIFs that the team made or uploaded, images from before the setting was
   on, and each image again after `RESCAN_AFTER`, since new vulnerabilities become known. That never touches a running
   job.
 
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -34,7 +35,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.compute import image_copy
+from krater.compute import image_copy, sif
 from krater.compute.image_import import (
     MAX_ATTEMPTS,
     NO_ROOM_RETRY,
@@ -56,11 +57,21 @@ from krater.compute.image_scanner import (
     scratch_bytes,
 )
 from krater.config import Settings
-from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport, ImageScan, Project
+from krater.models import (
+    ComputeJob,
+    DefinitionBuild,
+    DefinitionFile,
+    ImageCopy,
+    ImageImport,
+    ImageScan,
+    Project,
+    SifUpload,
+)
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.definition_file import BUILD_READY
 from krater.models.image_import import IMPORT_READY
 from krater.models.image_scan import BLOCKED_PRIVATE_KEY, BLOCKED_VULNERABILITY
+from krater.models.sif_upload import SIF_READY
 from krater.registry import MAX_MANIFEST_BYTES, Blob, Registry, parse_reference, platform_entry
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
 from krater.storage import ObjectStore
@@ -79,11 +90,13 @@ LISTED_BLOCKING, LISTED_OTHERS = 500, 50
 #: Packages with nothing but the kernel's headers. Nothing runs them, and the machine has a kernel of its own.
 KERNEL_HEADERS = re.compile(r"linux-libc-dev(-.*)?|linux(-\w+)*-headers(-.*)?|kernel(-\w+)*-(headers|devel)(-.*)?")
 
-type Image = ImageCopy | ImageImport | DefinitionBuild
+type Image = ImageCopy | ImageImport | sif.OwnSif
+#: Named by its own sha256, and not by the image it was made from.
+_OWN = (DefinitionBuild, SifUpload)
 
 
 def digest_of(image: Image) -> str:
-    return f"sha256:{image.sif_sha256}" if isinstance(image, DefinitionBuild) else image.source_digest
+    return f"sha256:{image.sif_sha256}" if isinstance(image, _OWN) else image.source_digest
 
 
 def _project_id(image: Image) -> uuid.UUID:
@@ -91,7 +104,7 @@ def _project_id(image: Image) -> uuid.UUID:
 
 
 def image_of(job: ComputeJob) -> Image | None:
-    return job.definition_build or job.image_import or job.image_copy
+    return sif.source(job) or job.image_copy
 
 
 def find(session: Session, image: Image, *, lock: bool = False) -> ImageScan | None:
@@ -310,7 +323,8 @@ class ImageScans:
             return self._layers(manifest, self._stored_blob(image))
         with self._folder(image.sif_bytes) as folder:
             path = os.path.join(folder, "image.sif")
-            self._download(image.sif_key, path)
+            if self._download(image.sif_key, path) != image.sif_sha256:
+                raise ScanFailed("The stored SIF isn't the file that Krater checked.")
             return self.scanner.scan_sif(path)
 
     def _manifest(self, copy: ImageCopy, digest: str) -> dict:
@@ -368,11 +382,15 @@ class ImageScans:
     def _stored_blob(self, copy: ImageCopy) -> Callable[[Blob, str], None]:
         return lambda blob, path: self._download(image_copy.blob_key(copy.project_id, blob.digest), path)
 
-    def _download(self, key: str, path: str) -> None:
+    def _download(self, key: str, path: str) -> str:
+        """Returns the sha256 of what the storage gave."""
+        digest = hashlib.sha256()
         with open(path, "wb") as file:
             for chunk in self.store.iter_bytes(key):
                 self._going()
+                digest.update(chunk)
                 file.write(chunk)
+        return digest.hexdigest()
 
     def _going(self) -> None:
         if self.should_stop():
@@ -403,6 +421,7 @@ _MODELS = (
     (ImageCopy, ComputeJob.image_copy_id, ImageCopy.state == IMPORT_READY, ImageCopy.project_id),
     (ImageImport, ComputeJob.image_import_id, ImageImport.state == IMPORT_READY, ImageImport.project_id),
     (DefinitionBuild, ComputeJob.definition_build_id, DefinitionBuild.state == BUILD_READY, _PROJECT_OF_BUILD),
+    (SifUpload, ComputeJob.sif_upload_id, SifUpload.state == SIF_READY, SifUpload.project_id),
 )
 
 
@@ -413,6 +432,7 @@ def _used(session: Session, image: Image) -> bool:
         ComputeJob.image_copy.has(ImageCopy.source_digest == digest),
         ComputeJob.image_import.has(ImageImport.source_digest == digest),
         ComputeJob.definition_build.has(DefinitionBuild.sif_sha256 == digest.removeprefix("sha256:")),
+        ComputeJob.sif_upload.has(SifUpload.sif_sha256 == digest.removeprefix("sha256:")),
     )
     ran = sa.exists().where(ComputeJob.project_id == _project_id(image), ComputeJob.attempts > 0, same)
     return bool(session.scalar(sa.select(ran)))

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from krater.models.image_copy import ImageCopy
     from krater.models.image_import import ImageImport
     from krater.models.project import Project
+    from krater.models.sif_upload import SifUpload
 
 
 class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -122,6 +123,10 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     definition_build_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("definition_builds.id"), nullable=True, index=True
     )
+    # The same, for a SIF that the team uploaded (`krater.compute.sif_upload`). A job has at most one of the two.
+    sif_upload_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("sif_uploads.id"), nullable=True, index=True
+    )
 
     state: Mapped[ComputeJobState] = mapped_column(pg_enum(ComputeJobState, name="compute_job_state"), nullable=False)
     # Why the job is where it is, for the member: "waiting for an RTX 4090 bid at or under $0.20/h", ...
@@ -164,6 +169,7 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     image_import: Mapped[ImageImport | None] = relationship()
     image_copy: Mapped[ImageCopy | None] = relationship()
     definition_build: Mapped[DefinitionBuild | None] = relationship()
+    sif_upload: Mapped[SifUpload | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property

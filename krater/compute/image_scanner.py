@@ -25,7 +25,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
 from krater.compute.image_import import ApptainerBuilder, DiskShort, ImportFailed, NotReady
 from krater.compute.image_room import NoRoom, TooBig
@@ -229,33 +229,70 @@ _SOCKETS_SKIPPED = re.compile(r"(?:WARNING: ([^\n]*): cannot pack socket\nSkippi
 _MAX_SKIPPED = 1 << 20
 
 
-def sif_partition(path: str) -> tuple[int, int]:
-    """Where the file system of the SIF at `path` is: its offset and size. A SIF with any other partition is refused:
-    Apptainer lays an overlay partition over the file system, and a scan would miss what is in it."""
+@dataclass(frozen=True)
+class SifLayout:
+    """Where a SIF has what: its file system's offset, size and architecture (as in the SIF), and the offset and size
+    of everything else, such as its definition text and labels."""
+
+    at: int
+    size: int
+    arch: bytes
+    others: list[tuple[int, int]]
+
+
+def sif_layout(file: BinaryIO, total: int) -> SifLayout:
+    """What the header and the descriptors of a SIF of `total` bytes say. `file` may be only its beginning, with all
+    descriptors in it. A SIF with any other partition is refused: Apptainer lays an overlay partition over the file
+    system, and a scan would miss what is in it."""
     refused = ScanFailed("The SIF isn't one that Krater can scan: it must hold one squashfs partition and no other.")
-    total = os.path.getsize(path)
-    found = []
-    with open(path, "rb") as file:
-        try:
-            header = _SIF_HEADER.unpack(file.read(_SIF_HEADER.size))
-            count, start = header[8], header[9]
-            if header[1] != b"SIF_MAGIC\x00" or not 0 < count <= _MAX_DESCRIPTORS or not 0 < start < total:
+    found, others = [], []
+    try:
+        header = _SIF_HEADER.unpack(file.read(_SIF_HEADER.size))
+        count, start = header[8], header[9]
+        if header[1] != b"SIF_MAGIC\x00" or not 0 < count <= _MAX_DESCRIPTORS or not 0 < start < total:
+            raise refused
+        file.seek(start)
+        for _ in range(count):
+            kind, used, *_ids, at, size, _padded, _c, _m, _u, _g, _name, extra = _SIF_DESCRIPTOR.unpack(
+                file.read(_SIF_DESCRIPTOR.size)
+            )
+            if not used:
+                continue
+            if kind == _SIF_PARTITION:
+                found.append((*struct.unpack("<ii", extra[:8]), extra[8:11], at, size))
+            elif at < 0 or size < 0 or at + size > total:
                 raise refused
-            file.seek(start)
-            for _ in range(count):
-                kind, used, *_ids, at, size, _padded, _c, _m, _u, _g, _name, extra = _SIF_DESCRIPTOR.unpack(
-                    file.read(_SIF_DESCRIPTOR.size)
-                )
-                if used and kind == _SIF_PARTITION:
-                    found.append((*struct.unpack("<ii", extra[:8]), at, size))
-        except struct.error:
-            raise refused from None
+            else:
+                others.append((at, size))
+    except struct.error:
+        raise refused from None
     if len(found) != 1:
         raise refused
-    file_system, part, at, size = found[0]
+    file_system, part, arch, at, size = found[0]
     if (file_system, part) != (_SQUASHFS, _PRIMARY) or at <= 0 or size <= 0 or at + size > total:
         raise refused
-    return at, size
+    if sum(size for _, size in others) > MAX_CONFIG_BYTES:
+        raise ScanFailed(f"The SIF holds more than {MAX_CONFIG_BYTES >> 20} MB besides its file system.")
+    return SifLayout(at, size, arch, others)
+
+
+def sif_config(layout: SifLayout, read: Callable[[int, int], bytes]) -> bytes:
+    """What the SIF holds besides its file system, as an image's config for `lay_out`: the machine that runs it sees
+    that too. `read` gives the bytes at an offset, of a size over 0. `ScanFailed` for more than `lay_out` takes, so the
+    check of an upload refuses what no scan could finish."""
+    said: list[str] = []
+    for at, size in layout.others:
+        text = read(at, size).decode("utf-8", "replace") if size else ""
+        try:
+            said += _texts(json.loads(text))
+        except (ValueError, RecursionError):
+            said.append(text)
+    # JSON can hold half a character (`"\ud800"`), which UTF-8 can't.
+    config = json.dumps(said, ensure_ascii=False).encode("utf-8", "replace")
+    # Bytes that are no text take up to three times their size here.
+    if len(config) > MAX_CONFIG_BYTES:
+        raise ScanFailed(f"The SIF holds more than {MAX_CONFIG_BYTES >> 20} MB of text besides its file system.")
+    return config
 
 
 # -- Trivy -----------------------------------------------------------------------------------------------------------
@@ -333,8 +370,11 @@ class TrivyScanner:
         return findings
 
     def scan_sif(self, path: str) -> Findings:
-        at, size = sif_partition(path)
-        _keep_only(path, at, size)
+        with open(path, "rb") as file:
+            layout = sif_layout(file, os.path.getsize(path))
+            said = sif_config(layout, lambda at, size: (file.seek(at), file.read(size))[1])
+        size = layout.size
+        _keep_only(path, layout.at, size)
         with tempfile.TemporaryDirectory(prefix="krater-scan-", dir=self.tool.work_dir) as scratch:
             layer = _add(scratch, b"", _LAYER)  # its file is written over below; nothing checks this digest
             packed, skipped = blob_path(scratch, layer["digest"]), os.path.join(scratch, "skipped")
@@ -347,7 +387,7 @@ class TrivyScanner:
                     raise ScanFailed("The SIF has files that can't be read, so Krater can't scan all of it.")
             os.unlink(path)
             layer["size"] = os.path.getsize(packed)
-            return self.scan_layers(scratch, {"config": _add(scratch, b"{}", _CONFIG), "layers": [layer]})
+            return self.scan_layers(scratch, {"config": _add(scratch, said, _CONFIG), "layers": [layer]})
 
     def _run(self, arguments: list[str], cache: str, home: str, env: dict[str, str], share: int | None = None) -> None:
         # First in line when the container runs out of memory: the worker itself must live to count the try.
@@ -487,4 +527,14 @@ class FakeScanner:
         return self.findings
 
 
-__all__ = ["FakeScanner", "Findings", "ScanFailed", "Scanner", "TrivyScanner", "blob_path", "lay_out", "sif_partition"]
+__all__ = [
+    "FakeScanner",
+    "Findings",
+    "ScanFailed",
+    "Scanner",
+    "TrivyScanner",
+    "blob_path",
+    "lay_out",
+    "sif_config",
+    "sif_layout",
+]

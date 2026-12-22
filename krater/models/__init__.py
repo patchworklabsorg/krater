@@ -54,6 +54,7 @@ from krater.models.project_update import ProjectUpdate
 from krater.models.quilt_outbox import QuiltOutbox
 from krater.models.result_archive import ResultArchive, ResultArchiveFile
 from krater.models.review import Review
+from krater.models.sif_upload import SifUpload
 from krater.models.site_settings import SiteSettings
 from krater.models.slack_notification import SlackDirectMessage, SlackNotification
 from krater.models.spend_snapshot import SpendSnapshot
@@ -128,6 +129,7 @@ __all__ = [
     "ReviewSource",
     "RevisionKind",
     "RevisionOutcome",
+    "SifUpload",
     "SiteSettings",
     "SlackDirectMessage",
     "SlackNotification",

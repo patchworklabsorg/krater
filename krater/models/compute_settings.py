@@ -130,6 +130,10 @@ class ProjectComputeSettings(Base):
     # The providers the project's jobs may run on, by name (`krater.services.provider_settings.allowed_for`). `None`:
     # every enabled provider whose gates the project passes.
     allowed_providers: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # Whether an admin lets the project's jobs run SIFs that its team uploads (`krater.compute.sif_upload`).
+    sif_uploads: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
+    )
 
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()

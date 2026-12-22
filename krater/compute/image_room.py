@@ -5,7 +5,7 @@ running job's uploads, so an image may never take the last `KRATER_COMPUTE_IMAGE
 counted from the buckets at that moment, not from the hourly count. When Krater can't tell how big or how full the
 store is, no image goes in.
 
-The files that build machines are uploading are in no listing yet. `require` counts them too, whole.
+The files that build machines and members are uploading are in no listing yet. `require` counts them too, whole.
 """
 
 from __future__ import annotations
@@ -18,7 +18,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.config import Settings
-from krater.models import DefinitionBuild
+from krater.models import DefinitionBuild, SifUpload
+from krater.models.sif_upload import SIF_UPLOADING
 from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store
 
 GB = 1024**3
@@ -60,7 +61,7 @@ class Room:
 def require(
     session: Session, room: Room, more_bytes: int, *, besides: DefinitionBuild | None = None, lock: bool = True
 ) -> None:
-    """Raise unless `more_bytes` fit beside what is stored and what build machines are uploading (without the upload of
+    """Raise unless `more_bytes` fit beside what is stored and what is being uploaded (without the upload of
     `besides`). `StorageError` when the buckets can't be counted.
 
     It returns with a lock that lasts until the caller commits, so of two uploads that ask at once the second counts the
@@ -81,11 +82,15 @@ def require(
 
 
 def _coming(session: Session, besides: DefinitionBuild | None) -> dict[uuid.UUID, int]:
-    """The size of each upload that a build machine began and didn't end, by its build."""
+    """The size of each upload that a build machine or a member began and didn't end, by its row."""
     found = sa.select(DefinitionBuild.id, DefinitionBuild.upload_bytes).where(DefinitionBuild.upload_id.is_not(None))
     if besides is not None:
         found = found.where(DefinitionBuild.id != besides.id)
-    return {row.id: int(row.upload_bytes) for row in session.execute(found)}
+    # A member's counts from its row on, before the storage knows of it (`sif_upload.begin`).
+    # One that ended counts too while its parts are stored: no listing of the store shows them (`Room.used`).
+    coming = sa.or_(SifUpload.state == SIF_UPLOADING, SifUpload.upload_id.is_not(None))
+    uploads = sa.select(SifUpload.id, SifUpload.upload_bytes).where(coming)
+    return {row.id: int(row.upload_bytes) for query in (found, uploads) for row in session.execute(query)}
 
 
 def room_for(settings: Settings) -> Room:

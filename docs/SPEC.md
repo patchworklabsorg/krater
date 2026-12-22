@@ -799,6 +799,12 @@ inspects one from its registry: its config and build history. With image scans o
 and an admin who isn't on the team can allow an image whose vulnerabilities block it, with a reason. A private key blocks
 an image for everyone (`docs/compute/images.md`).
 
+**Uploaded SIFs.** For compute that runs only SIF files, a team can upload a finished SIF of up to 20 GB and name it in
+a job in place of an image. An admin who isn't on the team allows this for each project, with a reason and an audit
+event. It is off by default, and off everywhere while image scans are off. The worker computes the file's sha256 and
+checks that it is an amd64 SIF, and the scan must pass before a job starts. A file belongs to its project alone, and
+counts in its storage quota (`docs/compute/sif-uploads.md`).
+
 **Admin SSH access to boxes.** Every Krater admin's SSH keys are on every box, next to the owner's, with nothing to
 request (Adam, 2026-11-08). Who is an admin comes from Weave: the worker copies Weave's admin list every five minutes,
 and a box picks up a change within a heartbeat. If Weave can't be reached for an hour, no admin's keys are sent.

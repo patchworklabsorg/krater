@@ -123,18 +123,32 @@ def manifest_of(layers: list[bytes], config: dict | None = None) -> tuple[dict, 
     return manifest, {digest(each): each for each in [said, *layers]}
 
 
-def sif(file_system: bytes, *, partitions: list[tuple[int, int]] | None = None, magic: bytes = b"SIF_MAGIC\0") -> bytes:
-    """A SIF with one descriptor for each of `partitions` (file system type, partition type), all of the same bytes."""
+def sif(
+    file_system: bytes,
+    *,
+    partitions: list[tuple[int, int]] | None = None,
+    magic: bytes = b"SIF_MAGIC\0",
+    arch: bytes = b"02\0",
+    besides: tuple[bytes, ...] = (),
+) -> bytes:
+    """A SIF with one descriptor for each of `partitions` (file system type, partition type), all of the same bytes, and
+    one for each of `besides`, as for a definition text."""
     partitions = [(1, 2)] if partitions is None else partitions
-    start = _SIF_HEADER.size + _SIF_DESCRIPTOR.size * len(partitions)
+    count = len(partitions) + len(besides)
+    start = _SIF_HEADER.size + _SIF_DESCRIPTOR.size * count
     header = _SIF_HEADER.pack(
         b"#!/usr/bin/env run-singularity\n", magic, b"01\0", b"02\0", b"\0" * 16,
-        0, 0, 0, len(partitions), _SIF_HEADER.size, _SIF_DESCRIPTOR.size * len(partitions), start, len(file_system),
+        0, 0, 0, count, _SIF_HEADER.size, _SIF_DESCRIPTOR.size * count, start, len(file_system),
     )  # fmt: skip
     described = b"".join(
         _SIF_DESCRIPTOR.pack(
-            0x4004, True, 1, 1, 0, start, len(file_system), len(file_system), 0, 0, 0, 0, b"", struct.pack("<ii", *each)
+            0x4004, True, 1, 1, 0, start, len(file_system), len(file_system), 0, 0, 0, 0, b"",
+            struct.pack("<ii", *each) + arch,
         )
         for each in partitions
-    )
-    return header + described + file_system
+    )  # fmt: skip
+    at = start + len(file_system)
+    for each in besides:
+        described += _SIF_DESCRIPTOR.pack(0x4001, True, 1, 1, 0, at, len(each), len(each), 0, 0, 0, 0, b"", b"")
+        at += len(each)
+    return header + described + file_system + b"".join(besides)

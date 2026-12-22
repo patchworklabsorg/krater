@@ -153,14 +153,26 @@ them. Such a release doesn't know that a job runs a definition file. It reads th
 1. Set `KRATER_COMPUTE_DEFINITION_FILES=false` for the portal and every worker, and restart them. The build tickets stop
    working.
 2. Leave every compute provider on, and wait for one pass of the scheduler (it runs each minute). It fails each queued
-   job on a definition file, and the team sees why.
+   job on a definition file, and the team sees why. It doesn't reach a job that waits for a funding hold or for its
+   team's verification: cancel each queued job on a definition file that is left.
 3. Let the jobs on a definition file that have a machine end, or cancel them. One that loses its machine after the
    rollback couldn't start again: no image has that name.
 4. Roll back. The older release leaves the built files (`definitions/` folders under `images/`) in the store, and
    deletes none of them with a finished project.
 
+**With uploaded SIFs** (they are on when image scans are on and an admin allowed them for a project), do this first when
+you go back to a release without them. Such a release reads the label of the SIF as an image name, too.
+
+1. Set `KRATER_COMPUTE_IMAGE_SCANS=false` for the portal and every worker, and restart them. Nobody can upload then.
+2. Leave every compute provider on, and wait for one pass of the scheduler. It fails each queued job on an uploaded SIF,
+   except one that waits for a funding hold or for its team's verification: cancel each one that is left.
+3. Let the jobs on an uploaded SIF that have a machine end, or cancel them.
+4. Roll back. The older release leaves the uploaded files (`uploads/` folders under `images/`) in the store, and counts
+   them in no quota.
+
 weft starts the previous release by itself after a failed deploy, so turn imports on in production only when the release
-before this one has the import worker too, and definition files only when that release has them too.
+before this one has the import worker too, and definition files and image scans only when that release has them too.
+Allow uploaded SIFs for a project only when that release has uploaded SIFs too.
 
 ### 0.4 Open decisions
 

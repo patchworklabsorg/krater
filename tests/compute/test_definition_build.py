@@ -351,7 +351,7 @@ def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(
 
     db_session.expire_all()
     build, _ = _start(db_session, admin, approved, store, builder)
-    with pytest.raises(ValidationFailed, match="1,000 of them by images built"):
+    with pytest.raises(ValidationFailed, match="1,000 of them by the project's own SIFs"):
         _begin(db_session, store, build, 2001, now=NOW)
     _begin(db_session, store, build, 2000, now=NOW)
     _begin(db_session, store, build, 2000, now=NOW)  # again: its own space isn't counted twice
@@ -633,6 +633,17 @@ def test_built_files_go_with_a_finished_projects_other_files(
     assert sif.built(db_session, project.id) == []
     with pytest.raises(NotAllowed):
         definition_build.authenticate(db_session, ticket, now=NOW)
+
+
+def test_built_files_that_an_earlier_release_left_go_too(
+    db_session, member, admin, project, approved, store, builder
+) -> None:
+    built = _ready(db_session, admin, approved, store, builder)
+    project.files_deleted_at = NOW
+    _finish(db_session, project)
+    compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW)
+    assert built.state == BUILD_FAILED and list(store.list_prefix("")) == []
+    assert compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW) == []
 
 
 def test_a_job_that_has_not_ended_keeps_its_built_file(
@@ -967,7 +978,7 @@ def test_built_images_count_for_what_a_member_stores_and_never_for_a_jobs_own_fi
     def member_uploads(size):
         compute_inputs.begin_upload(db_session, store, member, project=project, name="a", size=size, now=NOW)
 
-    with pytest.raises(ValidationFailed, match=f"{quota} of them images built from definition files"):
+    with pytest.raises(ValidationFailed, match=f"{quota} of them the project's own SIFs"):
         member_uploads(1)
     for area in ("outputs", "checkpoints"):
         runner_api.begin_upload(db_session, store, instance, area, "a", 100, quota_bytes=quota, now=NOW)

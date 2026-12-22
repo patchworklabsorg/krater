@@ -213,6 +213,9 @@ class S3ObjectStore:
     def read_tail(self, key: str, n: int) -> bytes | None:
         return self._read_range(key, f"bytes=-{n}")
 
+    def read_range(self, key: str, start: int, n: int) -> bytes | None:
+        return self._read_range(key, f"bytes={start}-{start + n - 1}")
+
     def _read_range(self, key: str, asked: str) -> bytes | None:
         try:
             response = self._internal.get_object(Bucket=self._bucket, Key=key, Range=asked)

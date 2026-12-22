@@ -20,7 +20,7 @@ from krater.compute.image_scanner import (
     ScanFailed,
     TrivyScanner,
     blob_path,
-    sif_partition,
+    sif_layout,
 )
 from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, layer, manifest_of, sif, tar
 from tests.compute.test_scheduler import NOW
@@ -287,6 +287,11 @@ def test_a_scan_may_take_no_more_than_an_import(scanner, tmp_path, monkeypatch) 
 # -- SIF files -------------------------------------------------------------------------------------------------------
 
 
+def _layout(path):
+    with open(path, "rb") as file:
+        return sif_layout(file, path.stat().st_size)
+
+
 def test_a_sifs_file_system_is_scanned(scanner, tools, tmp_path) -> None:
     path = tmp_path / "image.sif"
     path.write_bytes(sif(tar(app__id_key=KEY, packages=b"torch")))
@@ -296,12 +301,48 @@ def test_a_sifs_file_system_is_scanned(scanner, tools, tmp_path) -> None:
     assert os.listdir(tools.work) == [image_scanner.DB_FOLDER]
 
 
+def test_what_a_sif_holds_besides_its_file_system_is_scanned(scanner, tmp_path) -> None:
+    """Its definition text and its labels go to the machine too."""
+    path = tmp_path / "image.sif"
+    for besides in (b"Bootstrap: docker\n%environment\n" + KEY, json.dumps({"key": KEY.decode()}).encode()):
+        path.write_bytes(sif(tar(a=b"x"), besides=(b"{}", besides)))
+        [found] = scanner.scan_sif(str(path)).secrets
+        assert (found["type"], found["path"]) == ("private-key", image_scanner.CONFIG_NAME)
+        assert SECRET not in str(found)
+
+
+def test_what_a_sif_holds_besides_its_file_system_has_bounds(tmp_path) -> None:
+    path = tmp_path / "image.sif"
+    whole = sif(b"x" * 600, besides=(b"label" * 10,))
+    path.write_bytes(whole[:-1])
+    with pytest.raises(ScanFailed, match="isn't one that Krater can scan"):
+        _layout(path)
+    path.write_bytes(sif(b"x" * 600, besides=(b"x" * (image_scanner.MAX_CONFIG_BYTES + 1),)))
+    with pytest.raises(ScanFailed, match="more than 8 MB besides"):
+        _layout(path)
+
+
+def test_a_sif_whose_text_isnt_unicode_or_nests_without_end_is_scanned(scanner, tmp_path) -> None:
+    path = tmp_path / "image.sif"
+    for odd in (b'{"a":"\\ud800"}', b"\xff\x00\xfe" * 100, b"[" * 100_000, b'{"a":' * 900 + b"1" + b"}" * 900):
+        path.write_bytes(sif(tar(a=b"x"), besides=(odd, KEY)))
+        assert len(scanner.scan_sif(str(path)).secrets) == 1
+
+
+def test_a_sif_whose_text_grows_past_the_limit_is_refused(scanner, tmp_path) -> None:
+    path = tmp_path / "image.sif"
+    path.write_bytes(sif(tar(a=b"x"), besides=(b"\xff" * (image_scanner.MAX_CONFIG_BYTES // 2),)))
+    with pytest.raises(ScanFailed, match="more than 8 MB of text besides"):
+        scanner.scan_sif(str(path))
+
+
 def test_a_sif_is_read_without_a_second_copy(tmp_path) -> None:
     path = tmp_path / "image.sif"
     body = os.urandom(3 * (1 << 20) + 17)
     path.write_bytes(sif(body) + b"what follows")
     before = path.stat().st_ino
-    image_scanner._keep_only(str(path), *sif_partition(str(path)))
+    layout = _layout(path)
+    image_scanner._keep_only(str(path), layout.at, layout.size)
     assert path.read_bytes() == body and path.stat().st_ino == before
 
 
@@ -362,7 +403,7 @@ def test_a_sif_with_anything_but_one_squashfs_is_refused(tmp_path, content) -> N
     path = tmp_path / "image.sif"
     path.write_bytes(content)
     with pytest.raises(ScanFailed, match="isn't one that Krater can scan"):
-        sif_partition(str(path))
+        _layout(path)
 
 
 # -- The database ----------------------------------------------------------------------------------------------------

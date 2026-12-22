@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import image_copy, image_import, image_scan
+from krater.compute import image_copy, image_import, image_scan, sif, sif_upload
 from krater.config import get_settings
 from krater.models import (
     ComputeEscalation,
@@ -35,6 +35,7 @@ from krater.models import (
     ImageCopy,
     ImageImport,
     Project,
+    SifUpload,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
 from krater.providers import gpus
@@ -254,6 +255,8 @@ class JobSpec:
     # Run a SIF built from this approved definition file of the project, not an image (`definition_files`). `image` is
     # then the file's label.
     definition_id: uuid.UUID | None = None
+    # Run a SIF that the project's team uploaded (`krater.compute.sif_upload`), in the same way.
+    sif_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -338,18 +341,23 @@ def validate_spec(
     project: Project | None = None,
 ) -> image_checks.ImageReport:
     """Raise `ValidationFailed` for what `submit_job` would refuse in `spec` itself (for estimating before queueing),
-    and, given a `registry`, for an image it refuses (`check_image`). A spec that names a definition file needs the
+    and, given a `registry`, for an image it refuses (`check_image`). A spec that names a SIF of the team needs the
     `project` and `session` it is for. Returns what the image's checks warn of."""
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
-    build = _definition_build(session, project, spec)
-    return _image_report(registry, spec, build, session=session, now=datetime.now(UTC))
+    own = _own_sif(session, project, spec)
+    return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
 
 
 def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
     errors: dict[str, str] = {}
     if not spec.name.strip() or len(spec.name) > 200:
         errors["name"] = "Give the job a name of up to 200 characters."
-    if spec.definition_id is not None:
+    if spec.sif_id is not None:
+        if spec.definition_id is not None:
+            errors["sif"] = "Choose a definition file or an uploaded SIF, not both."
+        elif spec.kind is ComputeJobKind.BOX:
+            errors["sif"] = "An uploaded SIF is for jobs, not boxes."
+    elif spec.definition_id is not None:
         if spec.kind is ComputeJobKind.BOX:
             errors["definition"] = "A definition file is for jobs, not boxes."
     elif (image_problem := image_error(spec.image)) is not None:
@@ -457,6 +465,9 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
     if spec.definition_id is not None:
         if not provider.runs_sif:
             errors["definition"] = f"{title} can't run a definition file: it runs only container images."
+    elif spec.sif_id is not None:
+        if not provider.runs_sif:
+            errors["sif"] = f"{title} can't run an uploaded SIF: it runs only container images."
     elif provider.runs_sif and not get_settings().compute_image_imports:
         # Its machines run only a SIF built from the job's image (`krater.compute.image_import`), which is off here.
         errors["provider"] = f"{title} runs only Apptainer images, and Krater doesn't build them here."
@@ -507,11 +518,11 @@ def submit_job(
     chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
     if chosen is not None:
         spec = replace(spec, provider=chosen.name)
-    build = _definition_build(session, project, spec)
-    if build is not None:
-        spec = replace(spec, image=build.definition.label)
+    own = _own_sif(session, project, spec)
+    if own is not None:
+        spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
-    report = _image_report(registry, spec, build, session=session, now=now)
+    report = _image_report(registry, spec, own, session=session, now=now)
     # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
     spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
     funding_holds.require_not_held(project)
@@ -521,7 +532,7 @@ def submit_job(
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
-    if get_settings().compute_image_scans and (runs := build or imported or copied) is not None:
+    if get_settings().compute_image_scans and (runs := own or imported or copied) is not None:
         image_scan.try_again(session, runs)
     job = ComputeJob(
         project_id=project.id,
@@ -555,7 +566,8 @@ def submit_job(
         image_bytes=report.size_bytes,
         image_import_id=imported.id if imported is not None else None,
         image_copy_id=copied.id if copied is not None else None,
-        definition_build_id=build.id if build is not None else None,
+        definition_build_id=own.id if isinstance(own, DefinitionBuild) else None,
+        sif_upload_id=own.id if isinstance(own, SifUpload) else None,
         state=ComputeJobState.QUEUED,
         # While compute is stopped, say so from the start, as the scheduler's next pass would.
         state_reason=f"Waiting: {halted}."
@@ -587,8 +599,12 @@ def submit_job(
     return job
 
 
-def _definition_build(session: Session | None, project: Project | None, spec: JobSpec) -> DefinitionBuild | None:
-    """The build a job on the team's own definition file runs, for all its machines."""
+def _own_sif(session: Session | None, project: Project | None, spec: JobSpec) -> sif.OwnSif | None:
+    """The SIF a job on the team's own definition file, or on its upload, runs, for all its machines."""
+    if spec.definition_id is not None and spec.sif_id is not None:
+        return None  # `_validate` refuses it
+    if spec.sif_id is not None:
+        return sif_upload.for_job(session, project, spec.sif_id)
     if spec.definition_id is None:
         return None
     if not get_settings().compute_definition_files:
@@ -597,15 +613,16 @@ def _definition_build(session: Session | None, project: Project | None, spec: Jo
 
 
 def _image_report(
-    registry: Registry | None, spec: JobSpec, build: DefinitionBuild | None, *, session: Session | None, now: datetime
+    registry: Registry | None, spec: JobSpec, own: sif.OwnSif | None, *, session: Session | None, now: datetime
 ) -> image_checks.ImageReport:
     """What the checks say about what the job runs: its image, or the SIF, which is in no registry."""
-    if build is None:
+    if own is None:
         return check_image(registry, spec.image, spec=spec, session=session, now=now)
-    if build.sif_bytes > spec.disk_gb * BYTES_PER_GB:
-        needed = math.ceil(build.sif_bytes / BYTES_PER_GB) + 10
-        raise ValidationFailed({"disk_gb": f"The built file alone is bigger than this disk. Ask for {needed} GB."})
-    return image_checks.ImageReport(size_bytes=build.sif_bytes)
+    uploaded = isinstance(own, SifUpload)
+    if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
+        needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
+        raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
+    return image_checks.ImageReport(warnings=[sif_upload.CHECKS_SKIPPED] if uploaded else [], size_bytes=own.sif_bytes)
 
 
 def _own_image(
@@ -614,7 +631,7 @@ def _own_image(
     """What the job runs instead of its image as named: the SIF built from it, on a provider that runs SIF files
     (`krater.compute.image_import`), or with image imports on Patchwork's copy of it (`krater.compute.image_copy`)."""
     provider = spec_provider(spec)
-    if provider is None or spec.definition_id is not None:
+    if provider is None or spec.definition_id is not None or spec.sif_id is not None:
         return None, None
     if not (provider.runs_sif or get_settings().compute_image_imports):
         return None, None
