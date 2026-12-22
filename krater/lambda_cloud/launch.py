@@ -17,6 +17,9 @@ terminates the machine.
   and has no metadata service a container could ask (checked 2026-12-20).
 - The bootstrap holds no secret (it reads Krater's URL from the environment), so it is readable by all: an image whose
   `USER` isn't root still runs it.
+- For Patchwork's private copy of the image, the script signs Docker in with this machine's own login, from standard
+  input and into a configuration folder that it deletes after the pull. The login stops working when the runner starts
+  (`krater.compute.pull_login`), so the one left in `user_data` is of no use by then.
 - A machine with no NVIDIA driver (a CPU-only type) gets no `--gpus`.
 
 Boxes aren't offered on Lambda (no stop and start), so a box launch is refused here.
@@ -43,6 +46,7 @@ exec >>/var/log/krater-launch.log 2>&1
 cat > "$D/env.sh" <<'KRATER_ENV_END'
 __ENV__
 KRATER_ENV_END
+export DOCKER_CONFIG="$D/docker"
 cat > "$D/bootstrap.sh" <<'KRATER_BOOTSTRAP_END'
 __BOOTSTRAP__
 KRATER_BOOTSTRAP_END
@@ -53,10 +57,12 @@ until docker info >/dev/null 2>&1; do
   sleep 2
 done
 i=0
-until docker pull __IMAGE__; do
+until __LOGIN__docker pull __IMAGE__; do
   i=$((i + 1)); [ "$i" -ge 5 ] && { echo "krater: couldn't pull the image"; exit 1; }
   echo "krater: pulling the image failed (try $i); trying again"; sleep 15
 done
+rm -rf "$D/docker"
+unset DOCKER_CONFIG
 G=""
 command -v nvidia-smi >/dev/null 2>&1 && G="--gpus all"
 . "$D/env.sh"
@@ -83,8 +89,16 @@ def user_data(launch: Launch) -> str:
     env = "\n".join(f"export {name}={_quote(value)}" for name, value in sorted(launch.env.items()))
     flags = " ".join(f"-e {name}" for name in sorted(launch.env))
     image = shlex.quote(launch.image)
+    login = ""
+    if launch.login is not None:
+        # `printf` is the shell's own, so the password is in no process's arguments.
+        login = (
+            f"printf %s {_quote(launch.login.password)} | docker login -u {shlex.quote(launch.login.user)} "
+            f"--password-stdin {shlex.quote(launch.login.host)} && "
+        )
     return (
         _SCRIPT.replace("__ENV_FLAGS__", flags)
+        .replace("__LOGIN__", login)
         .replace("__CONTAINER__", CONTAINER)
         .replace("__IMAGE__", image)
         .replace("__BOOTSTRAP__", launch.bootstrap)

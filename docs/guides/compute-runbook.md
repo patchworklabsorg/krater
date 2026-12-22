@@ -108,6 +108,31 @@ saving, and jobs that end lose their last outputs.
 The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
 it compacts a volume.
 
+## "Job images wait for room in the storage"
+
+Images stop before the store is full, so running jobs still save their work, but jobs whose image isn't stored yet
+wait. The sizes are in `image_imports.error` and `image_copies.error`.
+
+1. If they say Krater doesn't know the store's size, set `KRATER_COMPUTE_STORE_CAPACITY_GB` (or
+   `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`, with an S3 service for images).
+2. Otherwise free or add space as above, or give images a store of their own
+   ([images.md](../compute/images.md#room-for-images)). Krater looks again every 15 minutes, and the alert clears.
+
+## "Machines can't get their images from Krater"
+
+If it says machines can't pull job images: machines of two projects failed, and none got its image since. Jobs that need
+a new machine wait, and running jobs go on. Krater tries one machine every 30 minutes and clears the alert when one gets
+its image.
+
+If it says some job images couldn't be pulled: only those are affected. Three machines in a row couldn't get each, so
+Krater ended it with its jobs and deleted what it stored. Submitting the job again makes a new copy. If that one fails
+too, go through the steps below.
+
+1. `curl -i https://<portal>/v2/` must answer 401. Anything else: the proxy, or the portal, is at fault.
+2. `curl -i` on the public address of the storage for images must answer 403. Anything else: that container, its disk or
+   its proxy is at fault.
+3. The machine's own words are on the job's events (`image_registry_failed`).
+
 ## A project's jobs never start
 
 The job page says why under its name. The common reasons:

@@ -13,6 +13,7 @@ import logging
 import time
 
 from krater.config import get_settings
+from krater.storage import get_job_image_store
 from krater.storage.errors import StorageUnavailableError
 from krater.storage.live import S3ObjectStore
 
@@ -29,7 +30,10 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
         logger.info("KRATER_S3_MODE=%s: no bucket to set up", settings.s3_mode)
         return
 
-    stores = [S3ObjectStore(settings), S3ObjectStore(settings, bucket=settings.compute_s3_bucket)]
+    buckets = [settings.s3_bucket, settings.compute_s3_bucket]
+    if settings.compute_image_s3_bucket and not settings.compute_image_s3_endpoint_url:
+        buckets.append(settings.compute_image_s3_bucket)
+    stores = [S3ObjectStore(settings), *(S3ObjectStore(settings, bucket=bucket) for bucket in buckets[1:])]
     for attempt in range(1, attempts + 1):
         try:
             for store in stores:
@@ -40,8 +44,15 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
             logger.warning("storage not ready (attempt %d/%d): %s", attempt, attempts, exc)
             time.sleep(delay_seconds)
         else:
-            logger.info("buckets %r and %r are ready", settings.s3_bucket, settings.compute_s3_bucket)
-            return
+            logger.info("buckets %s are ready", ", ".join(buckets))
+            break
+    if settings.compute_image_s3_endpoint_url:
+        # Images have storage of their own. While it's down only their jobs wait, so a deploy doesn't.
+        try:
+            get_job_image_store().ensure_exists()
+            logger.info("bucket %s is ready", settings.compute_image_s3_bucket)
+        except StorageUnavailableError as exc:
+            logger.warning("the storage for images isn't ready: %s", exc)
 
 
 if __name__ == "__main__":

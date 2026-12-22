@@ -25,6 +25,7 @@ __all__ = [
     "StorageError",
     "StorageUnavailableError",
     "get_compute_store",
+    "get_job_image_store",
     "get_object_store",
 ]
 
@@ -49,3 +50,25 @@ def get_compute_store() -> ObjectStore:
     if settings.s3_mode == "fake":
         return FakeObjectStore()
     return S3ObjectStore(settings, bucket=settings.compute_s3_bucket)
+
+
+@lru_cache
+def get_job_image_store() -> ObjectStore:
+    """Where Krater keeps the images it runs jobs from (`krater.compute.image_import`, `krater.compute.image_copy`):
+    the compute bucket, unless images have a bucket or a whole S3 service of their own."""
+    settings = get_settings()
+    endpoint = settings.compute_image_s3_endpoint_url
+    own_bucket = settings.compute_image_s3_bucket not in ("", settings.compute_s3_bucket)
+    if settings.s3_mode == "fake" or not (endpoint or own_bucket):
+        return get_compute_store()
+    if endpoint:
+        settings = settings.model_copy(
+            update={
+                "s3_endpoint_url": endpoint,
+                "s3_public_endpoint_url": settings.compute_image_s3_public_endpoint_url or endpoint,
+                "s3_region": settings.compute_image_s3_region,
+                "s3_access_key_id": settings.compute_image_s3_access_key_id,
+                "s3_secret_access_key": settings.compute_image_s3_secret_access_key,
+            }
+        )
+    return S3ObjectStore(settings, bucket=settings.compute_image_s3_bucket)

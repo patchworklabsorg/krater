@@ -140,6 +140,13 @@ class S3ObjectStore:
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not set up bucket {self._bucket!r}: {exc}") from exc
 
+    def ensure_exists(self) -> None:
+        """Create the bucket if it's missing, and change nothing about one that is there."""
+        try:
+            self._ensure_bucket_exists()
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageUnavailableError(f"could not set up bucket {self._bucket!r}: {exc}") from exc
+
     def _ensure_bucket_exists(self) -> None:
         try:
             self._internal.head_bucket(Bucket=self._bucket)

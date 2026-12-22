@@ -11,7 +11,7 @@ import pytest
 from krater.compute.launch import bootstrap_script
 from krater.lambda_cloud.launch import CONTAINER, create_request, user_data
 from krater.lambda_cloud.types import LaunchRequest
-from krater.providers.launch import Launch
+from krater.providers.launch import ImageLogin, Launch
 
 SHA = "a" * 64
 TOKEN = "job-token-5f4e3d2c1b"
@@ -87,3 +87,34 @@ def test_the_script_is_valid_sh() -> None:
     result = subprocess.run(["sh", "-n"], input=user_data(_launch()), capture_output=True, text=True, check=False)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_a_private_image_is_pulled_with_a_login_that_isnt_kept(tmp_path) -> None:
+    """Runs the pull part of the script with a stand-in `docker` that records its arguments and standard input."""
+    login = ImageLogin("krater.example.org", "abc", "kpull_secret")
+    script = user_data(_launch(login=login))
+    assert [line for line in script.splitlines() if "kpull_secret" in line] == [
+        "until printf %s 'kpull_secret' | docker login -u abc --password-stdin krater.example.org && "
+        "docker pull ghcr.io/example/train:1; do"
+    ]
+    assert "docker login" not in user_data(_launch())
+
+    calls = tmp_path / "calls"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        f"""#!/bin/sh
+echo "$DOCKER_CONFIG|$*" >> {calls}
+if [ "$1" = login ]; then mkdir -p "$DOCKER_CONFIG"; cat > "$DOCKER_CONFIG/config.json"; fi
+"""
+    )
+    docker.chmod(0o755)
+    home, log = tmp_path / "krater", tmp_path / "log"
+    script = script.replace("/root/krater", str(home)).replace("/var/log/krater-launch.log", str(log))
+    subprocess.run(["sh"], input=script, env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, text=True, check=True)
+
+    said = calls.read_text().splitlines()
+    assert f"{home}/docker|login -u abc --password-stdin krater.example.org" in said
+    assert f"{home}/docker|pull ghcr.io/example/train:1" in said
+    assert said[-1].startswith("|run -d")  # without the login's folder
+    assert not (home / "docker").exists()
+    assert "kpull_secret" not in calls.read_text() + log.read_text()

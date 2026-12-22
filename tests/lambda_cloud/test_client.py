@@ -7,6 +7,7 @@ import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import httpx
 import pytest
 
 from krater.config import Settings
@@ -452,3 +453,15 @@ def test_cpu_only_searches_find_cpu_types(client: LambdaClient) -> None:
     assert cpu.on_demand_price == Decimal("0.20")
     assert client.search_offers(OfferQuery(rental_type="ondemand", num_gpus=0, min_cpu_cores=8)) == []
     assert client.search_offers(OfferQuery(rental_type="ondemand", num_gpus=0, gpu_names=("A10",))) == []
+
+
+def test_a_pull_login_in_lambdas_words_is_hidden() -> None:
+    said = "bad user_data: docker login -p kpull_s3cr-et_1"
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": said, "message": said}})
+
+    client = LambdaClient("k", ssh_key_name="k", http_client=httpx.Client(transport=httpx.MockTransport(refuse)))
+    with pytest.raises(LambdaRequestFailedError) as refused:
+        client.list_instances()
+    assert "s3cr-et" not in str(refused.value) and "s3cr-et" not in refused.value.error

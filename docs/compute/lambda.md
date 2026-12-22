@@ -103,6 +103,9 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
   ([base images](https://docs.lambda.com/products/instances/base-images/),
   [Lambda Stack](https://lambda.com/lambda-stack-deep-learning-software): CUDA toolkit 12.8, container toolkit
   1.18.1). The driver version isn't published: a live machine answers it.
+- **The pull login.** With image imports on, the launch script pulls Patchwork's private copy: `docker login` through
+  standard input, into a temporary Docker configuration that is deleted after the pull. Not yet run on a real Lambda
+  machine ([images.md](images.md#private-pulls)).
 - **Shutdown doesn't stop billing.** Lambda says `sudo shutdown` leaves the machine billed; only terminate ends it
   ([terminating](https://docs.lambda.com/products/instances/terminating-instance/)). So a self-stop has to terminate
   through the API.

@@ -171,6 +171,11 @@ Production runs `hosts/weft/krater-production.nix` with compute off, and ships b
   | `krater.example.org` | the portal, Slack's endpoint and the runner API | `KRATER_DOMAIN` |
   | `storage.krater.example.org` | screenshot uploads and thumbnails, machines' checkpoints | `KRATER_S3_DOMAIN` |
 
+  With image imports on, machines pull their images through the portal and a second storage, which needs a public name
+  too. Its name must not be below the portal's: use `krater-images.example.org`, not `images.krater.example.org`, or
+  see `KRATER_COMPUTE_IMAGE_REGISTRY_HOST`
+  ([images.md](../compute/images.md#private-pulls)).
+
   Leave `KRATER_S3_DOMAIN` unset if storage lives with a hosted provider (R2, B2 or S3). Its `*.localhost` default keeps
   that site unserved.
 - **Ports 80 and 443** open to the internet. Let's Encrypt needs port 80 to issue certificates.

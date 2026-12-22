@@ -148,6 +148,9 @@ _PARTNER_PREFIX = "/partner/"
 #: The CLI's API, every method: each request is checked with Weave (cached a minute), so this also shields Weave.
 _API_LIMIT = RateLimit(capacity=120, per_seconds=60)
 _API_PREFIX = "/api/"
+#: Machines pulling their images: up to two requests a layer, and up to 127 layers. Keyed by IP, as runners are.
+_IMAGES_LIMIT = RateLimit(capacity=1200, per_seconds=60)
+_IMAGES_PREFIX = "/v2/"
 
 _AUTH_PATHS = frozenset({"/login", "/auth/callback"})
 _SLACK_PATH = "/slack/interactions"
@@ -166,6 +169,8 @@ def _classify(request: Request) -> tuple[str, RateLimit, bool] | None:
         return "runner", _RUNNER_LIMIT, True
     if path.startswith(_PARTNER_PREFIX):
         return "partner", _RUNNER_LIMIT, True
+    if path.startswith(_IMAGES_PREFIX):
+        return "images", _IMAGES_LIMIT, True
     if path.startswith(_API_PREFIX):
         return "api", _API_LIMIT, True
     if method == "POST":

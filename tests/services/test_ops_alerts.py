@@ -206,11 +206,25 @@ def test_jobs_stuck_behind_a_lock_open_an_alert(db_session: Session) -> None:
     assert "cleared" in _texts(slack)[-1]
 
 
+def _started(db_session: Session, job_id: int, at: datetime) -> None:
+    event = sa.text("INSERT INTO procrastinate_events (job_id, type, at) VALUES (:id, 'started', :at)")
+    db_session.execute(event, {"id": job_id, "at": at})
+
+
+def test_an_image_import_that_runs_past_its_limits_opens_an_alert(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    _job(db_session, "image_import", "todo", NOW - timedelta(hours=1))
+    running = _job(db_session, "image_import", "doing", NOW - timedelta(hours=8))
+    _started(db_session, running, NOW - timedelta(hours=8))
+    assert _watch(db_session, FakeSlackClient(), NOW) == ["jobs_waiting"]
+
+
 def test_an_image_import_waiting_behind_a_long_build_is_normal(db_session: Session) -> None:
     _fresh_prices(db_session)
     slack = FakeSlackClient()
     _job(db_session, "image_import", "todo", NOW - timedelta(hours=1))
     running = _job(db_session, "image_import", "doing", NOW - timedelta(hours=2))
+    _started(db_session, running, NOW - timedelta(hours=2))
     assert _watch(db_session, slack, NOW) == []
 
     # With none running, no worker takes the `images` queue.

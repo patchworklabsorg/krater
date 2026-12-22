@@ -35,6 +35,7 @@ from krater.models.enums import (
 from krater.models.gpu_price import GpuPrice
 from krater.models.gpu_price_sample import GpuPriceSample
 from krater.models.held_grant import HeldGrant
+from krater.models.image_copy import ImageCopy
 from krater.models.image_fact import ImageFact
 from krater.models.image_import import ImageImport
 from krater.models.image_inspection import ImageInspection
@@ -84,6 +85,7 @@ __all__ = [
     "GpuPrice",
     "GpuPriceSample",
     "HeldGrant",
+    "ImageCopy",
     "ImageFact",
     "ImageImport",
     "ImageInspection",

@@ -74,10 +74,16 @@ def latest_credit(session: Session, provider: str | None = None) -> ProviderAcco
 
 
 def record_storage(
-    session: Session, compute_store: ObjectStore, image_store: ObjectStore | None, *, now: datetime
+    session: Session,
+    compute_store: ObjectStore,
+    image_store: ObjectStore | None,
+    job_image_store: ObjectStore | None = None,
+    *,
+    now: datetime,
 ) -> int:
     """Count every object in the compute bucket by project, and the image bucket as one scope, replacing the last
-    count. Returns the total bytes. The caller commits."""
+    count. `job_image_store` is the bucket of the images jobs run from, when it isn't the compute bucket. Returns the
+    total bytes. The caller commits."""
     known = set(session.scalars(sa.select(Project.id)))
     counts: dict[str, list] = {}  # scope -> [project_id, bytes, objects]
 
@@ -101,6 +107,10 @@ def record_storage(
     if image_store is not None:
         for item in image_store.list_prefix(""):
             add(SCOPE_IMAGES, None, item.size_bytes)
+
+    if job_image_store is not None:
+        for item in job_image_store.list_prefix(""):
+            add(SCOPE_COMPUTE_OTHER, None, item.size_bytes)
 
     session.execute(sa.delete(StorageUsage))
     for scope, (project_id, size, objects) in counts.items():

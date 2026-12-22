@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -91,9 +93,11 @@ class Settings(BaseSettings):
     # admin inspects is what ran. Off until a real rental shows the provider pulls a digest reference
     # (docs/compute/images.md); Krater records the digest either way.
     compute_pin_image_digest: bool = False
-    # Build an Apptainer SIF from the image of each job on a provider that runs only SIF files, into the private compute
-    # bucket (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: such providers
-    # take no jobs. The worker that runs the `images` queue needs apptainer.
+    # Run every job from Patchwork's private copy of its image (docs/compute/images.md "One image for every provider"):
+    # an Apptainer SIF for a provider that runs only SIF files (krater.compute.image_import), and the image itself for
+    # Vast and Lambda (krater.compute.image_copy), which pull it from Krater with a login per machine. Off: Vast and
+    # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
+    # apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
     # Where the import pulls and builds; a CUDA image needs about five times its compressed size free. Blank: the
     # system's temporary folder.
@@ -106,10 +110,32 @@ class Settings(BaseSettings):
     compute_image_work_max_files: int = Field(default=1_000_000, ge=1)
     compute_image_work_min_free_files: int = Field(default=500_000, ge=0)
     # Set both, and only on the import worker: in production, imports run nowhere else. The address of Krater's egress
-    # proxy (krater.egress_proxy), which only the build tool uses, and that this worker has no other way out. Krater
+    # proxy (krater.egress_proxy), which only image imports use, and that this worker has no other way out. Krater
     # proves both before each build (krater.compute.egress_guard).
     compute_image_egress_guarded: bool = False
     compute_image_egress_proxy: str = ""
+    # The share of the store that images never fill, so that running jobs can always save checkpoints and outputs
+    # (krater.compute.image_room).
+    compute_image_reserve_percent: int = Field(default=40, ge=0, le=99)
+    # The biggest image Krater imports, in compressed GB.
+    compute_image_max_gb: int = Field(default=30, ge=1)
+    # The most machines that pull their image from Krater at once: every layer goes out over the storage's own upload
+    # link, and a machine has 30 minutes for its image. Further jobs wait in the queue.
+    compute_image_max_pulls: int = Field(default=3, ge=1)
+    # The host name (and port) that machines pull images from, when it isn't the one of `compute_runner_url`. The
+    # storage's public host must not be the same or below it: Docker sends its login along to such a host when it
+    # follows the registry's redirect (`_storage_gets_no_pull_login`). Only `/v2/` has to reach the portal there.
+    compute_image_registry_host: str = ""
+    # A bucket of its own for images. Blank: `images/` in the compute bucket. With an endpoint it is on another S3
+    # service, so images take no space from checkpoints: then it needs its own keys and size. A blank public endpoint
+    # is the same as the endpoint. `krater.storage.ensure_bucket` makes the bucket if it's missing.
+    compute_image_s3_bucket: str = ""
+    compute_image_s3_endpoint_url: str = ""
+    compute_image_s3_public_endpoint_url: str = ""
+    compute_image_s3_region: str = "us-east-1"
+    compute_image_s3_access_key_id: str = ""
+    compute_image_s3_secret_access_key: str = ""
+    compute_image_store_capacity_gb: int = 0
     # The runner binary the portal serves and the worker checksums (built by the Dockerfile's runner stage).
     compute_runner_binary_path: str = "/app/runner/dist/krater-runner-linux-amd64"
     # How long Krater keeps the minute-by-minute resource use runners report (krater.compute.metrics), in days.
@@ -330,6 +356,45 @@ class Settings(BaseSettings):
         # to, so turn pinning on first (docs/compute/images.md, "Before turning pinning on").
         if self.compute_image_imports and not self.compute_pin_image_digest:
             raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
+        return self
+
+    @model_validator(mode="after")
+    def _storage_gets_no_pull_login(self) -> Settings:
+        # Go's HTTP client, which Docker 29 uses, drops the Authorization header on a redirect to another host, but
+        # keeps it when that is the same host or a subdomain. Storage would get a machine's login, and an S3 service
+        # that sees both a login and a presigned URL refuses the request.
+        if not self.compute_image_imports or self.s3_mode != "live":
+            return self
+        if self.compute_image_registry_host and not re.fullmatch(
+            r"[A-Za-z0-9.-]+(:\d+)?", self.compute_image_registry_host
+        ):
+            raise ValueError("KRATER_COMPUTE_IMAGE_REGISTRY_HOST is a host name, with no https:// and no path")
+        own = self.compute_image_s3_public_endpoint_url or self.compute_image_s3_endpoint_url
+        public = own or self.s3_public_endpoint_url
+        runner = self.compute_image_registry_host or urlsplit(self.compute_runner_url or self.base_url).netloc
+        storage, registry = urlsplit(public).hostname or "", urlsplit(f"//{runner}").hostname or ""
+        if registry not in ("localhost", "127.0.0.1") and f".{storage}".endswith(f".{registry}"):
+            raise ValueError(
+                f"KRATER_COMPUTE_IMAGE_IMPORTS: machines would pull images from {registry} and be sent on to {storage} "
+                "with their login. Set KRATER_COMPUTE_IMAGE_REGISTRY_HOST to a host name that storage isn't below."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _image_service_is_complete(self) -> Settings:
+        # Without this, a missing key would send the main storage's own login to another service.
+        needed = (
+            self.compute_image_s3_bucket,
+            self.compute_image_s3_access_key_id,
+            self.compute_image_s3_secret_access_key,
+        )
+        if self.compute_image_s3_public_endpoint_url and not self.compute_image_s3_endpoint_url:
+            raise ValueError("KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL needs KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL")
+        if self.compute_image_s3_endpoint_url and not all(needed):
+            raise ValueError(
+                "KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL needs KRATER_COMPUTE_IMAGE_S3_BUCKET, _ACCESS_KEY_ID and "
+                "_SECRET_ACCESS_KEY"
+            )
         return self
 
     @property

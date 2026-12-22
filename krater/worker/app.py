@@ -16,6 +16,7 @@ import procrastinate
 
 from krater import net_errors, providers
 from krater.compute import checkpoint_watch, egress_guard
+from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
@@ -50,7 +51,7 @@ from krater.services import (
 from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
-from krater.storage import StorageError, get_compute_store, get_object_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store
 from krater.weave import WeaveUnavailableError, get_weave_client
 
 logger = logging.getLogger(__name__)
@@ -401,7 +402,10 @@ def compute_storage_cleanup(timestamp: int) -> None:
             pruned = compute_storage.prune_code_inputs(session, store, now=now)
             if pruned:
                 logger.info("krater compute_storage_cleanup: deleted %d unused code folders", pruned)
-        compute_watch.record_storage(session, store, get_object_store(), now=now)
+        # Images on a service of their own take no space from this store.
+        images = get_job_image_store()
+        shared = images is not store and not get_settings().compute_image_s3_endpoint_url
+        compute_watch.record_storage(session, store, get_object_store(), images if shared else None, now=now)
         session.commit()
     except StorageError as exc:
         logger.exception("krater.compute_storage_cleanup failed")
@@ -455,10 +459,11 @@ IMAGE_IMPORT_LOCK = "image_import"
     name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK, pass_context=True
 )
 def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
-    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: build the next waiting SIF
-    (`krater.compute.image_import`). On its own `images` queue, which the import worker serves (docker-compose.yml), so
-    a long build never holds up the scheduler. In production it runs only there, behind the egress proxy, and each
-    build starts by proving that. A worker that is stopping stops its build, and the import waits for the next one."""
+    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: make the next waiting copy of a job's image
+    (`krater.compute.image_copy`) and build the next waiting SIF (`krater.compute.image_import`). On its own `images`
+    queue, which the import worker serves (docker-compose.yml), so long work never holds up the scheduler. In production
+    it runs only there, behind the egress proxy, and each copy and build starts by proving that. A worker that is
+    stopping stops its work, and the image waits for the next one."""
     del timestamp
     settings = get_settings()
     if not settings.compute_image_imports:
@@ -485,21 +490,45 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
     session = get_sessionmaker()()
     try:
         with folder:
-            row = compute_image_import.run_next(
+            store = get_job_image_store()
+            registry = registry_behind_proxy(proxy) if guarded else get_registry()
+
+            def clock() -> datetime:
+                return datetime.now(UTC)
+
+            try:
+                compute_image_import.abort_unfinished_uploads(store)
+            except StorageError as exc:
+                logger.warning("krater.image_import: couldn't abort unfinished uploads (%s)", type(exc).__name__)
+            copied = compute_image_copy.run_next(
+                session,
+                store,
+                registry,
+                settings,
+                clock=clock,
+                prepare=prepare,
+                should_stop=context.should_abort,
+            )
+            # The alert goes to Slack, so it names the row, never the image or the tool's words.
+            if copied is not None and copied.state == IMPORT_FAILED:
+                _report_failure(
+                    "image_import",
+                    f"Copy {copied.id} for project {copied.project_id} failed. Its error is in `image_copies`.",
+                )
+            built = compute_image_import.run_next(
                 session,
                 compute_image_import.builder_for(settings, should_stop=context.should_abort),
-                get_compute_store(),
-                registry_behind_proxy(proxy) if guarded else get_registry(),
+                store,
+                registry,
                 settings,
-                clock=lambda: datetime.now(UTC),
+                clock=clock,
                 prepare=prepare,
             )
-        if row is not None and row.state == IMPORT_FAILED:
-            # The alert goes to Slack, so it names the import, never the image or the tool's words.
-            _report_failure(
-                "image_import",
-                f"Import {row.id} for project {row.project_id} failed. Its error is in `image_imports`.",
-            )
+            if built is not None and built.state == IMPORT_FAILED:
+                _report_failure(
+                    "image_import",
+                    f"Import {built.id} for project {built.project_id} failed. Its error is in `image_imports`.",
+                )
     except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
         logger.error("krater.image_import: %s", exc)
         session.rollback()

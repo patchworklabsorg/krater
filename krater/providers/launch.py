@@ -2,8 +2,27 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
+
+#: Every pull login's password starts with it, so that `hide_logins` finds one in a provider's words.
+LOGIN_PREFIX = "kpull_"
+_LOGIN = re.compile(re.escape(LOGIN_PREFIX) + r"[A-Za-z0-9_-]+")
+
+
+def hide_logins(text: str) -> str:
+    """`text` without any pull login: a provider may repeat the `docker login` it ran, and Krater keeps its words."""
+    return _LOGIN.sub(LOGIN_PREFIX + "[hidden]", text)
+
+
+@dataclass(frozen=True)
+class ImageLogin:
+    """What a machine needs for `docker login`, to pull its job's image (`krater.compute.pull_login`)."""
+
+    host: str
+    user: str
+    password: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,8 @@ class Launch:
     num_gpus: int = 1
     #: The job's project, by id, for a provider whose machines keep a folder per project (partner compute).
     project_id: str | None = None
+    #: How the machine signs in to pull `image`, when it is Patchwork's private copy. `None`: without a login.
+    login: ImageLogin | None = None
 
     def __repr__(self) -> str:
         # `env` carries the runner's token; never put values in a repr or a log line.

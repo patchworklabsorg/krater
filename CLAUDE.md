@@ -88,6 +88,9 @@ tests/             mirrors krater/ layout
 - **All Vast access goes through `krater.vast`**, and only from the worker: the organization's Vast key never
   reaches the portal or a member's machine. Every Vast path ends with a slash (without it Vast answers 308 and does
   nothing); see `docs/compute/vast-api.md`.
+- **Job images stay private.** SIFs and image copies go through `krater.storage.get_job_image_store()`, under
+  `image_import.project_prefix`, only after `image_import.require_private` and `image_room` allow it; a machine pulls with its
+  own login (`krater.compute.pull_login`), which is never logged or stored in plain text (`docs/compute/images.md`).
 - **Events for Quilt go through the outbox.** A service that changes a project's status, title, ledger or spend
   calls `krater.services.quilt_events.sync_project` in the same transaction. Never post to Quilt from a request.
 - **Archives go through `stash_archives`.** A service that submits a revision calls

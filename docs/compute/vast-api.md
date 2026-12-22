@@ -59,6 +59,9 @@ $0.019 in all.
 - **Entrypoint override works.** In `args` mode Vast's `onstart` field is the container's entrypoint: Krater sends
   `runtype: "args"`, `onstart: "sh"`, `args: ["-c", script]`, and both `alpine:3.20` (no ENTRYPOINT) and
   `nginx:1.27-alpine` (ENTRYPOINT `/docker-entrypoint.sh`) ran the member's command. Members' own images work.
+- **`image_login`** in the create request (`-u USER -p PASSWORD HOST`) is how Vast pulls from a registry with a login.
+  Krater sends one with image imports on. From Vast's documentation, not yet tried on a real machine: the staging check
+  is in [images.md](images.md#private-pulls).
 - **A create can answer 200 with `{"success": false}` and no message, and rent the machine anyway.** It happened
   twice in a row for one job, then not again. Krater treats such an answer as unconfirmed and finds the machine by
   its label on the next pass, like a lost answer (a 4xx is still a refusal). That path is tested against FakeVast

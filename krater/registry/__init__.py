@@ -73,6 +73,10 @@ MAX_MANIFEST_BYTES = 1 << 20
 MAX_CONFIG_BYTES = 8 << 20
 MAX_TOKEN_BYTES = 64 << 10
 MAX_REDIRECTS = 5
+#: Docker allows at most 127 layers; the config is one more.
+MAX_BLOBS = 128
+#: BuildKit writes one attestation manifest for each platform.
+MAX_ATTESTATIONS = 4
 
 _HOST_RE = re.compile(r"^([a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?\Z")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -221,10 +225,43 @@ class Registry(Protocol):
         for a tool that fetches the image itself (`krater.compute.image_import`)."""
         ...
 
+    def pull_manifests(self, image: str) -> PulledImage:
+        """The exact manifests a linux/amd64 machine reads for `image` (pinned by digest), and the blobs they name."""
+        ...
+
+    def download_blob(
+        self, image: str, blob: Blob, path: str, *, deadline: float, going: Callable[[], None] = lambda: None
+    ) -> None:
+        """Write one of `image`'s blobs to `path`, checked against its digest and size. `deadline` is a
+        `time.monotonic()` value. `going` runs at each piece, and what it raises ends the download."""
+        ...
+
 
 Resolver = Callable[[str], list[str]]
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+@dataclass(frozen=True)
+class Blob:
+    digest: str
+    size: int
+
+
+@dataclass(frozen=True)
+class PulledManifest:
+    digest: str
+    media_type: str
+    body: bytes
+
+
+@dataclass(frozen=True)
+class PulledImage:
+    """What `docker pull` on a linux/amd64 machine fetches. `manifests` starts with the one the image's digest names:
+    the index of a multi-platform image, followed by its linux/amd64 manifest and that one's attestations."""
+
+    manifests: list[PulledManifest]
+    blobs: list[Blob]
 
 
 def _system_resolve(host: str) -> list[str]:
@@ -443,6 +480,41 @@ class LiveRegistry:
                 return response, body
         raise RegistryError("The registry redirected too many times.")
 
+    def _download(
+        self, url: str, headers: dict[str, str], blob: Blob, path: str, deadline: float, going: Callable[[], None]
+    ) -> int:
+        """Stream one blob to `path`, following redirects as `_send` does. Returns the status when it isn't 200."""
+        for _ in range(MAX_REDIRECTS + 1):
+            addresses = _require_public(url, self._resolve)
+            _in_time(deadline)
+            with self._open("GET", url, headers, deadline, addresses) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise RegistryError("The registry redirected without saying where.")
+                    url = urljoin(url, location)
+                    headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+                    continue
+                if response.status_code != 200:
+                    return response.status_code
+                seen, size = hashlib.sha256(), 0
+                with open(path, "wb") as file:
+                    # Raw bytes: a layer is stored compressed, and its digest is of what is stored. No chunk size: httpx
+                    # would hold bytes back until it had that many, and the checks here would wait with them.
+                    for chunk in response.iter_raw():
+                        _in_time(deadline)
+                        going()
+                        size += len(chunk)
+                        if size > blob.size:
+                            raise RegistryError("A layer is bigger than the image's manifest says.")
+                        seen.update(chunk)
+                        file.write(chunk)
+                _in_time(deadline)
+                if size != blob.size or f"sha256:{seen.hexdigest()}" != blob.digest:
+                    raise RegistryError("A layer doesn't match its digest.")
+                return 200
+        raise RegistryError("The registry redirected too many times.")
+
     def _token(self, challenge: dict[str, str], ref: ImageRef, deadline: float) -> str:
         realm = challenge.get("realm")
         if not realm:
@@ -551,6 +623,79 @@ class LiveRegistry:
             platform_digest, manifest, _ = self._manifest(ref, wanted["digest"], deadline)
         return digest, platform_digest, manifest
 
+    def pull_manifests(self, image: str) -> PulledImage:
+        ref = parse_reference(image)
+        if not ref.digest:
+            raise RegistryError("Only an image pinned by digest can be copied.")
+        manifests = [self._pulled_manifest(ref, ref.digest)]
+        _, platform_digest, _ = self._platform_manifest(ref, time.monotonic() + ANSWER_SECONDS)
+        if platform_digest is not None:
+            index = json.loads(manifests[0].body)
+            # Docker 29 also reads the build's attestations (provenance, SBOM) of the platform it pulls, and fails the
+            # pull when it can't: they are entries that name that platform's manifest.
+            attestations = [
+                each.get("digest")
+                for each in index.get("manifests", [])
+                if isinstance(each, dict)
+                and (each.get("annotations") or {}).get("vnd.docker.reference.digest") == platform_digest
+            ]
+            if len(attestations) > MAX_ATTESTATIONS:  # Docker would ask for the ones left out, and fail
+                raise RegistryError(f"The image has more than {MAX_ATTESTATIONS} attestations.")
+            for digest in [platform_digest, *attestations]:
+                if not isinstance(digest, str) or not _DIGEST_RE.match(digest):
+                    raise RegistryError("The image's index names a manifest Krater can't read.")
+                manifests.append(self._pulled_manifest(ref, digest))
+        blobs: dict[str, Blob] = {}
+        for manifest in manifests[1:] or manifests:
+            blobs |= _blobs(json.loads(manifest.body))
+        return PulledImage(manifests, list(blobs.values()))
+
+    def _pulled_manifest(self, ref: ImageRef, digest: str) -> PulledManifest:
+        response, body = self._registry_request(
+            "GET",
+            ref,
+            f"manifests/{digest}",
+            accept=", ".join(MANIFEST_TYPES),
+            limit=MAX_MANIFEST_BYTES,
+            deadline=time.monotonic() + ANSWER_SECONDS,
+        )
+        if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+            raise RegistryError("The registry's manifest doesn't match its digest.")
+        try:
+            media_type = json.loads(body).get("mediaType") or response.headers.get("content-type", "").split(";")[0]
+        except (ValueError, AttributeError):
+            raise RegistryError("The registry's manifest isn't JSON.") from None
+        if media_type not in MANIFEST_TYPES:
+            raise RegistryError("The image's manifest is of a kind Krater can't copy.")
+        return PulledManifest(digest, media_type, body)
+
+    def download_blob(
+        self, image: str, blob: Blob, path: str, *, deadline: float, going: Callable[[], None] = lambda: None
+    ) -> None:
+        ref = parse_reference(image)
+        key, url = (ref.api_host, ref.repository), f"https://{ref.api_host}/v2/{ref.repository}/blobs/{blob.digest}"
+        status = None
+        for retry in (False, True):
+            if retry:  # no token yet, or it ran out during a long copy: this small request gets a fresh one
+                self._tokens.pop(key, None)
+                self._registry_request(
+                    "HEAD",
+                    ref,
+                    f"manifests/{ref.reference}",
+                    accept=", ".join(MANIFEST_TYPES),
+                    limit=0,
+                    deadline=time.monotonic() + ANSWER_SECONDS,
+                )
+            headers = {}
+            if key in self._tokens:
+                headers["Authorization"] = f"Bearer {self._tokens[key]}"
+            status = self._download(url, headers, blob, path, deadline, going)
+            if status == 200:
+                return
+            if status != 401:
+                break
+        raise RegistryError(f"{ref.registry} answered {status} for a layer.")
+
     def image_size(self, image: str) -> int:
         """The linux/amd64 image's compressed size in bytes: the sum of its layers, from the manifest only."""
         ref = parse_reference(image)
@@ -588,6 +733,21 @@ def _platform(entry: dict) -> tuple[str, str] | None:
     platform = entry.get("platform")
     names = (platform.get("os"), platform.get("architecture")) if isinstance(platform, dict) else (None, None)
     return names if all(isinstance(each, str) and _TAG_RE.match(each) for each in names) else None
+
+
+def _blobs(manifest: dict) -> dict[str, Blob]:
+    """A manifest's config and layers, by digest."""
+    blobs = {}
+    for item in [manifest.get("config"), *(manifest.get("layers") or [])]:
+        digest, size = (item or {}).get("digest"), (item or {}).get("size")
+        if not isinstance(digest, str) or not _DIGEST_RE.match(digest) or type(size) is not int or size < 0:
+            raise RegistryError("The image's manifest names a layer Krater can't read.")
+        if item.get("urls"):
+            raise RegistryError("The image has a layer that its registry doesn't hold.")
+        blobs[digest] = Blob(digest, size)
+    if len(blobs) > MAX_BLOBS:
+        raise RegistryError(f"The image has more than {MAX_BLOBS - 1} layers.")
+    return blobs
 
 
 def _layers_size(manifest: dict) -> int:
@@ -651,6 +811,24 @@ class FakeRegistry:
         #: Registry hosts `check_host` refuses.
         self.unsafe: set[str] = set()
         self.calls: list[tuple[str, str]] = []
+        #: What `pull_manifests` answers, by pinned image, and each blob's bytes by digest.
+        self.images: dict[str, PulledImage] = {}
+        self.blobs: dict[str, bytes] = {}
+
+    def pull_manifests(self, image: str) -> PulledImage:
+        if self.fail:
+            raise RegistryError(self.fail)
+        if image not in self.images:
+            raise RegistryError(f"No such image: {image}.")
+        return self.images[image]
+
+    def download_blob(
+        self, image: str, blob: Blob, path: str, *, deadline: float, going: Callable[[], None] = lambda: None
+    ) -> None:
+        going()
+        self.calls.append(("blob", blob.digest))
+        with open(path, "wb") as file:
+            file.write(self.blobs[blob.digest])
 
     def check_host(self, image: str) -> None:
         host = parse_reference(image).registry
@@ -697,8 +875,8 @@ _scheduler: LiveRegistry | None = None
 
 
 def get_registry() -> Registry:
-    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it). It always
-    checks a host's addresses itself: only an import leaves that to the egress proxy."""
+    """The registry client the portal uses, and image imports where no egress proxy is set (a FastAPI dependency; tests
+    override it). It always checks a host's addresses itself: only an import leaves that to the egress proxy."""
     global _live
     if _live is None:
         _live = LiveRegistry()

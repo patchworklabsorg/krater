@@ -20,6 +20,7 @@ from typing import Any
 
 from krater.providers import gpus
 from krater.providers import types as neutral
+from krater.providers.launch import hide_logins
 from krater.providers.money import MICROUSD_PER_USD, microusd_to_usd, usd_to_microusd
 from krater.providers.phase import Phase
 from krater.providers.types import (
@@ -248,6 +249,8 @@ class CreateInstance:
     #: Ask Vast to refuse, rather than create a stopped instance, when the machine can't start it at once. Vast's
     #: default is false for an interruptible rental (`cancel_unavail` in its create reference).
     cancel_unavail: bool = False
+    #: `docker login` arguments for a private image (`image_login` in Vast's create reference). Holds a password.
+    image_login: str | None = None
 
     def __post_init__(self) -> None:
         if self.onstart is not None and len(self.onstart) > ONSTART_MAX_CHARS:
@@ -276,10 +279,13 @@ class CreateInstance:
             body["runtype"] = self.runtype
         if self.cancel_unavail:
             body["cancel_unavail"] = True
+        if self.image_login is not None:
+            body["image_login"] = self.image_login
         return body
 
     def __repr__(self) -> str:
-        # `env` carries member secrets (an HF token); never put their values in a repr or a log line.
+        # `env` carries member secrets (an HF token) and `image_login` a password; never put their values in a repr or
+        # a log line.
         return (
             f"CreateInstance(image={self.image!r}, disk_gb={self.disk_gb}, label={self.label!r}, "
             f"bid_price={self.bid_price}, env_keys={sorted(self.env)}, ports={self.ports})"
@@ -339,7 +345,7 @@ class Instance(neutral.Instance):
             phase=_phase(actual_status, intended_status),
             stopping="running" not in (intended_status, cur_state),
             status=actual_status,
-            status_msg=raw.get("status_msg"),
+            status_msg=hide_logins(raw["status_msg"]) if isinstance(raw.get("status_msg"), str) else None,
             machine_id=_id(raw.get("machine_id")),
             ssh_host=raw.get("ssh_host"),
             ssh_port=_int(raw.get("ssh_port")),

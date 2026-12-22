@@ -24,7 +24,7 @@ from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
 from krater.storage import StorageUnavailableError
 from krater.storage.fake import FakeObjectStore
-from tests.compute.conftest import current_weave, new_project
+from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, RUNNER_SHA, _events, _instance
 
 DIGEST = "sha256:" + "d" * 64
@@ -35,6 +35,7 @@ SETTINGS = Settings(
     compute_max_hourly_cost_cents=500,
     compute_image_imports=True,
     compute_pin_image_digest=True,
+    compute_store_capacity_gb=100,
 )
 DETAILS = ImageDetails(
     digest=DIGEST, platform_digest=None, platform="linux/amd64", created=None, size_bytes=0, layers=0
@@ -157,42 +158,28 @@ def test_a_projects_jobs_on_one_digest_share_one_import(
     assert row.project_id == project.id and row.needs_sif is True
 
 
-def test_another_project_never_gets_a_projects_sif(db_session, member, project, registry, imports_on) -> None:  # noqa: F811
-    other = new_project(db_session, member, title="Other", write_up="w", budget_requested_cents=10_000)
-    mine = image_import.request(db_session, project.id, IMAGE, DIGEST, now=NOW)
+def test_another_project_never_gets_a_projects_sif(
+    db_session,
+    member,
+    project,
+    other_project,
+    registry,
+    sif_cloud,
+    imports_on,  # noqa: F811
+) -> None:
+    mine = _submit(db_session, member, project, registry).image_import
     _import(db_session, registry)
     assert mine.state == IMPORT_READY
 
     # The same digest, named by someone who may only have seen it written down.
-    theirs = image_import.request(db_session, other.id, f"ghcr.io/mallory/x@{DIGEST}", DIGEST, now=NOW)
+    registry.add(f"ghcr.io/mallory/x@{DIGEST}", DETAILS)
+    theirs = _submit(db_session, member, other_project, registry, image=f"ghcr.io/mallory/x@{DIGEST}").image_import
 
     assert theirs.id != mine.id and theirs.state == IMPORT_PENDING and theirs.sif_key is None
     builder = image_import.FakeBuilder()
     _import(db_session, registry, builder)
     assert builder.builds == [f"ghcr.io/mallory/x@{DIGEST}"]  # from their own source, never from the stored SIF
     assert theirs.sif_key != mine.sif_key
-
-
-# -- Docker providers run the image as named ---------------------------------------------------------------
-
-
-def test_a_docker_providers_job_runs_its_own_image_by_digest(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
-) -> None:
-    job = _submit(db_session, member, project, registry, provider="vast")
-    assert job.image_import_id is None
-    assert db_session.scalar(sa.select(sa.func.count()).select_from(ImageImport)) == 0
-
-    _pass(db_session, fake, registry, provider="vast")
-
-    instance = _instance(db_session, job)
-    assert fake.instances[instance.provider_instance_id]["image"] == PINNED
 
 
 # -- The import --------------------------------------------------------------------------------------------
@@ -212,7 +199,8 @@ def test_the_import_builds_the_sif_into_the_private_bucket(
     row = _import(db_session, registry, builder, store)
 
     assert row.state == IMPORT_READY and builder.builds == [PINNED]
-    assert row.sif_key == f"images/{project.id}/{'d' * 64}/{row.sif_sha256}.sif"
+    assert row.sif_key == f"{image_import.project_prefix(project.id)}{'d' * 64}/{row.sif_sha256}.sif"
+    assert str(project.id) not in row.sif_key
     # The machine refuses a file whose checksum differs, so both describe exactly what is stored.
     stored = store.read_prefix(row.sif_key, 100)
     assert stored == b"a sif"

@@ -177,6 +177,9 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
         raise NotAllowed("This job has ended.")
     instance.runner_starts += 1
     instance.runner_started_at = now
+    instance.pull_token_hash = None  # the image is on the machine (`krater.compute.pull_login`)
+    if instance.pull_expires_at is not None and instance.pulled_at is None:
+        instance.pulled_at = now
     instance.last_heartbeat_at = now
     resumed = instance.attempt > 1 or instance.runner_starts > 1
     ran_before = instance.runner_starts > 1 or any(

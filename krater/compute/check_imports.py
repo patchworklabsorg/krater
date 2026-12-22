@@ -29,7 +29,7 @@ from krater.compute.egress_guard import (
 from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY, builder_for, tool_versions
 from krater.config import get_settings
 from krater.db import get_sessionmaker
-from krater.storage import get_compute_store
+from krater.storage import get_job_image_store
 
 #: The Docker host too, where the worker runs in Docker.
 ROUTES = [*OUTSIDE, ("host.docker.internal", 22)]
@@ -45,12 +45,12 @@ def database_answers() -> None:
 def bucket_is_private() -> None:
     if get_settings().s3_mode != "live":
         raise AssertionError("KRATER_S3_MODE isn't live, so there is no storage to check")
-    if not get_compute_store().refuses_anonymous_reads(PRIVACY_CHECK_KEY):
+    if not get_job_image_store().refuses_anonymous_reads(PRIVACY_CHECK_KEY):
         raise AssertionError("it answers without a login")
 
 
 def stores_a_file() -> None:
-    store, key = get_compute_store(), f"{IMAGES_PREFIX}check-imports-{uuid.uuid4()}"
+    store, key = get_job_image_store(), f"{IMAGES_PREFIX}check-imports-{uuid.uuid4()}"
     with tempfile.NamedTemporaryFile() as file:
         file.write(b"check")
         file.flush()
@@ -79,8 +79,8 @@ def main() -> int:
         ("no Docker host on its network", lambda: no_host_on_its_network(proxy)),
         *((f"the proxy refuses {host}", lambda h=host: proxy_refuses(proxy, h)) for host in INSIDE),
         ("the database answers", database_answers),
-        ("the compute bucket is private", bucket_is_private),
-        ("the compute bucket stores a file", stores_a_file),
+        ("the bucket for images is private", bucket_is_private),
+        ("the bucket for images stores a file", stores_a_file),
         *((f"builds {image}", lambda i=image: builds(i)) for image in IMAGES),
     ]
     failed = 0

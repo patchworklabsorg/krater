@@ -17,7 +17,8 @@ protocol the scheduler calls, neutral errors, and `KRATER_COMPUTE_MODE` naming t
 showed, and how Krater runs jobs there.
 
 **Images** (`krater/registry/`). The only code that talks to container registries: the digest each machine got,
-optional pinning to it, and the admin images page. See [images.md](images.md).
+optional pinning to it, and the admin images page. With image imports on, the portal is a small registry too, for
+machines pulling Patchwork's private copy of their image. See [images.md](images.md).
 
 **Settings** (`/admin/compute`). Every policy number is a global default with per-project overrides, changed with a
 reason and an audit event: reliability floor, bid margin, pause grace, move after, box idle, destroy after, data
