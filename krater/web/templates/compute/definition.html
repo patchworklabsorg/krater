@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/definitions">&larr; Definition files</a>
-    <h1>Version {{ definition.version }} <span class="badge badge--definition-{{ definition.state }}">{{ definition.state }}</span></h1>
+    <h1>Version {{ definition.version }} <span class="badge badge--definition-{{ definition.state }}">{{ definition.state | capitalize }}</span></h1>
     <p class="page-subtitle">Submitted {{ definition.created_at | when }}. sha256 <code class="break">{{ definition.content_sha256 }}</code></p>
   </div>
 </div>
@@ -48,7 +48,7 @@
     {% for job in jobs %}
       <li>
         <a href="/projects/{{ project.id }}/compute/{{ job.id }}">{{ job.name }}</a>
-        <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span>
+        <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
         {% if can_cancel_jobs %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -111,7 +111,7 @@
           {% for build in definition.builds %}
             <tr>
               <td class="nowrap">{{ build.created_at | when }}</td>
-              <td><span class="badge badge--definition-{{ build.state }}">{{ build.state }}</span>{% if build.error %}<span class="cell-sub">{{ build.error }}</span>{% endif %}</td>
+              <td><span class="badge badge--definition-{{ build.state }}">{{ build.state | capitalize }}</span>{% if build.error %}<span class="cell-sub">{{ build.error }}</span>{% endif %}</td>
               <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open %}ticket ends {{ build.expires_at | clock }}{% endif %}</td>
             </tr>
           {% endfor %}

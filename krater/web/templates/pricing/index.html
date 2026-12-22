@@ -89,7 +89,7 @@
             {% if row.on_demand_min_cents > cap_cents %}
               <tr>
                 <td colspan="{{ 7 if has_spot else 6 }}" class="field-hint table__note">
-                  Over Ganymede's default per-machine cap (${{ "%.2f"|format(cap_cents / 100) }}/hr) -- a launch
+                  Over Ganymede's default per-machine cap (${{ "%.2f"|format(cap_cents / 100) }}/hr). A launch
                   targeting this GPU will have its price capped, which may rule out every offer above.
                 </td>
               </tr>

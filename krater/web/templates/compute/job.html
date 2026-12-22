@@ -8,7 +8,7 @@
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
-    <h1>{{ job.name }} <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span></h1>
+    <h1>{{ job.name }} <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span></h1>
     {% if job.state_reason %}<p class="page-subtitle">{{ job.state_reason }}</p>{% endif %}
   </div>
   {% if has_actions %}

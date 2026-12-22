@@ -122,7 +122,7 @@ def test_a_member_uploads_in_the_browser_and_runs_it(client, login_as, allowed, 
 
     done = _post(client, form, f"{_url(allowed)}/{sent['id']}/complete", etag=['"etag"'])
     assert done.status_code == 200 and done.json()["state"] == "uploaded"
-    assert "checking" in client.get(_url(allowed)).text
+    assert "Checking" in client.get(_url(allowed)).text
     assert sent["id"] not in client.get(form).text  # not to choose yet
 
     _check(db_session, store, sent["id"])

@@ -44,7 +44,7 @@
                 <span class="cell-sub">{{ "Box" if job.kind.value == "box" else "Job" }}</span>
               </td>
               <td>
-                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span>
+                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
                 {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
               </td>
               <td class="num">
