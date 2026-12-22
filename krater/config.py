@@ -100,7 +100,8 @@ class Settings(BaseSettings):
     # apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
-    # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files.
+    # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
+    # and `compute_store_capacity_gb`.
     compute_definition_files: bool = False
     # Where the import pulls and builds; a CUDA image needs about five times its compressed size free. Blank: the
     # system's temporary folder.

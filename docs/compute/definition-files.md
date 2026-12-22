@@ -67,7 +67,7 @@ header on three routes under `/build/v1/`, and opens nothing else in Krater:
 | Route | What it does |
 | --- | --- |
 | `GET definition` | The approved text and its sha256 |
-| `POST upload` | With the size: URLs for one multipart upload to `images/<project id>/definitions/<build id>.sif` |
+| `POST upload` | With the size: URLs for one multipart upload to `images/<hash of the project id>/definitions/<build id>.sif` in the store for job images |
 | `POST complete` | With the ETags. The ticket ends here |
 
 An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
@@ -75,8 +75,16 @@ stores nothing. A `complete` that is sent again for the same build, because its 
 
 **Quota.** SIFs built from definition files count against the project's storage quota when somebody chooses to store
 more: a new build, or a member's upload of an input. They never stop a running job from saving its checkpoints, outputs
-or workspace. SIFs that Krater converted from a job's Docker image count in no quota, because the team doesn't choose
+or workspace. SIFs that Krater converted from a job's Docker image, and its private copies of those images, count in no quota, because the team doesn't choose
 them. The Files page shows both.
+
+**Room.** Images may not fill the storage that running jobs save to ([images.md](images.md), "Room for images"). So
+Krater must know the size of its storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`, or `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`
+for a service of its own). Without it, or when the storage is too full, no build starts. A SIF that doesn't fit gets 422
+at `upload`.
+
+**A lost SIF.** Before it rents a machine, Krater checks that the job's SIF is still in the storage. Krater can't build it
+again by itself, so the job fails and says that an admin must build the version again.
 
 Limit: a project can store up to its quota in SIFs and its quota again in its jobs' files, and nobody can delete a SIF
 yet. Issue #144 (retention) covers that.
@@ -123,7 +131,7 @@ repository. Partner compute is never a build machine: the file's author must not
 
 | Step | Who |
 | --- | --- |
-| 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first). The worker's `images` queue must run | Jasper (**not approved yet**) |
+| 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first), and tell Krater the size of its storage ("Room", above). The worker's `images` queue must run | Jasper (**not approved yet**) |
 | 2. Read and approve the team's file | A reviewer who isn't on the team |
 | 3. Create the VM: an empty project at the cloud provider, Ubuntu 24.04 on amd64, 4 cores, 8 GB of memory, 80 GB of disk or more, no role, no private network, no user data, one new SSH key | Jasper or Adam (**not approved yet**) |
 | 4. Press **Start a build** on the version's page. It shows the ticket and the command once | An admin who isn't on the team |

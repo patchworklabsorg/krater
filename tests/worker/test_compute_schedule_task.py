@@ -61,9 +61,11 @@ def test_compute_schedule_runs_a_pass(monkeypatch) -> None:
         assert kwargs["registry"] is scheduler_registry()  # the one that leaves a slow registry alone
         session.close.assert_called_once()
         assert kwargs["image_store"] is None  # imports are off
-        monkeypatch.setattr(get_settings(), "compute_image_imports", True)
-        compute_schedule.func(timestamp=1_791_700_000)
-        assert mock_scheduler.run_pass.call_args.kwargs["image_store"] is get_job_image_store()
+        for setting in ("compute_image_imports", "compute_definition_files"):
+            monkeypatch.setattr(get_settings(), setting, True)
+            compute_schedule.func(timestamp=1_791_700_000)
+            assert mock_scheduler.run_pass.call_args.kwargs["image_store"] is get_job_image_store()
+            monkeypatch.setattr(get_settings(), setting, False)
 
 
 def test_a_pass_with_provider_errors_counts_towards_the_admin_alert(monkeypatch) -> None:

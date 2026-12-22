@@ -308,7 +308,9 @@ def compute_schedule(timestamp: int) -> None:
             "network": NETWORK_CHECK,
             "ssh_check": SSH_CHECK,
             "registry": scheduler_registry(),
-            "image_store": get_job_image_store() if settings.compute_image_imports else None,
+            "image_store": get_job_image_store()
+            if settings.compute_image_imports or settings.compute_definition_files
+            else None,
         }
         if several:
             result = compute_scheduler.run_all(session, settings, **common)
@@ -584,7 +586,7 @@ def definition_builds(timestamp: int) -> None:
     if not get_settings().compute_definition_files:
         return
     session = get_sessionmaker()()
-    store, builder = get_compute_store(), definition_build.get_builder()
+    store, builder = get_job_image_store(), definition_build.get_builder()
     try:
         definition_build.end_expired(session, builder, now=datetime.now(UTC))
         session.commit()

@@ -9,12 +9,12 @@ from dataclasses import dataclass
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageImport
+from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport
 
 
 @dataclass(frozen=True)
 class Sif:
-    """A SIF in the compute bucket, and the sha256 and size of exactly that file."""
+    """A SIF in the store for job images, and the sha256 and size of exactly that file."""
 
     key: str
     sha256: str
@@ -41,9 +41,16 @@ def built(session: Session, project_id: uuid.UUID) -> list[int]:
 
 
 def imported(session: Session, project_id: uuid.UUID) -> list[int]:
-    """The size of each SIF that Krater made from an image of the project's jobs. In no quota: the team doesn't choose
-    them."""
+    """The size of each SIF and each private copy (`krater.compute.image_copy`) that Krater made from an image of the
+    project's jobs. In no quota: the team doesn't choose them. Copies share layers, so a layer counts once."""
     found = sa.select(ImageImport.sif_bytes).where(
         ImageImport.project_id == project_id, ImageImport.sif_bytes.is_not(None)
     )
-    return [int(each) for each in session.scalars(found)]
+    sizes = [int(each) for each in session.scalars(found)]
+    seen: set[str] = set()
+    copies = sa.select(ImageCopy).where(ImageCopy.project_id == project_id).order_by(ImageCopy.created_at)
+    for copy in session.scalars(copies):
+        if copy.ready:
+            sizes.append(sum(size for digest, size in (copy.blobs or {}).items() if digest not in seen))
+            seen.update(copy.blobs or {})
+    return sizes

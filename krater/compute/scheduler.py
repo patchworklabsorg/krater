@@ -69,6 +69,7 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
+    DefinitionBuild,
     ImageCopy,
     Project,
 )
@@ -2235,11 +2236,12 @@ class Scheduler:
     def _check_stored(self, job: ComputeJob) -> None:
         """Before `job` runs a ready image, whether that image is still in the storage: if it is really gone, the
         import worker makes it again, and the job waits. Storage that doesn't answer says nothing about the image, and
-        isn't asked again in this pass. No lock is held while Krater waits for the storage."""
-        row = job.image_import or (job.image_copy if self._runs_copy(job) else None)
+        isn't asked again in this pass. No lock is held while Krater waits for the storage. Krater can't make a file
+        built from a team's definition file again: a job on a lost one fails before a machine is rented."""
+        row = job.definition_build or job.image_import or (job.image_copy if self._runs_copy(job) else None)
         if self.image_store is None or row is None or not row.ready or row.id in self._stored:
             return
-        key = image_copy.stored_key(row)
+        key = row.sif_key if isinstance(row, DefinitionBuild) else image_copy.stored_key(row)
         self.session.commit()
         try:
             found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
@@ -2249,8 +2251,22 @@ class Scheduler:
             return
         if found is not None:
             self._stored.add(row.id)
+        elif isinstance(row, DefinitionBuild):
+            self._fail_lost_build(job, row)
         else:
             image_import.rebuild_lost(self.session, row, now=self.now)
+
+    def _fail_lost_build(self, job: ComputeJob, build: DefinitionBuild) -> None:
+        if not self._still_active(job, ComputeJobState.QUEUED):
+            return  # cancelled while Krater asked the storage
+        reason = (
+            f"The file built from version {build.definition.version} of the definition file is not in Krater's storage "
+            "any more. Ask an admin to build that version again, then submit the job again."
+        )
+        logger.warning("krater.compute: definition build %s is gone from the storage", build.id)
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "definition_file_lost", reason, now=self.now, build_id=str(build.id))
+        self.session.commit()  # `_start_one` reads the job again
 
     def _copy_ready(self, job: ComputeJob) -> bool:
         """Whether Patchwork's copy of the job's image is ready (`krater.compute.image_copy`): with image imports on,
@@ -2364,8 +2380,8 @@ class Scheduler:
             return False
         if self._definition_revoked(job):
             return False
-        own = job.image_import is not None or job.definition_build is not None  # a SIF, so it pulls nothing
-        if not own and self.settings.compute_image_imports and not self._copy_ready(job):
+        has_sif = job.image_import is not None or job.definition_build is not None
+        if not has_sif and self.settings.compute_image_imports and not self._copy_ready(job):
             return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
@@ -2692,8 +2708,9 @@ class Scheduler:
 
     def _runs_copy(self, job: ComputeJob) -> bool:
         # Turned off again, a job that has a copy runs the member's image, as every job on a Docker provider does then:
-        # Krater's registry is off too.
-        return self.settings.compute_image_imports and job.image_copy is not None and job.image_import is None
+        # Krater's registry is off too. A job with a SIF pulls nothing.
+        has_sif = job.image_import is not None or job.definition_build is not None
+        return self.settings.compute_image_imports and job.image_copy is not None and not has_sif
 
     def _pulls_short(self, job: ComputeJob) -> str | None:
         """Why `job`'s machine may not pull from Krater's registry now, or `None`: the registry looks broken, and each

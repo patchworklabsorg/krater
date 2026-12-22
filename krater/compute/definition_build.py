@@ -27,7 +27,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import definition_text, runner_api, sif
-from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY
+from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
+from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.models import DefinitionBuild, DefinitionFile, Project
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING, OPEN_BUILD_STATES
 from krater.services import audit, clearance, compute_settings, funding_holds, teams
@@ -91,8 +92,9 @@ def get_builder() -> DefinitionBuilder:
 
 
 def key_for(build: DefinitionBuild) -> str:
-    """Its own key per build, so a rebuild never replaces a file that a job runs."""
-    return f"{IMAGES_PREFIX}{build.definition.project_id}/definitions/{build.id}.sif"
+    """Its own key per build, so a rebuild never replaces a file that a job runs. It doesn't name the project, since a
+    machine's host sees it (`image_import.project_prefix`)."""
+    return f"{project_prefix(build.definition.project_id)}definitions/{build.id}.sif"
 
 
 def lock_project(session: Session, project_id: uuid.UUID) -> None:
@@ -119,11 +121,13 @@ def start(
     definition: DefinitionFile,
     weave_client: WeaveClient,
     store: ObjectStore,
+    room: Room,
     builder: DefinitionBuilder,
     now: datetime,
 ) -> tuple[DefinitionBuild, str]:
     """Open a build of the approved `definition`, by an admin. Returns it and its ticket, which Krater shows once and
-    keeps only as a hash. Needs what a job needs: an approved project with no funding hold, and a cleared team."""
+    keeps only as a hash. Needs what a job needs: an approved project with no funding hold, and a cleared team. `store`
+    is the one for job images (`krater.storage.get_job_image_store`), and `room` says what it has free."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin can start a build.")
     if not can_start(actor, definition):
@@ -133,7 +137,11 @@ def start(
     funding_holds.require_not_held(definition.project)
     clearance.require_team_cleared(session, weave_client, definition.project)
     if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
-        raise InvalidState("The compute bucket answers without a login, so Krater won't put an image in it.")
+        raise InvalidState("The bucket for images answers without a login, so Krater won't put an image in it.")
+    try:
+        room.require(0)  # the size isn't known yet, but a full storage is, hours before the upload
+    except NoRoom as exc:
+        raise InvalidState(str(exc)) from None
     lock_project(session, definition.project_id)
     session.refresh(definition, with_for_update=True)
     session.refresh(definition.project)
@@ -219,10 +227,18 @@ def authenticate(session: Session, ticket: str, *, now: datetime) -> DefinitionB
 
 
 def begin_upload(
-    session: Session, store: ObjectStore, build: DefinitionBuild, size: object, *, now: datetime
+    session: Session,
+    store: ObjectStore,
+    build: DefinitionBuild,
+    size: object,
+    *,
+    files: ObjectStore,
+    room: Room,
+    now: datetime,
 ) -> list[str]:
-    """The URL of each part of one upload of `size` bytes, valid until the ticket ends. Calling it again (a connection
-    that broke) ends the earlier upload. A file that is too big, or doesn't fit the project's storage, changes nothing.
+    """The URL of each part of one upload of `size` bytes to `store`, valid until the ticket ends. Calling it again (a
+    connection that broke) ends the earlier upload. A file that is too big, or fits neither the project's quota (with
+    its other `files`) nor the storage's `room` for images, changes nothing.
 
     Always in parts, also for a small file: a part's URL stops working when the upload is completed, so nobody can
     swap the file after Krater read it. A plain `PUT` URL would still work."""
@@ -232,7 +248,7 @@ def begin_upload(
     quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
     # Under the project's row lock, so two uploads can't use the same space. Without this build's own earlier try.
     own = build.upload_bytes or 0
-    used = runner_api.stored_total(session, store, project.id, now=now) - own
+    used = runner_api.stored_total(session, files, project.id, now=now) - own
     if used + size > quota:
         images = sum(sif.built(session, project.id)) - own
         raise ValidationFailed(
@@ -241,6 +257,16 @@ def begin_upload(
                 f"{used:,} bytes are used, {images:,} of them by images built from definition files."
             }
         )
+    # Parts that other build machines are uploading are in no listing of the storage, so count those files whole.
+    coming = session.scalar(
+        sa.select(sa.func.coalesce(sa.func.sum(DefinitionBuild.upload_bytes), 0)).where(
+            DefinitionBuild.upload_id.is_not(None), DefinitionBuild.id != build.id
+        )
+    )
+    try:
+        room.require(size + int(coming))
+    except (NoRoom, TooBig) as exc:
+        raise ValidationFailed({"size": str(exc)}) from None
     key = key_for(build)
     if build.upload_id is not None:
         store.abort_multipart_upload(key, upload_id=build.upload_id)

@@ -60,7 +60,7 @@ class ProjectFiles:
     inputs: Tally
     workspaces: list[WorkspaceSummary]
     jobs: list[JobSummary]
-    # The SIFs its jobs run (`krater.compute.sif`), not in the project's folder. `total` has the ones built from its
+    # The images its jobs run (`krater.compute.sif`), not in the project's folder. `total` has the SIFs built from its
     # definition files, and not the `imported` ones, which are in no quota.
     images: Tally
     imported: Tally

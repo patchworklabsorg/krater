@@ -13,11 +13,21 @@ import pytest
 import sqlalchemy as sa
 
 from krater import providers
-from krater.compute import build_machine, definition_build, offers, runner_api, scheduler, sif
+from krater.compute import build_machine, definition_build, image_import, offers, runner_api, scheduler, sif
+from krater.compute.image_import import project_prefix
+from krater.compute.image_room import Room
 from krater.config import Settings, get_settings
-from krater.models import AuditEvent, ComputeInstance, ComputeJobKind, ComputeJobState, ImageImport, ProjectStatus
+from krater.models import (
+    AuditEvent,
+    ComputeInstance,
+    ComputeJobKind,
+    ComputeJobState,
+    ImageCopy,
+    ImageImport,
+    ProjectStatus,
+)
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING
-from krater.models.image_import import IMPORT_READY
+from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
 from krater.registry import FakeRegistry
 from krater.services import (
     compute_inputs,
@@ -93,21 +103,32 @@ def _approved(db_session, member, admin, project, text=TEXT):
     return definition
 
 
-def _start(db_session, admin, definition, store, builder, now=NOW):
+def _room(*stores, capacity=10**15) -> Room:
+    return Room(stores, capacity, 40)
+
+
+def _start(db_session, admin, definition, store, builder, now=NOW, room=None):
     return definition_build.start(
         db_session,
         admin,
         definition=definition,
         weave_client=current_weave[0],
         store=store,
+        room=room or _room(store),
         builder=builder,
         now=now,
     )
 
 
+def _begin(db_session, store, build, size, now=NOW, files=None, room=None):
+    return definition_build.begin_upload(
+        db_session, store, build, size, files=files or store, room=room or _room(store), now=now
+    )
+
+
 def _upload(db_session, store, ticket, content=SIF, now=NOW):
     build = definition_build.authenticate(db_session, ticket, now=now)
-    definition_build.begin_upload(db_session, store, build, len(content), now=now)
+    _begin(db_session, store, build, len(content), now=now)
     definition_build.complete(db_session, store, build, ["etag"])
     store.put_bytes(definition_build.key_for(build), content)
     return build
@@ -146,7 +167,7 @@ def _submit(db_session, member, project, definition, **overrides):
     )
 
 
-def _pass(db_session, fake, settings=SETTINGS, now=NOW) -> None:
+def _pass(db_session, fake, settings=SETTINGS, now=NOW, image_store=None) -> None:
     scheduler.Scheduler(
         db_session,
         fake.client(),
@@ -156,6 +177,7 @@ def _pass(db_session, fake, settings=SETTINGS, now=NOW) -> None:
         weave_client=current_weave[0],
         registry=FakeRegistry(),
         provider=providers.registered()["cloud"],
+        image_store=image_store,
     ).run()
 
 
@@ -267,21 +289,21 @@ def test_an_upload_is_always_in_parts_and_its_urls_end_with_the_ticket(
 ) -> None:
     build, ticket = _start(db_session, admin, approved, store, builder)
     size = runner_api.PART_BYTES + 5
-    urls = definition_build.begin_upload(db_session, store, build, size, now=NOW + timedelta(hours=1))
+    urls = _begin(db_session, store, build, size, now=NOW + timedelta(hours=1))
     assert [f"partNumber={n}&length={length}&expires=18000" in url for (n, length), url in zip(
         ((1, runner_api.PART_BYTES), (2, 5)), urls, strict=True
     )] == [True, True]  # fmt: skip
-    [url] = definition_build.begin_upload(db_session, store, build, 10, now=NOW)
+    [url] = _begin(db_session, store, build, 10, now=NOW)
     assert "uploadId=" in url
     assert list(store.multipart_uploads) == [build.upload_id]  # the first one was ended
-    assert f"images/{approved.project_id}/definitions/{build.id}.sif" in url
+    assert f"{project_prefix(approved.project_id)}definitions/{build.id}.sif" in url
 
 
 @pytest.mark.parametrize("size", [0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1])
 def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder, size) -> None:
     build, ticket = _start(db_session, admin, approved, store, builder)
     with pytest.raises(ValidationFailed, match="up to 20 GB"):
-        definition_build.begin_upload(db_session, store, build, size, now=NOW)
+        _begin(db_session, store, build, size, now=NOW)
     assert store.multipart_uploads == {}
     assert definition_build.authenticate(db_session, ticket, now=NOW) is build
 
@@ -307,17 +329,54 @@ def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(
     db_session.expire_all()
     build, _ = _start(db_session, admin, approved, store, builder)
     with pytest.raises(ValidationFailed, match="1,000 of them by images built"):
-        definition_build.begin_upload(db_session, store, build, 2001, now=NOW)
-    definition_build.begin_upload(db_session, store, build, 2000, now=NOW)
-    definition_build.begin_upload(db_session, store, build, 2000, now=NOW)  # again: its own space isn't counted twice
+        _begin(db_session, store, build, 2001, now=NOW)
+    _begin(db_session, store, build, 2000, now=NOW)
+    _begin(db_session, store, build, 2000, now=NOW)  # again: its own space isn't counted twice
     assert first.sif_bytes == 1000
+
+
+def test_the_file_goes_to_the_store_for_images_and_the_quota_counts_the_projects_own(
+    db_session, admin, project, approved, store, builder
+) -> None:
+    files, quota = FakeObjectStore(), compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
+    files.put(f"projects/{project.id}/inputs/a", content_type="x", size_bytes=quota - 100)
+    build, _ = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(ValidationFailed, match="quota"):
+        _begin(db_session, store, build, 101, files=files)
+    _begin(db_session, store, build, 100, files=files)
+    assert files.multipart_uploads == {} and list(store.multipart_uploads.values()) == [definition_build.key_for(build)]
+    assert str(project.id) not in definition_build.key_for(build)  # a machine's host sees it
+
+    # The import worker clears its own unfinished uploads, and not this one.
+    image_import.abort_unfinished_uploads(store)
+    assert len(store.multipart_uploads) == 1
+
+
+def test_no_build_starts_or_uploads_without_room(db_session, member, admin, project, approved, store, builder) -> None:
+    store.put("projects/x/a", content_type="x", size_bytes=601)
+    for room in (_room(store, capacity=0), _room(store, capacity=1000)):  # unknown, and over the 60% for images
+        with pytest.raises(InvalidState, match="how big the storage|only up to"):
+            _start(db_session, admin, approved, store, builder, room=room)
+    assert builder.started == []
+
+    other = _approved(db_session, member, admin, project, TEXT + "    echo 2\n")
+    first, second = (_start(db_session, admin, each, store, builder)[0] for each in (approved, other))
+    room = _room(store, capacity=2000)  # 1,200 bytes for images and all else, of which 601 are used
+    with pytest.raises(ValidationFailed, match="all images together"):
+        _begin(db_session, store, first, 1201, room=room)
+    _begin(db_session, store, first, 500, room=room)
+    _begin(db_session, store, first, 500, room=room)  # again: not counted twice
+    with pytest.raises(ValidationFailed, match="only up to"):
+        _begin(db_session, store, second, 100, room=room)  # the first one's parts are in no listing yet
+    assert second.upload_id is None
+    _begin(db_session, store, second, 99, room=room)
 
 
 def test_complete_needs_an_upload_and_every_part(db_session, admin, approved, store, builder) -> None:
     build, _ = _start(db_session, admin, approved, store, builder)
     with pytest.raises(ValidationFailed):
         definition_build.complete(db_session, store, build, ["etag"])
-    definition_build.begin_upload(db_session, store, build, runner_api.PART_BYTES + 1, now=NOW)
+    _begin(db_session, store, build, runner_api.PART_BYTES + 1, now=NOW)
     for etags in (None, "ab", [], ["one"], ["one", ""], ["one", 2]):
         with pytest.raises(ValidationFailed):
             definition_build.complete(db_session, store, build, etags)
@@ -331,7 +390,7 @@ def test_a_checked_file_has_kraters_own_sha256(db_session, admin, approved, stor
     build = _ready(db_session, admin, approved, store, builder)
 
     assert (build.sif_sha256, build.sif_bytes) == (hashlib.sha256(SIF).hexdigest(), len(SIF))
-    assert build.sif_key == f"images/{approved.project_id}/definitions/{build.id}.sif"
+    assert build.sif_key == f"{project_prefix(approved.project_id)}definitions/{build.id}.sif"
     assert builder.stopped == ["vm-1"]
 
 
@@ -404,7 +463,7 @@ def test_a_build_cancelled_while_krater_reads_it_stays_cancelled(
 
 def test_a_build_with_no_upload_ends_with_its_ticket(db_session, admin, approved, store, builder) -> None:
     build, ticket = _start(db_session, admin, approved, store, builder)
-    definition_build.begin_upload(db_session, store, build, 10, now=NOW)
+    _begin(db_session, store, build, 10, now=NOW)
     assert definition_build.end_expired(db_session, builder, now=build.expires_at - timedelta(seconds=1)) == 0
     assert definition_build.end_expired(db_session, builder, now=build.expires_at) == 1
     assert (build.state, build.ticket_hash, builder.stopped) == (BUILD_FAILED, None, ["vm-1"])
@@ -450,6 +509,77 @@ def test_a_job_starts_from_its_builds_file(
     assert (each.sif_key, each.image) == (build.sif_key, approved.label)
     row = db_session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == job.id)).one()
     assert (row.image_bytes, row.image_digest, row.image_pinned) == (build.sif_bytes, None, False)
+
+
+def _offer(fake) -> None:
+    fake.add_offer(2001, 2001, "RTX 3060", dph_base=0.05, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=12288)
+
+
+def test_with_image_imports_on_a_definition_job_waits_for_no_copy_and_gets_no_login(
+    db_session, member, admin, project, approved, store, builder, fake, monkeypatch
+) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    monkeypatch.setattr(get_settings(), "compute_image_imports", True)
+    job = _submit(db_session, member, project, approved)
+    _offer(fake)
+    on = SETTINGS.model_copy(update={"compute_image_imports": True, "compute_pin_image_digest": True})
+    _pass(db_session, fake, settings=on, image_store=store)
+
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+    assert (job.image_import, job.image_copy) == (None, None)
+    for model in (ImageImport, ImageCopy):
+        assert db_session.scalar(sa.select(sa.func.count()).select_from(model)) == 0
+    row = db_session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == job.id)).one()
+    assert row.pull_token_hash is None
+
+
+def test_a_job_whose_built_file_is_lost_fails_before_a_machine_is_rented(
+    db_session, member, admin, project, approved, store, builder, fake
+) -> None:
+    build = _ready(db_session, admin, approved, store, builder)
+    job, other = (_submit(db_session, member, project, approved, name=name) for name in ("a", "b"))
+    _offer(fake)
+    _pass(db_session, fake, image_store=FakeObjectStore())
+
+    for each in (job, other):
+        assert each.state is ComputeJobState.FAILED
+        assert "Ask an admin to build that version again" in each.state_reason
+        assert "definition_file_lost" in _events(db_session, each)
+        assert each.instances == []
+    assert build.ready  # a wrong storage setting must not end every build
+
+
+def test_storage_that_doesnt_answer_says_nothing_about_a_built_file(
+    db_session, member, admin, project, approved, store, builder, fake, monkeypatch
+) -> None:
+    _ready(db_session, admin, approved, store, builder)
+    job = _submit(db_session, member, project, approved)
+    _offer(fake)
+
+    def down(key):
+        raise StorageUnavailableError("no")
+
+    monkeypatch.setattr(store, "head", down)
+    _pass(db_session, fake, image_store=store)
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+
+
+def test_private_copies_count_as_images_krater_made_and_a_shared_layer_counts_once(db_session, project) -> None:
+    for number, (state, blobs) in enumerate(
+        ((IMPORT_READY, {"a": 100, "b": 5}), (IMPORT_READY, {"a": 100, "c": 7}), (IMPORT_PENDING, None))
+    ):
+        db_session.add(
+            ImageCopy(
+                project_id=project.id,
+                source_digest=f"sha256:{number:064x}",
+                source_image="a",
+                state=state,
+                blobs=blobs,
+                created_at=NOW + timedelta(seconds=number),
+            )
+        )
+    db_session.flush()
+    assert sif.imported(db_session, project.id) == [105, 7]
 
 
 def test_a_job_can_use_both_gpus_of_a_machine(db_session, member, admin, project, approved, store, builder) -> None:
@@ -530,7 +660,7 @@ def _cancelled_uploads(db_session, admin, approved, store, builder) -> list[str]
     keys = []
     for _ in range(2):
         build, _ = _start(db_session, admin, approved, store, builder)
-        definition_build.begin_upload(db_session, store, build, 100, now=NOW)
+        _begin(db_session, store, build, 100, now=NOW)
         definition_build.cancel(db_session, admin, build=build, builder=builder, now=NOW)
         keys.append(definition_build.key_for(build))
     db_session.commit()

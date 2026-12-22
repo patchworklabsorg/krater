@@ -17,10 +17,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from krater.compute import build_machine, definition_build, runner_api
+from krater.compute.image_room import room_for
+from krater.config import get_settings
 from krater.db import get_session
 from krater.services import definition_files
 from krater.services.errors import NotAllowed, ValidationFailed
-from krater.storage import StorageError, get_compute_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store
 
 
 def _enabled() -> None:
@@ -94,7 +96,15 @@ def upload(request: Request, db_session: Db, body: Body):
         request,
         lambda build, now: {
             "part_bytes": runner_api.PART_BYTES,
-            "parts": definition_build.begin_upload(db_session, get_compute_store(), build, body.get("size"), now=now),
+            "parts": definition_build.begin_upload(
+                db_session,
+                get_job_image_store(),
+                build,
+                body.get("size"),
+                files=get_compute_store(),
+                room=room_for(get_settings()),
+                now=now,
+            ),
         },
     )
 
@@ -102,7 +112,7 @@ def upload(request: Request, db_session: Db, body: Body):
 @router.post("/complete")
 def complete(request: Request, db_session: Db, body: Body):
     def act(build, now):
-        definition_build.complete(db_session, get_compute_store(), build, body.get("etags"))
+        definition_build.complete(db_session, get_job_image_store(), build, body.get("etags"))
         return {"ok": True}
 
     answer = _answer(db_session, request, act)
