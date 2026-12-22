@@ -212,6 +212,9 @@ Production runs `hosts/weft/krater-production.nix` with compute off, and ships b
     `openid profile email groups roles slack patches directory`.
   - A Weave superadmin creates the roles `reviewer` and `admin` on it, and gives you `admin`. Members need no role.
 - **Slack:** the app's interactivity URL is `https://<KRATER_DOMAIN>/slack/interactions` ([slack-setup.md](slack-setup.md)).
+- **Stash's events** (optional): Stash posts them to `https://<KRATER_DOMAIN>/stash/events`, signed with the secret in
+  `KRATER_STASH_EVENTS_SECRET` ([stash-integration.md](../stash-integration.md#events-from-stash)). The portal takes
+  them without a sign-in, so nothing in front of it may ask for one or answer with a challenge page.
 - **Vast** (compute on only): the production API key, in a file only root can read, mounted into the worker alone
   (compose: `KRATER_VAST_KEY_FILE` on the host, `KRATER_VAST_API_KEY_FILE=/run/secrets/vast_api_key`). Keep the
   account free of SSH keys: Krater refuses to start boxes while it has any.
@@ -220,8 +223,8 @@ Production runs `hosts/weft/krater-production.nix` with compute off, and ships b
 
 Start from `.env.example`. Keep the file outside the repo, readable only by the deploy user, and pass it with
 `--env-file <path>`, with `KRATER_ENV_FILE` set to the same path. Krater refuses to start in production with stub or
-fake modes, a short or placeholder `KRATER_SECRET_KEY`, a non-https `KRATER_BASE_URL`, or missing
-Weave, Slack or S3 secrets (`krater/config.py`). Settings that differ from staging:
+fake modes, a short or placeholder `KRATER_SECRET_KEY`, a `KRATER_STASH_EVENTS_SECRET` that is set but shorter than 32
+characters, a non-https `KRATER_BASE_URL`, or missing Weave, Slack or S3 secrets (`krater/config.py`). Settings that differ from staging:
 
 ```bash
 KRATER_ENV=production
@@ -237,6 +240,7 @@ KRATER_S3_DOMAIN=storage.krater.example.org
 KRATER_SECRET_KEY=...
 POSTGRES_PASSWORD=...                                # and the same password in KRATER_DATABASE_URL
 KRATER_S3_SECRET_ACCESS_KEY=...
+KRATER_STASH_EVENTS_SECRET=...                       # the same as EVENTS_KRATER_SECRET in Stash; blank: no events
 
 KRATER_WEAVE_MODE=live
 KRATER_PRICING_MODE=live

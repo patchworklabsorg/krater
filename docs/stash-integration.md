@@ -58,6 +58,9 @@ Code map:
 | `krater.services.repo_access` | Which link the access check asks about, and the field error it gives |
 | `krater.stash.sender` | Order, locks, retries, backoff and the status refresh. Each run also runs `krater.stash.follows` |
 | `krater.stash.follows` | Sends the follows' actions and reads the running follows back |
+| `krater.web.routers.stash_events` | `POST /stash/events`: checks the signature, keeps the event and answers |
+| `krater.stash.signature` | The HMAC and timestamp check of an event |
+| `krater.services.stash_events`, `krater.models.StashEvent` | Which events count, the repeats, and which rows an event makes due |
 | `krater.weave` (`WeaveClient.stash_token`) | The client_credentials token with the `stash` scope |
 | `krater.worker.app` | `stash_archive` (every minute) and `stash_archive_now` (the kick after a commit) |
 
@@ -177,16 +180,58 @@ The backoff is 30 seconds after the first failed attempt, then twice as long eac
 `first_attempted_at`, for the backlog alert.
 
 One run makes at most `KRATER_STASH_BATCH_SIZE` requests and as many status reads: 60 with the default, so a kicked
-run beside the periodic one stays under Stash's limit of 120 requests a minute per token.
+run in the same minute as the periodic one stays under Stash's limit of 120 requests a minute per token.
 
 ### The status refresh
 
 Stash archives in the background: an archive starts `queued`, then `running`, and ends `done`, `partial` (some
 captures failed) or `failed`. After the requests, each run reads back the archives that are not final yet, least
 recently looked at first, and at most `KRATER_STASH_BATCH_SIZE` of them. A row is read again only after a minute
-without a change, so a run never re-reads what it just created, and one slow archive never holds the others. A `404`
+without a change, so a run never re-reads what it just created, and one slow archive never holds the others. Only
+one run goes at a time (`STASH_RUN_LOCK`), and no lock on a row is held while Stash answers a read. A `404 not_found`
 means an admin deleted the archive in Stash: the row's status becomes `missing`, which is final, and the page says
 "Archive removed". A `429` ends the reads for this run; the next run carries on.
+
+## Events from Stash
+
+The polls work without anything from Stash, but they are late: up to a minute for an archive, up to an hour for a
+follow, and never for an archive that ran again after it was final. So Stash can also tell Krater at once (Stash's
+`docs/api.md`, "Events"): it posts a signed event to `POST /stash/events` on the portal.
+
+An event is a hint. It says which archive or follow changed, and Krater then reads that one back from Stash with the
+code of the poll. Krater takes no state from the event itself, so one that is late, repeated, out of order or lost does
+no harm, and there is one way state enters Krater.
+
+1. The portal checks the request (the table below), keeps the event's id, type and the ids it names in `stash_events`,
+   answers `204`, and defers `stash_archive_now`. It waits for no archive or follow row and never calls Stash.
+2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives` and `stash_follows` rows with those
+   ids. If the kick was lost, the run of the next minute does it.
+3. The same run reads the due rows with its other reads, in the same budget. A due archive is read also when its status
+   is final, and a due follow also when it stopped. When Stash answers `200` or `404 not_found`, the row is no longer
+   due. After another answer the row is due again in 5 minutes (after a `429`, at the next run).
+
+| Event | What Krater reads back |
+| --- | --- |
+| `archive.finished` | The archive, and its follow when a follow made it. An archive that ran again shows its new status and problem |
+| `follow.archived` | The follow: its archive count and last archive |
+| `follow.history_rewritten` | The follow. Krater doesn't show the rewrite; Stash's timeline does |
+| `follow.stopped` | The follow: its state and `stop_reason` |
+
+Krater keeps no row for an archive that a follow made, only the follow's count and last archive. An event that names
+nothing Krater knows gets a `204` and a line in the worker's log.
+
+| The request | Answer |
+| --- | --- |
+| `KRATER_STASH_EVENTS_SECRET` is blank | `404` |
+| The body is over 64 KB | `413` |
+| No signature, a wrong one, or a timestamp more than 5 minutes from now | `401`, without a reason |
+| Signed, but not an event (no JSON object, no `id` or no `type`) | `400` |
+| An event Krater has already, or an unknown `type` | `204`, and nothing else happens |
+| A new event | `204` |
+
+The signature is the only authentication: no session and no CSRF token. A handled event stays 7 days, to drop repeats;
+Stash gives up on an event after about a day. The general limit of 120 posts a minute for each address holds here too:
+Stash tries a `429` again later.
 
 ## What reviewers see
 
@@ -352,7 +397,7 @@ The backoff is the archives' one: 30 seconds, then twice as long each time, up t
 hour, least recently read first, so the page shows how many archives each made. The read is claimed and committed
 before the request, as above. A `404 not_found` means an admin deleted the follow in Stash: the state becomes
 `missing`, and the next renewal starts a new follow. A `429` ends the reads for this run and leaves the row for the
-next one. A follow that is `stopped` or `ended` is not read again.
+next one. A follow that is `stopped` or `ended` is not read again, unless an event names it ("Events from Stash").
 
 ### What reviewers see
 
@@ -391,6 +436,10 @@ In production `KRATER_STASH_URL` must be blank or an `https://` URL. In stub mod
 3. In Weave, a superadmin allows the `introspect` scope on the Stash app, so Stash can check Krater's token.
 4. Set `KRATER_STASH_URL` (for example `https://stash.patchworklabs.org`) on the portal and the worker, and restart
    them.
+5. For events (optional), set `KRATER_STASH_EVENTS_SECRET` on the portal, and in Stash's environment the endpoint
+   (Stash's `docs/deploy.md`): `EVENTS_KRATER_URL` is `{KRATER_BASE_URL}/stash/events`, `EVENTS_KRATER_SECRET` is the
+   same secret, and `EVENTS_KRATER_CLIENT_ID` is this Krater's `KRATER_WEAVE_CLIENT_ID`: Stash knows Krater by the
+   `client_id` of its token. Staging and production each have their own.
 
 Settings:
 
@@ -400,6 +449,7 @@ Settings:
 | `KRATER_STASH_TIMEOUT_SECONDS` | `10` | The HTTP timeout for each request |
 | `KRATER_STASH_ACCESS_TIMEOUT_SECONDS` | `15` | The read timeout of the access check at submit (connecting gets 3 seconds). Stash answers in about 10 seconds at most; past this, the link is taken unchecked |
 | `KRATER_STASH_BATCH_SIZE` | `30` | The most requests that change something (archives and follows), and the most reads, one run makes |
+| `KRATER_STASH_EVENTS_SECRET` | blank | The secret Stash signs its events with. Blank turns `POST /stash/events` off. In production, at least 32 characters. Only the portal reads it |
 
 The Weave token uses the same `KRATER_WEAVE_CLIENT_ID` and `KRATER_WEAVE_CLIENT_SECRET` as sign-in, the directory
 and Quilt.

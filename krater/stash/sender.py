@@ -10,6 +10,7 @@ Rules (see `docs/stash-integration.md`, "Delivery"):
   too, but they are a configuration error: the run stops and logs it. 422 and 413 fail for good: the URL can't be
   archived.
 - A member's request never waits on Stash, and a submission never fails because Stash is down: the rows wait.
+- An event from Stash (`krater.services.stash_events`) only makes a row due for the same read-back, at the next run.
 - The same run sends the follows' actions first and reads the running follows back (`krater.stash.follows`), within
   the same budget: at most `limit` requests that change something and `limit` reads.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -29,6 +31,7 @@ from sqlalchemy.orm import Session
 from krater.config import Settings
 from krater.models import StashArchive, StashArchiveState
 from krater.models.stash_archive import FINAL_ARCHIVE_STATUSES
+from krater.services import stash_events
 from krater.stash import follows
 from krater.stash.client import StashClient, StashResponse
 from krater.weave import WeaveClient, WeaveUnavailableError
@@ -154,15 +157,23 @@ def next_row(session: Session, now: datetime) -> StashArchive | None:
     return session.scalars(stmt).first()
 
 
-def next_unfinished(session: Session, exclude: set, *, before: datetime) -> StashArchive | None:
-    """Lock and return an archived row whose archive Stash hasn't finished and that nothing touched since
-    `before`, least recently updated first."""
+def next_unfinished(session: Session, exclude: set, *, now: datetime) -> StashArchive | None:
+    """Lock and return an archived row to read back, least recently updated first: one whose archive Stash hasn't
+    finished and that nothing touched for `REFRESH_MIN_AGE`, or one an event from Stash made due."""
     stmt = (
         sa.select(StashArchive)
         .where(
             StashArchive.state == StashArchiveState.ARCHIVED,
-            sa.or_(StashArchive.archive_status.is_(None), StashArchive.archive_status.not_in(FINAL_ARCHIVE_STATUSES)),
-            StashArchive.updated_at <= before,
+            sa.or_(
+                StashArchive.refresh_due_at <= now,
+                sa.and_(
+                    sa.or_(
+                        StashArchive.archive_status.is_(None),
+                        StashArchive.archive_status.not_in(FINAL_ARCHIVE_STATUSES),
+                    ),
+                    StashArchive.updated_at <= now - REFRESH_MIN_AGE,
+                ),
+            ),
             StashArchive.id.not_in(exclude) if exclude else sa.true(),
         )
         .order_by(StashArchive.updated_at, StashArchive.seq)
@@ -170,6 +181,16 @@ def next_unfinished(session: Session, exclude: set, *, before: datetime) -> Stas
         .with_for_update(skip_locked=True, of=StashArchive)
     )
     return session.scalars(stmt).first()
+
+
+def _reread(session: Session, row_id: uuid.UUID) -> StashArchive:
+    stmt = (
+        sa.select(StashArchive)
+        .where(StashArchive.id == row_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return session.scalars(stmt).one()
 
 
 def _apply_archive(row: StashArchive, archive: dict) -> None:
@@ -341,6 +362,7 @@ def deliver(
             result.stopped = f"http_{response.status}"
             return result
 
+    stash_events.mark(session, now=now())
     reads = 0
     if result.follows_stopped is None:
         read = follows.refresh(session, client, token, limit=follow_limit, now=now)
@@ -362,28 +384,37 @@ def _refresh(
     now: Callable[[], datetime],
 ) -> None:
     """Fetch the current status of archives Stash is still working on. A row that doesn't change (Stash still
-    running, or a transient error) is skipped for the rest of this run, so one run never loops on it."""
+    running, or a transient error) is skipped for the rest of this run, so one run never loops on it. No lock is held
+    while Stash answers: a team can resubmit the link of an archive that an event made due."""
     seen: set = set()
     for _ in range(limit):
         current = now()
-        row = next_unfinished(session, seen, before=current - REFRESH_MIN_AGE)
+        row = next_unfinished(session, seen, now=current)
         if row is None:
             session.commit()
             break
         seen.add(row.id)
-        assert row.archive_id is not None
-        response = client.get_archive(row.archive_id, token=token)
+        row_id, archive_id, due = row.id, row.archive_id, row.refresh_due_at
+        assert archive_id is not None
+        session.commit()
+        response = client.get_archive(archive_id, token=token)
+        row = _reread(session, row_id)
+        if row.archive_id != archive_id:
+            session.commit()  # a resubmission asks Stash again: this answer is about the old archive
+            continue
         if response.status in (200, 201) and response.archive is not None:
             before = row.archive_status
             _apply_archive(row, response.archive)
             row.last_status = response.status
             row.last_error = None
+            stash_events.settle(row, due, now=current, read=True)
             if row.archive_status != before:
                 result.refreshed += 1
-        elif response.status == 404:
+        elif (response.status, response.error) == (404, "not_found"):
             # An admin deleted the archive in Stash. Stop asking; the page says the copy is gone, and nothing
-            # about why the deleted copy had failed.
+            # about why the deleted copy had failed. A 404 without Stash's error is a proxy's or a deploy's.
             row.archive_status = "missing"
+            stash_events.settle(row, due, now=current, read=True)
             row.problem_code = row.problem_hint = row.problem_message = None
             row.last_status = response.status
             row.last_error = response.error
@@ -397,6 +428,7 @@ def _refresh(
         elif _is_config_error(response.status):
             row.last_status = response.status
             row.last_error = response.error
+            stash_events.settle(row, due, now=current, read=False)
             session.commit()
             if response.status == 401:
                 weave_client.invalidate_stash_token()
@@ -406,6 +438,7 @@ def _refresh(
         else:
             row.last_status = response.status
             row.last_error = response.error or (response.body[:500] if response.body else None)
+            stash_events.settle(row, due, now=current, read=False)
         # `updated_at` moves on every look, so the next run takes the other rows first, and this one waits
         # `REFRESH_MIN_AGE`.
         row.updated_at = current

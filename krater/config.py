@@ -15,6 +15,8 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 #: requires at least `MIN_SECRET_KEY_LENGTH` characters -- see `_validate_production_safety`).
 DEFAULT_SECRET_KEY = "insecure-dev-secret-change-me"
 MIN_SECRET_KEY_LENGTH = 32
+#: The shortest secret for Stash's events in production, and the shortest one Stash sends events with.
+MIN_STASH_EVENTS_SECRET_LENGTH = 32
 DEFAULT_COMPUTE_LABEL_PREFIX = "krater-job-"
 
 
@@ -22,7 +24,10 @@ class Settings(BaseSettings):
     """Krater's configuration. All fields read from `KRATER_<FIELD_NAME>` env vars (or a `.env` file)."""
 
     # `populate_by_name`: fields renamed with an alias for their old env name still take their new name in code.
-    model_config = SettingsConfigDict(env_prefix="KRATER_", env_file=".env", extra="ignore", populate_by_name=True)
+    # `hide_input_in_errors`: pydantic otherwise prints the settings it refused, secrets included, to the startup log.
+    model_config = SettingsConfigDict(
+        env_prefix="KRATER_", env_file=".env", extra="ignore", populate_by_name=True, hide_input_in_errors=True
+    )
 
     env: Literal["development", "test", "production"] = "development"
     # Marks a staging deployment on every page (a hazard-stripe frame and a STAGING tab, the same as Weave and
@@ -303,9 +308,12 @@ class Settings(BaseSettings):
     # invitation), so this leaves room. When it runs out, Krater takes the link unchecked.
     stash_access_timeout_seconds: float = 15.0
     # The most requests that change something (archives and follows), and the most reads, one worker run makes: at
-    # most 60 requests a run, under Stash's limit of 120 a minute per token, with room for a kicked run beside the
-    # periodic one.
+    # most 60 requests a run, under Stash's limit of 120 a minute per token, with room for a kicked run in the same
+    # minute as the periodic one.
     stash_batch_size: int = 30
+    # The secret Stash signs its events with (`POST /stash/events`, krater.web.routers.stash_events). Blank turns the
+    # endpoint off (404), and Krater learns of changes from its polls alone.
+    stash_events_secret: str = ""
 
     # OSG's public accounting (GRACC), where Krater reads the usage of OSPool grants run outside Krater
     # (krater.ospool.accounting, docs/SPEC.md "OSPool grants"). A public, read-only Elasticsearch endpoint: no
@@ -415,6 +423,12 @@ class Settings(BaseSettings):
             return (self.budget_warn_percent,)
         return (self.budget_warn_percent, self.budget_final_warn_percent)
 
+    @field_validator("stash_events_secret")
+    @classmethod
+    def _strip_stash_events_secret(cls, value: str) -> str:
+        # Stash strips its copy, so a stray space or newline in Krater's would refuse every event.
+        return value.strip()
+
     @field_validator("compute_label_prefix")
     @classmethod
     def _label_prefix_is_specific(cls, value: str) -> str:
@@ -462,6 +476,11 @@ class Settings(BaseSettings):
                 raise ValueError("KRATER_QUILT_URL must be an https:// URL when KRATER_ENV=production")
             if self.stash_url and not self.stash_url.startswith("https://"):
                 raise ValueError("KRATER_STASH_URL must be an https:// URL when KRATER_ENV=production")
+            if self.stash_events_secret and len(self.stash_events_secret) < MIN_STASH_EVENTS_SECRET_LENGTH:
+                raise ValueError(
+                    f"KRATER_STASH_EVENTS_SECRET must be blank or at least {MIN_STASH_EVENTS_SECRET_LENGTH} characters "
+                    "when KRATER_ENV=production"
+                )
             if not self.base_url.startswith("https://"):
                 raise ValueError("KRATER_BASE_URL must be an https:// URL when KRATER_ENV=production")
             # The live modes above are mandatory in production, so their secrets must actually be set --

@@ -104,6 +104,8 @@ tests/             mirrors krater/ layout
 - **Follows go through `stash_follows`.** A service that changes a project's status or repository link, or posts an
   update or an amendment, calls `krater.services.stash_follows.sync` in the same transaction; it writes what Stash
   should do on the `stash_follows` row, and the worker tells Stash later.
+- **An event from Stash is a hint.** `POST /stash/events` checks the signature and keeps the ids; the worker then reads
+  the archive or follow back with the poll's code (`krater.services.stash_events`). Never copy state from an event.
 - **Funding waits for verification** (`krater.services.clearance`): a team member is cleared only with Weave's ID
   verification (`verification_status: "verified"`; for a minor Weave passes it only with the guardian's consent and the
   guardian on the call, so `guardian_verified` isn't needed) and a directory record.

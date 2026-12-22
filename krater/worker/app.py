@@ -1203,6 +1203,9 @@ def kick_quilt_delivery() -> None:
 
 #: Only one kick waits in the queue at a time; more kicks while one waits add nothing.
 STASH_KICK_LOCK = "stash_archive_now"
+#: Only one run at a time, periodic or kicked: Stash's events kick too, and a slow Stash would otherwise hold both of
+#: the worker's slots, and with them the compute scheduler.
+STASH_RUN_LOCK = "stash_archive"
 
 
 #: Why an archive run stopped (`DeliveryResult.stopped`), for the admin alert. A rate limit is not a fault.
@@ -1251,7 +1254,7 @@ def _stash_archive() -> None:
 
 
 @app.periodic(cron="* * * * *")
-@app.task(name="stash_archive")
+@app.task(name="stash_archive", lock=STASH_RUN_LOCK, queueing_lock=STASH_RUN_LOCK)
 def stash_archive(timestamp: int) -> None:
     """Ask Stash to archive the pending submission URLs, and refresh the unfinished archives. A no-op while
     `KRATER_STASH_URL` is blank."""
@@ -1259,9 +1262,9 @@ def stash_archive(timestamp: int) -> None:
     _stash_archive()
 
 
-@app.task(name="stash_archive_now", queueing_lock=STASH_KICK_LOCK)
+@app.task(name="stash_archive_now", lock=STASH_RUN_LOCK, queueing_lock=STASH_KICK_LOCK)
 def stash_archive_now() -> None:
-    """The same as `stash_archive`, deferred after a web action commits."""
+    """The same as `stash_archive`, deferred after a web action commits, or an event from Stash comes."""
     _stash_archive()
 
 

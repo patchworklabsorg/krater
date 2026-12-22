@@ -24,6 +24,11 @@ def test_the_kick_task_has_a_queueing_lock() -> None:
     assert stash_archive_now.queueing_lock == worker_module.STASH_KICK_LOCK
 
 
+def test_a_kicked_and_a_periodic_run_never_overlap() -> None:
+    assert stash_archive.lock == stash_archive_now.lock == worker_module.STASH_RUN_LOCK
+    assert stash_archive.queueing_lock == worker_module.STASH_RUN_LOCK
+
+
 def test_both_tasks_call_through_to_the_sender() -> None:
     with (
         patch("krater.worker.app.stash_sender.run") as mock_run,

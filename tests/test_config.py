@@ -200,6 +200,27 @@ def test_production_rejects_a_plain_http_stash_url() -> None:
         Settings(**_PRODUCTION_READY, stash_url="http://stash.patchworklabs.example")
 
 
+def test_production_accepts_a_blank_or_long_stash_events_secret() -> None:
+    assert Settings(**_PRODUCTION_READY).stash_events_secret == ""
+    Settings(**_PRODUCTION_READY, stash_events_secret="s" * 32)
+
+
+def test_production_rejects_a_short_stash_events_secret_without_showing_it() -> None:
+    with pytest.raises(ValueError, match="KRATER_STASH_EVENTS_SECRET must be blank or at least 32") as refused:
+        Settings(**_PRODUCTION_READY, stash_events_secret="shown-secret")
+    assert "shown-secret" not in str(refused.value)
+    # The spaces around it don't count: Stash strips its copy.
+    with pytest.raises(ValueError, match="KRATER_STASH_EVENTS_SECRET"):
+        Settings(**_PRODUCTION_READY, stash_events_secret="s" * 31 + " \n")
+
+
+def test_a_refused_setting_shows_no_other_secret() -> None:
+    secret = "shown-secret-" + "s" * 32
+    with pytest.raises(ValueError, match="KRATER_STASH_URL") as refused:
+        Settings(**_PRODUCTION_READY, stash_url="http://stash.example", stash_events_secret=secret)
+    assert "input_value" not in str(refused.value)
+
+
 def test_stash_is_off_by_default() -> None:
     settings = Settings()
     assert settings.stash_url == ""
