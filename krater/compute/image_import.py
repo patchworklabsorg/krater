@@ -65,8 +65,10 @@ TOOL_TIMEOUT_SECONDS = 3 * 60 * 60
 DISK_CHECK_SECONDS = 2.0
 #: How much of a tool's error output an import keeps.
 ERROR_CHARS = 500
-#: The work folders of an import: its SIF, what the tool unpacks, and a layer that is being copied.
-WORK_PREFIXES = ("krater-sif-", "krater-apptainer-", "krater-copy-")
+#: A tool that was given a share of the disk (`ApptainerBuilder.run`) needs no more files than this.
+SHARE_FILES = 10_000
+#: The work folders of an import: its SIF, what the tool unpacks, a layer that is being copied, and a scan's files.
+WORK_PREFIXES = ("krater-sif-", "krater-apptainer-", "krater-copy-", "krater-scan-")
 #: The file in the work folder that a run holds locked (`work_folder`).
 WORK_LOCK = ".krater-lock"
 #: What a tool sees of the worker's environment, which holds its secrets.
@@ -82,6 +84,10 @@ class ImportFailed(Exception):
 
 class ImportStopped(Exception):
     """The worker is stopping, so the build did too."""
+
+
+class DiskShort(ImportFailed):
+    """The worker's disk is nearly full, whoever filled it."""
 
 
 class NotReady(Exception):
@@ -423,12 +429,17 @@ def _clear_leftovers(work_dir: str) -> None:
 
 
 def tool_versions() -> list[str]:
-    """What builds a SIF here. `mksquashfs` and `proot` come with `apptainer`."""
+    """What builds a SIF here, and scans images. `mksquashfs` and `proot` come with `apptainer`."""
     said = []
-    for command in (["apptainer", "--version"], ["/usr/libexec/apptainer/bin/mksquashfs", "-version"]):
+    for command in (
+        ["apptainer", "--version"],
+        ["/usr/libexec/apptainer/bin/mksquashfs", "-version"],
+        ["trivy", "--version"],
+    ):
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
-            said.append((done.stdout or done.stderr).strip().splitlines()[0])
+            line = (done.stdout or done.stderr).strip().splitlines()[0]
+            said.append(line.replace("Version:", "trivy"))
         except (OSError, subprocess.TimeoutExpired, IndexError):
             said.append(f"no {os.path.basename(command[0])}")
     return said
@@ -454,17 +465,23 @@ class ApptainerBuilder:
 
     def build_sif(self, source: str, path: str) -> None:
         with tempfile.TemporaryDirectory(prefix="krater-apptainer-", dir=self.work_dir) as scratch:
-            env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
-            if self.proxy:
-                env = {name: value for name, value in env.items() if name.upper() != "NO_PROXY"}
-                env |= dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), self.proxy)
-            env |= {"HOME": scratch, "APPTAINER_CACHEDIR": scratch, "APPTAINER_TMPDIR": scratch}
+            env = self.env(scratch) | {"APPTAINER_CACHEDIR": scratch, "APPTAINER_TMPDIR": scratch}
             # The architecture of Krater's machines, not of the host that builds: a multi-platform image's digest
             # names every platform.
-            self._run(["apptainer", "build", "--force", "--arch", "amd64", path, f"docker://{source}"], env)
+            self.run(["apptainer", "build", "--force", "--arch", "amd64", path, f"docker://{source}"], env)
 
-    def _run(self, command: list[str], env: dict[str, str]) -> None:
-        name = " ".join(command[:2])
+    def env(self, home: str) -> dict[str, str]:
+        env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
+        if self.proxy:
+            env = {name: value for name, value in env.items() if name.upper() != "NO_PROXY"}
+            env |= dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), self.proxy)
+        return env | {"HOME": home}
+
+    def run(self, command: list[str], env: dict[str, str], *, hidden_as: str = "", share: int | None = None) -> None:
+        """`hidden_as` names a tool whose output must not get into an error: it can quote what is in the image. `share`
+        is how many bytes it may need in its home folder: a disk that fills up is `DiskShort` only if the tool has no
+        more than that."""
+        name = hidden_as or " ".join(command[:2])
         free_before = self._free()
         self._check_disk(free_before)
         try:
@@ -491,15 +508,32 @@ class ApptainerBuilder:
                         raise ImportFailed(f"{name} took longer than {self.timeout / 60:.0f} minutes.") from None
                     if self.should_stop():
                         raise ImportStopped from None
-                    self._check_disk(free_before)
+                    self._check_share(free_before, env["HOME"], share, name)
         finally:
             # The tool's own children too (mksquashfs): they would go on writing.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tool.pid, signal.SIGKILL)
             tool.wait()
+        if tool.returncode != 0 and hidden_as:
+            self._check_share(free_before, env["HOME"], share, name)  # a full disk may be why
+            raise ImportFailed(f"{name} failed with exit code {tool.returncode}.")
         if tool.returncode != 0:
             said = (err or out).strip()[-ERROR_CHARS:]
             raise ImportFailed(f"{name} failed: {said}")
+
+    def _check_share(self, before: tuple[int, int, int], home: str, share: int | None, name: str) -> None:
+        try:
+            self._check_disk(before)
+        except ImportFailed as exc:
+            if share is None:
+                raise
+            used, files = _used(home)
+            if used > share or files > SHARE_FILES:
+                raise ImportFailed(
+                    f"{name} was stopped: it may take {share / 1e9:.1f} GB and {SHARE_FILES} files on the disk for "
+                    "this image, and it took more."
+                ) from None
+            raise DiskShort(str(exc)) from None  # others filled it
 
     def _free(self) -> tuple[int, int, int]:
         """The work disk's free bytes, its free files, and how many files it can hold."""
@@ -511,16 +545,27 @@ class ApptainerBuilder:
         too, so give imports a disk or volume of their own."""
         free, files, room = self._free()
         if free < self.min_free_bytes:
-            raise ImportFailed(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
+            raise DiskShort(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
         if self.max_bytes is not None and before[0] - free > self.max_bytes:
             raise ImportFailed(f"The image needs more than the {self.max_bytes / 1e9:.0f} GB an import may use.")
         # btrfs says 0. ZFS and XFS work the number out from the free space, so there a few large files look like many.
         if not room or room != before[2]:
             return
         if files < self.min_free_files:
-            raise ImportFailed(f"The import worker's disk has room for only {files} more files.")
+            raise DiskShort(f"The import worker's disk has room for only {files} more files.")
         if self.max_files is not None and before[1] - files > self.max_files:
             raise ImportFailed(f"The image has more than the {self.max_files} files an import may write.")
+
+
+def _used(folder: str) -> tuple[int, int]:
+    """The bytes and the files in `folder`, which a tool may be changing."""
+    used = files = 0
+    for at, _folders, names in os.walk(folder):
+        for name in names:
+            with contextlib.suppress(OSError):
+                used += os.lstat(os.path.join(at, name)).st_blocks * 512
+                files += 1
+    return used, files
 
 
 def builder_for(settings: Settings, should_stop: Callable[[], bool] = lambda: False) -> ApptainerBuilder:

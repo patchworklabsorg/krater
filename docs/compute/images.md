@@ -289,8 +289,8 @@ worker serves both queues. A new queue needs a worker too (`tests/worker/test_im
 If no worker takes the `images` queue, the "Background jobs are stuck waiting" alert opens after 15 minutes. The shell
 submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on a SIF provider.
 
-- **The image** is Krater's plus `apptainer`, the upstream Debian package at a pinned version and checksum. Patchwork's
-  fork has no release to install yet.
+- **The image** is Krater's plus `apptainer`, the upstream Debian package at a pinned version and checksum, and Trivy
+  ([Scanning](#scanning)). Patchwork's fork of `apptainer` has no release to install yet.
 - **Permissions.** The build only unpacks and packs files, so it needs no root, no capabilities, no user namespaces and
   no device: the container runs as `krater` with every capability dropped, `no-new-privileges`, Docker's default
   seccomp profile and a read-only root. `/tmp` and the work folder must allow programs to run (no `noexec`).
@@ -348,6 +348,61 @@ Proof on 2026-12-21:
 - `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (4.2 GB compressed) became a 4.2 GB SIF in 17 minutes on 2 CPUs, and
   used 20.3 GB of work disk at its peak.
 
+### Scanning
+
+`krater.compute.image_scanner` looks in an image for secrets and for packages with known high or critical
+vulnerabilities (issue #143). No job's image is scanned yet; `krater.compute.check_imports` runs it once.
+
+**How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March
+2026. So take a new version only after a few weeks, as a file, never its action, image or install script. Check it first:
+`gh release verify` and `gh release verify-asset`, in `aquasecurity/trivy`. Then change the checksums, and the version in
+`TrivyScanner`. Grype finds no secrets, and its database is over twice as big.
+
+- Everything in an image is hostile. Krater unpacks nothing of it on the disk: Trivy reads the compressed
+  layers, and a SIF's file system becomes a tar stream (`sqfs2tar`). A SIF with more than one partition, or another file
+  system than squashfs, is refused: a scan would miss what an overlay partition holds. The same for a file that
+  `sqfs2tar` leaves out, unless it is a socket, which holds nothing, and for more than 1 MB of its warnings.
+- An image's config may have 8 MB, as when Krater inspects it: parsed, it takes about 30 times that of the worker's
+  memory. A bigger one ends the scan for good.
+- Trivy runs with no settings, no secrets and no proxy, so it reaches nothing. It gets 45 minutes, and the disk limits of
+  an import. It is the first to be killed when the container runs out of memory, and that is a failed try. A disk
+  that is nearly full is not: the image waits for room. But a tool that has more on the disk than its share (1 GB and
+  three times the compressed size, `scratch_bytes`) when that happens is a failed try: an image can unpack without end.
+- Trivy trusts an image's config: it skips the secret scan of layers that look like a base image's. So Krater gives it a
+  config of its own, and the text of the real one as a file in one more layer.
+- Trivy looks for no secrets in many paths, such as `/test`, `.git` and `*.bin`. Krater turns these exceptions off, and
+  gives Trivy's settings file a random name, since Trivy skips a file of the image with the same name. A private key is
+  always reported, as a sample if it is in a folder of tests, examples, documentation or installed packages
+  (`is_sample`). Another secret there is left out. Nothing below a `.ssh` or `.gnupg` folder is a sample, a user's name
+  in `/home` doesn't count, and `/usr/share` counts only for its folders of tests, examples and documentation.
+- Trivy writes only the kind, path, package and versions (`_TEMPLATE`). What it prints is never kept, since it can quote
+  the image. A path from an image is shortened and written in plain ASCII.
+- **The vulnerability database** comes from `ghcr.io/aquasecurity/trivy-db` (the file itself from
+  `pkg-containers.githubusercontent.com`), or from `mirror.gcr.io`, through the egress proxy, once a day. It stays in the
+  work folder (`krater-trivy`). One that is too small, from the future, or older than the one Krater has is not used.
+  Without a new one the old one serves until it is 7 days old. Then nothing is scanned. The
+  database has no signature that Krater checks: it trusts HTTPS and the registry.
+- A report of any length keeps every private key and every vulnerability with a fix. Of the other findings it keeps 5,000
+  of each kind.
+
+**What it doesn't find.** Packages inside JAR files: that needs a second database of over 1 GB. Secrets inside an archive
+(`.tar.gz`, `.zip`) or another binary file: any file with a control character in its first 300 bytes. A key in another
+form than PEM, PGP or PuTTY text, such as DER or a Java key store. Anything a job downloads when it runs.
+
+**Measured** on 2026-12-22, in the import worker's container on an arm64 Mac, with 2 GB of memory and 1 CPU:
+
+| Image | Compressed | Time | Trivy's memory | Work disk besides the layers | Fixable / unfixable |
+| --- | --- | --- | --- | --- | --- |
+| `python:3.12-slim` | 0.05 GB | 1 s | 34 MB | 0 | 0 / 53 |
+| `python:3.12` | 0.43 GB | 6 s | 111 MB | 0 | 0 / 372 |
+| `tensorflow/tensorflow:latest` | 0.64 GB | 9 s | 128 MB | 0.5 GB | 1 / 895 |
+| `quay.io/jupyter/scipy-notebook:latest` | 1.36 GB | 86 s | 319 MB | 3.5 GB | 2 / 516 |
+| `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` | 4.22 GB | 74 s | 229 MB | 2.0 GB | 1188 / 887 |
+
+The container reached its 2 GB with the page cache, which the kernel gives back. The database takes about 10 s and 111 MB
+of memory to fetch, and 2 GB of disk, or 4 GB while a new one replaces it. All layers of an image are on the work disk at
+once during its scan, and an image for a SIF is downloaded twice: for the scan, and by `apptainer`.
+
 ### Deleting images
 
 A project's SIFs and copies are deleted with its other compute files, on the date it got when it finished
@@ -383,7 +438,8 @@ service of their own count for their projects too, but not in the total that is 
   keeps all of its images.
 - Measure the upload link and set `KRATER_COMPUTE_IMAGE_MAX_PULLS`.
 - Check the host names, and run the staging check ([Private pulls](#private-pulls)).
-- Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too.
+- Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too. The check
+  also fetches the scanner's database (4 GB of work disk for a moment).
 - Keep `KRATER_COMPUTE_IMAGE_IMPORTS` and the storage settings for images the same for the portal and both workers.
 
 ### Upgrading with imports already on

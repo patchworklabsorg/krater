@@ -91,6 +91,8 @@ tests/             mirrors krater/ layout
 - **Job images stay private.** SIFs and image copies go through `krater.storage.get_job_image_store()`, under
   `image_import.project_prefix`, only after `image_import.require_private` and `image_room` allow it; a machine pulls with its
   own login (`krater.compute.pull_login`), which is never logged or stored in plain text (`docs/compute/images.md`).
+  Only `krater.compute.image_scanner` runs the scanner, and what the scanner prints goes in no error, log or row: it can
+  quote a secret.
 - **Events for Quilt go through the outbox.** A service that changes a project's status, title, ledger or spend
   calls `krater.services.quilt_events.sync_project` in the same transaction. Never post to Quilt from a request.
 - **Archives go through `stash_archives`.** A service that submits a revision calls
