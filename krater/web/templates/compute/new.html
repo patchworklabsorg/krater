@@ -120,6 +120,21 @@
         {% if errors.definition %}<p class="field-error">{{ errors.definition }}</p>{% endif %}
       </div>
       {% endif %}
+      {% if sifs_on or posted.sif %}
+      {% set known = sifs | map(attribute="id") | map("string") | list %}
+      <div class="field">
+        <label for="job-sif">Or your own SIF</label>
+        <select id="job-sif" name="sif">
+          <option value="">No uploaded SIF</option>
+          {# As above: a job that is run again on a file that is gone, or not allowed now, must not run the image. #}
+          {% if posted.sif and posted.sif not in known %}<option value="{{ posted.sif }}" selected>{{ sif_kept }}</option>{% endif %}
+          {% for each in sifs %}<option value="{{ each.id }}" {% if posted.sif == each.id | string %}selected{% endif %}>{{ each.name }} ({{ each.sif_sha256[:12] }})</option>{% endfor %}
+        </select>
+        <p class="field-hint">One of the project's <a href="/projects/{{ project.id }}/sifs">uploaded SIFs</a>, for jobs on a provider that runs Apptainer. The image above is then not used, and Krater skips the checks that read an image from its registry: it can't warn about a CUDA version or a missing tool.</p>
+        {% if errors.sif %}<p class="field-error">{{ errors.sif }}</p>{% endif %}
+      </div>
+      {% if sifs_on %}{% include "compute/_sif_upload.html" %}{% endif %}
+      {% endif %}
       <div class="field">
         <label for="job-command">Command (jobs)</label>
         <textarea id="job-command" name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
@@ -397,4 +412,5 @@
 
 {% block scripts %}
 <script src="/static/js/compute-form.js"></script>
+{% if sifs_on %}<script src="/static/js/sif-upload.js" defer></script>{% endif %}
 {% endblock %}

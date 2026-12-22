@@ -65,4 +65,27 @@
     </div>
   </form>
 </section>
+
+<section class="card form-card" id="sifs" aria-labelledby="sifs-title">
+  <h2 id="sifs-title">Uploaded SIFs</h2>
+  <p>
+    {% if sifs_allowed %}This project's team may <a href="/projects/{{ project.id }}/sifs">upload SIF files</a> and run
+    them. If you stop it, its queued jobs on such a file fail. Its running jobs go on.
+    {% else %}This project's team can't upload SIF files. If you allow it, the team can run software that nobody
+    reviewed, on machines that run Apptainer. Krater scans each file first.{% endif %}
+  </p>
+  {% if not sifs_possible %}<p class="notice notice--warn" role="status">Image scans are off on this Krater, so no uploaded SIF can run, whatever you choose here.</p>{% endif %}
+  <form method="post" action="/admin/compute/projects/{{ project.id }}/sifs" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="allow" value="{{ 'no' if sifs_allowed else 'yes' }}">
+    <div class="field">
+      <label for="sifs-reason">Reason (required)</label>
+      <textarea id="sifs-reason" name="reason" rows="2"></textarea>
+      {% if sif_errors.sif_reason %}<p class="field-error">{{ sif_errors.sif_reason }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button {{ 'button--danger' if sifs_allowed else 'button--primary' }}">{{ "Stop uploaded SIFs" if sifs_allowed else "Allow uploaded SIFs" }}</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

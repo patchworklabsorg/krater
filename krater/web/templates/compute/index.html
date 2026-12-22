@@ -16,6 +16,7 @@
   <div class="page-actions">
     {% if can_see_files %}<a class="button" href="/projects/{{ project.id }}/files">Stored files</a>{% endif %}
     {% if definitions_on %}<a class="button" href="/projects/{{ project.id }}/definitions">Definition files</a>{% endif %}
+    {% if sifs_shown %}<a class="button" href="/projects/{{ project.id }}/sifs">Uploaded SIFs</a>{% endif %}
     {% if can_launch %}<a class="button button--primary" href="/projects/{{ project.id }}/compute/new">New job or box</a>{% endif %}
   </div>
 </div>

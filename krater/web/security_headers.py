@@ -9,7 +9,8 @@ every template's JS lives in `krater/web/static/js/*.js` (loaded via `<script sr
 `<script>` or an `on*=` attribute -- either would be silently blocked. The one deliberate exception is the
 S3-compatible object store's public origin (`KRATER_S3_PUBLIC_ENDPOINT_URL`), added to `img-src` (gallery
 thumbnails, presigned `GET` URLs), `connect-src` (the screenshot widget's `fetch` straight to storage) and
-`form-action` (belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`).
+`form-action` (belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`). While a team
+can upload a SIF (`krater.compute.sif_upload`), `connect-src` also has the store for job images.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import Response
 
+from krater.compute.sif_upload import scans_on
 from krater.config import Settings
 
 #: Locked down to nothing: this app embeds nothing and needs none of these.
@@ -43,6 +45,11 @@ def build_csp(settings: Settings) -> str:
     s3_origin = _origin(settings.s3_public_endpoint_url)
     img_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
     connect_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
+    if scans_on(settings):
+        images = settings.compute_image_s3_public_endpoint_url or settings.compute_image_s3_endpoint_url
+        images_origin = _origin(images or "")
+        if images_origin and images_origin != s3_origin:
+            connect_src += f" {images_origin}"
     form_action = "'self'" + (f" {s3_origin}" if s3_origin else "")
 
     directives = [

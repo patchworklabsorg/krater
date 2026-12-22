@@ -1030,6 +1030,16 @@ form {
   font-size: var(--text-sm);
 }
 
+/* In a grid, as wide as the form and not as the browser makes a file input. */
+.sif-upload,
+.sif-upload input[type="file"] {
+  min-width: 0;
+}
+
+.sif-upload input[type="file"] {
+  width: 100%;
+}
+
 .field input[type="file"]::file-selector-button {
   margin-right: var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -1207,7 +1217,9 @@ form {
 .badge--outcome-pending,
 .badge--definition-pending,
 .badge--definition-waiting,
-.badge--definition-uploaded {
+.badge--definition-uploaded,
+.badge--sif-uploading,
+.badge--sif-uploaded {
   background: var(--info-soft);
   color: var(--info);
 }
@@ -1217,7 +1229,8 @@ form {
 .badge--decision-approve,
 .badge--outcome-approved,
 .badge--definition-approved,
-.badge--definition-ready {
+.badge--definition-ready,
+.badge--sif-ready {
   background: var(--good-soft);
   color: var(--good);
 }
@@ -1233,7 +1246,8 @@ form {
 .badge--outcome-rejected,
 .badge--definition-refused,
 .badge--definition-revoked,
-.badge--definition-failed {
+.badge--definition-failed,
+.badge--sif-failed {
   background: var(--bad-soft);
   color: var(--bad);
 }

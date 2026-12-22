@@ -299,6 +299,33 @@ krater submit vision --name bench --definition 2 --gpus 2 --min-vram 24 --limit 
 llama.cpp sees every GPU of the job and splits the model by layer across them. That is its default; `--split-mode layer`
 says so explicitly.
 
+### Uploaded SIFs
+
+For machines that run Apptainer, your team can also upload a finished SIF file that it built itself. Nobody at Patchwork
+reviews it, so an admin has to allow it for your project first: ask one. Then the project's **Compute** page has an
+**Uploaded SIFs** button.
+
+1. **Upload the file** there, or on the job form. It starts when you choose the file. Keep the page open until Krater
+   says that it is uploaded. An upload has 6 hours.
+2. **Krater checks it**, which can take several minutes. It must be a SIF for `linux/amd64` with one squashfs file
+   system and no overlay, of up to 20 GB. If Krater refuses the file, the page says why.
+3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, and choose where the job runs: a machine
+   that runs only Docker images can't run a SIF. The container image on the form is then not used. The first job waits
+   until Krater has scanned the file, and fails if the scan finds a private key, or a high or critical vulnerability that
+   an update fixes.
+
+Good to know:
+
+- **No secrets in the file.** A machine that runs it can read all of it. Use [project secrets](#secrets).
+- It counts in your project's storage quota from the start of the upload. Your project can have 3 uploads that aren't
+  checked yet.
+- Krater can't make the checks that read an image from its registry. So it doesn't warn about a CUDA version, a missing
+  tool or a user that doesn't suit the job.
+- It is for jobs, not boxes. Only your project can use it.
+- You can delete a file that no unfinished job uses. Its space is free again a few minutes later. A new version is a new
+  upload.
+- If an admin stops uploads for your project, queued jobs on such a file fail, and running ones go on.
+
 ## What your command sees
 
 Krater sets these environment variables for your command:
@@ -433,6 +460,7 @@ project's inputs as `starter/train.py`. Queue it as it is to see the whole flow,
 | **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat |
 | **Kind** | **Job** runs a command and ends. **Box** is an SSH workspace (see [Boxes](#boxes-working-interactively)) |
 | **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
+| **Or your own SIF** | Only for a project that may [upload SIFs](#uploaded-sifs). The file you choose runs in place of the container image |
 | **Command** | What the job runs, through `sh -c`, such as `cd /app && python train.py --epochs 3`. Up to 2,000 characters: put longer scripts in the image. A box has no command |
 
 ### Machine

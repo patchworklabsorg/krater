@@ -119,7 +119,7 @@
     <p>{{ "{:,}".format(files.inputs.files) }} files, {{ files.inputs.bytes | filesize }}.
       <a href="/projects/{{ project.id }}/compute#inputs">See them</a>.</p>
     {% if files.images.files %}
-      <p class="muted">Also {{ files.images.files }} images for its jobs ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
+      <p class="muted">Also {{ files.images.files }} images for its jobs, with those the team uploaded ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
     {% endif %}
     {% if files.other.files %}
       <p class="muted">Also {{ "{:,}".format(files.other.files) }} other files ({{ files.other.bytes | filesize }}):

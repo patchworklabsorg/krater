@@ -60,6 +60,21 @@ BUCKET_CORS_RULES: list[dict[str, Any]] = [
     }
 ]
 
+
+def upload_cors_rules(origin: str) -> list[dict[str, Any]]:
+    """What a bucket for job images needs so that a page of `origin`, and no other, can send the parts of a SIF to it
+    (`krater.compute.sif_upload`). The page reads the ETag of each answer."""
+    return [
+        {
+            "AllowedOrigins": [origin],
+            "AllowedMethods": ["PUT"],
+            "AllowedHeaders": ["*"],
+            "ExposeHeaders": ["ETag"],
+            "MaxAgeSeconds": 3000,
+        }
+    ]
+
+
 _BUCKET_ALREADY_EXISTS_CODES = ("BucketAlreadyOwnedByYou", "BucketAlreadyExists")
 
 
@@ -153,6 +168,15 @@ class S3ObjectStore:
             self._ensure_bucket_exists()
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not set up bucket {self._bucket!r}: {exc}") from exc
+
+    def allow_uploads_from(self, origin: str) -> None:
+        """Let pages of `origin` upload to the bucket (`upload_cors_rules`). Replaces the bucket's CORS rules."""
+        try:
+            self._internal.put_bucket_cors(
+                Bucket=self._bucket, CORSConfiguration={"CORSRules": upload_cors_rules(origin)}
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageUnavailableError(f"could not set the CORS rules of {self._bucket!r}: {exc}") from exc
 
     def _ensure_bucket_exists(self) -> None:
         try:
@@ -371,4 +395,4 @@ class S3ObjectStore:
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 
 
-__all__ = ["BUCKET_CORS_RULES", "S3ObjectStore"]
+__all__ = ["BUCKET_CORS_RULES", "S3ObjectStore", "upload_cors_rules"]

@@ -60,6 +60,43 @@ S3-compatible server implements bucket-level CORS config at all (some only suppo
 `-allowedOrigins` flag, which SeaweedFS also has but which is coarser than a bucket policy and isn't
 what this app relies on).
 
+### The store for job images
+
+A team that may upload a SIF ([sif-uploads.md](../compute/sif-uploads.md)) sends its parts from the browser straight to
+the store for job images. If that is a bucket on the main storage, the rule above covers it. If it is a service of its
+own (`KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`), `krater.storage.ensure_bucket` sets a narrower rule on its bucket at each
+deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` is on (`upload_cors_rules`). It replaces the bucket's earlier rules:
+
+| Rule | Value |
+| --- | --- |
+| Origin | The portal's, from `KRATER_BASE_URL`, and no other |
+| Method | `PUT` |
+| Request headers | All |
+| Header that the page may read | `ETag` |
+
+With scans on, the portal's `Content-Security-Policy` also names the origin of
+`KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL` in `connect-src`.
+
+**The proxy in front of the store that holds the images** must let this through:
+
+- `PUT` and `OPTIONS`, besides the `GET` and `HEAD` for downloads. The browser sends the `OPTIONS` first, without a login.
+- A body of 64 MB (67,108,864 bytes), the size of one part. nginx takes 1 MB unless `client_max_body_size` says
+  otherwise.
+- The path, the query, the `Host` and the `Content-Length` of a request unchanged: the address is signed for them.
+- The `ETag` and `Access-Control-` headers of an answer unchanged. The proxy must add no such header of its own.
+
+**Keep uploads off for every project until that is done.** They are off until an admin allows them for a project. Check
+the proxy first, with your own names:
+
+```bash
+curl -i -X OPTIONS -H 'Origin: https://krater.example.org' -H 'Access-Control-Request-Method: PUT' \
+  https://krater-images.example.org/krater-images/check
+```
+
+The answer must be 200, with `access-control-allow-origin: https://krater.example.org` and
+`access-control-expose-headers: ETag`. With another `Origin` it must be 403. SeaweedFS 4.47 itself answers so, without a
+proxy. This doesn't test the size of a body: upload one SIF of over 64 MB in a test project too.
+
 ## What else was verified against real SeaweedFS
 
 Also in `tests/live/test_storage_live.py`, and worth knowing before trusting `krater/storage/`'s design

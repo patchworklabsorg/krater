@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import image_scan
+from krater.compute import image_scan, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import get_settings
 from krater.db import get_session
@@ -34,6 +34,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES
+from krater.models.sif_upload import OPEN_SIF_STATES
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, RegistryError, get_registry, parse_reference
 from krater.services import (
@@ -71,6 +72,7 @@ from krater.web.charts import PricePoint, metric_chart_svg, price_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
+from krater.web.routers import sifs
 from krater.web.templates import templates
 
 router = APIRouter()
@@ -192,6 +194,14 @@ def _definition_id(posted: dict) -> uuid.UUID | None:
         raise ValidationFailed({"definition": "Choose a definition file from the list."}) from None
 
 
+def _sif_id(posted: dict) -> uuid.UUID | None:
+    chosen = posted.get("sif", "").strip()
+    try:
+        return uuid.UUID(chosen) if chosen else None
+    except ValueError:
+        raise ValidationFailed({"sif": "Choose an uploaded SIF from the list."}) from None
+
+
 def _int(raw: str, field: str, label: str) -> int:
     try:
         return int(raw)
@@ -224,6 +234,7 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
             "project": project,
             "jobs": jobs,
             "definitions_on": definition_files.enabled(),
+            "sifs_shown": sifs.shown(db_session, project),
             "active_states": ACTIVE_JOB_STATES,
             "can_launch": _is_team(actor, project)
             and project.status in LAUNCHABLE_STATUSES
@@ -356,6 +367,8 @@ def _form_page(
             "default_image": compute_jobs.DEFAULT_IMAGE,
             # Offered only when there is one to choose: an approved, built version of the team's own file.
             "definitions": definition_files.runnable(db_session, project) if definition_files.enabled() else [],
+            **_sif_choices(db_session, project),
+            "sif_kept": _sif_kept(db_session, project, (posted or {}).get("sif", "")),
             "smoke_minutes": smoke.DEFAULT_SMOKE_MINUTES,
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoint_upload_max": compute_jobs.MAX_CHECKPOINT_UPLOAD_MINUTES,
@@ -440,6 +453,24 @@ def _rate_text(microusd: int) -> str:
     return format(microusd_to_usd(microusd).normalize(), "f")
 
 
+def _sif_choices(db_session: Session, project: Project) -> dict:
+    """The uploaded SIFs that a job can run, and whether the form takes a new one."""
+    if sif_upload.why_off(db_session, project.id, get_settings()) is not None:
+        return {"sifs_on": False, "sifs": []}
+    ready = [each for each in sif_upload.for_project(db_session, project) if each.ready]
+    return {"sifs_on": True, "sifs": ready, "sif_max_bytes": sif_upload.MAX_BYTES, "sif_select": "job-sif"}
+
+
+def _sif_kept(db_session: Session, project: Project, chosen: str) -> str:
+    """What the form calls a chosen file that no job can run now. Only this project's uploads have a name here."""
+    if chosen == "not-uploaded":  # static/js/sif-upload.js
+        return "A file that isn't uploaded"
+    for each in sif_upload.for_project(db_session, project):
+        if str(each.id) == chosen and each.state in OPEN_SIF_STATES:
+            return f"{each.name}, not ready yet"
+    return "The earlier file, which can't run now"
+
+
 def _posted_from(job: ComputeJob) -> dict:
     """A job's fields as the form posts them, so the form comes back filled in."""
     posted = {
@@ -464,6 +495,8 @@ def _posted_from(job: ComputeJob) -> dict:
     }
     if job.definition_build is not None:
         posted.update(image=compute_jobs.DEFAULT_IMAGE, definition=str(job.definition_build.definition_id))
+    if job.sif_upload_id is not None:
+        posted.update(image=compute_jobs.DEFAULT_IMAGE, sif=str(job.sif_upload_id))
     if job.smoke_minutes:
         posted["smoke"] = "on"
     if job.checkpoint_upload_minutes:
@@ -541,6 +574,7 @@ async def submit_job(
             max_spend_cents=_spend_cap(spend_cap) if spend_cap else None,
             provider=posted.get("provider") or None,
             definition_id=_definition_id(posted),
+            sif_id=_sif_id(posted),
             **_workspace_fields(posted, kind),
         )
         store = get_compute_store() if spec.inputs else None
@@ -801,6 +835,7 @@ def job_page(
             "job": job,
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
+            "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,
             "image_findings": image_scan.for_page(scan) if scan is not None else None,
             "instance": instance,
             "box": box,
