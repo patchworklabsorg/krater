@@ -30,6 +30,9 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
     message is posted here: the stage, the amount asked for, the one-sentence summary, and **Approve** and **Reject**
     buttons. Reject asks for a reason in a dialog. If you join or are invited to the team, you're taken out of it.
 
+  Accounts an admin lists in `KRATER_SLACK_EXTRA_MEMBER_IDS` (a bot, a shared account) are in both, with no say in
+  reviews.
+
   Projects submitted before reviewer channels came in keep their review message in the team channel until their next
   submission.
 - **The web.** The **Review queue** (`/reviews`) lists every submission waiting for your decision. A project's page

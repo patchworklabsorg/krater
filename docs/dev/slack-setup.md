@@ -52,7 +52,14 @@ KRATER_SLACK_SIGNING_SECRET=...
 KRATER_SLACK_FEED_CHANNEL_ID=C0123456789
 KRATER_SLACK_ALERTS_CHANNEL_ID=C0987654321
 KRATER_SLACK_RECONCILE_INTERVAL_MINUTES=10   # default; how often the worker's periodic slack_reconcile runs
+KRATER_SLACK_EXTRA_MEMBER_IDS=U0123ABCD,U0456EFGH   # optional; accounts to add to every project channel
 ```
+
+`KRATER_SLACK_EXTRA_MEMBER_IDS` takes Slack **user** ids (`U...`). For a person: their profile -> **...** -> **Copy
+member ID**. An app is invited by its bot's user id, which that app's own `auth.test` returns as `user_id`; its app id
+(`A...`) and bot id (`B...`) don't work, and Krater refuses to start with them. After a restart, the next reconcile
+invites them to every open project and reviewer channel. They can read those channels, so list only accounts that may
+see reviews.
 
 `KRATER_SLACK_MODE` defaults to `fake` (an in-memory Slack, `krater.slack.FakeSlackClient` -- no real
 workspace needed for ordinary dev/tests), and the app refuses to start with `fake` when

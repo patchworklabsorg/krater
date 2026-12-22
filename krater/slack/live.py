@@ -37,10 +37,20 @@ _ALREADY_ARCHIVED_ERRORS = frozenset({"already_archived"})
 _NOT_IN_CHANNEL_ERRORS = frozenset({"not_in_channel", "user_not_found"})
 
 #: Per-user `conversations.invite` failures explained by that one person's account (already in, a
-#: guest Slack won't add here, a deactivated or unknown id), as opposed to the channel or the app
-#: being wrong. Those people are skipped and logged; anything else still fails the call.
+#: guest Slack won't add here, a deactivated or unknown id, another app's bot that may not join, someone from another
+#: workspace), as opposed to the channel or Krater's app being wrong. Those people are skipped and logged; anything
+#: else still fails the call.
 _SKIPPABLE_INVITE_ERRORS = _ALREADY_IN_CHANNEL_ERRORS | frozenset(
-    {"cant_invite", "cant_invite_self", "user_is_restricted", "ura_max_channels", "user_not_found"}
+    {
+        "app_cannot_join_channel",
+        "cant_invite",
+        "cant_invite_self",
+        "invitee_cant_see_channel",
+        "org_user_not_in_team",
+        "ura_max_channels",
+        "user_is_restricted",
+        "user_not_found",
+    }
 )
 
 #: Errors after which Slack may still have done (part of) what was asked, by its own documentation.

@@ -479,6 +479,12 @@ If the job that posts a submission's review message fails (Slack down, a bad bot
 later, with the channel, the invites and the feed line. It waits 10 minutes after the submission, so it doesn't race
 the submission's own job.
 
+**Extra members** (`KRATER_SLACK_EXTRA_MEMBER_IDS`, empty by default): Slack accounts that belong in every project
+channel of both kinds without being reviewers or on a team, such as the community's bot or a shared admin account.
+Krater invites them when it makes a channel, and the periodic job invites them to the open ones. They get no rights in
+Krater, and leaving a team doesn't take them out of its channel. The reviewer channel's rule still wins: one who leads
+the project or is invited to its team is kept out of it, and taken out. An account Slack refuses is logged and skipped.
+
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
 Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed), again every 6 hours
 while it lasts, and when it clears (`krater.services.ops_alerts`). A dead worker can't post: `/healthz/worker`

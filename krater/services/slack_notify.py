@@ -180,18 +180,36 @@ def _team_slack_ids(
     return sorted(ids)
 
 
+def _invite(slack_client: SlackClient, channel_id: str, people: set[str], *, keep_out: set[str] = frozenset()) -> None:
+    """Invite `people` to `channel_id`, and the accounts that belong in every channel (`slack_extra_member_ids`) except
+    those in `keep_out`. If Slack refuses that, it's asked again for `people` alone, so an extra account it won't take
+    never holds up anyone else, or the review message that follows."""
+    extras = set(get_settings().slack_extra_member_ids) - people - keep_out
+    if extras:
+        try:
+            slack_client.invite_users(channel_id, sorted(people | extras))
+            return
+        except SlackChannelMissingError:
+            raise
+        except SlackRequestFailedError as exc:
+            logger.warning("krater.slack invite with the extra members to %s: %s; trying without", channel_id, exc)
+    if people:
+        slack_client.invite_users(channel_id, sorted(people))
+
+
 def ensure_channel(session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project) -> str:
-    """Ensure `project` has a Slack channel, invite the current team to it, and return the channel id.
+    """Ensure `project` has a Slack channel, invite the current team and the extra members (`_invite`) to it, and return
+    the channel id.
 
     Idempotent: creates the channel only if `project.slack_channel_id` is unset, or names a channel Slack no longer
     has for Krater (someone deleted it, or took Krater's app out of it). Always (re-)invites the
     current team -- cheap, and safe to re-run (`docs/SPEC.md`: "safe to retry: already_in_channel counts
     as success") -- so a team change (a new reviewer, a teammate who just joined) is picked up every call.
     """
-    team_ids = _team_slack_ids(session, slack_client, weave_client, project=project)
+    team_ids = set(_team_slack_ids(session, slack_client, weave_client, project=project))
     if project.slack_channel_id is not None:
         try:
-            slack_client.invite_users(project.slack_channel_id, team_ids)
+            _invite(slack_client, project.slack_channel_id, team_ids)
             return project.slack_channel_id
         except SlackChannelMissingError:
             logger.warning("krater.slack channel of project %s is gone from Slack; making a new one", project.id)
@@ -199,7 +217,7 @@ def ensure_channel(session: Session, slack_client: SlackClient, weave_client: We
             revision.slack_team_message_ts = None  # it went with the channel: a decision posts anew
     project.slack_channel_id = slack_client.create_channel(channel_name_for(project))
     session.flush()
-    slack_client.invite_users(project.slack_channel_id, team_ids)
+    _invite(slack_client, project.slack_channel_id, team_ids)
     return project.slack_channel_id
 
 
@@ -207,15 +225,18 @@ def remove_from_channel(
     session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project, user_id: uuid.UUID
 ) -> bool:
     """Take someone who left `project`'s team, or was removed from it, out of its channel, which holds the project's
-    review and budget talk. Not while they still belong there: back on the team, or a current reviewer (reviewers are
-    in every open channel). Returns whether Slack was asked to remove them; safe to re-run."""
+    review and budget talk. Not while they still belong there: back on the team, a current reviewer (reviewers are in
+    every open channel), or an extra member (`slack_extra_member_ids`). Returns whether Slack was asked to remove
+    them; safe to re-run."""
     if project.slack_channel_id is None or project.slack_channel_archived:
         return False
     if user_id in teams.team_user_ids(project):
         return False
     user = session.get(User, user_id)
     slack_id = slack_id_for(session, slack_client, user) if user is not None else None
-    if not slack_id or slack_id in _reviewer_slack_ids(session, slack_client, weave_client):
+    if not slack_id or slack_id in get_settings().slack_extra_member_ids:
+        return False
+    if slack_id in _reviewer_slack_ids(session, slack_client, weave_client):
         return False
     slack_client.remove_user(project.slack_channel_id, slack_id)
     return True
@@ -231,14 +252,12 @@ def _conflict_slack_ids(session: Session, slack_client: SlackClient, project: Pr
 def _sync_review_channel_members(
     session: Session, slack_client: SlackClient, project: Project, reviewer_ids: set[str]
 ) -> None:
-    """Invite every current reviewer who isn't on `project`'s team to its reviewer channel, and take out any reviewer
-    who has since joined, or been invited to, the team. Krater only ever invites reviewers, so they're the only team
-    members who could be in it."""
+    """Invite every current reviewer and extra member (`_invite`) who isn't on `project`'s team to its reviewer channel,
+    and take out any who has since joined, or been invited to, the team. Krater only ever invites those, so they're the
+    only team members who could be in it."""
     conflicts = _conflict_slack_ids(session, slack_client, project)
-    invite = sorted(reviewer_ids - conflicts)
-    if invite:
-        slack_client.invite_users(project.slack_review_channel_id, invite)
-    for slack_id in sorted(reviewer_ids & conflicts):
+    _invite(slack_client, project.slack_review_channel_id, reviewer_ids - conflicts, keep_out=conflicts)
+    for slack_id in sorted((reviewer_ids | set(get_settings().slack_extra_member_ids)) & conflicts):
         slack_client.remove_user(project.slack_review_channel_id, slack_id)
 
 
@@ -726,7 +745,8 @@ def _archive(slack_client: SlackClient, project: Project, channel_id: str) -> No
 
 def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_client: WeaveClient) -> None:
     """Invite every current Ganymede reviewer to every open (non-archived) project channel, and keep each open
-    reviewer channel to the reviewers who aren't on its team (`_sync_review_channel_members`).
+    reviewer channel to the reviewers who aren't on its team (`_sync_review_channel_members`). The extra members
+    (`slack_extra_member_ids`) are invited to both, with or without any reviewers.
 
     `docs/SPEC.md`: "When someone gets the reviewer role in Weave, they get invited to open project
     channels by a periodic job". Reviewers are the active users Weave's directory lists with the role.
@@ -735,13 +755,13 @@ def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_cli
     other channel.
     """
     reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
-    if not reviewer_ids:
+    if not reviewer_ids and not get_settings().slack_extra_member_ids:
         return
 
     stmt = sa.select(Project).where(Project.slack_channel_id.is_not(None), Project.slack_channel_archived.is_(False))
     for project in session.scalars(stmt).all():
         try:
-            slack_client.invite_users(project.slack_channel_id, sorted(reviewer_ids))
+            _invite(slack_client, project.slack_channel_id, reviewer_ids)
         except SlackChannelMissingError:
             if project.status in (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN):
                 continue  # left to `archive_project_channel`: a finished project needs no new channel

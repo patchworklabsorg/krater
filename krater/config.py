@@ -267,6 +267,10 @@ class Settings(BaseSettings):
     # alerts instead.
     slack_alerts_channel_id: str = ""
     slack_reconcile_interval_minutes: int = 10
+    # Slack accounts that belong in every project channel, the team's and the reviewers', without being reviewers or on
+    # a team: another app's bot, a shared account. User ids (`U0123ABCD`; for an app, its bot's *user* id), separated by
+    # commas. Someone here who is on a project's team still stays out of its reviewer channel.
+    slack_extra_member_ids: Annotated[list[str], NoDecode] = []
     # Whether alastor's once-a-minute request to `/healthz/edge` is set up for this deploy
     # (`krater.services.network_watch`). Only then does a missing or stale ping hold actions on silent runners and
     # raise `edge_ping_stale`. Off, pings are recorded but ignored, so a request from anyone else turns on nothing.
@@ -328,9 +332,9 @@ class Settings(BaseSettings):
         """Whether Krater Compute runs, with any provider."""
         return bool(self.compute_provider_names)
 
-    @field_validator("compute_providers", "lambda_regions", mode="before")
+    @field_validator("compute_providers", "lambda_regions", "slack_extra_member_ids", mode="before")
     @classmethod
-    def _split_providers(cls, value: object) -> object:
+    def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
             text = value.strip()
             if text.startswith("["):
@@ -347,6 +351,17 @@ class Settings(BaseSettings):
         if len(set(names)) != len(names):
             raise ValueError("KRATER_COMPUTE_PROVIDERS names a provider twice")
         return names
+
+    @field_validator("slack_extra_member_ids")
+    @classmethod
+    def _extra_members_are_user_ids(cls, value: list[str]) -> list[str]:
+        for slack_id in value:
+            if not re.fullmatch(r"[UW][A-Z0-9]{5,}", slack_id):
+                raise ValueError(
+                    f"KRATER_SLACK_EXTRA_MEMBER_IDS: {slack_id!r} is not a Slack user id like 'U0123ABCD' (for an app, "
+                    "use its bot's user id, not its app id 'A...' or bot id 'B...')"
+                )
+        return value
 
     @model_validator(mode="after")
     def _mode_agrees_with_providers(self) -> Settings:
