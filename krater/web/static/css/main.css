@@ -2792,6 +2792,7 @@ fieldset.choice-list legend {
 }
 
 .estimator__more summary {
+  padding-block: var(--space-1);
   cursor: pointer;
   font-size: var(--text-sm);
   font-weight: 600;

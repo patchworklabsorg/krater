@@ -5,6 +5,7 @@
  * - `data-confirm="question"` on a form or its button asks first.
  * - `data-keep-typing` on a form: leaving with unsaved changes asks first, and what was typed is kept in this tab
  *   until the server has saved it. A save that didn't go through (sign-in ran out, no connection) can be put back.
+ * - `data-scroll-end` on a scrolling box (a log): it opens at its end, where a failed job's error is.
  * - `data-confirms="field"` on a checkbox: it's unticked when that field changes, as it was ticked for the old text.
  */
 (function () {
@@ -119,6 +120,7 @@
     if (document.querySelector(".flash--success")) forgetAll();
     document.querySelectorAll("form[data-keep-typing]").forEach(keepTyping);
     showFirstError();
+    document.querySelectorAll("[data-scroll-end]").forEach(function (box) { box.scrollTop = box.scrollHeight; });
     document.querySelectorAll("input[data-confirms]").forEach(function (box) {
       var field = box.form.elements[box.getAttribute("data-confirms")];
       field.addEventListener("input", function () { box.checked = false; });
