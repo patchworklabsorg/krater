@@ -344,6 +344,57 @@ The folders are in `/var/lib/krater-agent/shared`. A folder that several machine
 because a job could read there which server it is from. All of the agent's files are in `/var/lib/krater-agent`: to use
 another disk, mount it there.
 
+## Setting up a machine
+
+`runner/setup-machine.sh` prepares a machine. The site's admin runs it as root, once, and again for each update. It
+needs Ubuntu 24.04, the NVIDIA driver, and the runner's program with its SHA-256.
+
+```bash
+sudo bash setup-machine.sh install --runner krater-runner --sha256 <sum> --config config.json --token token
+```
+
+It says what it will change and asks first. It installs Apptainer (one version, checked by its SHA-256),
+`wireguard-tools`, `nftables` and `iproute2`. It makes the account `krater-agent`, an AppArmor profile that lets the
+service make user namespaces, and the service. It opens no port, changes no firewall, gives nobody `sudo` rights and
+mounts nothing. A second run with the same files changes nothing.
+
+**The AppArmor profile is not only for the service.** Ubuntu 24.04 lets only programs with a profile for it make user
+namespaces. On a machine with Ubuntu's default settings, any local user can enter this profile (`aa-exec -p krater-agent`)
+and then make user namespaces. That gives such a user more of the kernel to attack. On a machine with local users that the
+site doesn't trust, decide about that first. The script says so before it asks.
+
+The service uses the machine's own name servers, from the file behind `/etc/resolv.conf`. The script stops if there are
+none. After a change from or to systemd-resolved, run the script again. Its checks run with the service's own account and
+view of the machine, and look up the hosts of `krater_url`, `echo_url` and the relay.
+
+At the end it shows:
+
+- the networks that the machine has routes to. Compare them with the site's networks, and add those that are missing to
+  `site_networks`, with the public address that the internet sees. Give the public ones to the relay's operator, in
+  private: they must be in the relay's `blocked_file` before the machine takes a job;
+- the GPUs that the agent found;
+- the machine's public keys for the relay. Send them to the relay's operator. The private keys stay on the machine.
+
+It doesn't start the service. When the relay knows the keys:
+
+```bash
+sudo systemctl start krater-agent
+journalctl -fu krater-agent      # "the sandbox holds: this machine takes jobs"
+```
+
+- **The account.** `--user` names another account. Use one of its own: a job that gets out of the sandbox, for example by
+  a fault in the kernel, has the rights of that account.
+- **To pause**: `sudo touch /var/lib/krater-agent/pause`. Remove the file to go on.
+- **To update**: run the script with the new program, then `sudo systemctl restart krater-agent`. Jobs save and move to
+  another machine. The runner itself needs no update here: the agent gets it from Krater for each job. When the
+  agent is too old for that runner, the machine takes no jobs, and the journal says so.
+- **To remove**: `sudo bash setup-machine.sh remove`, with `--purge` also the agent's folder. The packages and the
+  account stay, and the script lists them. If a disk is mounted at the agent's folder, `--purge` empties it, and the
+  folder stays.
+
+`runner/test-setup.sh` proves this on a virtual machine: install, a second run, jobs, a pause, a crash, an update and a
+reboot.
+
 ## Usage
 
 `krater.services.partner_usage` reads partner compute's use from Krater's own rental records (`compute_instances` of
@@ -373,7 +424,7 @@ No partner machine has run this yet, and no real GPU has been tested in the sand
 | 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
 | 6. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
-| 7. Agree the windows, then set up each machine as root, once | the site's admin, or Jasper with their approval |
+| 7. Agree the windows, then set up each machine as root, once ("Setting up a machine"), and give its public keys to the relay | the site's admin, or Jasper with their approval |
 | 8. Start the agent on one machine, and see in its journal that the escape test passes. Test CUDA with a small job | Jasper, with the site's admin |
 | 9. Start the agents, and check `/admin/compute/partner` | Jasper |
 | 10. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
