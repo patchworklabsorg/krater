@@ -57,6 +57,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
+from krater.models.image_import import IMPORT_FAILED, ImageImport
 from krater.providers import (
     ComputeProvider,
     Phase,
@@ -1879,7 +1880,8 @@ class Scheduler:
         stmt = (
             sa.select(ComputeJob)
             .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
-            .order_by(ComputeJob.queued_at)
+            # Jobs that waited for one image import all got its end as `queued_at`.
+            .order_by(ComputeJob.queued_at, ComputeJob.created_at)
         )
         taken: set[str] = set()
         self.session.commit()  # so that a rollback below undoes one job's start and nothing before it
@@ -1930,6 +1932,20 @@ class Scheduler:
                 )
         return self._held[project.id]
 
+    def _wait_for_import(self, job: ComputeJob, row: ImageImport) -> None:
+        """Before any search: a job whose SIF Krater is still building waits, and one whose build failed fails, since
+        its provider's machines run nothing else."""
+        if row.state == IMPORT_FAILED or not self.settings.compute_image_imports:
+            if row.state == IMPORT_FAILED:
+                # The import's own error stays with admins: a tool's output can name internal hosts.
+                reason = "Krater couldn't build its image for this provider. An admin has been told."
+            else:  # turned off since the job was queued: no SIF will come
+                reason = f"{self.provider.title} runs only Apptainer images, and Krater doesn't build them here."
+            _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+            _event(self.session, job, "image_import_failed", reason, now=self.now, import_id=str(row.id))
+            return
+        job.state_reason = "Waiting: Krater is building its image for this provider."
+
     def _plan(self, job: ComputeJob) -> tuple[RentalType, int] | None:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
@@ -1970,6 +1986,9 @@ class Scheduler:
         if held is not None:
             job.state_reason = held
             return False  # it stays queued and starts once Weave clears the team
+        if job.image_import is not None and not job.image_import.ready:
+            self._wait_for_import(job, job.image_import)
+            return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
         if in_use >= limit_machines:
@@ -2255,7 +2274,11 @@ class Scheduler:
 
     def _image_for(self, job: ComputeJob) -> tuple[str | None, str]:
         """(the digest `job.image` points to now, the image to launch). The digest is looked up once per pass per
-        image and is None when the registry can't say; then, or with pinning off, the machine gets the tag."""
+        image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
+        a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has."""
+        if job.image_import is not None:
+            digest = job.image_import.source_digest
+            return digest, parse_reference(job.image).pinned(digest)
         if self.registry is None:
             return None, job.image
         if job.image not in self._digests:
@@ -2352,6 +2375,7 @@ class Scheduler:
                 env=launch.job_env(job, attempt, runner_url=self.runner_url, token=token),
                 runner_sha256=self.runner_sha256,
                 image=image,
+                sif_key=job.image_import.sif_key if job.image_import is not None else None,
                 wait=not self.provider.ends_on_exit,
             )
         )

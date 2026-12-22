@@ -91,6 +91,13 @@ class Settings(BaseSettings):
     # admin inspects is what ran. Off until a real rental shows the provider pulls a digest reference
     # (docs/compute/images.md); Krater records the digest either way.
     compute_pin_image_digest: bool = False
+    # Build an Apptainer SIF from the image of each job on a provider that runs only SIF files, into the private compute
+    # bucket (krater.compute.image_import, docs/compute/images.md "One image for every provider"). Off: such providers
+    # take no jobs. The worker that runs the `images` queue needs apptainer.
+    compute_image_imports: bool = False
+    # Where the import pulls and builds; a CUDA image needs about three times its compressed size free. Blank: the
+    # system's temporary folder.
+    compute_image_work_dir: str = ""
     # The runner binary the portal serves and the worker checksums (built by the Dockerfile's runner stage).
     compute_runner_binary_path: str = "/app/runner/dist/krater-runner-linux-amd64"
     # How long Krater keeps the minute-by-minute resource use runners report (krater.compute.metrics), in days.
@@ -303,6 +310,14 @@ class Settings(BaseSettings):
                 f"KRATER_COMPUTE_MODE={self.compute_mode!r} and KRATER_COMPUTE_PROVIDERS={self.compute_providers!r} "
                 "disagree: set only KRATER_COMPUTE_PROVIDERS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _imports_need_pinning(self) -> Settings:
+        # A SIF is one exact digest. The same image on a Docker provider must be a digest too, not whatever a tag points
+        # to, so turn pinning on first (docs/compute/images.md, "Before turning pinning on").
+        if self.compute_image_imports and not self.compute_pin_image_digest:
+            raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
         return self
 
     @property

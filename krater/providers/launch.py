@@ -24,6 +24,9 @@ class Launch:
     #: An interruptible rental at this bid (dollars per hour); `None` on demand.
     bid_price: Decimal | None = None
     env: dict[str, str] = field(default_factory=dict)
+    #: The job's SIF in the compute bucket (`krater.compute.image_import`), for a provider that runs SIF files
+    #: (`ProviderInfo.runs_sif`). `None` everywhere else.
+    sif_key: str | None = None
 
     def __repr__(self) -> str:
         # `env` carries the runner's token; never put values in a repr or a log line.

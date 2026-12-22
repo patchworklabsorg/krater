@@ -56,6 +56,8 @@ class ImageReport:
     #: The image's CUDA version, when it says (`CUDA_VERSION`) or its tag does (`cuda12.8`, `cu128`).
     cuda: tuple[int, int] | None = None
     size_bytes: int | None = None
+    #: The manifest digest the image resolved to, when its registry said.
+    digest: str | None = None
 
     @property
     def min_cuda_major(self) -> int | None:

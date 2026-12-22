@@ -1,0 +1,59 @@
+"""ImageImport: the SIF built from one image digest that a project's job named (`krater.compute.image_import`,
+docs/compute/images.md "One image for every provider").
+
+One row per project and source digest, shared by the project's jobs on that digest and by no other project: an image
+can hold a project's private keys. The SIF is in the compute bucket, which is private.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from krater.db import Base
+from krater.models.mixins import UUIDPrimaryKeyMixin
+
+#: `ImageImport.state` values.
+IMPORT_PENDING = "pending"
+IMPORT_READY = "ready"
+IMPORT_FAILED = "failed"
+IMPORT_STATES = (IMPORT_PENDING, IMPORT_READY, IMPORT_FAILED)
+
+
+class ImageImport(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "image_imports"
+    __table_args__ = (
+        sa.CheckConstraint(f"state IN {IMPORT_STATES}", name="state"),
+        sa.UniqueConstraint("project_id", "source_digest"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False)
+    # The manifest digest the member's image resolved to (the multi-platform index's for one that has several).
+    source_digest: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+    # The reference the first job on this digest named: later jobs may name the same digest another way.
+    source_image: Mapped[str] = mapped_column(sa.String(500), nullable=False)
+    state: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=IMPORT_PENDING)
+    # A job on a provider that runs SIF files asked for it, so the import builds and stores a SIF. Every import today.
+    needs_sif: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # Set once ready: the SIF's key in the compute bucket, and the sha256 and size of exactly the file stored there.
+    sif_key: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
+    sif_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    sif_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    # Why it failed, for admins: a tool's output can name hosts and images.
+    error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    # After a failed try: when to try again.
+    next_try_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+    @property
+    def ready(self) -> bool:
+        return self.state == IMPORT_READY
+
+    def __repr__(self) -> str:
+        return f"<ImageImport {self.source_digest} {self.state}>"

@@ -21,10 +21,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from typing import Any
+from urllib.parse import urlsplit
 
 import boto3
-from boto3.exceptions import Boto3Error
+from boto3.exceptions import Boto3Error, S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
+from botocore import UNSIGNED
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -81,6 +83,7 @@ class S3ObjectStore:
         bucket: str | None = None,
         internal_client: Any = None,
         public_client: Any = None,
+        anonymous_clients: list[Any] | None = None,
     ) -> None:
         self._bucket = bucket or settings.s3_bucket
         self._internal = (
@@ -91,6 +94,22 @@ class S3ObjectStore:
             if public_client is not None
             else self._build_client(settings, settings.s3_public_endpoint_url)
         )
+
+        self._anonymous = anonymous_clients if anonymous_clients is not None else self._anonymous_clients(settings)
+
+    @staticmethod
+    def _anonymous_clients(settings: Settings) -> list[Any]:
+        """Clients without a login, for each address the bucket answers on. A proxy at the public one could serve what
+        the storage itself refuses. A loopback public address (development) is left out: no one else can reach it, nor
+        can a worker in a container."""
+        endpoints = {settings.s3_endpoint_url}
+        if urlsplit(settings.s3_public_endpoint_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+            endpoints.add(settings.s3_public_endpoint_url)
+        config = BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"})
+        return [
+            boto3.client("s3", endpoint_url=url, region_name=settings.s3_region, config=config)
+            for url in sorted(endpoints)
+        ]
 
     @staticmethod
     def _build_client(settings: Settings, endpoint_url: str) -> Any:
@@ -214,6 +233,27 @@ class S3ObjectStore:
             self._internal.upload_fileobj(body, self._bucket, key, Config=config)
         except (ClientError, BotoCoreError, Boto3Error) as exc:
             raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    def upload_file(self, key: str, path: str) -> None:
+        try:
+            self._internal.upload_file(path, self._bucket, key)
+        except (ClientError, BotoCoreError, S3UploadFailedError) as exc:
+            raise StorageUnavailableError(f"could not write {key!r}: {exc}") from exc
+
+    def refuses_anonymous_reads(self, key: str) -> bool:
+        self.put_bytes(key, b"")
+        return all(self._refuses(client, key) for client in self._anonymous)
+
+    def _refuses(self, client: Any, key: str) -> bool:
+        try:
+            client.get_object(Bucket=self._bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (401, 403):
+                return True
+            raise StorageUnavailableError(f"could not check that {key!r} is private: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageUnavailableError(f"could not check that {key!r} is private: {exc}") from exc
+        return False
 
     def delete(self, key: str) -> None:
         try:

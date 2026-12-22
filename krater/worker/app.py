@@ -15,6 +15,7 @@ import procrastinate
 
 from krater import net_errors, providers
 from krater.compute import checkpoint_watch
+from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
 from krater.compute import reconcile as compute_reconciler
@@ -26,10 +27,11 @@ from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
 from krater.models import Project, ProjectRevision
+from krater.models.image_import import IMPORT_FAILED
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
-from krater.registry import scheduler_registry
+from krater.registry import get_registry, scheduler_registry
 from krater.services import (
     box_access,
     compute_watch,
@@ -439,6 +441,45 @@ def result_archive_run(timestamp: int) -> None:
         logger.exception("krater.result_archive failed")
         session.rollback()
         _report_failure("result_archive", _failure(exc))
+    finally:
+        session.close()
+
+
+#: One at a time: each downloads and builds an image of up to tens of GB on the worker's disk.
+IMAGE_IMPORT_LOCK = "image_import"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK)
+def image_import(timestamp: int) -> None:
+    """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: build the next waiting SIF
+    (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine with
+    `--queue images` and keep it off the main worker with `--queue default`."""
+    del timestamp
+    settings = get_settings()
+    if not settings.compute_image_imports:
+        return
+    session = get_sessionmaker()()
+    try:
+        row = compute_image_import.run_next(
+            session,
+            compute_image_import.builder_for(settings),
+            get_compute_store(),
+            get_registry(),
+            settings,
+            clock=lambda: datetime.now(UTC),
+        )
+        if row is not None and row.state == IMPORT_FAILED:
+            # The alert goes to Slack, so it names the import, never the image or the tool's words.
+            _report_failure(
+                "image_import",
+                f"Import {row.id} for project {row.project_id} failed. Its error is in `image_imports`.",
+            )
+    except Exception as exc:
+        # As above: a database error's text quotes the row it was writing.
+        logger.error("krater.image_import failed (%s)", type(exc).__name__)
+        session.rollback()
+        _report_failure("image_import", f"The import task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 
