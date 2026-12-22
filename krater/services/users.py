@@ -98,6 +98,12 @@ def authorize(session: Session, weave_client: WeaveClient, user: User, *, fresh:
     if record is None or not record.active:
         raise NotAMember("Weave no longer lists you as an active Ganymede member")
     refresh_user_from_weave(session, user, record)
+    return actor_from_record(user, record)
+
+
+def actor_from_record(user: User, record: WeaveUser) -> Actor:
+    """An `Actor` for `user` from a directory record, writing nothing. `authorize` builds the acting member's; a
+    read-only check of somebody else (`krater.services.drafts`) uses it directly."""
     return Actor(
         user=user,
         groups=record.roles,
@@ -117,6 +123,7 @@ def cached_actor(user: User) -> Actor:
 
 
 __all__ = [
+    "actor_from_record",
     "authorize",
     "cached_actor",
     "refresh_user_from_weave",

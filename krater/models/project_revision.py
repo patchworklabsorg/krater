@@ -88,6 +88,13 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     image_keys: Mapped[list[str]] = mapped_column(ARRAY(sa.String), nullable=False, default=list, server_default="{}")
     tags: Mapped[list[str]] = mapped_column(ARRAY(sa.String), nullable=False, default=list, server_default="{}")
 
+    # When the team last saved this revision while it was a draft (`projects.update_draft`). Null when it never did, and
+    # on revisions from before this was recorded: read it through `krater.services.drafts.last_edited`.
+    edited_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # What Stash last said about the repository link while this was a draft: `{"url", "result", "bot", "at"}`. Only a
+    # clear answer is kept, for a page that mustn't ask Stash itself (`krater.services.repo_access.remember`).
+    repo_check: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
     # Null until the revision is actually submitted for review (vs. a draft edited in place).
     submitted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
