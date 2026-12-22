@@ -760,7 +760,7 @@ img {
 .stats {
   display: grid;
   gap: var(--space-3);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   margin: 0;
 }
 
@@ -1458,6 +1458,7 @@ h1 .badge {
 
 .project-list__main {
   display: grid;
+  flex: 1 1 10rem;
   min-width: 0;
 }
 
@@ -1932,7 +1933,13 @@ h1 .badge {
   position: relative;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  background: var(--surface);
+  /* A shade at each edge that has more to scroll to: the covers move with the table and hide it at the end. */
+  background:
+    linear-gradient(to right, var(--surface) 40%, transparent) left / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 40%, transparent) right / 2.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--border-strong), transparent) left / 0.875rem 100% no-repeat scroll,
+    linear-gradient(to left, var(--border-strong), transparent) right / 0.875rem 100% no-repeat scroll,
+    var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
@@ -2018,9 +2025,14 @@ h1 .badge {
   font-weight: 400;
 }
 
-.table td code {
+.table td code:not(.break) {
   overflow-wrap: normal;
   white-space: nowrap;
+}
+
+/* Wide enough that a wrapped digest stays a few lines, not a column of letters. */
+.table td:has(code.break) {
+  min-width: 9rem;
 }
 
 /* A note row under a pricing row; keep the two visually together. */
@@ -2129,13 +2141,15 @@ h1 .badge {
 /* Label and value pairs. */
 .details {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--space-1) var(--space-4);
   font-size: var(--text-sm);
 }
 
 .details dt {
+  min-width: 0;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .details dd {
@@ -2248,6 +2262,25 @@ h1 .badge {
 
 /* ── Small screens ── */
 
+/* An admin has every link: keep them and the account menu on one row. */
+@media (min-width: 40.01rem) and (max-width: 60rem) {
+  .site-header__inner {
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .site-nav {
+    gap: 0;
+  }
+
+  .site-nav__link {
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .site-account__name {
+    max-width: 8rem;
+  }
+}
+
 @media (max-width: 40rem) {
   .content {
     padding-top: var(--space-5);
@@ -2268,6 +2301,11 @@ h1 .badge {
   .site-nav {
     order: 3;
     width: 100%;
+    gap: 0;
+  }
+
+  .site-nav__link {
+    padding: var(--space-1) 0.5rem;
   }
 
   .site-account__name {
@@ -2298,9 +2336,30 @@ h1 .badge {
     font-size: var(--text-base);
   }
 
-  .page-actions,
-  .page-actions .button {
+  .page-actions {
     width: 100%;
+  }
+
+  .page-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .filter-bar .field {
+    flex: 1 1 100%;
+  }
+
+  .table td.cell-title {
+    min-width: 9rem;
+  }
+
+  /* The label above its value: side by side, a long digest gets a few letters a line. */
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .details dd + dt {
+    margin-top: var(--space-2);
   }
 }
 
