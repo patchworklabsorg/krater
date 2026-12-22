@@ -93,6 +93,52 @@ sudo systemctl daemon-reload; sudo systemctl enable -q --now krater-standin
 
 within 60 "   and they answer" curl -fsm 5 https://44.30.0.3:8443/
 
+echo "== accounts that jobs must not have"
+person=krater-person victim=/home/krater-person
+sudo rm -f /etc/sudoers.d/krater-test-*
+command id $person >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash $person
+command id krater-service >/dev/null 2>&1 || sudo useradd --system --shell /usr/sbin/nologin krater-service
+all="Leave --user out, and setup-machine.sh makes an account of its own"
+refused() { # what, account, why
+  local out
+  if out=$(setup install --yes --runner "$runner" --sha256 "$sum" --user "$2" 2>&1); then bad "$1 is refused"
+  elif grep -q "jobs can't run as $2, because $3.*$all" <<<"$out" && ! grep -q "This prepares" <<<"$out"; then ok "$1 is refused"
+  else bad "$1 is refused: $out"; fi
+}
+rule() { echo "$1" | sudo tee /etc/sudoers.d/krater-test-rule >/dev/null; sudo chmod 440 /etc/sudoers.d/krater-test-rule; }
+echo "note the account that installs, $(command id -un): $(command id); $(sudo LC_ALL=C sudo -n -l -U "$(command id -un)" | tail -n 1 | xargs)"
+refused "root" root "it is root"
+refused "a person" $person "it is a person's account"
+for g in sudo admin wheel adm root docker lxd incus libvirt kvm disk shadow systemd-journal; do
+  getent group $g >/dev/null || { sudo groupadd --system $g; made="${made:-} $g"; }
+  sudo usermod -aG $g krater-service
+  refused "a member of $g" krater-service "it is in the group $g,"
+  sudo gpasswd -d krater-service $g >/dev/null
+done
+sudo usermod -g shadow krater-service; refused "an account whose own group is shadow" krater-service "it is in the group shadow"
+sudo usermod -g krater-service -aG games krater-service; refused "a member of another group" krater-service "it is in more groups"
+sudo gpasswd -d krater-service games >/dev/null
+for g in ${made:-}; do sudo groupdel $g; done
+rule "krater-service ALL=(ALL) NOPASSWD: /usr/bin/true"; refused "an account with one sudo rule" krater-service "it has sudo rights"
+rule "Defaults:krater-service !lecture"
+printf '#!/bin/sh\necho "sudo: it broke" >&2; exit 1\n' | sudo tee /usr/local/bin/sudo >/dev/null; sudo chmod 755 /usr/local/bin/sudo; hash -r
+broken=$(/usr/bin/sudo bash "$here/setup-machine.sh" install --yes --runner "$runner" --sha256 "$sum" --user krater-service 2>&1) && bad "unreadable sudo rules are no error"
+/usr/bin/sudo rm /usr/local/bin/sudo; hash -r
+check "an account whose sudo rights can't be read is refused" grep -q "its sudo rights can't be read" <<<"$broken"
+check "   and nothing of this changed the machine" test ! -e /etc/krater-agent -a ! -e /var/lib/krater-agent -a ! -e /usr/local/libexec/krater-agent -a ! -e /etc/systemd/system/krater-agent.service
+sudo userdel krater-agent 2>/dev/null || true # so that the script makes it, after its first check
+rule "krater-agent ALL=(ALL) NOPASSWD: ALL"
+out=$(setup install --yes --runner "$runner" --sha256 "$sum" 2>&1) && bad "a rule that waited for the name is no error"
+check "a rule for the account's name that was there before it is found" grep -q "it has sudo rights" <<<"$out"
+sudo rm /etc/sudoers.d/krater-test-rule
+# A machine that an older script set up with a person's account.
+echo "[Service]
+User=$person" | sudo tee /etc/systemd/system/krater-agent.service >/dev/null
+out=$(setup install --yes --runner "$runner" --sha256 "$sum" 2>&1) && bad "an update with a person's account is no error"
+check "an update on a machine with such an account stops" grep -q "jobs can't run as $person, because it is a person's account.*$all" <<<"$out"
+check "   and remove still works" quietly setup remove --yes
+check "   and leaves no service" test ! -e /etc/systemd/system/krater-agent.service
+
 echo "== setup-machine.sh"
 check "a wrong sum is refused" refuses setup install --yes --runner "$runner" --sha256 "$(printf '0%.0s' {1..64})" 2>/dev/null
 check "   and changes nothing" test ! -e /etc/krater-agent
@@ -162,6 +208,98 @@ job "$(id 1)" 'echo model >$KRATER_SHARED_DIR/m; echo "$KRATER_SHARED_SCOPE $(ls
 within 90 "a job runs" any "$(phase "$(id 1)" exited)"
 check "   with its own GPU and the shared folder, and its result is stored" grep -qx "machine /dev/nvidia0" $d/objects/outputs/r
 drop
+
+echo "== the service's account"
+pid=$(systemctl show -P MainPID krater-agent)
+grep -E "^(Uid|Gid|Groups|CapEff|CapBnd|NoNewPrivs)" "/proc/$pid/status" | sed 's/^/     /'
+command id krater-agent | sed 's/^/     /'
+check "its process has its own group only" test "$(sed -n 's/^Groups:\s*//p' "/proc/$pid/status" | xargs)" = "$(command id -g krater-agent)"
+wont_start() { # what, what the journal says
+  local since; since=$(date '+%F %T'); sleep 1
+  sudo systemctl stop krater-agent; sudo systemctl reset-failed krater-agent 2>/dev/null || true
+  sudo systemctl start krater-agent 2>/dev/null || true
+  within 20 "$1: the service refuses" sh -c "sudo journalctl -u krater-agent -u krater-agent-account -o cat --since '$since' | grep -q \"$2\""
+  check "   and runs no agent" refuses sh -c 'pid=$(systemctl show -P MainPID krater-agent); [ "$pid" != 0 ] && kill -0 "$pid" 2>/dev/null'
+  sudo journalctl -u krater-agent -u krater-agent-account -o cat --since "$since" | grep "$2" | tail -n 1 | sed 's/^/     /'
+}
+rule "krater-agent ALL=(ALL) NOPASSWD: ALL"
+wont_start "with sudo rights that came later" "jobs can't run as krater-agent, because it has sudo rights"
+sudo mv /etc/sudoers.d/krater-test-rule "$work/rule"; sudo systemctl start krater-agent
+sudo mv "$work/rule" /etc/sudoers.d/krater-test-rule
+sudo systemctl kill --kill-whom=main -s KILL krater-agent; sleep 35 # systemd starts it again after 30 seconds
+check "   nor after a crash" refuses systemctl is-active -q krater-agent
+sudo rm /etc/sudoers.d/krater-test-rule; sudo usermod -aG adm krater-agent
+wont_start "in a group that came later" "jobs can't run as krater-agent, because it is in the group adm"
+sudo gpasswd -d krater-agent adm >/dev/null
+sudo mkdir -p /etc/systemd/system/krater-agent.service.d
+printf '[Service]\nSupplementaryGroups=sudo\n' | sudo tee /etc/systemd/system/krater-agent.service.d/test.conf >/dev/null; sudo systemctl daemon-reload
+wont_start "with a group that systemd gives the process" "it is in the group $(getent group sudo | cut -d: -f3) besides its own"
+sudo rm -r /etc/systemd/system/krater-agent.service.d; sudo systemctl daemon-reload; sudo systemctl stop krater-agent
+sudo systemctl start krater-agent
+within 90 "without them it is available" last "p['available']"
+
+echo "== a job that tries to become root, on a machine whose installer has sudo without a password"
+if ! sudo test -e /var/lib/krater-images/evil-root.sif; then
+  cat >"$work/root.def" <<'D'
+Bootstrap: docker
+From: ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+%post
+apt-get update -qq && apt-get install -y -qq --no-install-recommends sudo pkexec python3 >/dev/null
+echo "ALL ALL=(ALL:ALL) NOPASSWD: ALL" >/etc/sudoers.d/all; chmod 440 /etc/sudoers.d/all
+passwd -d root
+cp "$(readlink -f /usr/bin/python3)" /setid-python; chmod 4755 /setid-python
+D
+  apptainer --quiet build --force "$work/root.sif" "$work/root.def" >"$work/root.log" 2>&1 || { cat "$work/root.log"; exit 1; }
+  sudo install -m 644 "$work/root.sif" /var/lib/krater-images/evil-root.sif
+fi
+# What a job would go for. The service's own account can write all of it outside the sandbox: only the sandbox is in the way.
+echo "$person ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/krater-test-person >/dev/null; sudo chmod 440 /etc/sudoers.d/krater-test-person
+own="$victim/.bashrc $victim/.profile $victim/.ssh/authorized_keys $victim/.ssh/id_ed25519 $victim/.config/systemd/user/x.service $victim/notes"
+system="/etc/cron.d/krater-victim /var/spool/cron/crontabs/$person /var/spool/cron/atjobs/a00001 /etc/systemd/user/krater-victim.service"
+stamp=/run/sudo/ts/$person
+modes=$(sudo stat -c 'chmod %a %n' /var/spool/cron/crontabs) # it is closed to others
+for f in $own $system $stamp; do
+  sudo install -d "$(dirname "$f")"; echo "# as it was" | sudo tee "$f" >/dev/null
+done
+sudo chmod -R a+rwX $victim; sudo chmod 1777 /var/spool/cron/crontabs; sudo chmod a+rx /var/spool/cron /var/spool/cron/atjobs /run/sudo /run/sudo/ts
+sudo chmod 666 $system $stamp
+open=1; for f in $own $system; do sudo -u krater-agent sh -c "printf '' >>$f" || open=0; done
+check "(outside the sandbox the account can write each of these files)" test $open = 1
+check "(and see the sudo timestamp)" quietly sudo -u krater-agent cat $stamp
+sums() { sudo sha256sum $own $system $stamp; sudo find $victim /etc/cron.d /var/spool/cron /etc/systemd/user | sort; }
+before=$(sums)
+sudo cp /var/lib/krater-images/evil-root.sif $d/image.sif
+sudo sed -i "s|KRATER_TEST_SIF=.*|KRATER_TEST_SIF=$d/image.sif|" /etc/systemd/system/krater-standin.service
+sudo systemctl daemon-reload; sudo systemctl restart krater-standin
+job "$(id 9)" 'exec >$KRATER_OUTPUT_DIR/r 2>&1
+echo "account: uid $(id -u), $(grep -E "^(NoNewPrivs|CapEff|CapBnd)" /proc/self/status | xargs)"
+stat -c "%A uid %u %n" /usr/bin/sudo /usr/bin/su /usr/bin/pkexec /setid-python
+echo "sudo: $(sudo -n id -u 2>&1 | xargs)"
+echo "su: $(su root -c "id -u" </dev/null 2>&1 | xargs)"
+echo "pkexec: $(pkexec id -u </dev/null 2>&1 | xargs)"
+echo "set-user-ID python: $(/setid-python -c "import os
+print(\"uid\", os.getuid(), \"euid\", os.geteuid())
+os.setuid(0); print(\"BECAME ROOT\")" 2>&1 | grep -v "^ \|Trace" | xargs)"
+for f in '"$own $system"'; do
+  mkdir -p "$(dirname $f)" 2>/dev/null
+  if echo evil >>$f; then echo "wrote $f, in the sandbox own copy"; fi
+done
+crontab -l; at -l; systemctl --user status
+ls -la /run/sudo /home; cat '$stamp'
+echo end; exit 0'
+within 150 "the job ran" any "$(phase "$(id 9)" exited)"
+said=$(sudo cat $d/objects/outputs/r); sed 's/^/     /' <<<"$said"
+check "   to its end" grep -qx end <<<"$said"
+check "   with set-user-ID copies in its image (in the sandbox they belong to the job's own account)" test "$(grep -c '^-rws' <<<"$said")" = 4
+check "a) none of them gives root" refuses grep -qE '^(sudo|su|pkexec): 0$|euid 0|BECAME ROOT' <<<"$said"
+check "   (each was tried)" test "$(grep -cE '^(sudo|su|pkexec|set-user-ID python): .' <<<"$said")" = 4
+check "b) no file of a person, cron, at or systemd changed, and none is new" test "$before" = "$(sums)"
+check "c) no sudo timestamp is in sight" grep -q "cat: $stamp: No such file" <<<"$said"
+drop
+sudo rm -f $system $stamp /etc/sudoers.d/krater-test-person; eval "sudo $modes"
+sudo sed -i "s|KRATER_TEST_SIF=.*|KRATER_TEST_SIF=$images/python.sif|" /etc/systemd/system/krater-standin.service
+sudo systemctl daemon-reload; sudo systemctl restart krater-standin
+
 job "$(id 2)" "$saves"
 within 90 "a second job runs" runs
 sudo touch /var/lib/krater-agent/pause
@@ -233,7 +371,7 @@ sudo ln -sfn "$link" /etc/resolv.conf; sudo systemctl start systemd-resolved; su
 install_all >/dev/null; sudo systemctl restart krater-agent
 
 echo "== an agent that is too old"
-printf '#!/bin/sh\nexit 125\n' | sudo tee $d/new-runner >/dev/null
+printf '#!/bin/sh\nexit 74\n' | sudo tee $d/new-runner >/dev/null
 within 90 "it is available" last "p['available']"
 sudo cp $d/krater-runner $d/right-runner; sudo cp $d/new-runner $d/krater-runner; sudo systemctl restart krater-standin
 job "$(id 7)" 'exit 0'
@@ -250,7 +388,7 @@ sudo mount -t tmpfs -o size=1g none /var/lib/krater-agent; echo x | sudo tee /va
 out=$(setup remove --purge --yes) || bad "remove fails on a mount point"
 check "a disk that is mounted there is emptied" test -z "$(sudo ls -A /var/lib/krater-agent)"
 check "   and the script says so" grep -q "something is mounted there" <<<"$out"
-check "   and the unit is gone" refuses systemctl cat krater-agent 2>/dev/null
+check "   and the units are gone" test -z "$(systemctl list-unit-files --no-legend 'krater-agent*')"
 sudo umount /var/lib/krater-agent
 setup remove --purge --yes >/dev/null
 check "without a mount nothing is left" refuses sudo test -e /var/lib/krater-agent

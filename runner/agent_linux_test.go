@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -258,7 +259,7 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 		want   int
 	}{
 		"holds":                  {nil, 0},
-		"no answer from outside": {func(c *AgentConfig) { c.EchoURL = "tcp://10.77.0.2:8000" }, 1},
+		"no answer from outside": {func(c *AgentConfig) { c.EchoURL = "tcp://10.77.0.2:8000" }, ExitNoInternet},
 		"no relay":               {func(c *AgentConfig) { c.Relay.PublicKey = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }, ExitNoRelay},
 		"no internet":            {func(c *AgentConfig) { c.EchoURL = "tcp://44.30.0.3:1" }, ExitNoRelay},
 		"no rules":               {func(c *AgentConfig) { c.SiteNetworks = &[]string{"nonsense"} }, ExitUnsafe},
@@ -308,6 +309,64 @@ func TestTheDriversListIsRead(t *testing.T) {
 	for _, bad := range [][]byte{[]byte("no xml"), list("12.8", gpu("GPU-1", "N/A", "1 MiB")), list("12.8", gpu("GPU-1", "1", "N/A")), list("12.8", gpu("MIG-1", "1", "1 MiB"))} {
 		if got, _, err := parseSMI(bad); err == nil {
 			t.Errorf("%s gave %v", bad, got)
+		}
+	}
+}
+
+// The groups of the process are looked at before each job and each escape test, not only when the agent starts.
+func TestAnAccountThatCanBecomeRootStartsNoJob(t *testing.T) {
+	defer func(old string) { ownStatus = old }(ownStatus)
+	ownStatus = filepath.Join(t.TempDir(), "status")
+	if err := os.WriteFile(ownStatus, []byte("Uid:\t9\t9\t9\t9\nGid:\t9\t9\t9\t9\nGroups:\t9 27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &linuxHost{service: cgroup(t.TempDir()), state: t.TempDir(), exe: "/bin/true", config: &AgentConfig{}}
+	_ = os.Mkdir(filepath.Join(h.state, "runners"), 0o700)
+	marker := filepath.Join(t.TempDir(), "ran")
+	if _, err := h.start("job-x", t.TempDir(), JobSpec{}, exec.Command("/bin/touch", marker)); !errors.Is(err, errAccount) {
+		t.Errorf("a job: %v", err)
+	}
+	if code := h.Prove(context.Background(), t.TempDir(), JobSpec{}); code != ExitUnsafe {
+		t.Errorf("an escape test: %d", code)
+	}
+	if _, err := os.Lstat(marker); err == nil {
+		t.Error("it ran")
+	}
+}
+
+func TestAnAccountThatCanBecomeRootIsRefused(t *testing.T) {
+	names := map[string]string{"900": "krater", "27": "sudo", "44": "video"}
+	status := func(uid, gid, groups string) string {
+		return "Name:\tx\nUid:\t" + uid + "\nGid:\t" + gid + "\nGroups:\t" + groups + " \nNoNewPrivs:\t1\n"
+	}
+	const uid, gid = "995\t995\t995\t995", "900\t900\t900\t900"
+	for _, c := range []struct {
+		status string
+		listed []string
+		want   string
+	}{
+		{status(uid, gid, "900"), []string{"900"}, ""},
+		{status(uid, gid, ""), nil, ""},
+		{status("0\t0\t0\t0", gid, "900"), nil, "runs as root"},
+		{status("995\t995\t0\t995", gid, "900"), nil, "runs as root"},
+		{status(uid, "0\t0\t0\t0", ""), nil, "in the group 0"},
+		{status(uid, "27\t27\t27\t27", "27"), nil, "in the group 27 sudo"},
+		{status(uid, gid, "27 900"), nil, "in the group 27 sudo"},
+		{status(uid, gid, "0 900"), nil, "in the group 0"},
+		{status(uid, gid, "44 900"), nil, "in the group 44 video besides its own"},
+		{status(uid, gid, "999 900"), nil, "in the group 999 besides its own"}, // no name here, as in the service
+		{status(uid, gid, "900"), []string{"900", "27"}, "in the group 27 sudo"},
+		{"Uid:\t" + uid + "\nGid:\t" + gid + "\n", nil, "doesn't say"},
+		{"", nil, "doesn't say"},
+	} {
+		err := accountIsSafe(c.status, c.listed, func(gid string) string { return names[gid] })
+		if (err == nil) != (c.want == "") || (err != nil && (!strings.Contains(err.Error(), c.want) || !errors.Is(err, errAccount))) {
+			t.Errorf("%q %v: %v", c.status, c.listed, err)
+		}
+	}
+	for _, group := range rootGroups {
+		if accountIsSafe(status(uid, "5\t5\t5\t5", ""), nil, func(string) string { return group }) == nil {
+			t.Errorf("the group %s is allowed", group)
 		}
 	}
 }

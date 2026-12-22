@@ -296,18 +296,26 @@ func fileSHA256(ctx context.Context, path string) (string, error) {
 	return "", ctx.Err()
 }
 
-// idle is how much a new image could take from the images that no job needs.
-func (c *imageCache) idle() int64 {
+// spare is what the images that no job needs take, less what is still to come of the images in `need` (sum and size).
+func (c *imageCache) spare(need map[string]int64) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entries, _ := os.ReadDir(c.Dir)
 	total := int64(0)
 	for _, e := range entries {
-		if sha, _, _ := strings.Cut(e.Name(), "."); c.users[sha] == 0 {
-			if info, err := e.Info(); err == nil {
-				total += info.Size()
-			}
+		sha, _, _ := strings.Cut(e.Name(), ".")
+		info, err := e.Info()
+		if err != nil {
+			continue
 		}
+		if size, needed := need[sha]; needed {
+			total += min(info.Size(), size)
+		} else if c.users[sha] == 0 {
+			total += info.Size()
+		}
+	}
+	for _, size := range need {
+		total -= size
 	}
 	return total
 }

@@ -301,8 +301,11 @@ func TestTheCacheMakesRoomButNotFromLiveJobs(t *testing.T) {
 	has := func(sha string) bool { _, err := os.Stat(filepath.Join(c.Dir, sha+".sif")); return err == nil }
 	live, old, newer := put("live", 3*time.Hour), put("old", 2*time.Hour), put("newer", time.Hour)
 	c.hold(live, 1)
-	if got := c.idle(); got != 2000 {
+	if got := c.spare(nil); got != 2000 {
 		t.Errorf("%d bytes could go", got)
+	}
+	if got := c.spare(map[string]int64{live: 1000, old: 1000, sumOf([]byte("absent")): 700}); got != 1000-700 {
+		t.Errorf("%d bytes could go beside two jobs whose images are here and one whose isn't", got)
 	}
 	c.Max = 3000 // one must go: the oldest that no job uses
 	if _, err := f.get(t, c); err != nil {
