@@ -12,6 +12,7 @@ app configured; otherwise every route is a 404.
 from __future__ import annotations
 
 import enum
+import logging
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -65,6 +66,8 @@ from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
 from krater.worker.app import slack_post_project_update
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -462,9 +465,7 @@ def me(actor: Me):
 @router.get("/projects")
 def my_projects(actor: Me, db_session: Db):
     """The projects the member is on the team of (lead or accepted member)."""
-    projects = [
-        p for p in db_session.scalars(sa.select(Project).order_by(Project.created_at.desc())) if _is_team(actor, p)
-    ]
+    projects = project_service.list_projects_for_user(db_session, user_id=actor.user.id)
     return {
         "projects": [
             {
@@ -921,7 +922,12 @@ def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db)
         db_session.rollback()
         return _error(422, "Check the update.", fields=exc.errors)
     db_session.commit()
-    slack_post_project_update.defer(update_id=str(update.id))
+    try:
+        slack_post_project_update.defer(update_id=str(update.id))
+    except Exception:
+        # The update is saved, so this isn't an error to the caller, who would post it twice. The periodic Slack
+        # reconcile posts it.
+        logger.warning("could not queue the Slack post of update %s", update.id, exc_info=True)
     return {"id": str(update.id), "url": f"{get_settings().base_url.rstrip('/')}/projects/{project.id}#updates"}
 
 

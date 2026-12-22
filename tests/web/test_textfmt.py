@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from markupsafe import Markup
 
-from krater.web.textfmt import LINK_REL, markdown, minutes_ago, nl2br
+from krater.web.textfmt import LINK_REL, duration, markdown, minutes_ago, nl2br
 
 _HOSTED = "/projects/11111111-1111-4111-8111-111111111111/images/22222222-2222-4222-8222-222222222222.png"
 
@@ -132,3 +132,18 @@ def test_nl2br_still_escapes_and_breaks_lines() -> None:
 )
 def test_minutes_ago(minutes, said) -> None:
     assert minutes_ago(minutes) == said
+
+
+@pytest.mark.parametrize(
+    ("minutes", "said"),
+    [
+        (0, "0 minutes"),
+        (1, "1 minute"),
+        (45, "45 minutes"),
+        (90, "1 hour 30 minutes"),
+        (720, "12 hours"),
+        (1620, "1 day 3 hours"),
+    ],
+)
+def test_duration(minutes, said) -> None:
+    assert duration(minutes) == said

@@ -73,7 +73,7 @@
     <h2 id="remove">Remove this archive</h2>
     <p class="muted">Deletes the archived files for good, for example when the team asks.
       {% if archive.state.value != "archived" %}The project's own files are then deleted on their date.{% endif %}</p>
-    <form method="post" action="/admin/archives/{{ archive.id }}/remove" class="stack">
+    <form method="post" action="/admin/archives/{{ archive.id }}/remove" class="stack" data-confirm="Delete these archived files for good?">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>Reason <input type="text" name="reason" required></label>
       <button type="submit" class="button button--danger">Remove</button>

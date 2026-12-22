@@ -88,7 +88,15 @@ def format_size(size_bytes: int) -> str:
     raise AssertionError("unreachable")
 
 
-__all__ = ["LINK_REL", "format_size", "markdown", "minutes_ago", "nl2br"]
+__all__ = ["LINK_REL", "duration", "format_size", "markdown", "minutes_ago", "nl2br"]
+
+
+def duration(minutes: int) -> str:
+    """`minutes` as people say it: "45 minutes", "12 hours", "1 hour 30 minutes", "2 days 3 hours"."""
+    days, rest = divmod(minutes, 24 * 60)
+    hours, left = divmod(rest, 60)
+    parts = [(days, "day"), (hours, "hour"), (left, "minute")]
+    return " ".join(f"{count} {unit}{'' if count == 1 else 's'}" for count, unit in parts if count) or "0 minutes"
 
 
 def minutes_ago(minutes: int) -> str:

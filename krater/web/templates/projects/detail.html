@@ -684,7 +684,7 @@
       {% if can_hold_funding %}{{ funding_hold_field("admin-decide-funding-hold", "admin_decide") }}{% endif %}
       <div class="action-row">
         <button type="submit" name="decision" value="approve" class="button button--primary">Admin approve</button>
-        <button type="submit" name="decision" value="reject" class="button button--danger">Admin reject</button>
+        <button type="submit" name="decision" value="reject" class="button button--danger" data-confirm="Reject this without waiting for the reviewers?">Admin reject</button>
       </div>
     </form>
     </div>

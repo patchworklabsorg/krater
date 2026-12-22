@@ -118,7 +118,8 @@
               <td class="nowrap">{{ secret.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
               {% if can_manage_secrets %}
                 <td class="num">
-                  <form method="post" action="/projects/{{ project.id }}/compute/secrets/{{ secret.name }}/delete">
+                  <form method="post" action="/projects/{{ project.id }}/compute/secrets/{{ secret.name }}/delete"
+                        data-confirm="Delete {{ secret.name }}? Jobs that use it won't get it any more, and Krater can't bring it back.">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="button button--small">Delete</button>
                   </form>

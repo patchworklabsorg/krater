@@ -219,3 +219,18 @@ def test_stub_routes_404_in_live_mode(client: TestClient, monkeypatch) -> None:
     response = client.get("/auth/stub")
 
     assert response.status_code == 404
+
+
+def test_signing_out_twice_is_not_an_error(client: TestClient) -> None:
+    response = client.post("/logout", headers={"accept": "text/html"}, follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "/"
+
+
+def test_a_state_that_is_not_ascii_is_a_failed_sign_in_not_a_crash(client: TestClient) -> None:
+    _start_login(client)
+
+    response = client.get("/auth/callback", params={"code": "x", "state": "é"}, follow_redirects=False)
+
+    assert response.status_code == 400

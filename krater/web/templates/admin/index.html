@@ -278,7 +278,7 @@
               <button type="submit" class="button button--small">Retry</button>
             </form>
             {% if row.id in quilt.dismissable %}
-              <form method="post" action="/admin/quilt/{{ row.id }}/dismiss" class="compact-form">
+              <form method="post" action="/admin/quilt/{{ row.id }}/dismiss" class="compact-form" data-confirm="Dismiss this event? Quilt never gets it.">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <label for="quilt-dismiss-{{ row.id }}">Reason to dismiss (required)</label>
                 <input type="text" id="quilt-dismiss-{{ row.id }}" name="reason">

@@ -217,3 +217,16 @@ def test_the_api_refuses_outsiders_and_reviewers(client, project, api_on, deferr
     empty = client.post(f"/api/v1/projects/{project.id}/updates", json={"body": " "}, headers=_as(MEMBER_SUB))
     assert empty.status_code == 422
     assert deferred == []
+
+
+def test_an_update_whose_slack_post_cant_be_queued_is_still_posted(client, project, api_on, monkeypatch) -> None:
+    def broken(update_id: str) -> None:
+        raise RuntimeError("the queue is away")
+
+    monkeypatch.setattr("krater.web.routers.api.slack_post_project_update.defer", broken)
+
+    posted = client.post(
+        f"/api/v1/projects/{project.id}/updates", json={"body": "Saved anyway."}, headers=_as(MEMBER_SUB)
+    )
+
+    assert posted.status_code == 201
