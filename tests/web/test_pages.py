@@ -122,3 +122,10 @@ def test_home_page_says_whose_turn_each_project_is(
     assert "Not submitted yet" in page
     assert "With the reviewers" in page
     assert "You have an unfinished amendment draft" in page
+
+
+def test_robots_and_favicon_answer(client: TestClient) -> None:
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200 and "Disallow: /admin" in robots.text
+    assert "Disallow: /gallery" not in robots.text
+    assert client.get("/favicon.ico").status_code == 200  # follows to the icon
