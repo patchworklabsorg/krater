@@ -1,0 +1,54 @@
+# The jobs' way out (docs/compute/relay.md). `systemctl stop krater-relay` ends all of its traffic at once. The network
+# namespace belongs to the service: when that ends, for any reason, the kernel removes it with every link in it.
+[Unit]
+Description=Krater relay
+Wants=network-online.target
+After=network-online.target nftables.service krater-relay-host.service
+Requires=krater-relay-host.service
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=krater-relay
+ExecStart=/usr/local/bin/krater-relay run
+ExecStartPost=+/usr/local/bin/krater-relay up $MAINPID
+# First, because a cleanup that fails ends the list.
+ExecStopPost=-/usr/local/bin/krater-relay ended
+ExecStopPost=+/usr/local/bin/krater-relay down
+Restart=on-failure
+RestartSec=10
+# A limit stopped it: a person decides.
+RestartPreventExitStatus=3
+# It has no right on the host. It makes a user namespace, and has rights over the network inside that.
+CapabilityBoundingSet=
+RestrictNamespaces=user net
+MemoryMax=128M
+MemorySwapMax=0
+CPUQuota=25%
+TasksMax=64
+StateDirectory=krater-relay
+StateDirectoryMode=0700
+LogsDirectory=krater-relay
+LogsDirectoryMode=0700
+RuntimeDirectory=krater-relay
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+# Ends a relay slot's connections in the host's own table, when krater-relay asks (docs/compute/relay.md). It is apart so
+# that krater-relay, which handles what jobs send, needs no right on the host.
+[Unit]
+Description=Krater relay, the host's table of connections
+PartOf=krater-relay.service
+
+[Service]
+Type=notify
+Group=krater-relay
+ExecStart=/usr/local/bin/krater-relay host
+Restart=on-failure
+RestartSec=2
+CapabilityBoundingSet=CAP_NET_ADMIN
+RuntimeDirectory=krater-relay-host
+RuntimeDirectoryMode=0750
+MemoryMax=64M
+MemorySwapMax=0
+CPUQuota=10%
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
