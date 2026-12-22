@@ -65,3 +65,12 @@ Weave admin gives people or groups the Ganymede patch roles `krater:reviewer` an
 Krater's old app roles `reviewer` and `admin` count too), and Krater reads them at sign-in and re-checks them with Weave's directory API before every action. In stub mode (the default for
 development) the fixture users in `krater/weave/stub_users.json` carry their roles. See `docs/weave-integration.md`.
 
+## Agent sessions
+
+[Entire](https://entire.com) records Claude Code and Codex sessions in this repo when its CLI is installed, and uploads them on `git push`. From a clone of this repo they go to a private repo.
+
+**If you work from a fork, they go to your fork, and a public fork makes your transcripts public.** To stop the upload, run this in each worktree before you push:
+
+```sh
+entire configure --local --skip-push-sessions
+```
