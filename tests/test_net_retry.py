@@ -7,6 +7,7 @@ import socket
 import httpx
 import pytest
 
+from krater import net_retry
 from krater.lambda_cloud.client import LambdaClient
 from krater.lambda_cloud.errors import LambdaUnavailableError
 from krater.lambda_cloud.types import LaunchRequest
@@ -50,7 +51,9 @@ def _lambda(transport: Flaky, sleeps: list[float]) -> LambdaClient:
     return LambdaClient("key", ssh_key_name="k", http_client=http, sleep=sleeps.append)
 
 
-def test_vast_is_asked_again_after_a_lookup_with_no_answer(caplog) -> None:
+def test_vast_is_asked_again_after_a_lookup_with_no_answer(caplog, monkeypatch) -> None:
+    # Alembic's `fileConfig` (run by the `engine` fixture) disables loggers that already exist.
+    monkeypatch.setattr(net_retry.logger, "disabled", False)
     sleeps: list[float] = []
     transport = Flaky(NO_ANSWER, NO_ANSWER, body={"instances": [], "next_token": None})
 
