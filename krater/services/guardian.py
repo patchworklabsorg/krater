@@ -13,6 +13,8 @@ passed is cleared. The gate is `krater.services.clearance`; this module keeps th
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import sqlalchemy as sa
@@ -48,9 +50,15 @@ class PendingMember:
 
 def team_users(session: Session, project: Project) -> list[User]:
     """The project's team as it is now: the lead, then accepted members in the order they were invited."""
-    ids = teams.team_user_ids(project)
-    by_id = {user.id: user for user in session.scalars(sa.select(User).where(User.id.in_(ids)))}
-    return [by_id[uid] for uid in dict.fromkeys(ids) if uid in by_id]
+    return teams_users(session, [project])[project.id]
+
+
+def teams_users(session: Session, projects: Sequence[Project]) -> dict[uuid.UUID, list[User]]:
+    """`team_users` of each of `projects`, by project id, in one query for the users."""
+    ids = {project.id: teams.team_user_ids(project) for project in projects}
+    everyone = {uid for each in ids.values() for uid in each}
+    by_id = {user.id: user for user in session.scalars(sa.select(User).where(User.id.in_(everyone)))}
+    return {key: [by_id[uid] for uid in dict.fromkeys(each) if uid in by_id] for key, each in ids.items()}
 
 
 __all__ = [
@@ -58,4 +66,5 @@ __all__ = [
     "REASON_NOT_IN_WEAVE",
     "PendingMember",
     "team_users",
+    "teams_users",
 ]

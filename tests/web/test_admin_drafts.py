@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from krater.services import drafts
 from krater.stash.access import NEEDS_ACCESS, Access
 from krater.web.routers import projects as projects_router
 from krater.web.routers.projects import get_stash_access
@@ -83,3 +84,19 @@ def test_the_teams_own_repository_check_shows_there(
     assert "Repository not readable on" in _text(client)
     db_session.refresh(project.current_revision)
     assert project.current_revision.edited_at == edited_at  # looking isn't editing
+
+
+def test_the_list_has_pages(client: TestClient, login_as, create_project, monkeypatch) -> None:
+    monkeypatch.setattr(drafts, "PAGE_SIZE", 1)
+    member = login_as(MEMBER_SUB)
+    create_project(member, title="First one")
+    create_project(member, title="Second one")
+    login_as(ADMIN_SUB)
+
+    page = " ".join(client.get("/admin/drafts?page=2").text.split())
+
+    assert "Second one" in page
+    assert "First one" not in page
+    assert "Page 2 of 2, 2 drafts" in page
+    assert 'href="/admin/drafts?page=1"' in page
+    assert "page=3" not in page

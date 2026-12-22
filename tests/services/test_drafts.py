@@ -6,6 +6,7 @@ import dataclasses
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ProjectStatus, ReviewDecision, RevisionKind
@@ -48,7 +49,7 @@ def say(weave: StubWeaveClient, actor: Actor, **fields) -> None:
 
 
 def only(db_session: Session, admin: Actor, weave) -> drafts.WaitingDraft:
-    rows, _ = drafts.overview(db_session, admin, weave)
+    rows = drafts.overview(db_session, admin, weave).rows
     assert len(rows) == 1
     return rows[0]
 
@@ -74,10 +75,10 @@ def test_it_lists_what_a_submit_would_take_now(
     finishing = approved_project(db_session, weave, reviewer, lead)
     projects.start_completion(db_session, lead, project=finishing)
 
-    rows, weave_up = drafts.overview(db_session, admin, weave)
+    found = drafts.overview(db_session, admin, weave)
 
-    assert {row.project.id for row in rows} == {proposal.id, amended.id}
-    assert weave_up
+    assert {row.project.id for row in found.rows} == {proposal.id, amended.id}
+    assert not found.weave_failed
 
 
 def test_a_rejected_proposal_waits_again(db_session: Session, admin: Actor, lead: Actor, weave) -> None:
@@ -105,7 +106,7 @@ def test_the_one_left_alone_longest_comes_first(db_session: Session, admin: Acto
         ages[project.id] = days
     db_session.flush()
 
-    rows, _ = drafts.overview(db_session, admin, weave)
+    rows = drafts.overview(db_session, admin, weave).rows
 
     assert [ages[row.project.id] for row in rows] == [30, 10, 3]
 
@@ -219,11 +220,11 @@ def test_one_member_weave_cant_answer_about_doesnt_hide_the_others(
     draft_project(db_session, builder).current_revision.edited_at = NOW
     db_session.flush()
 
-    rows, weave_up = drafts.overview(db_session, admin, weave)
+    found = drafts.overview(db_session, admin, weave)
 
-    assert not weave_up
-    assert [row.state for row in rows] == [drafts.UNKNOWN] * 4 + [drafts.READY]
-    assert rows[-1].members[0].name == "Bea Builder"
+    assert found.weave_failed
+    assert [row.state for row in found.rows] == [drafts.UNKNOWN] * 4 + [drafts.READY]
+    assert found.rows[-1].members[0].name == "Bea Builder"
     assert asked == [lead.user.weave_sub, builder.user.weave_sub]
 
 
@@ -239,12 +240,12 @@ def test_a_down_weave_is_asked_three_times_and_the_list_still_shows(db_session, 
         member = make_actor(groups=frozenset({GROUP_MEMBER}))
         draft_project(db_session, member, **({"summary": ""} if n == 0 else {}))
 
-    rows, weave_up = drafts.overview(db_session, admin, Down())
+    found = drafts.overview(db_session, admin, Down())
 
-    assert not weave_up
+    assert found.weave_failed
     assert len(asked) == drafts.WEAVE_FAILURES == 3
-    assert sorted(row.state for row in rows) == [drafts.BLOCKED] + [drafts.UNKNOWN] * 4
-    assert all(member.name == member.user.weave_sub for row in rows for member in row.members)
+    assert sorted(row.state for row in found.rows) == [drafts.BLOCKED] + [drafts.UNKNOWN] * 4
+    assert all(member.name == member.user.weave_sub for row in found.rows for member in row.members)
 
 
 def test_the_repository_shows_the_last_clear_answer_for_this_link(db_session, admin: Actor, lead: Actor, weave) -> None:
@@ -278,3 +279,58 @@ def test_listing_stores_nothing_about_a_member(db_session, admin: Actor, lead: A
 
     assert not db_session.dirty
     assert lead.user.slack_user_id == "U100"
+
+
+def test_the_list_comes_in_pages(db_session, admin: Actor, lead: Actor, weave, monkeypatch) -> None:
+    monkeypatch.setattr(drafts, "PAGE_SIZE", 2)
+    for days in (1, 2, 3, 4, 5):
+        draft_project(db_session, lead, title=f"{days} days").current_revision.edited_at = NOW - timedelta(days=days)
+    db_session.flush()
+
+    def titles(page: int) -> list[str]:
+        found = drafts.overview(db_session, admin, weave, page=page)
+        assert (found.total, found.pages) == (5, 3)
+        return [row.project.title for row in found.rows]
+
+    assert [titles(1), titles(2), titles(3)] == [["5 days", "4 days"], ["3 days", "2 days"], ["1 days"]]
+    assert (titles(0), titles(99)) == (titles(1), titles(3))
+
+
+def test_a_page_asks_weave_about_a_limited_number_of_members(
+    db_session, admin: Actor, make_actor, weave, monkeypatch
+) -> None:
+    monkeypatch.setattr(drafts, "WEAVE_LOOKUPS", 2)
+    lookup, asked = weave.get_user, []
+    monkeypatch.setattr(weave, "get_user", lambda sub, **kw: asked.append(sub) or lookup(sub, **kw))
+    for _ in range(4):
+        draft_project(db_session, make_actor(groups=frozenset({GROUP_MEMBER})))
+
+    found = drafts.overview(db_session, admin, weave)
+
+    assert len(asked) == 2
+    assert found.capped
+    assert not found.weave_failed
+    assert [row.members[0].checklist is None for row in found.rows] == [False, False, True, True]
+
+
+def test_more_drafts_take_no_more_queries(db_session, admin: Actor, lead: Actor, builder: Actor, weave) -> None:
+    def queries() -> int:
+        db_session.flush()
+        db_session.expire_all()
+        count = []
+        listen = (db_session.connection(), "before_cursor_execute", lambda *args: count.append(args[2]))
+        sa.event.listen(*listen)
+        try:
+            drafts.overview(db_session, admin, weave)
+        finally:
+            sa.event.remove(*listen)
+        return len(count)
+
+    draft_project(db_session, lead)
+    draft_project(db_session, builder)
+    before = queries()
+    for _ in range(4):
+        draft_project(db_session, lead)
+        draft_project(db_session, builder)
+
+    assert queries() == before

@@ -24,9 +24,10 @@ def drafts_page(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    page: int = 1,
 ):
-    rows, weave_up = drafts.overview(db_session, actor, weave_client)
-    return templates.TemplateResponse(request, "admin/drafts.html", {"rows": rows, "weave_up": weave_up})
+    overview = drafts.overview(db_session, actor, weave_client, page=page)
+    return templates.TemplateResponse(request, "admin/drafts.html", {"overview": overview, "rows": overview.rows})
 
 
 __all__ = ["router"]

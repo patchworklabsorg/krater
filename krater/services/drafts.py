@@ -10,7 +10,8 @@ no demographics answers, a repository Krater can't read. `overview` lists them a
   demographics are the submitter's, so one member who passes both can submit for the team.
 - **It only reads.** Names and the members' answers come from Weave each time and are never stored.
 - **What it asks.** Weave, through the directory's short cache, once per member. A lookup that fails leaves only that
-  member "not checked"; after `WEAVE_FAILURES` in a row Weave counts as down and isn't asked again. It never asks
+  member "not checked"; after `WEAVE_FAILURES` in a row Weave counts as down and isn't asked again. A page holds
+  `PAGE_SIZE` drafts and asks about at most `WEAVE_LOOKUPS` members, since a team has no size limit. It never asks
   Slack or Stash: Slack membership is Weave's answer or "not checked", and the repository is the last answer kept
   (`repo_access.last_known`) or "not checked".
 """
@@ -28,7 +29,7 @@ from krater.models import Project, ProjectRevision, ProjectStatus, User
 from krater.services import repo_access, submit_checks, users
 from krater.services.actor import Actor
 from krater.services.errors import NotAllowed
-from krater.services.guardian import team_users
+from krater.services.guardian import teams_users
 from krater.services.projects import waiting_application
 from krater.slack import SlackClient
 from krater.weave import WeaveClient, WeaveUnavailableError, WeaveUser
@@ -39,6 +40,10 @@ MEMBER_ITEMS = ("slack", "demographics")
 #: Failed directory lookups in a row after which Weave counts as down: one member it can't answer about doesn't hide the
 #: others, and a down Weave costs a few timeouts, not one per member.
 WEAVE_FAILURES = 3
+#: Drafts on one page of the admin list.
+PAGE_SIZE = 25
+#: The most directory lookups one page makes. The members past them show as "not checked".
+WEAVE_LOOKUPS = 100
 
 BLOCKED = "blocked"
 READY = "ready"
@@ -97,6 +102,20 @@ class WaitingDraft:
         return UNKNOWN if UNKNOWN in states else BLOCKED
 
 
+@dataclass(frozen=True)
+class Overview:
+    """One page of the list."""
+
+    rows: list[WaitingDraft]
+    total: int
+    page: int
+    pages: int
+    #: Weave didn't answer about somebody on this page.
+    weave_failed: bool = False
+    #: The page has more members than it asks Weave about.
+    capped: bool = False
+
+
 def last_edited(project: Project, draft: ProjectRevision) -> datetime:
     """When the team last saved `draft`. For one it hasn't saved since Krater began to record it: when it was opened,
     or when anything on the project itself last changed, if later."""
@@ -141,27 +160,36 @@ def member_checklist(
     )
 
 
-def overview(session: Session, actor: Actor, weave_client: WeaveClient) -> tuple[list[WaitingDraft], bool]:
-    """Every waiting draft with its blockers, longest untouched first, and whether Weave answered about everyone.
-    Admins only."""
+def overview(session: Session, actor: Actor, weave_client: WeaveClient, *, page: int = 1) -> Overview:
+    """One page of the waiting drafts with their blockers, longest untouched first. Admins only. A page outside the
+    list gives the nearest one."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin may see every team's drafts.")
     records: dict[str, WeaveUser | None] = {}
     failed: set[str] = set()
     in_a_row = 0
+    capped = False
     rows = []
-    for project, draft in waiting(session):
+    found = waiting(session)
+    pages = max(1, -(-len(found) // PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    shown = found[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+    team = teams_users(session, [project for project, _ in shown])
+    for project, draft in shown:
         known = repo_access.last_known(project, draft)
         members = []
-        for user in team_users(session, project):
+        for user in team[project.id]:
             sub = user.weave_sub
             if sub not in records and sub not in failed and in_a_row < WEAVE_FAILURES:
-                try:
-                    records[sub] = weave_client.get_user(sub)
-                    in_a_row = 0
-                except WeaveUnavailableError:
-                    failed.add(sub)
-                    in_a_row += 1
+                if len(records) + len(failed) >= WEAVE_LOOKUPS:
+                    capped = True
+                else:
+                    try:
+                        records[sub] = weave_client.get_user(sub)
+                        in_a_row = 0
+                    except WeaveUnavailableError:
+                        failed.add(sub)
+                        in_a_row += 1
             if sub not in records:
                 members.append(MemberState(user, sub))
                 continue
@@ -182,15 +210,18 @@ def overview(session: Session, actor: Actor, weave_client: WeaveClient) -> tuple
                 members=members,
             )
         )
-    return rows, not failed
+    return Overview(rows, len(found), page, pages, weave_failed=bool(failed), capped=capped)
 
 
 __all__ = [
     "BLOCKED",
+    "PAGE_SIZE",
     "READY",
     "UNKNOWN",
     "WEAVE_FAILURES",
+    "WEAVE_LOOKUPS",
     "MemberState",
+    "Overview",
     "WaitingDraft",
     "last_edited",
     "member_checklist",

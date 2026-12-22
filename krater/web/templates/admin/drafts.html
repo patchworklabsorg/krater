@@ -24,8 +24,11 @@
   </div>
 </div>
 
-{% if not weave_up %}
+{% if overview.weave_failed %}
   <p class="notice notice--warn" role="status">Weave didn't answer about some members, so their names and checks are missing.</p>
+{% endif %}
+{% if overview.capped %}
+  <p class="notice" role="status">This page has more team members than Krater asks Weave about at once, so the last ones show as &ldquo;not checked&rdquo;.</p>
 {% endif %}
 
 <p class="muted">
@@ -88,6 +91,13 @@
       </tbody>
     </table>
   </div>
+  {% if overview.pages > 1 %}
+    <nav class="pager" aria-label="Pages">
+      {% if overview.page > 1 %}<a href="/admin/drafts?page={{ overview.page - 1 }}">&larr; Previous</a>{% endif %}
+      <span class="muted">Page {{ overview.page }} of {{ overview.pages }}, {{ overview.total }} drafts</span>
+      {% if overview.page < overview.pages %}<a href="/admin/drafts?page={{ overview.page + 1 }}">Next &rarr;</a>{% endif %}
+    </nav>
+  {% endif %}
 {% else %}
   <div class="empty-state"><p>No drafts are waiting.</p></div>
 {% endif %}
