@@ -32,16 +32,16 @@ REFUSED = "This login can't pull"
 
 def issue(instance: ComputeInstance, host: str, *, now: datetime) -> ImageLogin:
     """A new login for `instance`, which must have its id. The caller commits before the machine is rented."""
-    password = LOGIN_PREFIX + secrets.token_urlsafe(32)
-    instance.pull_token_hash, instance.pull_expires_at = hash_token(password), now + LIFETIME
-    return ImageLogin(host=host, user=instance.id.hex, password=password)
+    token = LOGIN_PREFIX + secrets.token_urlsafe(32)
+    instance.pull_token_hash, instance.pull_expires_at = hash_token(token), now + LIFETIME
+    return ImageLogin(host=host, user=instance.id.hex, token=token)
 
 
 def revoke(instance: ComputeInstance) -> None:
     instance.pull_token_hash = None
 
 
-def authenticate(session: Session, user: str, password: str, *, now: datetime) -> ComputeInstance:
+def authenticate(session: Session, user: str, token: str, *, now: datetime) -> ComputeInstance:
     """The machine this login is for: it may pull its job's `image_copy`, and nothing else. Raises `NotAllowed` for
     anything else, never saying what was wrong."""
     refused = NotAllowed(f"{REFUSED} images from Krater.")
@@ -51,7 +51,7 @@ def authenticate(session: Session, user: str, password: str, *, now: datetime) -
         raise refused from None
     if instance is None or instance.pull_token_hash is None or instance.pull_expires_at is None:
         raise refused
-    if not hmac.compare_digest(instance.pull_token_hash, hash_token(password)):
+    if not hmac.compare_digest(instance.pull_token_hash, hash_token(token)):
         raise refused
     ended = not instance.is_live or instance.destroy_requested_at is not None
     if ended or instance.runner_starts > 0 or now >= instance.pull_expires_at:

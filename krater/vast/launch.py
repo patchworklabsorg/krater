@@ -30,7 +30,7 @@ BOX_RUNTYPE = "ssh_direct"
 
 def _image_login(launch: Launch) -> str | None:
     login = launch.login
-    return None if login is None else f"-u {login.user} -p {login.password} {login.host}"
+    return None if login is None else f"-u {login.user} -p {login.token} {login.host}"
 
 
 def create_request(launch: Launch) -> CreateInstance:

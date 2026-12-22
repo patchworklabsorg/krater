@@ -44,10 +44,10 @@ def _credentials(request: Request) -> tuple[str, str]:
     if scheme.lower() != "basic" or len(value) > 1000:
         return "", ""
     try:
-        user, _, password = base64.b64decode(value, validate=True).decode().partition(":")
+        user, _, token = base64.b64decode(value, validate=True).decode().partition(":")
     except (binascii.Error, UnicodeDecodeError):
         return "", ""
-    return user, password
+    return user, token
 
 
 def _image(

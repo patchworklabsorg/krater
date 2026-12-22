@@ -93,7 +93,7 @@ def user_data(launch: Launch) -> str:
     if launch.login is not None:
         # `printf` is the shell's own, so the password is in no process's arguments.
         login = (
-            f"printf %s {_quote(launch.login.password)} | docker login -u {shlex.quote(launch.login.user)} "
+            f"printf %s {_quote(launch.login.token)} | docker login -u {shlex.quote(launch.login.user)} "
             f"--password-stdin {shlex.quote(launch.login.host)} && "
         )
     return (

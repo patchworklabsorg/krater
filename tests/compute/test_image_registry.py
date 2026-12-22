@@ -88,7 +88,7 @@ def make_machine(db_session, member, project, store, digest=INDEX):
 
 
 def _auth(login, password=None) -> dict[str, str]:
-    pair = f"{login.user}:{password or login.password}"
+    pair = f"{login.user}:{password or login.token}"
     return {"Authorization": "Basic " + base64.b64encode(pair.encode()).decode()}
 
 
@@ -124,7 +124,7 @@ def test_every_other_login_gets_the_same_refusal(http, machine) -> None:
         {"Authorization": "Basic " + base64.b64encode(b"no-colon").decode()},
         {"Authorization": "Basic " + "A" * 5000},
         _auth(login, "wrong"),
-        {"Authorization": "Basic " + base64.b64encode(f"{'0' * 32}:{login.password}".encode()).decode()},
+        {"Authorization": "Basic " + base64.b64encode(f"{'0' * 32}:{login.token}".encode()).decode()},
     ]
     paths = ("/v2/", _manifest(copy))
     answers = {(r.status_code, r.text) for h in tries for r in (http.get(path, headers=h) for path in paths)}

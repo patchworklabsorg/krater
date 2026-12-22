@@ -22,7 +22,8 @@ class ImageLogin:
 
     host: str
     user: str
-    password: str = field(repr=False)
+    #: Random, and what a registry login calls its password.
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True)
