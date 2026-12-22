@@ -297,7 +297,7 @@ failure of the last 24 hours, kept for 14 days. It covers:
 
 - a background task that keeps failing: the compute scheduler, spend reconciliation, cleaning up unfinished uploads,
   recording Vast's prices, releasing held grants, syncing admins' SSH keys to boxes, importing partner-grant usage, delivery
-  to Quilt, archiving in Stash, and Slack tasks;
+  to Quilt, archiving in Stash, Slack tasks, and draft reminders;
 - Quilt's outbox backing up;
 - Stash archive requests backing up;
 - prices not refreshed;

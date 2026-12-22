@@ -952,11 +952,11 @@ def draft_reminders_send(timestamp: int) -> None:
         if result.reminded:
             logger.info("krater draft_reminders: %d projects, %d messages", result.reminded, result.messages)
         if result.problems:
-            _report_failure("slack", f"draft_reminders: {'; '.join(result.problems)}")
+            _report_failure("draft_reminders", "; ".join(result.problems))
     except Exception as exc:
         logger.exception("krater.draft_reminders failed")
         session.rollback()
-        _report_failure("slack", f"draft_reminders: {_failure(exc)}")
+        _report_failure("draft_reminders", _failure(exc))
     finally:
         checker.close()
         session.close()

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from sqlalchemy.orm import Session
+
+from krater.models import OpsAlert
+from krater.services import ops_alerts
 from krater.services.draft_reminders import Result
 from krater.worker.app import DRAFT_REMINDERS_LOCK, app, draft_reminders_send
 
@@ -34,13 +39,23 @@ def test_a_clean_run_reports_nothing() -> None:
     _run(return_value=Result(reminded=2, messages=3)).assert_not_called()
 
 
-def test_a_problem_counts_towards_the_slack_alert() -> None:
+def test_a_problem_counts_towards_its_own_alert() -> None:
     report = _run(return_value=Result(problems=["Slack couldn't be reached"]))
 
-    assert report.call_args.args == ("slack", "draft_reminders: Slack couldn't be reached")
+    assert report.call_args.args == ("draft_reminders", "Slack couldn't be reached")
 
 
 def test_a_crash_counts_too_and_never_escapes() -> None:
     report = _run(side_effect=RuntimeError("boom"))
 
-    assert report.call_args.args[0] == "slack"
+    assert report.call_args.args[0] == "draft_reminders"
+
+
+def test_two_hourly_runs_in_trouble_open_the_alert(db_session: Session) -> None:
+    at = datetime(2026, 12, 22, 15, tzinfo=UTC)
+    ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at)
+    assert db_session.get(OpsAlert, "draft_reminders").opened_at is None
+
+    ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at + timedelta(hours=1))
+
+    assert db_session.get(OpsAlert, "draft_reminders").opened_at is not None
