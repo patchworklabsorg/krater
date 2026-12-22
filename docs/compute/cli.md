@@ -242,6 +242,13 @@ a Krater without those fields it prints the old machine line. It names the box's
 failing, says why (`box.save_trouble`). `krater cancel` ends a box at once without a save; `krater end` saves first.
 Either way the workspace stays, and `show` on an ended box says how to download or continue it.
 
+### Definition files
+
+`krater definitions submit <project> FILE [--note TEXT]` posts the file's text to `POST /projects/{id}/definitions`, and
+`krater definitions list <project>` prints its versions with their state. `krater submit --definition 2` sends
+`"definition": 2` and no `image`; the API takes a version number or an id. A job's `spec` has the id, so `krater rerun`
+runs the same version. `krater run` refuses it: it uses Docker. See [definition-files.md](definition-files.md).
+
 ### Workspaces and stored files
 
 `krater submit --box --workspace <name|id>` continues a workspace (`--end-holder` ends the stopped box holding it),

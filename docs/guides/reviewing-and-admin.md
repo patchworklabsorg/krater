@@ -97,6 +97,21 @@ waiting on a funder). Use it for a typo, a clearer answer, or what a funding par
 
 As with notes, you can't edit a project you lead, are on the team of, or are invited to.
 
+### Definition files
+
+When definition files are on, the **Review queue** also lists the Apptainer files that teams submitted for their jobs.
+Krater marks lines to look at, but it knows only common patterns: read the whole file. `%post` runs with internet access
+on the machine that builds it, and the result runs in the team's jobs. Ask yourself:
+
+- Does it start from an image you trust, named by digest?
+- What does it download, from where, and is it pinned to a version, a commit or a checksum?
+- Is there anything you can't explain, such as encoded text or a script run straight from a web address?
+- Is there a secret in it? Refuse it, and tell the team to replace that secret.
+
+Approve or refuse with a reason that the team sees. You can't decide on your own project's file. An approval covers
+that text only. **Revoke** takes it back: queued jobs fail, and the page lists jobs that still run so that an admin can
+cancel them. Such a job fails if it loses its machine.
+
 ### Rules
 
 - **No self-review.** You can't review a project you lead, are on the team of, or are invited to. An approval from a
@@ -178,9 +193,15 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 
 Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
 stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
-to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
-(`/admin/images`, every image members used, and inspecting one), the funder page (a
-button at the top of `/admin`) and **Compute settings** (`/admin/compute`).
+to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box),
+**Images** (`/admin/images`), the funder page (a button at the top of `/admin`) and **Compute settings**
+(`/admin/compute`).
+
+**Images** lists every image members used, except definition files, and can inspect one. Above that list are the
+**Imports**: the Apptainer files that Krater builds from job images, each with its state, its error and the jobs that
+wait for it. You can show one state only. **Try again** builds a failed import again, and is audited. The button is there
+only while imports are on and the project can run jobs. Jobs that failed with the import stay failed, so their team must
+submit them again.
 
 ## Admin overrides
 
@@ -264,6 +285,27 @@ With more than one provider on, members choose one per job. A project's own comp
 or running keep theirs.
 
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+
+## Build a definition file
+
+For an approved [definition file](compute-jobs.md#definition-files) of an approved project with a verified team:
+
+1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
+   the spend approved first. It must have no cloud role, no private network and no other use.
+2. Press **Start a build** on the version's page. An admin on the project's team can't, and nobody can while the project
+   uses all of its storage quota. Krater shows a command and a ticket, once.
+3. Connect with `ssh -a`, so that your SSH agent stays at home. Start `tmux`, so that a lost connection doesn't
+   end the build. Paste the command. Paste the ticket when the script asks. It then uploads a test part, and stops
+   before the build if Krater's storage doesn't take it. Never paste the ticket at a line that starts with `[build]`:
+   that is the file's own output.
+4. When the build ends, it asks for the ticket again and uploads the file. Paste it only if the prompt starts with the
+   word that the script printed before the build. Within minutes the page shows the file's
+   sha256, or what is wrong with it.
+5. **Delete the VM**, also after a failure.
+
+If the script says the network rules changed, it uploaded nothing. Delete the VM, revoke the approval and tell the
+other admins. Never build on your own computer, on Krater's server or on partner compute: the file's author decides what
+runs. The reasons are in [definition-files.md](../compute/definition-files.md).
 
 ## Watching compute
 

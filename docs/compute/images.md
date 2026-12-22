@@ -404,6 +404,11 @@ Scanning each import (and blocking on fixable high or critical findings), signin
 image, archiving SIFs to Stash, Patchwork's base images, and the runner's
 host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 
+## A team's own definition file
+
+Instead of an image, a job can name an Apptainer definition file that Patchwork reviewed and built:
+[definition-files.md](definition-files.md).
+
 ## Admin review (`/admin/images`)
 
 Admins see every image members have named, with each digest machines got and how many. **Inspect** asks the registry

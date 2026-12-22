@@ -17,9 +17,14 @@
   <h2>{{ "Box" if job.kind.value == "box" else "Job" }}</h2>
   <dl class="details">
     <dt>Kind</dt><dd>{{ "Box (SSH workspace)" if job.kind.value == "box" else "Job" }}</dd>
-    <dt>Image</dt>
+    <dt>{{ 'Runs' if job.definition_build else 'Image' }}</dt>
     <dd>
-      <code class="break">{{ job.image }}</code>
+      {% if job.definition_build %}
+        <a href="/projects/{{ project.id }}/definitions/{{ job.definition_build.definition_id }}">{{ job.image }}</a>
+        <div class="muted">built file sha256 <code class="break">{{ job.definition_build.sif_sha256 }}</code></div>
+      {% else %}
+        <code class="break">{{ job.image }}</code>
+      {% endif %}
       {% if instance and instance.image_digest %}
         <div class="muted">
           <code class="break" title="{{ instance.image_digest }}">{{ instance.image_digest[:19] }}…</code>,

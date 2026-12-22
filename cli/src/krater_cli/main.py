@@ -134,6 +134,13 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", help="required, here or in the file")
     parser.add_argument("--image", help="your container image; it needs a POSIX sh (required, unless --code)")
     parser.add_argument(
+        "--definition",
+        type=int,
+        metavar="VERSION",
+        help="instead of an image: an approved, built version of the project's definition file "
+        "(krater definitions list), on a provider that runs Apptainer",
+    )
+    parser.add_argument(
         "--code",
         metavar="FOLDER",
         help="run the command inside this folder of code, uploaded as a project input: no image to build. The image "
@@ -402,6 +409,14 @@ def _parser() -> argparse.ArgumentParser:
     secrets_rm = secret_commands.add_parser("rm")
     secrets_rm.add_argument("project")
     secrets_rm.add_argument("name")
+
+    definitions = commands.add_parser("definitions", help="a project's own Apptainer definition files, for its jobs")
+    definition_commands = definitions.add_subparsers(dest="definitions_command", required=True)
+    definition_commands.add_parser("list").add_argument("project", help=project_help)
+    definitions_submit = definition_commands.add_parser("submit", help="send a file for review, as a new version")
+    definitions_submit.add_argument("project", help=project_help)
+    definitions_submit.add_argument("file", metavar="FILE.def")
+    definitions_submit.add_argument("--note", default="", help="a note for the reviewer")
 
     inputs = commands.add_parser("inputs", help="a project's inputs: files its jobs can copy in before they start")
     input_commands = inputs.add_subparsers(dest="inputs_command", required=True)
@@ -864,6 +879,10 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         "on_max_wait": args.on_max_wait,
         "max_runtime_minutes": args.max_runtime,
     }
+    if getattr(args, "definition", None) is not None:
+        # No image at all: a Krater from before definition files then refuses the job instead of running something else.
+        body.pop("image", None)
+        body["definition"] = args.definition
     if args.expires is not None:
         body["max_wait_minutes"], body["on_max_wait"] = args.expires, "cancel"
     if args.on_outbid is not None:
@@ -890,6 +909,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
 def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code_mod.Code | None:
     """`--code`: read the folder, and make the job run in it (on the default image unless one is given). A folder
     named in a job file is relative to the file. Raises `code_mod.CodeError`."""
+    if args.definition is not None and (args.image or args.code or args.box):
+        raise code_mod.CodeError("--definition replaces --image and --code, and is for jobs, not boxes.")
     if not args.code:
         return None
     if args.box:
@@ -997,6 +1018,9 @@ def _run_here(
             "A box is an SSH machine with no command to run. To try its image here: "
             f"docker run -it --rm --entrypoint sh {args.image or '<image>'}"
         )
+        return 2
+    if args.definition is not None:
+        say("krater run uses Docker, which can't run a definition file. Build it here with apptainer build.")
         return 2
     missing = [
         option for option, dest in (("--image", "image"), ("--command", "job_command")) if not getattr(args, dest)
@@ -1211,7 +1235,7 @@ def run(
         missing = [
             option
             for option, dest in (("a project", "project"), ("--name", "name"), ("--image", "image"))
-            if not getattr(args, dest)
+            if not getattr(args, dest) and not (dest == "image" and args.definition is not None)
         ]
         if missing:
             say(f"Give {', '.join(missing)}, here or in a job file (-f).")
@@ -1538,6 +1562,28 @@ def run(
         else:
             data = krater.delete(f"{base}/{args.name}")
             out(data, lambda: say(f"Deleted {args.name}."))
+    elif args.command == "definitions":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/definitions"
+        if args.definitions_command == "submit":
+            try:
+                with open(args.file, encoding="utf-8", newline="") as handle:
+                    content = handle.read()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ResolveError(f"Couldn't read {args.file} as text: {exc}") from None
+            data = krater.post(base, json={"content": content, "note": args.note})
+            out(data, lambda: say(f"Submitted version {data['version']} for review: {data['url']}"))
+        else:
+            data = krater.get(base)
+            rows = [["VERSION", "STATE", "BUILT", "SUBMITTED"]] + [
+                [
+                    str(d["version"]),
+                    d["state"],
+                    "yes" if d["built"] else "building" if d["building"] else "no",
+                    d["submitted_at"][:16].replace("T", " "),
+                ]
+                for d in data["definitions"]
+            ]
+            out(data, lambda: _table(rows, say) if data["definitions"] else say("No definition files yet."))
     elif args.command == "inputs":
         project_id = resolve.resolve_project(krater, args.project)
         base = f"/projects/{project_id}/inputs"
@@ -1691,6 +1737,8 @@ def _say_files(data: dict, say: Callable[[str], None]) -> None:
             ],
             say,
         )
+    if data.get("images", {}).get("files"):  # an older Krater doesn't send it
+        say(f"built images: {data['images']['files']:,} files, {_size(data['images']['bytes'])}")
     if data["other"]["files"]:
         say(f"other: {data['other']['files']:,} files, {_size(data['other']['bytes'])}")
 

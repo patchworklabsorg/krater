@@ -7,9 +7,6 @@ builds a SIF from it, and the project's jobs run that SIF (issue #132). It is fo
 Off by default: `KRATER_COMPUTE_DEFINITION_FILES=true` turns it on. While it is off, its pages, API and build routes
 answer 404, and a queued job that names a definition file fails. It doesn't depend on `KRATER_COMPUTE_IMAGE_IMPORTS`.
 
-**Not usable yet.** The pages, the API and the `krater definitions` command that this page names don't exist yet, so
-nobody can submit a file. Keep the setting off until they do.
-
 ## The flow
 
 1. A team member submits the file on the project's page, or with `krater definitions submit`. Krater stores the text and

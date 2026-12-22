@@ -1204,7 +1204,10 @@ form {
 
 .badge--pending_review,
 .badge--pending_completion_review,
-.badge--outcome-pending {
+.badge--outcome-pending,
+.badge--definition-pending,
+.badge--definition-waiting,
+.badge--definition-uploaded {
   background: var(--info-soft);
   color: var(--info);
 }
@@ -1212,7 +1215,9 @@ form {
 .badge--approved,
 .badge--completed,
 .badge--decision-approve,
-.badge--outcome-approved {
+.badge--outcome-approved,
+.badge--definition-approved,
+.badge--definition-ready {
   background: var(--good-soft);
   color: var(--good);
 }
@@ -1225,7 +1230,10 @@ form {
 }
 
 .badge--decision-reject,
-.badge--outcome-rejected {
+.badge--outcome-rejected,
+.badge--definition-refused,
+.badge--definition-revoked,
+.badge--definition-failed {
   background: var(--bad-soft);
   color: var(--bad);
 }
@@ -2168,6 +2176,45 @@ h1 .badge {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A file to review. The number is a counter beside the text, never in it, and every second line has a band, so a line
+   that wraps can't pass for two. */
+.code-lines {
+  max-height: none;
+  padding: var(--space-2) 0;
+  list-style: none;
+  counter-reset: line;
+}
+.code-lines li {
+  position: relative;
+  min-height: 1.5em;
+  padding: 0 var(--space-3) 0 4.5em;
+  counter-increment: line;
+  tab-size: 4;
+  /* Every character in its stored order: right-to-left letters would move the signs around them. */
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+.code-lines li.right-to-left {
+  box-shadow: inset 3px 0 0 var(--bad);
+}
+.code-lines li.right-to-left::after {
+  margin-left: var(--space-2);
+  color: var(--bad);
+  font-family: var(--font-sans);
+  content: "This line has right-to-left text";
+}
+.code-lines li::before {
+  position: absolute;
+  left: 0;
+  width: 3.5em;
+  color: var(--text-muted);
+  text-align: right;
+  content: counter(line);
+}
+.code-lines li:nth-child(even) {
+  background: var(--surface);
 }
 
 /* Price history (/pricing/history): a line for the median and a band for the 10th to 50th percentile. */
