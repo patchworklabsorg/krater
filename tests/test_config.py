@@ -230,3 +230,16 @@ def test_stash_is_off_by_default() -> None:
 def test_a_final_warning_at_or_below_the_first_turns_the_final_warning_off() -> None:
     assert Settings().budget_warn_percents == (80, 95)
     assert Settings(budget_warn_percent=95).budget_warn_percents == (95,)
+
+
+def test_slack_extra_members_are_a_comma_separated_list(monkeypatch) -> None:
+    assert Settings().slack_extra_member_ids == []
+    monkeypatch.setenv("KRATER_SLACK_EXTRA_MEMBER_IDS", "U0123ABCD, W0456EFGH,")
+    assert Settings().slack_extra_member_ids == ["U0123ABCD", "W0456EFGH"]
+
+
+@pytest.mark.parametrize("bad", ["B0123ABCD", "A0123ABCD", "@selvage", "u0123abcd", "U1", "U0123ABCD U0456EFGH"])
+def test_a_malformed_slack_extra_member_refuses_to_start(monkeypatch, bad: str) -> None:
+    monkeypatch.setenv("KRATER_SLACK_EXTRA_MEMBER_IDS", f"U0123ABCD,{bad}")
+    with pytest.raises(ValueError, match="KRATER_SLACK_EXTRA_MEMBER_IDS"):
+        Settings()

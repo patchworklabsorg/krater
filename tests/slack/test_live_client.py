@@ -93,6 +93,19 @@ def test_guests_and_stale_ids_are_skipped_and_logged(
     assert "U_IN" not in caplog.text
 
 
+@pytest.mark.parametrize("code", ["app_cannot_join_channel", "org_user_not_in_team", "invitee_cant_see_channel"])
+def test_a_bot_or_an_outsider_slack_wont_add_is_skipped(code: str) -> None:
+    errors = [
+        {"user": "U_BOT", "ok": False, "error": code},
+        {"user": "U_IN", "ok": False, "error": "already_in_channel"},
+    ]
+
+    _client(_InviteWebClient(_api_error(code, errors))).invite_users("C1", ["U_BOT", "U_IN", "U_OK"])
+    _client(_InviteWebClient(_api_error(code))).invite_users("C1", ["U_BOT"])
+    with pytest.raises(SlackRequestFailedError, match=code):  # one of the two, unnamed: maybe neither was invited
+        _client(_InviteWebClient(_api_error(code))).invite_users("C1", ["U_BOT", "U_OK"])
+
+
 def test_a_channel_level_failure_still_raises() -> None:
     error = _api_error("is_archived")
 

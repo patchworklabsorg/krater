@@ -37,11 +37,24 @@ _ALREADY_ARCHIVED_ERRORS = frozenset({"already_archived"})
 _NOT_IN_CHANNEL_ERRORS = frozenset({"not_in_channel", "user_not_found"})
 
 #: Per-user `conversations.invite` failures explained by that one person's account (already in, a
-#: guest Slack won't add here, a deactivated or unknown id), as opposed to the channel or the app
-#: being wrong. Those people are skipped and logged; anything else still fails the call.
+#: guest Slack won't add here, a deactivated or unknown id, another app's bot that may not join, someone from another
+#: workspace), as opposed to the channel or Krater's app being wrong. Those people are skipped and logged; anything
+#: else still fails the call.
 _SKIPPABLE_INVITE_ERRORS = _ALREADY_IN_CHANNEL_ERRORS | frozenset(
-    {"cant_invite", "cant_invite_self", "user_is_restricted", "ura_max_channels", "user_not_found"}
+    {
+        "app_cannot_join_channel",
+        "cant_invite",
+        "cant_invite_self",
+        "invitee_cant_see_channel",
+        "org_user_not_in_team",
+        "ura_max_channels",
+        "user_is_restricted",
+        "user_not_found",
+    }
 )
+
+#: Those of them that mean the account is an app's bot, or from outside the workspace.
+_WRONG_ACCOUNT_ERRORS = frozenset({"app_cannot_join_channel", "invitee_cant_see_channel", "org_user_not_in_team"})
 
 #: Errors after which Slack may still have done (part of) what was asked, by its own documentation.
 _UNCLEAR_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
@@ -152,7 +165,9 @@ class LiveSlackClient:
             self._client.conversations_invite(channel=channel_id, users=slack_user_ids, force=True)
         except SlackApiError as exc:
             failures = _per_user_invite_errors(exc)
-            if not failures or not set(failures.values()) <= _SKIPPABLE_INVITE_ERRORS:
+            # One of several was the wrong kind of account and Slack doesn't say which: maybe nobody was invited.
+            unnamed = "?" in failures and len(slack_user_ids) > 1 and failures["?"] in _WRONG_ACCOUNT_ERRORS
+            if not failures or unnamed or not set(failures.values()) <= _SKIPPABLE_INVITE_ERRORS:
                 raise _request_failed("conversations.invite", exc) from exc
             skipped = {user: code for user, code in failures.items() if code not in _ALREADY_IN_CHANNEL_ERRORS}
             if skipped:
