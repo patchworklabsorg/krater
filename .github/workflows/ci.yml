@@ -128,6 +128,26 @@ jobs:
           go build -o krater-relay .
           sudo KRATER_DISPOSABLE=1 python3 test_relay.py ./krater-relay
 
+  sandbox:
+    # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
+    # release that partner machines run; the script changes the machine, which is thrown away. On pull requests only: it
+    # needs Docker Hub, and a deploy waits for every check of a commit on main.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - name: Test the sandbox
+        working-directory: runner
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -c -o runner.test .
+          (cd ../relay && go build -o krater-relay .)
+          KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test ../relay/krater-relay
+
   image:
     # The portal's image for weft, built here rather than on weft, whose builds starved the host for minutes
     # (2026-11-12). Pushed for each commit on main as ghcr.io/patchworklabsorg/krater:<full sha>; the infra

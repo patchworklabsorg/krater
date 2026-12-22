@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,7 @@ type API struct {
 	HTTP    *http.Client
 	// Contact records each answer from Krater, for the dead-man switch (selfstop.go). Optional.
 	Contact *Contact
+	exited  atomic.Bool // Krater knows that the job ended
 }
 
 // StartInfo is Krater's answer to /start.
@@ -204,7 +206,11 @@ func (a *API) Metrics(ctx context.Context, boot string, records []metricRecord) 
 
 // Exit reports the command's exit code.
 func (a *API) Exit(ctx context.Context, code int) error {
-	return a.post(ctx, "/exit", map[string]any{"exit_code": code}, nil)
+	err := a.post(ctx, "/exit", map[string]any{"exit_code": code}, nil)
+	if err == nil {
+		a.exited.Store(true)
+	}
+	return err
 }
 
 // ExitSmokeStopped reports the exit of a smoke test's command that the runner stopped when its time was up: `code` is

@@ -23,6 +23,9 @@
 // the machine when the job's process ends (a batch slot), /start says `lifecycle.on_exit: "exit"`: the runner then
 // returns the job's exit code after the final upload, the bootstrap doesn't wait, and the self-stop switch is off.
 //
+// On a machine that runs SIF files (partner compute) the runner is not in the command's container but on the host, and
+// starts the command in a sandbox: `krater-runner sif-job` (sifjob_linux.go, docs/compute/runner.md).
+//
 // It holds one secret, the instance's runner token ($KRATER_JOB_TOKEN, or the file $KRATER_JOB_TOKEN_FILE names where
 // the provider can't put it in the environment), which works for this instance only. Storage is reached only through
 // presigned URLs Krater hands out for this job.
@@ -49,6 +52,11 @@ import (
 var version = "dev"
 
 func logf(format string, args ...any) { log.Printf("krater-runner: "+format, args...) }
+
+// journalf is for the machine's own journal and never goes to a job's log: errors of this machine can have its paths.
+func journalf(format string, args ...any) {
+	log.New(&scrubWriter{w: os.Stderr}, "", log.LstdFlags|log.LUTC).Printf("krater-runner: "+format, args...)
+}
 
 // Config is what the runner reads from its environment.
 type Config struct {
@@ -165,6 +173,9 @@ func envOr(name, fallback string) string {
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	if len(os.Args) > 1 {
+		os.Exit(hostCommand(os.Args[1], os.Args[2:]))
+	}
 	logf("version %s", version)
 	cfg, err := configFromEnv()
 	if err != nil {
@@ -292,7 +303,8 @@ func setupFailed(ctx context.Context, api *API, what string, err error) (int, er
 	logf("%s failed: %v", what, err)
 	var denied *ErrDenied
 	if !errors.As(err, &denied) {
-		why := fmt.Sprintf("%s failed: %v", what, err)
+		// For the job's team, who must not learn where a partner's machine is.
+		why := scrub(fmt.Sprintf("%s failed: %v", what, err))
 		_ = retry(ctx, 10*time.Minute, func() error { return api.ExitSetupFailed(ctx, why) })
 	}
 	return SetupFailed, fmt.Errorf("%s: %w", what, err)
@@ -304,15 +316,18 @@ func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	if cfg.Sandbox != nil {
 		scrubJournal() // for good: what this program logs after the job is about the job too
 	}
-	code, err := run(whole, cfg, apiHTTP, storageHTTP, gpu)
+	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
+	code, err := run(whole, cfg, api, storageHTTP, gpu)
+	if err != nil && api.exited.Load() {
+		err = fmt.Errorf("%w: %w", errTold, err)
+	}
 	if cfg.Sandbox != nil && err != nil {
 		err = scrubbedError{err}
 	}
 	return code, err
 }
 
-func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
-	api := &API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: apiHTTP}
+func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
 	fallbacks := fallbackBases()
 	if cfg.Sandbox != nil {
 		fallbacks = nil // every job of the site shares the machine's temp folder
@@ -644,7 +659,14 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		logf("the command stopped (code %d) because this machine is stopping itself", code)
 		return code, nil
 	}
-	if stops.interrupted() {
+	interrupted := stops.interrupted()
+	if interrupted && stops.request().Fault != nil {
+		if why := stops.request().Fault(); why != "" {
+			logf("%s", why)
+			interrupted = false
+		}
+	}
+	if interrupted {
 		// The machine is taken back: keep what the job saved, report no exit, and Krater starts it elsewhere.
 		logf("the command stopped (code %d) because this machine is needed", code)
 		for _, s := range []*Syncer{checkpoints, logs} {

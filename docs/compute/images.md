@@ -520,7 +520,7 @@ off first:
 
 ### Not built yet (#132 follow-ups)
 
-Signing, archiving SIFs to Stash, Patchwork's base images, and the runner's host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+Signing, archiving SIFs to Stash, and Patchwork's base images.
 
 ## A team's own definition file
 
