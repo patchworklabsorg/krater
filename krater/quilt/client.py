@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from krater.http_client import api_client
+
 EVENTS_PATH = "/api/v1/events"
 
 
@@ -27,7 +29,7 @@ class QuiltClient:
 
     def __init__(self, base_url: str, *, timeout_seconds: float = 10.0, http_client: httpx.Client | None = None):
         self._url = f"{base_url.rstrip('/')}{EVENTS_PATH}"
-        self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
+        self._http = http_client if http_client is not None else api_client(timeout_seconds=timeout_seconds)
 
     def send_event(self, event: dict, *, token: str) -> QuiltResponse:
         try:

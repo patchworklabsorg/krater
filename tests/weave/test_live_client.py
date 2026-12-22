@@ -316,6 +316,27 @@ def test_exchange_code_rejects_a_bad_signature(fake_weave: FakeWeave, live_clien
         live_client.exchange_code(code="c1", code_verifier="v", redirect_uri=REDIRECT_URI, nonce=GOOD_NONCE)
 
 
+def test_a_new_signing_key_at_weave_doesnt_stop_sign_ins(fake_weave: FakeWeave, live_client: LiveWeaveClient) -> None:
+    fake_weave.id_token = _id_token(fake_weave.signing_key)
+    live_client.exchange_code(code="c1", code_verifier="v", redirect_uri=REDIRECT_URI, nonce=GOOD_NONCE)
+    fake_weave.signing_key = RSAKey.generate_key(2048, parameters={"kid": KID}, private=True)
+    fake_weave.id_token = _id_token(fake_weave.signing_key)
+
+    identity = live_client.exchange_code(code="c2", code_verifier="v", redirect_uri=REDIRECT_URI, nonce=GOOD_NONCE)
+
+    assert identity.sub
+
+
+def test_an_html_error_page_from_weave_counts_as_weave_being_down() -> None:
+    html = httpx.MockTransport(lambda request: httpx.Response(200, html="<h1>Bad gateway</h1>"))
+    client = LiveWeaveClient(_settings(), http_client=httpx.Client(transport=html))
+
+    with pytest.raises(WeaveUnavailableError):
+        client.authorization_url(state="s", nonce="n", code_verifier="v", redirect_uri=REDIRECT_URI)
+    with pytest.raises(WeaveUnavailableError):
+        client.quilt_token()
+
+
 def test_exchange_code_raises_weave_auth_error_when_the_code_is_rejected(
     fake_weave: FakeWeave, live_client: LiveWeaveClient
 ) -> None:
