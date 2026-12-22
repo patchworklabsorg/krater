@@ -157,6 +157,7 @@ def member_checklist(
         draft,
         return_to=f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/edit",
         repository=repository,
+        slack_id=record.slack_id,
     )
 
 

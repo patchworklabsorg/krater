@@ -24,19 +24,24 @@ def slack_id_for(session: Session, slack_client: SlackClient, user: User) -> str
 
 
 def is_full_slack_member(
-    session: Session, slack_client: SlackClient, user: User, *, weave_slack_member: bool | None = None
+    session: Session,
+    slack_client: SlackClient,
+    user: User,
+    *,
+    weave_slack_member: bool | None = None,
+    slack_id: str | None = None,
 ) -> bool:
     """Whether `user` is a full (non-guest, active) member of the Patchwork Labs Slack.
 
     `weave_slack_member` is Weave's `slack_member` answer from a fresh directory lookup
     (`Actor.slack_member`). When Weave gave one, it decides. Otherwise this resolves the Slack account
-    with `slack_id_for` and asks `users.info`: the account must exist and not be deleted,
-    `is_restricted` or `is_ultra_restricted`. No Slack account means not a member. Slack errors
-    propagate rather than being read as either answer.
+    (`slack_id` from the caller's own directory lookup, else `slack_id_for`) and asks `users.info`: the
+    account must exist and not be deleted, `is_restricted` or `is_ultra_restricted`. No Slack account
+    means not a member. Slack errors propagate rather than being read as either answer.
     """
     if weave_slack_member is not None:
         return weave_slack_member
-    slack_id = slack_id_for(session, slack_client, user)
+    slack_id = slack_id or slack_id_for(session, slack_client, user)
     if not slack_id:
         return False
     info = slack_client.get_user_info(slack_id)

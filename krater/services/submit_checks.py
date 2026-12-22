@@ -114,15 +114,17 @@ def answers_item(project: Project, draft: ProjectRevision) -> Item:
     )
 
 
-def slack_item(session: Session, slack_client: SlackClient | None, actor: Actor) -> Item:
+def slack_item(
+    session: Session, slack_client: SlackClient | None, actor: Actor, *, slack_id: str | None = None
+) -> Item:
     if actor.slack_required is False:
         return Item("slack", DONE, "Slack: not needed for you", "Your project's group doesn't use the Patchwork Slack.")
-    if slack_client is None and actor.slack_member is None and actor.user.slack_user_id:
+    if slack_client is None and actor.slack_member is None and (slack_id or actor.user.slack_user_id):
         # Only Slack could say, and the caller won't ask it (a page that lists many drafts).
         return Item("slack", UNKNOWN, "Slack: not checked", "Krater checks when you submit.")
     try:
         member = slack_membership.is_full_slack_member(
-            session, slack_client, actor.user, weave_slack_member=actor.slack_member
+            session, slack_client, actor.user, weave_slack_member=actor.slack_member, slack_id=slack_id
         )
     except Exception as exc:  # noqa: BLE001 -- a page view: say it couldn't check, as the submit would refuse
         logger.warning("krater.submit_checks: Slack membership check failed (%s)", type(exc).__name__)
@@ -192,12 +194,15 @@ def checklist(
     *,
     return_to: str,
     repository: repo_access.AccessAnswer | None = None,
+    slack_id: str | None = None,
 ) -> Checklist:
     """Everything a submit of `draft` by `actor` checks, read-only. `repository` is Stash's answer when the caller has
-    one (`None`: not asked here). Without a `slack_client`, Slack isn't asked: only Weave's answer counts."""
+    one (`None`: not asked here). Without a `slack_client`, Slack isn't asked: only Weave's answer counts.
+    `slack_id` is the member's Slack id in a directory record the caller just read and doesn't store: a submit stores
+    it first, so the stored one may be behind."""
     items = [
         answers_item(project, draft),
-        slack_item(session, slack_client, actor),
+        slack_item(session, slack_client, actor, slack_id=slack_id),
         demographics_item(actor, return_to=return_to),
     ]
     repo = repository_item(project, repository)

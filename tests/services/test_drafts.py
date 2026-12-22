@@ -183,6 +183,33 @@ def test_slack_is_never_asked(db_session, admin: Actor, lead: Actor, weave, monk
     assert [item.title for item in row.members[0].items] == ["Slack: not checked"]
 
 
+def test_the_slack_check_uses_the_directorys_id_not_the_stored_one(db_session, lead: Actor, weave) -> None:
+    say(weave, lead, slack_member=None, slack_id="UNEW")
+    slack = FakeSlackClient()
+    slack.set_user_info(lead.user.slack_user_id, is_restricted=True)  # their old account
+    project = draft_project(db_session, lead)
+
+    checklist = drafts.member_checklist(
+        db_session,
+        slack,
+        weave.get_user(lead.user.weave_sub, fresh=True),
+        lead.user,
+        project,
+        project.current_revision,
+    )
+
+    assert checklist.item("slack").done
+    assert lead.user.slack_user_id == "U100"
+
+
+def test_a_slack_account_krater_hasnt_stored_yet_is_not_checked(db_session, admin: Actor, make_actor, weave) -> None:
+    member = make_actor(groups=frozenset({GROUP_MEMBER}))
+    say(weave, member, slack_id="UNEW", slack_member=None)
+    draft_project(db_session, member)
+
+    assert only(db_session, admin, weave).state == drafts.UNKNOWN
+
+
 def test_no_slack_account_blocks_without_asking(db_session, admin: Actor, make_actor, weave) -> None:
     member = make_actor(groups=frozenset({GROUP_MEMBER}))  # Weave gives no Slack id and no answer
     say(weave, member, demographics_answered=True)
