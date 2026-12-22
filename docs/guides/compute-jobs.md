@@ -126,8 +126,9 @@ Things to know:
 
 - **Your image's own `ENTRYPOINT` and `CMD` aren't run.** Krater runs your command with `sh -c` instead. Put any setup
   (activating an environment, `cd` into your code) in the command itself.
-- **The image must be public, or on a registry the host can pull from anonymously.** Machines pull it from the
-  internet. Don't bake secrets into it: use [project secrets](#secrets) instead.
+- **The image must be public, or on a registry that lets anyone pull it without a login.** Machines pull it from the
+  internet, or, when Patchwork has image imports on, Krater makes a private copy first and machines pull that: the
+  first job with an image waits for its copy. Don't bake secrets into it: use [project secrets](#secrets) instead.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from.
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed

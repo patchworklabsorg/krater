@@ -128,7 +128,8 @@ worker serves every queue, and with imports on it builds nothing and alerts. CI 
 `ghcr.io/patchworklabsorg/krater:<full sha>-import`; if that fails, the run on GitHub shows an error, and the deploy goes
 on without it. Start the import worker before giving the main worker `--queues=default`, so that the `images` queue
 always has one. weft's work folder shares a 100 GB disk with the database dumps and both stores: give it a file system of
-its own first.
+its own first. A deployment that already has imports on needs new settings before it upgrades:
+[images.md](../compute/images.md#upgrading-with-imports-already-on).
 
 #### Turning image imports off, or rolling back
 
@@ -170,6 +171,11 @@ Production runs `hosts/weft/krater-production.nix` with compute off, and ships b
   | --- | --- | --- |
   | `krater.example.org` | the portal, Slack's endpoint and the runner API | `KRATER_DOMAIN` |
   | `storage.krater.example.org` | screenshot uploads and thumbnails, machines' checkpoints | `KRATER_S3_DOMAIN` |
+
+  With image imports on, machines pull their images through the portal and a second storage, which needs a public name
+  too. Its name must not be below the portal's: use `krater-images.example.org`, not `images.krater.example.org`, or
+  see `KRATER_COMPUTE_IMAGE_REGISTRY_HOST`
+  ([images.md](../compute/images.md#private-pulls)).
 
   Leave `KRATER_S3_DOMAIN` unset if storage lives with a hosted provider (R2, B2 or S3). Its `*.localhost` default keeps
   that site unserved.

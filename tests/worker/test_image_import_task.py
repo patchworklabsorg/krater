@@ -45,8 +45,9 @@ def test_a_failed_imports_alert_names_the_import_and_not_the_image(monkeypatch) 
     )
     with (
         patch("krater.worker.app.get_sessionmaker"),
-        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_job_image_store"),
         patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=None),
         patch("krater.worker.app.compute_image_import.run_next", return_value=failed),
         patch("krater.worker.app._report_failure") as report,
     ):
@@ -56,13 +57,31 @@ def test_a_failed_imports_alert_names_the_import_and_not_the_image(monkeypatch) 
     assert "ghcr.io" not in message
 
 
+def test_a_failed_copys_alert_names_the_copy_and_not_the_image(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_imports", True)
+    failed = SimpleNamespace(state=IMPORT_FAILED, id="copy-1", project_id="proj-1", source_image="ghcr.io/a/b:v1")
+    with (
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app.get_job_image_store"),
+        patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=failed),
+        patch("krater.worker.app.compute_image_import.run_next", return_value=None) as build,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        worker_app.image_import(CONTEXT, 0)
+    key, message = report.call_args.args
+    assert key == "image_import" and "copy-1" in message and "ghcr.io" not in message
+    build.assert_called_once()  # a failed copy doesn't stop the SIF builds
+
+
 def test_a_task_that_breaks_alerts_without_the_errors_text(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_imports", True)
     broke = RuntimeError("UPDATE image_imports SET source_image='ghcr.io/a/b:v1'")
     with (
         patch("krater.worker.app.get_sessionmaker"),
-        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_job_image_store"),
         patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=None),
         patch("krater.worker.app.compute_image_import.run_next", side_effect=broke),
         patch("krater.worker.app.logger") as log,
         patch("krater.worker.app._report_failure") as report,
@@ -76,8 +95,9 @@ def test_a_ready_import_raises_no_alert(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_imports", True)
     with (
         patch("krater.worker.app.get_sessionmaker"),
-        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_job_image_store"),
         patch("krater.worker.app.get_registry"),
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=None),
         patch("krater.worker.app.compute_image_import.run_next", return_value=SimpleNamespace(state=IMPORT_READY)),
         patch("krater.worker.app._report_failure") as report,
     ):
@@ -102,8 +122,9 @@ def run_next(monkeypatch):
     monkeypatch.setattr(get_settings(), "compute_image_imports", True)
     with (
         patch("krater.worker.app.get_sessionmaker"),
-        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_job_image_store"),
         patch("krater.worker.app.get_registry", return_value="the checking registry"),
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=None),
         patch("krater.worker.app.compute_image_import.run_next", return_value=None) as run_next,
     ):
         yield run_next
@@ -146,6 +167,31 @@ def test_a_guarded_worker_proves_it_before_a_build(monkeypatch, run_next, tmp_pa
         worker_app.image_import(CONTEXT, 0)
     prove.assert_called_with(PROXY)
     assert not (tmp_path / "krater-sif-old").exists() and report.call_count == 1
+
+
+def test_a_guarded_worker_proves_it_before_a_copy_too_and_copies_through_the_proxy(monkeypatch, run_next) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", True)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_proxy", PROXY)
+    with (
+        patch("krater.worker.app.egress_guard.prove", side_effect=egress_guard.Unguarded("It is open.")),
+        patch("krater.worker.app.registry_behind_proxy", return_value="the proxied registry") as behind,
+        patch("krater.worker.app.compute_image_copy.run_next", side_effect=lambda *_, prepare, **__: prepare()) as copy,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        worker_app.image_import(CONTEXT, 0)
+    behind.assert_called_once_with(PROXY)
+    assert copy.call_args.args[2] == "the proxied registry"
+    assert copy.call_args.kwargs["should_stop"] is CONTEXT.should_abort
+    assert "It is open." in report.call_args.args[1]
+    run_next.assert_not_called()
+
+
+def test_a_worker_that_stops_during_a_copy_starts_no_build(run_next) -> None:
+    stopping = []
+    context = SimpleNamespace(should_abort=lambda: bool(stopping))
+    with patch("krater.worker.app.compute_image_copy.run_next", side_effect=lambda *_, **__: stopping.append(1)):
+        worker_app.image_import(context, 0)
+    run_next.assert_not_called()
 
 
 def test_a_run_that_finds_the_work_folder_in_use_does_nothing(monkeypatch, run_next, tmp_path: Path) -> None:

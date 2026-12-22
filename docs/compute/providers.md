@@ -210,12 +210,15 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
 - Submit refuses every job on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and, with it on, a job whose
   image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF only for a job on such a
   provider, and the scheduler starts that job only once its import has one.
-- With imports on, the scheduler launches the job with `Launch.sif_key`, the SIF's key in the compute bucket
-  (`krater.compute.image_import`), and its `sif_sha256` and `sif_bytes`. How the provider gets the SIF onto its machine
-  (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox flags) is
-  the provider's own launch code. Partner compute sends its agents a presigned download
+- With imports on, the scheduler launches the job with `Launch.sif_key`, the SIF's key in the bucket for images
+  (`krater.storage.get_job_image_store`), and its `sif_sha256` and `sif_bytes`. How the provider gets the SIF onto its
+  machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
+  flags) is the provider's own launch code. Partner compute sends its agents a presigned download
   ([partner.md](partner.md#the-jobs-image)); running it is not built yet. See
   [images.md](images.md#one-image-for-every-provider).
+- A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
+  is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it
+  ([images.md](images.md#private-pulls)).
 - `Instance.fetching` and `ProviderInfo.fetch_limit`: a machine that says it's downloading the image gets this long to
   run the job (30 minutes by default, 3 hours on partner compute). At the limit the job is tried once more, then fails.
   A provider with a longer limit than the default also gets the other rules for such downloads (`Scheduler.downloads`).

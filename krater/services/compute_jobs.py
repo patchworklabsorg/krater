@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import image_import
+from krater.compute import image_copy, image_import
 from krater.config import get_settings
 from krater.models import (
     ComputeEscalation,
@@ -31,6 +31,7 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
+    ImageCopy,
     ImageImport,
     Project,
 )
@@ -498,7 +499,7 @@ def submit_job(
     estimate = transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
-    imported = _image_import(session, project, spec, report, now=now)
+    imported, copied = _own_image(session, project, spec, report, now=now)
     job = ComputeJob(
         project_id=project.id,
         submitter_id=actor.user.id,
@@ -530,6 +531,7 @@ def submit_job(
         min_cuda_major=spec.min_cuda_major,
         image_bytes=report.size_bytes,
         image_import_id=imported.id if imported is not None else None,
+        image_copy_id=copied.id if copied is not None else None,
         state=ComputeJobState.QUEUED,
         # While compute is stopped, say so from the start, as the scheduler's next pass would.
         state_reason=f"Waiting: {halted}."
@@ -561,22 +563,22 @@ def submit_job(
     return job
 
 
-def _image_import(
+def _own_image(
     session: Session, project: Project, spec: JobSpec, report: image_checks.ImageReport, *, now: datetime
-) -> ImageImport | None:
-    """The SIF for a job on a provider that runs SIF files (`krater.compute.image_import`). Every other job runs its
-    image as named."""
+) -> tuple[ImageImport | None, ImageCopy | None]:
+    """What the job runs instead of its image as named: the SIF built from it, on a provider that runs SIF files
+    (`krater.compute.image_import`), or with image imports on Patchwork's copy of it (`krater.compute.image_copy`)."""
     provider = spec_provider(spec)
-    if provider is None or not provider.runs_sif:
-        return None
+    if provider is None or not (provider.runs_sif or get_settings().compute_image_imports):
+        return None, None
     if report.digest is None:
+        doing = f"build it for {provider.title}" if provider.runs_sif else "make its private copy"
         raise ValidationFailed(
-            {
-                "image": f"Krater couldn't look up {spec.image} in its registry to build it for {provider.title}. "
-                "Try again in a few minutes."
-            }
+            {"image": f"Krater couldn't look up {spec.image} in its registry to {doing}. Try again in a few minutes."}
         )
-    return image_import.request(session, project.id, spec.image, report.digest, now=now)
+    if provider.runs_sif:
+        return image_import.request(session, project.id, spec.image, report.digest, now=now), None
+    return None, image_copy.request(session, project.id, spec.image, report.digest, now=now)
 
 
 def _who(actor: Actor, job: ComputeJob) -> str:

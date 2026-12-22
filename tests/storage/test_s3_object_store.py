@@ -355,6 +355,14 @@ def test_a_connection_failure_is_a_storage_error(clients, monkeypatch) -> None:
 
     for call in (
         lambda: store.head("k"),
+        lambda: store.read_prefix("k", 10),
+        lambda: store.read_tail("k", 10),
+        lambda: store.upload_file("k", __file__),
+        lambda: store.list_prefix("k"),
+        lambda: store.list_multipart_uploads("k"),
+        lambda: store.abort_multipart_upload("k", upload_id="u"),
+        lambda: store.refuses_anonymous_reads("k"),
+        lambda: store.ensure_exists(),
         lambda: store.delete("k"),
         lambda: store.put_bytes("k", b""),
         lambda: store.put_stream("k", io.BytesIO(b"x"), size_bytes=1),
@@ -428,3 +436,14 @@ def test_behind_the_egress_proxy_only_the_public_address_goes_through_it() -> No
         settings.s3_endpoint_url: None,
         settings.s3_public_endpoint_url: {"https": "http://egress-proxy:3128"},
     }
+
+
+@pytest.mark.parametrize("read", ["read_prefix", "read_tail"])
+def test_a_connection_that_breaks_in_the_body_is_a_storage_error(clients, monkeypatch, read) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    # Ten bytes were promised, and three came.
+    cut_off = {"Body": StreamingBody(io.BytesIO(b"abc"), 10)}
+    monkeypatch.setattr(internal, "_make_api_call", lambda *args, **kwargs: cut_off)
+    with pytest.raises(StorageUnavailableError):
+        getattr(store, read)("k", 10)

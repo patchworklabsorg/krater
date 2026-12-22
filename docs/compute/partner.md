@@ -167,11 +167,13 @@ inbound:
 
 - Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
 - Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): the job's image, inputs, checkpoints and outputs, by
-  presigned URL.
+  presigned URL;
+- the storage host for images (`KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL`, or `KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`
+  without it), if images have a store of their own: then the job's image comes from there.
 
-Neither host needs a public address. They may be names that only a private network such as Tailscale resolves, as long
+None of these hosts needs a public address. They may be names that only a private network such as Tailscale resolves, as long
 as the machine is on it. A presigned URL works only for the host name it was signed for, so the machine must reach
-storage by that same name. An agent takes both hosts from Krater's answers as they are, and must not refuse one
+storage by that same name. An agent takes all hosts from Krater's answers as they are, and must not refuse one
 because its address is private. What a job itself opens on the internet does not use this path: it goes through the
 relay (see "Images" above).
 

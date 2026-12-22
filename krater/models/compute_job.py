@@ -31,6 +31,7 @@ from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.compute_workspace import ComputeWorkspace
+    from krater.models.image_copy import ImageCopy
     from krater.models.image_import import ImageImport
     from krater.models.project import Project
 
@@ -105,9 +106,14 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The image's compressed size when it was queued, if its registry said: a machine that never starts names it.
     image_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     # The SIF built from the image (`krater.compute.image_import`), for a job on a provider that runs SIF files: the job
-    # waits until it's ready. Null: the job runs `image` as named.
+    # waits until it's ready. Null: the job runs its copy, or `image` as named.
     image_import_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("image_imports.id"), nullable=True, index=True
+    )
+    # Patchwork's private copy of the image (`krater.compute.image_copy`), for a job on a Docker provider with image
+    # imports on: the job waits until it's ready, and its machines pull it from Krater. Null: `image` as named.
+    image_copy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("image_copies.id"), nullable=True, index=True
     )
 
     state: Mapped[ComputeJobState] = mapped_column(pg_enum(ComputeJobState, name="compute_job_state"), nullable=False)
@@ -117,6 +123,10 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # When it last started waiting for a machine (submitted or requeued), by the wall clock: unlike `queued_at`, never
     # moved forward for the time compute was stopped. For wait-time data (`ComputeWaitSample`).
     wait_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # Since when Krater itself keeps it from renting (`Scheduler._pulls_short`): its max wait stands still meanwhile.
+    held_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # Passes in a row in which the registry didn't say which image it names.
+    image_lookup_failures: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
@@ -145,6 +155,7 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     project: Mapped[Project] = relationship()
     workspace: Mapped[ComputeWorkspace | None] = relationship()
     image_import: Mapped[ImageImport | None] = relationship()
+    image_copy: Mapped[ImageCopy | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property
@@ -204,6 +215,15 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # launched exactly that digest (`KRATER_COMPUTE_PIN_IMAGE_DIGEST`) rather than the tag. Null if the registry
     # couldn't say. Unpinned, the machine pulls the tag a moment later, which is normally the same image.
     image_digest: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
+    # The machine's login for its job's `ImageCopy` (`krater.compute.pull_login`): only its sha256, and only until the
+    # runner starts. `pull_expires_at` stays, and says that this machine pulls Patchwork's copy.
+    pull_token_hash: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    pull_expires_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When that copy last gave the machine a part of the image, when Krater last couldn't (its storage was down), and
+    # when the runner first started, so the image had arrived (`krater.compute.image_copy.registry_fault`).
+    pull_served_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    pull_failed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    pulled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     image_pinned: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
     provider_offer_id: Mapped[str] = mapped_column(sa.String(128), nullable=False)

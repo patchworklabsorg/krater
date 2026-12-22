@@ -360,3 +360,20 @@ def test_account_credit_is_read_as_a_decimal(client: VastClient, fake: FakeVast)
 
     assert client.account_credit() == Decimal("87.125")
     assert fake.requests[-1] == ("GET", "/api/v0/users/current/")
+
+
+def test_a_pull_login_in_vasts_words_is_hidden(client: VastClient, fake: FakeVast) -> None:
+    said = "docker login -u abc -p kpull_s3cr-et_1 krater.example.org: unauthorized"
+    instance_id = _create(client)
+    fake.set_status(instance_id, "loading", status_msg=said)
+
+    assert client.show_instance(instance_id).status_msg == said.replace("kpull_s3cr-et_1", "kpull_[hidden]")
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"success": False, "error": said, "msg": said})
+
+    refusing = VastClient("k", http_client=httpx.Client(transport=httpx.MockTransport(refuse)))
+    with pytest.raises(VastRequestFailedError) as raised:
+        _create(refusing)
+    assert "s3cr-et" not in str(raised.value) and "kpull_[hidden]" in str(raised.value)
+    assert "s3cr-et" not in raised.value.error  # it goes into the job's events

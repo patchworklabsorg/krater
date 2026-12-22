@@ -1,0 +1,60 @@
+"""Whether the storage has room for one more image (docs/compute/images.md, "Room for images").
+
+Images share the store with checkpoints and outputs, and one CUDA image can be tens of GB. A full store fails every
+running job's uploads, so an image may never take the last `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` of it. The use is
+counted from the buckets at that moment, not from the hourly count. When Krater can't tell how big or how full the
+store is, no image goes in.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from krater.config import Settings
+from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store
+
+GB = 1024**3
+
+
+class NoRoom(Exception):
+    """The store is too full now, or its size isn't known. Trying later can work; the message is for admins."""
+
+
+class TooBig(Exception):
+    """The image is bigger than the share of the store that images may use, however empty it is."""
+
+
+@dataclass(frozen=True)
+class Room:
+    #: Every bucket that shares the space.
+    stores: Sequence[ObjectStore]
+    capacity_bytes: int
+    reserve_percent: int
+
+    def require(self, more_bytes: int) -> None:
+        """Raise unless `more_bytes` fit. `StorageError` when the buckets can't be counted."""
+        if self.capacity_bytes <= 0:
+            raise NoRoom(
+                "Krater doesn't know how big the storage for images is, so it stores none. Set its size in GB."
+            )
+        allowed = self.capacity_bytes * (100 - self.reserve_percent) // 100
+        if more_bytes > allowed:
+            raise TooBig(f"It needs {more_bytes / GB:.1f} GB, and all images together may use {allowed / GB:.1f} GB.")
+        used = sum(item.size_bytes for store in self.stores for item in store.list_prefix(""))
+        if used + more_bytes > allowed:
+            raise NoRoom(
+                f"The image needs {more_bytes / GB:.1f} GB. The storage holds {used / GB:.1f} GB, and takes images "
+                f"only up to {allowed / GB:.1f} GB, to keep room for checkpoints and outputs."
+            )
+
+
+def room_for(settings: Settings) -> Room:
+    images = get_job_image_store()
+    if settings.compute_image_s3_endpoint_url:
+        # Its own service: nothing else is in it, so there is nothing to keep room for.
+        return Room([images], settings.compute_image_store_capacity_gb * GB, 0)
+    stores = [get_object_store(), get_compute_store()]
+    if images is not stores[1]:
+        stores.append(images)
+    return Room(stores, settings.compute_store_capacity_gb * GB, settings.compute_image_reserve_percent)

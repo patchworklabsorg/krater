@@ -82,6 +82,12 @@ def test_storage_is_counted_by_project_with_images_apart(db_session: Session, me
     assert compute_watch.storage_by_project(db_session) == {project.id: 500}
     assert compute_watch.storage_totals(db_session) == (547, 40, NOW)
 
+    job_images = FakeObjectStore()
+    _put(job_images, "images/p/blobs/x", 60)
+    # A bucket of its own for job images shares the store, so it counts towards how full that is.
+    compute_watch.record_storage(db_session, compute, images, job_images, now=NOW)
+    assert compute_watch.storage_totals(db_session) == (607, 40, NOW)
+
     compute_watch.record_storage(db_session, FakeObjectStore(), None, now=NOW + timedelta(hours=1))
     assert db_session.scalars(sa.select(StorageUsage)).all() == []  # replaced, not added to
 

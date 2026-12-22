@@ -3,6 +3,7 @@ with a token), and refusing to reach hosts Krater must not."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -24,7 +25,9 @@ from cryptography.x509.oid import NameOID
 
 from krater import registry as registry_module
 from krater.config import get_settings
+from krater.egress_proxy import EgressProxy
 from krater.registry import (
+    Blob,
     ImageUnavailable,
     LiveRegistry,
     RegistryError,
@@ -145,7 +148,7 @@ class Hub:
             return httpx.Response(200, json={"token": "anon-token"})
         if request.url.host == "cdn.example.net":
             assert "authorization" not in request.headers  # the registry's token never goes to storage
-            return httpx.Response(200, content=CONFIG_BYTES)
+            return httpx.Response(200, stream=httpx.ByteStream(CONFIG_BYTES))
         if request.headers.get("authorization") != "Bearer anon-token":
             return httpx.Response(
                 401,
@@ -316,6 +319,129 @@ def test_an_oversized_answer_is_refused() -> None:
 
     with pytest.raises(RegistryError, match="too big"):
         LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public).inspect("ghcr.io/me/x:1")
+
+
+# --------------------------------------------------------------------------------------------------
+# Reading an image whole, to copy it
+# --------------------------------------------------------------------------------------------------
+
+CONFIG_BLOB = Blob(CONFIG_DIGEST, len(CONFIG_BYTES))
+FAR = time.monotonic() + 10**6
+
+
+def test_an_images_manifests_come_back_byte_for_byte_with_their_blobs() -> None:
+    image = _registry(Hub()).pull_manifests(f"ubuntu@{INDEX_DIGEST}")
+
+    assert [(each.digest, each.media_type, each.body) for each in image.manifests] == [
+        (INDEX_DIGEST, INDEX["mediaType"], INDEX_BYTES),
+        (MANIFEST_DIGEST, MANIFEST["mediaType"], MANIFEST_BYTES),
+    ]
+    assert [each.digest for each in image.blobs] == [
+        CONFIG_DIGEST,
+        "sha256:" + "1" * 64,
+        "sha256:" + "2" * 64,
+    ]
+
+
+def test_the_platforms_attestations_come_along_and_no_other_platforms() -> None:
+    """Docker 29 reads them during a pull, and the pull fails without them (seen 2026-12-21)."""
+    layer = {"digest": "sha256:" + "7" * 64, "size": 7}
+    attestation = json.dumps({**MANIFEST, "config": {"digest": "sha256:" + "6" * 64, "size": 6}, "layers": [layer]})
+    unknown = {"os": "unknown", "architecture": "unknown"}
+
+    def entry(digest: str, platform: str) -> dict:
+        return {"digest": digest, "platform": unknown, "annotations": {"vnd.docker.reference.digest": platform}}
+
+    digest = "sha256:" + hashlib.sha256(attestation.encode()).hexdigest()
+    entries = [*INDEX["manifests"], entry(digest, MANIFEST_DIGEST), entry("sha256:" + "8" * 64, "sha256:" + "9" * 64)]
+    index = json.dumps({**INDEX, "manifests": entries})
+    bodies = {"sha256:" + hashlib.sha256(each.encode()).hexdigest(): each for each in (index, attestation)}
+    bodies[MANIFEST_DIGEST] = MANIFEST_BYTES.decode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=bodies[str(request.url).rsplit("/", 1)[1]].encode())
+
+    registry = LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public)
+    pulled = registry.pull_manifests(f"ghcr.io/me/x@{next(iter(bodies))}")
+
+    assert [each.digest for each in pulled.manifests] == [next(iter(bodies)), MANIFEST_DIGEST, digest]
+    assert [each.size for each in pulled.blobs] == [1, 1000, 2500, 6, 7]
+
+
+def test_an_image_without_an_index_has_one_manifest() -> None:
+    image = _registry(Hub()).pull_manifests(f"ubuntu@{MANIFEST_DIGEST}")
+    assert [each.digest for each in image.manifests] == [MANIFEST_DIGEST]
+
+
+def test_only_a_pinned_image_is_copied() -> None:
+    with pytest.raises(RegistryError, match="digest"):
+        _registry(Hub()).pull_manifests("ubuntu:24.04")
+
+
+def _serving(manifest: dict) -> tuple[LiveRegistry, str]:
+    body = json.dumps(manifest).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body)
+
+    image = f"ghcr.io/me/x@sha256:{hashlib.sha256(body).hexdigest()}"
+    return LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public), image
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"layers": [{"digest": "sha256:" + "1" * 64, "size": 1, "urls": ["https://x"]}]}, "doesn't hold"),
+        ({"layers": [{"digest": "../../etc", "size": 1}]}, "can't read"),
+        ({"layers": [{"digest": "sha256:" + "1" * 64, "size": "1"}]}, "can't read"),
+        ({"layers": [{"digest": "sha256:" + "1" * 64, "size": -1}]}, "can't read"),
+        ({"layers": [{"digest": f"sha256:{n:064x}", "size": 1} for n in range(128)]}, "more than 127"),
+        ({"config": None}, "can't read"),
+        ({"mediaType": "text/html"}, "kind"),
+    ],
+)
+def test_an_image_krater_cant_copy_whole_is_refused(change, says) -> None:
+    registry, image = _serving(MANIFEST | change)
+    with pytest.raises(RegistryError, match=says):
+        registry.pull_manifests(image)
+
+
+def test_a_blob_is_downloaded_through_its_redirect_without_the_registrys_token(tmp_path) -> None:
+    path = tmp_path / "blob"
+    _registry(Hub()).download_blob(f"ubuntu@{INDEX_DIGEST}", CONFIG_BLOB, str(path), deadline=FAR)
+    assert path.read_bytes() == CONFIG_BYTES
+
+
+@pytest.mark.parametrize("size", [len(CONFIG_BYTES) - 1, len(CONFIG_BYTES) + 1])
+def test_a_blob_of_another_size_is_refused(tmp_path, size) -> None:
+    with pytest.raises(RegistryError):
+        _registry(Hub()).download_blob(
+            f"ubuntu@{INDEX_DIGEST}", Blob(CONFIG_DIGEST, size), str(tmp_path / "b"), deadline=FAR
+        )
+
+
+def test_a_blob_with_other_bytes_is_refused(tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=httpx.ByteStream(b"x" * len(CONFIG_BYTES)))
+
+    registry = LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public)
+    with pytest.raises(RegistryError, match="digest"):
+        registry.download_blob(f"ghcr.io/me/x@{INDEX_DIGEST}", CONFIG_BLOB, str(tmp_path / "b"), deadline=FAR)
+
+
+def test_a_slow_blob_stops_at_the_deadline(tmp_path) -> None:
+    with pytest.raises(RegistryError, match="too long"):
+        _registry(Hub()).download_blob(f"ubuntu@{INDEX_DIGEST}", CONFIG_BLOB, str(tmp_path / "b"), deadline=0)
+
+
+@pytest.mark.parametrize(
+    "target", ["http://cdn.example.net/blob", "https://169.254.169.254/latest", "https://10.0.0.8/"]
+)
+def test_a_blobs_redirect_to_a_host_krater_must_not_reach_is_refused(tmp_path, target) -> None:
+    hub = Hub(blob_location=target)
+    with pytest.raises(UnsafeHostError):
+        _registry(hub).download_blob(f"ubuntu@{INDEX_DIGEST}", CONFIG_BLOB, str(tmp_path / "b"), deadline=FAR)
+    assert not (tmp_path / "b").exists()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -638,6 +764,110 @@ def test_an_encoded_error_still_counts_by_its_status() -> None:
 
     with pytest.raises(ImageUnavailable):
         _registry(handler).image_size("ghcr.io/me/x:1")
+
+
+def test_a_layer_ends_at_its_deadline_too(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("krater.registry._require_public", lambda url, resolve: 1)
+    began = time.monotonic()
+    with _slow_server(b"HTTP/1.1 200 OK\r\n\r\n", b" ") as url, pytest.raises(RegistryError, match="too long"):
+        LiveRegistry()._download(url, {}, Blob(CONFIG_DIGEST, 1000), str(tmp_path / "b"), began + 0.5, lambda: None)
+    assert time.monotonic() - began < 5
+
+
+def test_an_image_with_more_attestations_than_krater_copies_is_refused() -> None:
+    def entry(n: int) -> dict:
+        return {"digest": f"sha256:{n:064x}", "annotations": {"vnd.docker.reference.digest": MANIFEST_DIGEST}}
+
+    index = json.dumps({**INDEX, "manifests": [*INDEX["manifests"], *map(entry, range(5))]}).encode()
+    digest = "sha256:" + hashlib.sha256(index).hexdigest()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=index if request.url.path.endswith(digest) else MANIFEST_BYTES)
+
+    with pytest.raises(RegistryError, match="more than 4 attestations"):
+        _registry(handler).pull_manifests(f"ghcr.io/me/x@{digest}")
+
+
+def test_a_download_ends_when_its_caller_says_so(tmp_path) -> None:
+    class Stop(Exception):
+        pass
+
+    def going() -> None:
+        raise Stop
+
+    with pytest.raises(Stop):
+        _registry(Hub()).download_blob(
+            f"ubuntu@{INDEX_DIGEST}", CONFIG_BLOB, str(tmp_path / "b"), deadline=FAR, going=going
+        )
+
+
+@contextlib.contextmanager
+def _egress_proxy(far: str):
+    """Krater's own egress proxy, with every name public and every connection really going to the server at `far`."""
+    host, port = far.removeprefix("http://").rstrip("/").split(":")
+    asked: list[tuple[str, int]] = []
+    loop, address = asyncio.new_event_loop(), []
+    ready = threading.Event()
+
+    async def resolve(name: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    async def connect(name: str, number: int):
+        asked.append((name, number))
+        return await asyncio.open_connection(host, int(port))
+
+    async def start() -> None:
+        server = await asyncio.start_server(EgressProxy(resolve=resolve, connect=connect).serve, "127.0.0.1", 0)
+        address.append(server.sockets[0].getsockname()[1])
+        ready.set()
+
+    def run() -> None:
+        loop.create_task(start())
+        loop.run_forever()
+        left = asyncio.all_tasks(loop)
+        for task in left:
+            task.cancel()
+        loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    try:
+        yield f"http://127.0.0.1:{address[0]}", asked
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+
+
+@pytest.fixture
+def any_certificate(monkeypatch) -> None:
+    client = httpx.Client
+    monkeypatch.setattr("krater.registry.httpx.Client", lambda **kwargs: client(verify=False, **kwargs))
+
+
+def test_a_layer_comes_through_the_egress_proxy(any_certificate, certificate, tmp_path) -> None:
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(CONFIG_BYTES)}\r\n\r\n".encode() + CONFIG_BYTES
+    path = tmp_path / "b"
+    with _slow_server(head, b"", certificate) as far, _egress_proxy(far) as (proxy, asked):
+        registry = LiveRegistry(resolve=None, proxy=proxy)
+        registry.download_blob(f"ghcr.io/me/x@{INDEX_DIGEST}", CONFIG_BLOB, str(path), deadline=time.monotonic() + 20)
+    assert path.read_bytes() == CONFIG_BYTES
+    assert asked == [("93.184.216.34", 443)]
+
+
+def test_a_layer_through_the_egress_proxy_ends_at_its_deadline_too(any_certificate, certificate, tmp_path) -> None:
+    # No bytes after the headers: only the timer that shuts the connection down can end it this soon.
+    began = time.monotonic()
+    with (
+        _slow_server(b"HTTP/1.1 200 OK\r\n\r\n", b"", certificate) as far,
+        _egress_proxy(far) as (proxy, _),
+        pytest.raises(RegistryError, match="too long"),
+    ):
+        LiveRegistry(resolve=None, proxy=proxy).download_blob(
+            f"ghcr.io/me/x@{INDEX_DIGEST}", CONFIG_BLOB, str(tmp_path / "b"), deadline=began + 1
+        )
+    assert time.monotonic() - began < 5
 
 
 # --------------------------------------------------------------------------------------------------

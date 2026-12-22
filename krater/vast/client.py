@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 
 from krater.net_retry import LookupRetry
+from krater.providers.launch import hide_logins
 from krater.vast.errors import (
     VastRateLimitedError,
     VastRedirectError,
@@ -312,6 +313,8 @@ class VastClient:
             # Field names only, never values: a create answer can carry the instance's API key.
             message = data.get("msg") or data.get("detail") or error or f"no message; fields {sorted(data)}"
             raise VastRequestFailedError(
-                f"Vast refused {method} {path} ({status}): {str(message)[:300]}", status_code=status, error=error
+                f"Vast refused {method} {path} ({status}): {hide_logins(str(message))[:300]}",
+                status_code=status,
+                error=hide_logins(error) if error else None,
             )
         return data

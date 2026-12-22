@@ -34,8 +34,12 @@ from krater import net_errors
 from krater.config import Settings
 from krater.models import (
     AuditEvent,
+    ComputeJob,
+    ComputeJobState,
     ComputeSettings,
     GpuPrice,
+    ImageCopy,
+    ImageImport,
     OpsAlert,
     OpsAlertFailure,
     QuiltOutbox,
@@ -46,6 +50,7 @@ from krater.models import (
     StashArchiveState,
     WorkerHeartbeat,
 )
+from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
 from krater.slack import SlackClient, SlackError
 
 logger = logging.getLogger(__name__)
@@ -64,6 +69,9 @@ FAILED_JOBS_WINDOW = timedelta(hours=1)
 #: behind a lock some other job never let go of (a hung task, or one whose worker died), or the worker isn't taking
 #: jobs. The compute scheduler's lock stuck like this stops all of Krater Compute without anything failing.
 JOBS_WAITING_AGE = timedelta(minutes=15)
+#: The longest one `image_import` run can take: a copy and a build of up to 3 hours each
+#: (`krater.compute.image_import`), and their uploads. A longer one has hung, and holds up every project's images.
+IMAGE_IMPORT_LONGEST = timedelta(hours=7)
 #: Charges for machines Krater never rented (`krater.compute.reconcile`) keep their alert open this long.
 UNKNOWN_CHARGES_WINDOW = timedelta(hours=24)
 #: The audit action the reconciliation writes for them (`krater.compute.reconcile.AUDIT_UNKNOWN_CHARGES`).
@@ -119,6 +127,8 @@ CONDITION_TITLES = {
     "credit_out": "The Vast account is out of credit",
     "store_full": "Krater's storage is nearly full",
     "result_archive_waiting": "A completed project's results wait for an admin's decision",
+    "images_no_room": "Job images wait for room in the storage",
+    "image_registry": "Machines can't get their images from Krater",
     "edge_ping_stale": "alastor's ping stopped reaching Krater",
     "network_outage": "This server's network or DNS looks down",
 }
@@ -229,12 +239,14 @@ def _jobs_waiting(session: Session, now: datetime) -> str | None:
             "SELECT j.task_name, min(greatest(e.at, coalesce(j.scheduled_at, e.at))) AS due "
             "FROM procrastinate_jobs j JOIN procrastinate_events e ON e.job_id = j.id AND e.type = 'deferred' "
             "WHERE j.status = 'todo' "
-            # The next image import waits while one runs, which can take hours; that run has its own time limit.
+            # The next image import waits while one runs, which can take hours, but not longer than its own limits.
             "AND NOT (j.task_name = 'image_import' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
-            "WHERE running.task_name = 'image_import' AND running.status = 'doing')) GROUP BY j.task_name "
+            "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
+            "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "
+            "GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
-        {"cutoff": now - JOBS_WAITING_AGE},
+        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - IMAGE_IMPORT_LONGEST},
     ).all()
     if not rows:
         return None
@@ -375,6 +387,62 @@ def _result_archive_waiting(session: Session) -> str | None:
     )
 
 
+def _images_no_room(session: Session, settings: Settings) -> str | None:
+    """Job images that wait for space in the storage (`krater.compute.image_room`), and that a queued job needs."""
+    if not settings.compute_image_imports:
+        return None
+    waiting = sum(
+        session.scalar(
+            sa.select(sa.func.count())
+            .select_from(model)
+            .where(
+                model.no_room,
+                model.state == IMPORT_PENDING,
+                sa.exists().where(column == model.id, ComputeJob.state == ComputeJobState.QUEUED),
+            )
+        )
+        for model, column in ((ImageImport, ComputeJob.image_import_id), (ImageCopy, ComputeJob.image_copy_id))
+    )
+    if not waiting:
+        return None
+    return (
+        f"{waiting} job image(s) wait for room, and so do their jobs. Images stop before the storage is full, so "
+        "running jobs still save their work. Make the storage (or the import worker's disk) bigger or delete files, "
+        "and check that Krater knows its size (KRATER_COMPUTE_STORE_CAPACITY_GB). The sizes are in "
+        "`image_imports.error` and `image_copies.error`."
+    )
+
+
+def _image_registry(session: Session, settings: Settings, now: datetime) -> str | None:
+    """Machines that can't get their image from Krater's own registry."""
+    from krater.compute import image_copy
+
+    if not settings.compute_image_imports:
+        return None
+    last = image_copy.registry_fault(session, now=now)
+    if last is None:
+        broken = session.scalar(
+            sa.select(sa.func.count()).where(
+                ImageCopy.state == IMPORT_FAILED,
+                ImageCopy.error == image_copy.NOT_PULLED,
+                ImageCopy.finished_at >= now - image_copy.FAULT_WINDOW,
+            )
+        )
+        if not broken:
+            return None
+        return (
+            f"{broken} job image(s) of the last day couldn't be pulled from Krater by {image_copy.MAX_REFUSALS} "
+            "machines in a row, so their jobs failed. Other images work. The events `image_registry_failed` of those "
+            "jobs say what the machines saw."
+        )
+    return (
+        f"Machines can't pull job images from Krater, the last at {last:%Y-%m-%d %H:%M} UTC, and none has since. Jobs "
+        f"that need a new machine wait, and Krater tries one every {image_copy.FAULT_PAUSE.seconds // 60} minutes. "
+        "Check that the registry's host name reaches the portal, that storage's public address answers, and the "
+        "portal's log."
+    )
+
+
 def check(session: Session, settings: Settings, *, now: datetime) -> None:
     """Open or clear every condition, and clear task alerts that have gone a whole window without a failure. The
     caller commits."""
@@ -389,6 +457,8 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "credit_out", _credit_out(session), now=now)
     _set_condition(session, "store_full", _store_full(session, settings), now=now)
     _set_condition(session, "result_archive_waiting", _result_archive_waiting(session), now=now)
+    _set_condition(session, "images_no_room", _images_no_room(session, settings), now=now)
+    _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
     for key, rule in FAILURE_RULES.items():
         row = session.get(OpsAlert, key, with_for_update=True)

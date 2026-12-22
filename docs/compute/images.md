@@ -1,7 +1,8 @@
 # Container images
 
-Members name a public container image for each job or box (`ghcr.io/me/train:v3`, `ubuntu:24.04`). Krater doesn't
-store images: the rented machine pulls the image from its registry. What Krater does with images:
+Members name a public container image for each job or box (`ghcr.io/me/train:v3`, `ubuntu:24.04`). The rented
+machine pulls the image from its registry, or, with image imports on, Patchwork's private copy of it from Krater
+([One image for every provider](#one-image-for-every-provider)). What Krater does with images:
 
 ## Checked when the job is queued
 
@@ -75,15 +76,23 @@ cents, with Adam's OK first):
 
 ## One image for every provider
 
-With `KRATER_COMPUTE_IMAGE_IMPORTS=true` (off by default), Krater builds an Apptainer SIF from the image of each job on
-a provider that runs only SIF files (`ProviderInfo.runs_sif`), and the job runs that SIF (`krater.compute.image_import`,
-issue #132). Docker providers (Vast, Lambda) run the member's own image, pinned to the digest its tag has at each
-rental, as described above. Imports need `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`: Krater refuses to start without it.
+With `KRATER_COMPUTE_IMAGE_IMPORTS=true` (off by default), every job runs from Patchwork's private copy of its image
+(issue #132), whatever happens to the member's own afterwards:
+
+- a provider that runs only SIF files (`ProviderInfo.runs_sif`) gets an Apptainer SIF built from it
+  (`krater.compute.image_import`);
+- Vast and Lambda get the image itself, which their machines pull from Krater
+  (`krater.compute.image_copy`, [Private pulls](#private-pulls)).
+
+Imports need `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`: Krater refuses to start without it. With imports off, Vast and
+Lambda run the member's own image as described above, and a SIF provider takes no jobs.
 
 **Nothing Krater stores is public.** An image can hold a project's private keys, and some projects stay private until
-they end. So a SIF goes only to the compute bucket, and Krater makes no copy in a container registry. An import belongs
+they end. So SIFs and copies go only to the compute bucket, never to a container registry. An import belongs
 to one project: a digest that another project names never leads to this project's SIF, at the price of a second build
 when two projects use the same image.
+
+SIFs, step by step:
 
 - **At submit.** The image checks above resolve the image to a digest. The job gets its project's `ImageImport` for
   that digest (`image_imports`, one row per project and digest), made if there is none. A failed import is tried again
@@ -98,12 +107,13 @@ when two projects use the same image.
   3. `apptainer build --arch amd64 <work>/image.sif docker://<image>@<digest>`, without a login and with none of the
      worker's environment but its path and proxy settings. `--arch amd64` builds for Krater's machines whatever the
      build host is.
-  4. Uploads the SIF as `images/<project id>/<digest hex>/<sha256 of the SIF>.sif`, and records its key, its size and
+  4. Uploads the SIF as `images/<prefix>/<digest hex>/<sha256 of the SIF>.sif`, and records its key, its size and
      the sha256 of exactly the stored file (`sif_key`, `sif_bytes`, `sif_sha256`). `images/` is outside `projects/`, so
      the cleanup of abandoned job uploads never touches it.
 
   Any error is a failed try, kept as the import's `error`; a try the worker never finished counts too. The next
-  tries come after 2, 10, 30 and 60 minutes. After the fifth the import fails and the worker opens an admin alert (`image_import`, at the first failure).
+  tries come after 2, 10, 30 and 60 minutes. After the fifth the import fails and the worker opens an admin alert
+  (`image_import`, at the first failure).
 - **The scheduler.** A job whose import is pending stays queued ("Waiting: Krater is building its image for this
   provider."), before any search, and its max wait starts only once the SIF is ready. Its
   `queued_at` becomes the end of the build, so the admin pages show that time, and jobs queued during the build start
@@ -119,6 +129,149 @@ a link, for 5 minutes at a time ([partner.md](partner.md#the-jobs-image)). The a
 goes to a Slack channel, so it names the import and the project, never the image or the tool's error; the worker's log
 does the same. The error is in `image_imports.error`, and the member is told only that the build failed. Events for
 Quilt and Stash carry no image names.
+
+### Private pulls
+
+A Vast or Lambda machine runs `docker pull`, so with imports on Krater keeps the image itself and serves it.
+
+- **The copy.** A job on a Docker provider gets its project's `ImageCopy` for the image's digest (`image_copies`), at
+  submit, or on the scheduler's next pass for a job queued without one. A digest the registry can't say refuses the
+  submit. The `image_import` task fetches what `docker pull` on a linux/amd64 machine would: the index, the amd64
+  manifest, its attestations, and their blobs. The registry client refuses internal hosts at every redirect, and each
+  byte is checked against its digest. Blobs go to `images/<prefix>/blobs/<digest hex>`, where the prefix is one
+  project's and is a hash, since the machine's host sees it. So one project's images share layers and two projects never
+  do. Tries, waits, alerts and the privacy check are those of the SIFs. No tool is needed on the worker.
+- **Its limits.** Copies are made one at a time, so none may hold up the rest: a copy gets 10 minutes and a second for
+  each MB, 3 hours at most, and each manifest 20 seconds. An image over `KRATER_COMPUTE_IMAGE_MAX_GB` (30, compressed)
+  fails its job at once, with the sizes, and one with more than 4 attestations is refused. A layer that would leave less
+  than `KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB` (15) on the worker's disk waits, as for room in the storage. Uploads that
+  a stopped worker left half done are aborted at the next run. The layers of a copy that failed, or that no job needs
+  any more before it was ready, are deleted unless a ready copy uses them.
+- **The registry.** The portal answers the read-only part of the registry API that a pull by digest uses
+  (`/v2/`, `krater.web.routers.image_registry`; a 404 with imports off). It sends manifests itself and answers a layer
+  with a redirect to a presigned storage URL that is good for 5 minutes, so no layer passes through the portal. The
+  image's name is `<registry host>/images/<copy id>@<digest>`: the machine's host learns neither the project nor the
+  member's image name from it.
+- **The login.** The machine's host can read any login the machine gets. So each machine has its own
+  (`krater.compute.pull_login`), which pulls that one image and nothing else. It ends when the runner starts (the image
+  is on the machine by then), when the machine or the job ends, and after 90 minutes at the latest. Krater stores only
+  its sha256. The password is in the rental request and nowhere else: not in a log, an event, an error or a `repr`,
+  and one that Vast repeats in a status or an error is cut out (`hide_logins`).
+- **Vast** gets it as `image_login` in the create request. **Lambda** gets it in the launch script, which signs Docker
+  in through standard input, and deletes the Docker configuration after the pull. Vast says a stopped instance keeps
+  its container; whether a start ever pulls again isn't documented, and the login has ended by then.
+- **A failed pull** of Krater's own copy is neither the image's fault nor the host's. The machine gets 5 minutes, then
+  the job waits for another one, and the host stays open to other jobs. Krater knows it from Docker's words, where the
+  provider passes them on, and from what its own registry recorded on the machine: when it last served it
+  (`pull_served_at`) and when it couldn't (`pull_failed_at`). Lambda passes nothing on: a machine there that never asked
+  for its image by the runner's start deadline counts as a failed pull too. One that did ask, but couldn't download the
+  layers from the storage, looks like a runner that never started; the job fails after three of those.
+- **One bad copy ends by itself.** After three machines in a row couldn't get it, the copy fails with its jobs, and what
+  it stored is deleted. The next job makes a new copy. Other projects' jobs go on.
+- **A broken registry stops the renting for everyone.** Krater takes it for broken when machines of two projects failed
+  with no success since: two machines if its own registry recorded a failure for both, four if not, since a host's
+  network can fail too. It then rents no machine for a copy for 30 minutes (60 for a copy that failed itself), and after
+  that one at a time until one gets its image. Meanwhile the alert "Machines can't get their images from Krater" is
+  open.
+- **At most `KRATER_COMPUTE_IMAGE_MAX_PULLS` machines (3) pull at once.** Further jobs wait in the queue
+  ([Room for images](#room-for-images)). A job's max wait stands still while Krater holds it for this or for a broken
+  registry.
+- **Turned off again,** a queued job runs the member's image. A machine that is pulling can finish, and anyone else gets
+  a 404.
+
+**Storage's host name must not be below the registry's.** Docker 29 follows a redirect with its login when the new host
+is the same or a subdomain (Go's HTTP client does). Names side by side are fine: `krater.example.org` for the portal and
+`krater-images.example.org` for the images. With storage at `images.krater.example.org`, storage would get every login.
+Then point another name at the portal (only `/v2/` has to reach it) and set `KRATER_COMPUTE_IMAGE_REGISTRY_HOST` to it.
+Krater refuses to start with imports on until the names are right.
+
+Proof on 2026-12-21, with real images from Docker Hub and ghcr.io, SeaweedFS 4.47, the portal behind Caddy with TLS, and
+Docker 24.0.9 (overlay2) and 29.10.2 (containerd store) as the machine:
+
+| Login | `docker login` | `docker pull` by digest |
+| --- | --- | --- |
+| the machine's own, its image | works | works, and the image runs |
+| none, or a wrong password | refused | refused |
+| the machine's own, another project's image | | refused |
+| expired after `docker login` | refused | refused |
+| the job cancelled, or the runner started | refused | refused |
+
+Storage saw 55 layer requests, none with an `Authorization` header. With storage's name below the registry's, Docker 29
+did send it. With images on a second SeaweedFS that has its own keys and a name beside the portal's, Docker 29 gave the
+same results for the first three rows, that store saw no login either, and the main storage held no image.
+
+**Not proven: a pull on a real Vast or Lambda machine.** The check to run on staging, with Jasper's and Adam's OK
+first. Every paid test runs on staging Krater, in a staging project with a budget of its own there, never against
+production Krater or production Quilt: staging sends its budget and spend events to Quilt's staging. Before the first
+job, check that staging's `KRATER_QUILT_URL` names Quilt's staging, and that the project is a staging one.
+
+1. Give staging its storage for images ([Room for images](#room-for-images)), turn pinning and imports on, and run an
+   `images` worker.
+2. On Vast, submit a job with `python:3.12-slim`, the command `python -c "print('ok')"`, 1 RTX 3060, at most $0.12 an
+   hour, and a maximum runtime of 10 minutes. It must succeed. The job page names the digest, and the portal's access
+   log shows `/v2/images/...` answered with 200 and 307.
+3. While it runs, read the instance through Vast's API (`GET /api/v0/instances/{id}/`) and its page in the console, and
+   look for `kpull_`. Expected: nowhere, or only Vast's own `image_login` field. Its login must already be refused:
+   `curl -u <user>:<password> https://<registry host>/v2/` says 401.
+4. On Vast, start a box with the same image, stop it for a minute, and start it again. It must come back without a new
+   request to `/v2/`. If Vast pulls again there, the start fails, since the login has ended: then boxes need a fresh
+   login before each start.
+5. On Lambda, submit the job of step 2 on `gpu_1x_rtx6000`. In `/var/log/krater-launch.log`, `Login Succeeded` must be
+   there and `kpull_` not.
+6. Submit one job with a CUDA image of about 10 GB on Vast, and time the pull against the 30 minutes a machine gets.
+
+Cost: Vast about $0.12 for three rentals of up to 20 minutes at $0.12 an hour, plus up to $0.40 of transfer for the
+large image at $0.02 to $0.04 a GB. Lambda about $0.15 to $0.25 for 10 to 20 minutes at $0.69 an hour. In all, less
+than $1.
+
+### Room for images
+
+One CUDA image can be 10 GB or more, and by default images share the store with checkpoints and outputs. A full store
+fails every running job's uploads, so images stop early (`krater.compute.image_room`):
+
+- An image goes in only while the store stays under 100% less `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` (40 by default)
+  of `KRATER_COMPUTE_STORE_CAPACITY_GB`. Krater counts the buckets at that moment. It checks a SIF before the build
+  (from the image's compressed size) and again before the upload, and a copy before its first layer and at each layer.
+- With no size set, or a store that can't be counted, no image goes in.
+- A job whose image has no room waits ("Krater's storage is too full for its image"), and Krater looks again every 15
+  minutes, without counting a failed try. The alert "Job images wait for room in the storage" opens. An image bigger
+  than images may ever use fails instead.
+
+**Give images a store of their own.** Then they take no space from checkpoints and outputs, and a full image store
+stops no job that is running. It's a second SeaweedFS on Patchwork's own hardware, on a disk of its own:
+
+- a container like `storage` in `docker-compose.yml`, with its own keys, data folder and port. `-volume.max` is the
+  disk's size in GB less a tenth (a volume is 1 GB);
+- a public name beside the portal's, such as `krater-images.example.org`, that reaches its port 8333. Only downloads
+  with a presigned address have to pass, so the proxy can refuse everything but `GET` and `HEAD`. No request limit on
+  size or time may cut a layer of several GB off;
+- these settings, for the portal and both workers:
+
+| Setting | Value |
+| --- | --- |
+| `KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL` | The container's address inside, `http://image-storage:8333` |
+| `KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL` | `https://krater-images.example.org` |
+| `KRATER_COMPUTE_IMAGE_S3_BUCKET` | `krater-images`. Each deploy makes it if it's missing (`krater.storage.ensure_bucket`) |
+| `KRATER_COMPUTE_IMAGE_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | The container's own keys, not the main storage's |
+| `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB` | The same number as `-volume.max` |
+| `KRATER_IMPORT_STORAGE_HOST` | `image-storage`, for Compose itself: the only storage the import worker then uses, and the only one its proxy passes on |
+
+Images may then fill that store: the reserve is for the shared one. Any other S3 service works with the same settings.
+`KRATER_COMPUTE_IMAGE_S3_BUCKET` alone gives images their own bucket on the main storage, which still shares its space.
+Images stored before a change of store aren't moved, and nothing deletes images yet.
+
+**When a stored image is gone.** Before it rents a machine for a ready image, the scheduler asks the storage for the
+image's file (the SIF, or the copy's first manifest), for 5 seconds at most. If the file is not there, because the store
+was changed or lost, Krater makes the image again and the job waits. Storage that doesn't answer doesn't count as a lost
+image. An image that goes away after each of five tries fails: then the workers have different storage settings. One lost
+layer of a copy shows only when machines can't pull it, and three of those end the copy. So the images need no backup
+while their source is still public. If a member deleted the image or made it private, Krater can't make it again, and
+the job fails.
+
+**Every pull uses Patchwork's own upload link**, whichever store holds the images: each machine downloads the whole
+image from here, once for each rental. A 10 GB image in the 30 minutes a machine gets needs about 45 Mbit/s, so three at
+once need about 135 Mbit/s. `KRATER_COMPUTE_IMAGE_MAX_PULLS` (3) is how many machines may pull at the same time: measure
+the link, and set it to the upload speed in Mbit/s, divided by 45. A machine counts until its runner starts.
 
 ### Running the imports
 
@@ -142,7 +295,8 @@ submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on
   28.0 or later (`gateway_mode_ipv4=isolated`).
 - **The database and the storage** are two fixed ports the proxy passes on. For others than Compose's own, set
   `KRATER_IMPORT_DB_HOST` and `_PORT`, or `KRATER_IMPORT_STORAGE_HOST` and `_PORT`, to the hosts in
-  `KRATER_DATABASE_URL` and `KRATER_S3_ENDPOINT_URL`. A hosted bucket is its public name and 443. The check
+  `KRATER_DATABASE_URL` and `KRATER_S3_ENDPOINT_URL` (with a store of their own for images:
+  `KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`). A hosted bucket is its public name and 443. The check
   that the bucket is private at its public address goes through the proxy like the tool. The tool is sent to
   the proxy for plain HTTP too, which the proxy refuses, so a registry can't point it at these ports.
 - **`KRATER_COMPUTE_IMAGE_EGRESS_GUARDED=true` and `KRATER_COMPUTE_IMAGE_EGRESS_PROXY`** say that the worker is behind
@@ -156,10 +310,11 @@ submitter (`krater.compute.submit`) asks no registry, so it can't queue a job on
   seconds. The two limits on files count only on a file system that holds a fixed number of them. Tested on ext4; ZFS
   and XFS work that number out from the free space, so Krater leaves it out there. Give the folder a file
   system of its own where you can, and raise the first limit there for large images.
-- **Stopping.** A worker told to stop ends its build at once, deletes its files, and leaves the import waiting with no
-  try used. Give it 90 seconds. A build that is killed uses a try, and the next run, or the worker's next start, deletes
-  the files it left. A worker whose heartbeat ends stops too, with an error, so that Docker starts it again. A run holds
-  a lock on the work folder; one that can't get it builds and deletes nothing.
+- **Stopping.** A worker told to stop ends its build or copy at once, deletes its files, and leaves the import waiting
+  with no try used. The next copy goes on from the layers that are stored. Give it 90 seconds. A build that is killed
+  uses a try, and the next run, or the worker's next start, deletes the files it left. A worker whose heartbeat ends
+  stops too, with an error, so that Docker starts it again. A run holds a lock on the work folder; one that can't get
+  it builds and deletes nothing.
 - **Secrets.** It gets the database and the storage, and placeholders for what else Krater needs to start.
 
 To check a deployed import worker (it stores nothing): `docker compose exec import-worker python -m
@@ -190,18 +345,29 @@ Proof on 2026-12-21:
 ### Before turning imports on
 
 - Turn digest pinning on first ([Before turning pinning on](#before-turning-pinning-on)).
-- Make room in the compute bucket, and build the guard that stops imports before they fill it. Nothing limits or
-  deletes SIFs yet, and they share the store with checkpoints and outputs: a full store stops every job's uploads.
-- Run the import worker, and `krater.compute.check_imports` in it.
-- Keep `KRATER_COMPUTE_IMAGE_IMPORTS` the same for the portal and both workers.
+- Give images a store of their own, and set its size ([Room for images](#room-for-images)). Nothing deletes images yet.
+- Measure the upload link and set `KRATER_COMPUTE_IMAGE_MAX_PULLS`.
+- Check the host names, and run the staging check ([Private pulls](#private-pulls)).
+- Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too.
+- Keep `KRATER_COMPUTE_IMAGE_IMPORTS` and the storage settings for images the same for the portal and both workers.
+
+### Upgrading with imports already on
+
+Nothing should have imports on before this release. If a deployment does, set these before the upgrade, or turn imports
+off first:
+
+- `KRATER_COMPUTE_STORE_CAPACITY_GB` (or `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`, for a store of their own). Without a
+  size no image goes in, so jobs wait until it is set, and the alert "Job images wait for room in the storage" opens.
+- `KRATER_COMPUTE_IMAGE_REGISTRY_HOST`, if the storage's public name is the portal's or below it. Krater refuses to start
+  until the names are right ([Private pulls](#private-pulls)).
+- Vast and Lambda jobs then run from Krater's copy too, so the portal's `/v2/` must be reachable from the internet.
+  Queued jobs get their copy on the scheduler's next pass. SIFs that are already built keep their place in the storage.
 
 ### Not built yet (#132 follow-ups)
 
-Docker providers running Patchwork's own private copy (a login that a rented machine holds is visible to that machine's
-host, so it must cover one image for one job and expire), scanning each import (and blocking on fixable high or critical
-findings), signing, uploading a SIF instead of naming an image, archiving SIFs to Stash, deleting a project's SIFs after
-it ends, Patchwork's base images, an admin page for imports, and the runner's host mode for SIF providers
-([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+Scanning each import (and blocking on fixable high or critical findings), signing, uploading a SIF instead of naming an
+image, archiving SIFs to Stash, deleting a project's images after it ends, Patchwork's base images, an admin page for
+imports, and the runner's host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 
 ## Admin review (`/admin/images`)
 
@@ -211,8 +377,8 @@ directory, environment, labels, exposed ports, size, and the build history (each
 it). Inspect a digest to see what a job ran; inspecting a tag shows what it points to now. A job's page shows its
 machine's digest, with an Inspect button for admins. Krater replaces the entrypoint with its bootstrap either way.
 
-Images are public only: Krater has no registry logins, so a private image can't be inspected, and couldn't be pulled
-by the machine either.
+Members' images are public only: Krater has no logins for their registries, so a private image can't be inspected,
+copied, or pulled by a machine.
 
 ## Safety
 

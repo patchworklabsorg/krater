@@ -33,7 +33,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import uuid
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -42,7 +45,19 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
-from krater.compute import launch, market, offers, runner_api, search_quota, sif, spend, ssh_reach
+from krater.compute import (
+    image_copy,
+    image_import,
+    launch,
+    market,
+    offers,
+    pull_login,
+    runner_api,
+    search_quota,
+    sif,
+    spend,
+    ssh_reach,
+)
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
@@ -54,6 +69,7 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
+    ImageCopy,
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
@@ -69,7 +85,7 @@ from krater.providers import (
 )
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, RentalType
-from krater.registry import Registry, RegistryError, parse_reference
+from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
     budget,
@@ -89,6 +105,7 @@ from krater.services import (
 )
 from krater.services.compute_settings import ComputePolicy
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
+from krater.storage import ObjectStore, StorageError
 from krater.weave import WeaveClient, WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -101,6 +118,14 @@ PROVISION_TIMEOUT = timedelta(minutes=30)
 #: before Krater tries another machine. On staging (2026-10-15) a V100 host couldn't give the container its GPU (a CDI
 #: error): Vast stopped it at once, and Krater waited out PROVISION_TIMEOUT, then failed the job and blamed the image.
 HOST_START_GRACE = timedelta(minutes=5)
+#: The least a job waits for a registry that doesn't answer, when Krater needs the image's digest before it can rent.
+DIGEST_WAIT_MINUTES = 60
+DIGEST_LOOKUPS = 10
+COPY_REFUSED_WAIT = (
+    "The machine couldn't get the image from Krater. The image itself is fine. Waiting for another machine."
+)
+#: The longest a pass waits to hear whether an image is still stored.
+STORED_CHECK_SECONDS = 5.0
 #: `destroy_reason` of such a machine. The job doesn't go back to it.
 HOST_FAILED = "container never started"
 #: Machines a job may lose this way before it fails: by then the fault is more likely the job's own.
@@ -332,6 +357,28 @@ def _requeue(session: Session, job: ComputeJob, reason: str, *, now: datetime) -
     job.hold_cents = 0
 
 
+def _requeue_in_place(session: Session, job: ComputeJob, reason: str, *, now: datetime) -> None:
+    """`_requeue`, for what is neither the job's fault nor its machine's: it keeps its place in the queue."""
+    queued_at, wait_started_at = job.queued_at, job.wait_started_at
+    _requeue(session, job, reason, now=now)
+    job.queued_at, job.wait_started_at = queued_at, wait_started_at
+
+
+def _within[T](seconds: float, ask: Callable[[], T]) -> T:
+    """What `ask` answers, or `TimeoutError` after `seconds`. S3's own limits come to minutes, and the pass is every
+    project's; the thread ends by itself at those."""
+    answer: Future[T] = Future()
+
+    def work() -> None:
+        try:
+            answer.set_result(ask())
+        except BaseException as exc:  # noqa: BLE001 - it is raised in the caller
+            answer.set_exception(exc)
+
+    threading.Thread(target=work, name="storage", daemon=True).start()
+    return answer.result(timeout=seconds)
+
+
 def _quota_reason(reset_at: datetime, provider: str) -> str:
     return (
         f"Waiting: {provider}'s daily search quota is used up until {reset_at:%H:%M} UTC. Krater searches again then."
@@ -359,6 +406,7 @@ class Scheduler:
         registry: Registry | None = None,
         network: network_watch.NetworkCheck | None = None,
         ssh_check: ssh_reach.SshCheck | None = None,
+        image_store: ObjectStore | None = None,
         provider: providers.ProviderInfo | None = None,
     ) -> None:
         self.session = session
@@ -372,6 +420,12 @@ class Scheduler:
         # Asked for each image's digest when renting (`_image_for`); None asks nothing and launches by tag.
         self.registry = registry
         self._digests: dict[str, str | None] = {}
+        #: Why, for the ones of those whose registry refused for good.
+        self._unavailable: dict[str, str] = {}
+        # Asked whether a ready image is still stored, before a machine is rented for it (`_check_stored`). None: not
+        # asked.
+        self.image_store = image_store
+        self._stored: set[uuid.UUID] = set()
         self.client = client
         self.weave_client = weave_client
         # Each project's clearance, asked of Weave once per pass: a reason string while it is held, else `None`.
@@ -797,6 +851,7 @@ class Scheduler:
             and seen.phase is not Phase.RUNNING
             and row.runner_starts == 0
             and pull_refused(seen.status_msg)
+            and row.pull_expires_at is None  # else Krater's own registry refused, which isn't the image's fault
             and not any(other.runner_starts for other in job.instances)
         ):
             self._fail_pull(row, job, seen)
@@ -809,6 +864,14 @@ class Scheduler:
         ):
             # Not the host's fault, and nothing on its disk yet: don't count it towards failing the job.
             self._drop_for_credit(row, job)
+            return
+        if (
+            row.state is ComputeInstanceState.PROVISIONING
+            and row.runner_starts == 0
+            and self._copy_refused(row, seen)
+            and self.now - row.created_at >= HOST_START_GRACE
+        ):
+            self._give_up_on_pull(row, job, seen)
             return
         if (
             row.state is ComputeInstanceState.PROVISIONING
@@ -840,6 +903,8 @@ class Scheduler:
                     f"Its image is {job.image_bytes / 1e9:.1f} GB, which this host may have been too slow to download; "
                     "a smaller image starts faster."
                     if (job.image_bytes or 0) > image_checks.BIG_IMAGE_BYTES
+                    else "Try again: the image itself was ready."
+                    if row.pull_expires_at is not None
                     else "Check that the image exists and can be pulled."
                 ),
                 now=self.now,
@@ -1279,15 +1344,15 @@ class Scheduler:
             )
         self.session.commit()
 
-    def _failed_machines(self, job: ComputeJob) -> set[str]:
-        """The machines whose container, or Krater's runner in it, never started for `job`. Only where a machine id
-        names one physical host (`ProviderInfo.machine_is_host`): elsewhere the next machine with that id is another."""
+    def _failed_machines(self, job: ComputeJob, *reasons: str) -> set[str]:
+        """The machines `job` had that were destroyed for one of `reasons`. Only where a machine id names one physical
+        host (`ProviderInfo.machine_is_host`): elsewhere the next machine with that id is another."""
         if not self.provider.machine_is_host:
             return set()
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
             ComputeInstance.job_id == job.id,
-            ComputeInstance.destroy_reason.in_([HOST_FAILED, RUNNER_NOT_STARTED]),
+            ComputeInstance.destroy_reason.in_(reasons),
             ComputeInstance.provider_machine_id.is_not(None),
         )
         return set(self.session.scalars(stmt))
@@ -1298,7 +1363,10 @@ class Scheduler:
         in a row, so a machine whose runner did start (it may fail to start again) isn't one and starts the count
         anew."""
         if self.provider.machine_is_host:
-            return len(self._failed_machines(job) | {row.provider_machine_id or row.provider_instance_id or ""})
+            return len(
+                self._failed_machines(job, HOST_FAILED, RUNNER_NOT_STARTED)
+                | {row.provider_machine_id or row.provider_instance_id or ""}
+            )
         rentals = sa.and_(self._ours(), ComputeInstance.job_id == job.id)
         started = sa.select(sa.func.max(ComputeInstance.attempt)).where(rentals, ComputeInstance.runner_starts > 0)
         earlier = sa.select(sa.func.count()).where(
@@ -1361,6 +1429,49 @@ class Scheduler:
                 now=self.now,
             )
             job.queued_at, job.wait_started_at = queued_at, wait_started_at
+
+    def _copy_refused(self, row: ComputeInstance, seen: Instance) -> bool:
+        """Whether the machine couldn't pull Patchwork's own copy of the image: refused, or neither Krater's registry
+        nor the storage behind it answered."""
+        if row.pull_expires_at is None:
+            return False
+        if self._registry_failed(row):
+            return True
+        if seen.phase is Phase.RUNNING:
+            return False
+        said = (seen.status_msg or "").lower()
+        # Docker 29 says only what the registry said, without a word of `PULL_REFUSALS`.
+        if pull_refused(said) or pull_login.REFUSED.lower() in said:
+            return True
+        return "error response from daemon" in said and any(
+            f"https://{host}/" in said for host in image_copy.pull_hosts(self.settings)
+        )
+
+    @staticmethod
+    def _registry_failed(row: ComputeInstance) -> bool:
+        """Whether Krater's registry couldn't answer the machine (`image_registry._note`), and hasn't since."""
+        return row.pull_failed_at is not None and (
+            row.pull_served_at is None or row.pull_served_at < row.pull_failed_at
+        )
+
+    def _give_up_on_pull(self, row: ComputeInstance, job: ComputeJob, seen: Instance | None = None) -> None:
+        """Krater's registry failed the machine. Not the host's fault, and the member's image is fine, so the job keeps
+        its place. It ends only with its copy, after `image_copy.MAX_REFUSALS` machines in a row; `_pulls_short` stops
+        the renting for every project when the registry itself looks broken."""
+        _event(
+            self.session,
+            job,
+            "image_registry_failed",
+            f"Instance {row.provider_instance_id} couldn't get its image from Krater.",
+            now=self.now,
+            instance=row,
+            provider_status=seen.status if seen else row.last_provider_status,
+            provider_message=((seen.status_msg if seen else None) or "")[:500],
+        )
+        if self._destroy(row, image_copy.COPY_REFUSED) and self._still_active(job):
+            _requeue_in_place(self.session, job, COPY_REFUSED_WAIT, now=self.now)
+        if job.image_copy is not None:
+            image_copy.give_up(self.session, job.image_copy, now=self.now)
 
     def _fail_pull(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The image's registry refused it (pull_refused): every machine would get the same answer, so the job fails
@@ -1474,6 +1585,10 @@ class Scheduler:
     def _runner_missed_start(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """The container runs but Krater's runner never reported: try another machine, a few times, like a host that
         couldn't start the container, rather than fail the job on the first one."""
+        never_came = row.pull_served_at is None or self._registry_failed(row)
+        if row.pull_expires_at is not None and row.runner_starts == 0 and never_came:
+            self._give_up_on_pull(row, job)  # it runs without its image: a provider of whole machines
+            return
         minutes = policy.runner_start_minutes
         failures = self._failures(job, row)
         _event(
@@ -1489,7 +1604,8 @@ class Scheduler:
                 job,
                 ComputeJobState.FAILED,
                 f"Krater's runner didn't start within {minutes} minutes, and {failures} machines in a row have failed "
-                "this job. Check that the image has a POSIX shell and one of curl, wget or Python.",
+                "this job. Check that the image has a POSIX shell and one of curl, wget or Python"
+                + (", and that it isn't too big to download in that time." if row.pull_expires_at else "."),
                 now=self.now,
             )
             self._destroy(row, RUNNER_NOT_STARTED)
@@ -1530,6 +1646,9 @@ class Scheduler:
                 now=self.now,
                 instance=row,
             )
+        if row.runner_starts == 0 and self._registry_failed(row) and self.now - row.pull_failed_at >= HOST_START_GRACE:
+            self._give_up_on_pull(row, job)
+            return
         if row.runner_starts < row.runner_starts_needed:
             if self.now - since >= timedelta(minutes=policy.runner_start_minutes):
                 if self._hold_for_network(row, job):
@@ -1958,6 +2077,12 @@ class Scheduler:
         )
         for job in list(self.session.scalars(stmt)):
             logger.warning("krater.compute: job %s was %s with no machine; requeued", job.id, job.state.value)
+            last = max(job.instances, key=lambda row: row.attempt, default=None)
+            if last is not None and last.destroy_reason == image_copy.COPY_REFUSED:
+                # `_give_up_on_pull`, whose destroy was confirmed only now.
+                _event(self.session, job, "requeued", COPY_REFUSED_WAIT, now=self.now)
+                _requeue_in_place(self.session, job, COPY_REFUSED_WAIT, now=self.now)
+                continue
             _event(self.session, job, "requeued", "Its machine is gone; waiting for another offer.", now=self.now)
             _requeue(
                 self.session,
@@ -2063,6 +2188,7 @@ class Scheduler:
             for job_id, job in [(job.id, job) for job in self.session.scalars(stmt)]:
                 try:
                     try:
+                        self._check_stored(job)
                         stop = self._start_one(job, taken)
                     except ProviderSearchQuotaError as exc:
                         logger.warning("krater.compute: %s; not searching until then", exc)
@@ -2106,11 +2232,79 @@ class Scheduler:
                 )
         return self._held[project.id]
 
-    def _wait_for_import(self, job: ComputeJob, row: ImageImport) -> None:
+    def _check_stored(self, job: ComputeJob) -> None:
+        """Before `job` runs a ready image, whether that image is still in the storage: if it is really gone, the
+        import worker makes it again, and the job waits. Storage that doesn't answer says nothing about the image, and
+        isn't asked again in this pass. No lock is held while Krater waits for the storage."""
+        row = job.image_import or (job.image_copy if self._runs_copy(job) else None)
+        if self.image_store is None or row is None or not row.ready or row.id in self._stored:
+            return
+        key = image_copy.stored_key(row)
+        self.session.commit()
+        try:
+            found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
+        except (StorageError, TimeoutError) as exc:
+            logger.warning("krater.compute: couldn't check that an image is stored (%s)", type(exc).__name__)
+            self.image_store = None
+            return
+        if found is not None:
+            self._stored.add(row.id)
+        else:
+            image_import.rebuild_lost(self.session, row, now=self.now)
+
+    def _copy_ready(self, job: ComputeJob) -> bool:
+        """Whether Patchwork's copy of the job's image is ready (`krater.compute.image_copy`): with image imports on,
+        no machine pulls the member's own image. A job queued without a copy (before imports were turned on, or from a
+        shell) gets one here."""
+        if job.image_copy is None:
+            digest = self._digest(job.image)
+            if digest is None:
+                self._wait_for_digest(job)
+                return False
+            job.image_lookup_failures = 0
+            job.image_copy = image_copy.request(self.session, job.project_id, job.image, digest, now=self.now)
+        if not job.image_copy.ready:
+            self._wait_for_import(job, job.image_copy)
+            return False
+        return True
+
+    def _wait_for_digest(self, job: ComputeJob) -> None:
+        """The registry didn't say which image the job names. If it refused for good, the job fails now. If it doesn't
+        answer, the job fails after its max wait (`DIGEST_WAIT_MINUTES` at least), counted from the first time, but not
+        before `DIGEST_LOOKUPS` passes asked in vain: it may have been held for something else meanwhile."""
+        job.image_lookup_failures += 1
+        refused = self._unavailable.get(job.image)
+        since = self.session.scalar(
+            sa.select(sa.func.min(ComputeEvent.at)).where(
+                ComputeEvent.job_id == job.id, ComputeEvent.kind == "image_lookup_failed"
+            )
+        )
+        minutes = max(job.max_wait_minutes, DIGEST_WAIT_MINUTES)
+        early = since is None or self.now - since < timedelta(minutes=minutes)
+        if refused is None and (early or job.image_lookup_failures < DIGEST_LOOKUPS):
+            job.state_reason = "Waiting: Krater couldn't look up its image in the registry. It tries again soon."
+            if since is None:
+                _event(self.session, job, "image_lookup_failed", job.state_reason, now=self.now)
+            return
+        reason = refused or f"The image's registry didn't answer Krater for {_span(minutes)}."
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "image_import_failed", reason, now=self.now)
+
+    def _wait_for_import(self, job: ComputeJob, row: ImageImport | ImageCopy) -> None:
         """Before any search: a job whose SIF Krater is still building waits, and one whose build failed fails, since
-        its provider's machines run nothing else."""
+        its provider's machines run nothing else. The same for a job that runs Patchwork's copy (`_copy_ready`)."""
         if row.state == IMPORT_FAILED or not self.settings.compute_image_imports:
-            if row.state == IMPORT_FAILED:
+            if row.state == IMPORT_FAILED and row.no_room:
+                reason = f"The image is too big for Krater. {row.error}"
+            elif row.state == IMPORT_FAILED and row.error == image_copy.NOT_PULLED:
+                reason = (
+                    f"{image_copy.MAX_REFUSALS} machines in a row couldn't get the image from Krater. That is Krater's "
+                    "fault, not the image's, and an admin has been told. Submit the job again: Krater then makes a "
+                    "new copy of the image."
+                )
+            elif row.state == IMPORT_FAILED and isinstance(row, ImageCopy):
+                reason = "Krater couldn't make its private copy of the image. An admin has been told."
+            elif row.state == IMPORT_FAILED:
                 # The import's own error stays with admins: a tool's output can name internal hosts.
                 reason = "Krater couldn't build its image for this provider. An admin has been told."
             else:  # turned off since the job was queued: no SIF will come
@@ -2118,7 +2312,12 @@ class Scheduler:
             _finish(job, ComputeJobState.FAILED, reason, now=self.now)
             _event(self.session, job, "image_import_failed", reason, now=self.now, import_id=str(row.id))
             return
-        job.state_reason = "Waiting: Krater is building its image for this provider."
+        if row.no_room:
+            job.state_reason = "Waiting: Krater's storage is too full for its image. An admin has been told."
+        elif isinstance(row, ImageCopy):
+            job.state_reason = "Waiting: Krater is making its private copy of the image."
+        else:
+            job.state_reason = "Waiting: Krater is building its image for this provider."
 
     def _plan(self, job: ComputeJob) -> tuple[RentalType, int] | None:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
@@ -2163,6 +2362,8 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
+        if job.image_import is None and self.settings.compute_image_imports and not self._copy_ready(job):
+            return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
         if in_use >= limit_machines:
@@ -2175,6 +2376,15 @@ class Scheduler:
         if concurrent is not None:
             job.state_reason = concurrent
             return False
+        pulls = self._pulls_short(job) if self._runs_copy(job) else None
+        if pulls is not None:
+            job.state_reason = pulls
+            job.held_since = job.held_since or self.now
+            return False
+        if job.held_since is not None:
+            # Its max wait is for offers, and it couldn't look for one (as when a halt ends, `compute_halt.end_halt`).
+            job.queued_at = min(job.queued_at + (self.now - job.held_since), self.now)
+            job.held_since = None
         plan = self._plan(job)
         if plan is None:
             market.record_wait(
@@ -2202,7 +2412,8 @@ class Scheduler:
         if searched is None:
             return False  # paced, or out of quota: it keeps its reason
         pace_key, found = searched
-        failed = self._failed_machines(job) | self._bad_machines()
+        never_started = (HOST_FAILED, RUNNER_NOT_STARTED, image_copy.COPY_REFUSED)
+        failed = self._failed_machines(job, *never_started) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
         digest, _ = self._image_for(job)
@@ -2455,22 +2666,63 @@ class Scheduler:
         )
         return sum(max(0, hold - spent) for hold, spent in rows)
 
+    def _runs_copy(self, job: ComputeJob) -> bool:
+        # Turned off again, a job that has a copy runs the member's image, as every job on a Docker provider does then:
+        # Krater's registry is off too.
+        return self.settings.compute_image_imports and job.image_copy is not None and job.image_import is None
+
+    def _pulls_short(self, job: ComputeJob) -> str | None:
+        """Why `job`'s machine may not pull from Krater's registry now, or `None`: the registry looks broken, and each
+        machine that finds that out costs money, or enough of them share the storage's upload link already. A copy that
+        just failed waits twice as long as the others, so that it isn't always the one that tries."""
+        pulling = self.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(ComputeInstance)
+            .where(
+                # Their login still works (`pull_login.authenticate`), so they may still be pulling.
+                ComputeInstance.pull_token_hash.is_not(None),
+                ComputeInstance.pull_expires_at > self.now,
+                ComputeInstance.runner_starts == 0,
+                ComputeInstance.destroy_requested_at.is_(None),
+                ComputeInstance.state.not_in([ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED]),
+            )
+        )
+        fault = image_copy.registry_fault(self.session, now=self.now)
+        failed = fault is not None and image_copy.refusals(self.session, job.image_copy) > 0
+        if fault is not None and (self.now - fault < image_copy.FAULT_PAUSE * (2 if failed else 1) or pulling):
+            return (
+                "Waiting: machines can't get images from Krater right now. The image itself is fine, and an admin has "
+                "been told."
+            )
+        if pulling >= self.settings.compute_image_max_pulls:
+            return "Waiting: other machines are still getting their images from Krater. It starts after them."
+        return None
+
+    def _digest(self, image: str) -> str | None:
+        """The digest `image` points to now, asked once a pass; None when the registry can't say."""
+        if self.registry is None:
+            return None
+        if image not in self._digests:
+            try:
+                self._digests[image] = self.registry.resolve_digest(image)
+            except RegistryError as exc:
+                logger.warning("krater.compute: no digest for %s: %s", image, exc)
+                if isinstance(exc, ImageUnavailable):
+                    self._unavailable[image] = str(exc)
+                self._digests[image] = None
+        return self._digests[image]
+
     def _image_for(self, job: ComputeJob) -> tuple[str | None, str]:
         """(the digest `job.image` points to now, the image to launch). The digest is looked up once per pass per
         image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
-        a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has."""
+        a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has. So
+        does one with Patchwork's copy, and its machine gets the copy (`_copy_ready`)."""
         if job.image_import is not None:
             digest = job.image_import.source_digest
             return digest, parse_reference(job.image).pinned(digest)
-        if self.registry is None:
-            return None, job.image
-        if job.image not in self._digests:
-            try:
-                self._digests[job.image] = self.registry.resolve_digest(job.image)
-            except RegistryError as exc:
-                logger.warning("krater.compute: no digest for %s: %s", job.image, exc)
-                self._digests[job.image] = None
-        digest = self._digests[job.image]
+        if self._runs_copy(job):
+            return job.image_copy.source_digest, image_copy.reference(job.image_copy, self.settings)
+        digest = self._digest(job.image)
         if digest is None or not self.settings.compute_pin_image_digest:
             return digest, job.image
         return digest, parse_reference(job.image).pinned(digest)
@@ -2531,6 +2783,10 @@ class Scheduler:
             created_at=self.now,
         )
         self.session.add(row)
+        login = None
+        if self._runs_copy(job):
+            self.session.flush()  # the login names the row's id
+            login = pull_login.issue(row, image_copy.registry_host(self.settings), now=self.now)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
         job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
@@ -2559,6 +2815,7 @@ class Scheduler:
                 runner_sha256=self.runner_sha256,
                 image=image,
                 sif=sif.for_job(job),
+                login=login,
                 wait=not self.provider.ends_on_exit,
             )
         )
@@ -2634,6 +2891,7 @@ def run_all(
     registry: Registry | None = None,
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
+    image_store: ObjectStore | None = None,
 ) -> PassResult:
     """One run over every enabled provider (`providers.enabled`), each in its own `try` so one failing provider
     doesn't stop the next: the shared steps once (spend, budgets, the global halt), each provider's watch, the shared
@@ -2663,6 +2921,7 @@ def run_all(
                 registry=registry,
                 network=network,
                 ssh_check=ssh_check,
+                image_store=image_store,
                 provider=info,
             )
         )
@@ -2722,6 +2981,7 @@ def run_pass(
     registry: Registry | None = None,
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
+    image_store: ObjectStore | None = None,
 ) -> PassResult:
     return Scheduler(
         session,
@@ -2734,4 +2994,5 @@ def run_pass(
         registry=registry,
         network=network,
         ssh_check=ssh_check,
+        image_store=image_store,
     ).run()

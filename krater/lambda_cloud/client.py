@@ -42,6 +42,7 @@ from krater.lambda_cloud.types import (
 )
 from krater.net_retry import LookupRetry
 from krater.providers import gpus
+from krater.providers.launch import hide_logins
 from krater.providers.money import usd_to_microusd
 from krater.providers.types import SEARCH_RESULT_CAP, Charge, Offer, OfferQuery, SearchQuota
 
@@ -274,8 +275,9 @@ class LambdaClient:
             error = body.get("error") if isinstance(body, dict) else None
             code = error.get("code") if isinstance(error, dict) and isinstance(error.get("code"), str) else None
             message = error.get("message") if isinstance(error, dict) and isinstance(error.get("message"), str) else ""
+            code = hide_logins(code) if code else None
             raise LambdaRequestFailedError(
-                f"Lambda refused {what} ({status}, {code or 'no error code'}): {message[:300]}",
+                f"Lambda refused {what} ({status}, {code or 'no error code'}): {hide_logins(message)[:300]}",
                 status_code=status,
                 error=code,
             )

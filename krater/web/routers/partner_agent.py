@@ -19,7 +19,7 @@ from krater.db import get_session
 from krater.partner.agent import poll as agent_poll
 from krater.partner.sites import SitesError, current
 from krater.services.errors import NotAllowed, ValidationFailed
-from krater.storage import get_compute_store
+from krater.storage import get_job_image_store
 
 router = APIRouter(prefix="/partner/v1", include_in_schema=False)
 
@@ -54,7 +54,7 @@ def poll(
             sites,
             _token(request),
             body,
-            store=get_compute_store(),
+            store=get_job_image_store(),
             now=datetime.now(UTC),
             runner_sha256=runner_sha256(settings.compute_runner_binary_path),
         )

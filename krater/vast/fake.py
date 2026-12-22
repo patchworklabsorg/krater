@@ -368,6 +368,7 @@ class FakeVast:
             "id": instance_id,
             "label": body.get("label"),
             "image": body["image"],
+            "image_login": body.get("image_login"),
             "env": body.get("env"),
             "onstart": body.get("onstart"),
             "args": body.get("args"),
