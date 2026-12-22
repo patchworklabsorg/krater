@@ -35,6 +35,7 @@ from krater.services import (
     compute_inputs,
     compute_jobs,
     compute_settings,
+    definition_files,
     job_costs,
     people,
     price_history,
@@ -273,6 +274,8 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "inputs": list(job.input_names or []),
         "provider": job.provider,
     }
+    if job.definition_build is not None:
+        body.update(image=None, definition=str(job.definition_build.definition_id))
     if job.smoke_minutes:
         body["smoke_minutes"] = job.smoke_minutes
     if job.checkpoint_upload_minutes:
@@ -326,7 +329,8 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         outbid_default = ComputeOutbid.MOVE.value
     return JobSpec(
         name=str(body.get("name", "")),
-        image=str(body.get("image", "")).strip(),
+        image=str(body.get("image") or "").strip(),
+        definition_id=_definition(body, session, project),
         command=command or None,
         kind=ComputeJobKind.BOX if body.get("kind") == "box" else ComputeJobKind.JOB,
         gpu_names=tuple(gpus),
@@ -351,6 +355,24 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+    """The definition file a submit names: a version number of `project`, or a file's id."""
+    value = body.get("definition")
+    if value is None:
+        return None
+    if body.get("image"):
+        raise ValidationFailed({"definition": "Give an image or a definition file, not both."})
+    if isinstance(value, int) and not isinstance(value, bool) and session is not None and project is not None:
+        found = [each.id for each in definition_files.for_project(session, project) if each.version == value]
+        if not found:
+            raise ValidationFailed({"definition": f"The project has no definition file version {value}."})
+        return found[0]
+    try:
+        return uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        raise ValidationFailed({"definition": "Give a definition file's version number or id."}) from None
 
 
 def _provider(body: dict) -> str | None:
@@ -543,7 +565,11 @@ async def estimate(
     try:
         spec = _spec(body, session=db_session, project=project)
         report = compute_jobs.validate_spec(
-            spec, cap_cents=hourly_cap_cents(project, get_settings()), registry=registry, session=db_session
+            spec,
+            cap_cents=hourly_cap_cents(project, get_settings()),
+            registry=registry,
+            session=db_session,
+            project=project,
         )
         spec = replace(spec, min_cuda_major=report.min_cuda_major)
         inputs_bytes = compute_jobs.inputs_size(get_compute_store() if spec.inputs else None, project, spec)
@@ -720,6 +746,7 @@ def project_files_summary(project_id: uuid.UUID, actor: Me, db_session: Db):
         "quota_bytes": shown.quota_bytes,
         "total": _tally(shown.total),
         "inputs": _tally(shown.inputs),
+        "images": _tally(shown.images),
         "other": _tally(shown.other),
         "workspaces": [
             {
@@ -942,6 +969,56 @@ def job_action(
         return _error(409, exc.message)
     db_session.commit()
     return _job_json(job)
+
+
+def _definition_json(definition) -> dict:
+    ready = [build for build in definition.builds if build.ready]
+    return {
+        "id": str(definition.id),
+        "version": definition.version,
+        "state": definition.state,
+        "sha256": definition.content_sha256,
+        "reason": definition.reason,
+        "submitted_at": _iso(definition.created_at),
+        "built": bool(ready),
+        "building": any(build.open for build in definition.builds),
+        "built_bytes": ready[0].sif_bytes if ready else None,
+    }
+
+
+def _definitions_on() -> None:
+    if not definition_files.enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Definition files are off on this Krater.")
+
+
+@router.get("/projects/{project_id}/definitions", dependencies=[Depends(_definitions_on)])
+def list_definitions(project_id: uuid.UUID, actor: Me, db_session: Db):
+    project = _project(db_session, actor, project_id)
+    return {"definitions": [_definition_json(each) for each in definition_files.for_project(db_session, project)]}
+
+
+@router.post("/projects/{project_id}/definitions", status_code=201, dependencies=[Depends(_definitions_on)])
+def submit_definition(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
+    project = _project(db_session, actor, project_id)
+    content, note = (body or {}).get("content"), (body or {}).get("note") or ""
+    if not isinstance(content, str) or not isinstance(note, str):
+        return _error(400, 'Send {"content": "...", "note": "..."}.')
+    try:
+        definition = definition_files.submit(
+            db_session, actor, project=project, content=content, note=note, now=datetime.now(UTC)
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the definition file.", fields=exc.errors)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except InvalidState as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    db_session.commit()
+    url = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/definitions/{definition.id}"
+    return {**_definition_json(definition), "url": url}
 
 
 @router.get("/projects/{project_id}/secrets")

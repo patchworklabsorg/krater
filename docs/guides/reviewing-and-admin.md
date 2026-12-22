@@ -97,6 +97,21 @@ waiting on a funder). Use it for a typo, a clearer answer, or what a funding par
 
 As with notes, you can't edit a project you lead, are on the team of, or are invited to.
 
+### Definition files
+
+When definition files are on, the **Review queue** also lists the Apptainer files that teams submitted for their jobs.
+Krater marks lines to look at, but it knows only common patterns: read the whole file. `%post` runs with internet access
+on the machine that builds it, and the result runs in the team's jobs. Ask yourself:
+
+- Does it start from an image you trust, named by digest?
+- What does it download, from where, and is it pinned to a version, a commit or a checksum?
+- Is there anything you can't explain, such as encoded text or a script run straight from a web address?
+- Is there a secret in it? Refuse it, and tell the team to replace that secret.
+
+Approve or refuse with a reason that the team sees. You can't decide on your own project's file. An approval covers
+that text only. **Revoke** takes it back: queued jobs fail, and the page lists jobs that still run so that an admin can
+cancel them.
+
 ### Rules
 
 - **No self-review.** You can't review a project you lead, are on the team of, or are invited to. An approval from a
@@ -264,6 +279,25 @@ With more than one provider on, members choose one per job. A project's own comp
 or running keep theirs.
 
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+
+## Build a definition file
+
+For an approved [definition file](compute-jobs.md#definition-files) of an approved project with a verified team:
+
+1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
+   the spend approved first. It must have no cloud role, no private network and no other use.
+2. Press **Start a build** on the version's page. An admin on the project's team can't. Krater shows a command and a ticket, once.
+3. Connect with `ssh -a`, so that your SSH agent stays at home. Start `tmux`, so that a lost connection doesn't
+   end the build. Paste the command. Paste the ticket when the script asks, never at a line that starts with
+   `[build]`: that is the file's own output.
+4. When the build ends, it asks for the ticket again and uploads the file. Paste it only if the prompt starts with the
+   word that the script printed before the build. Within minutes the page shows the file's
+   sha256, or what is wrong with it.
+5. **Delete the VM**, also after a failure.
+
+If the script says the network rules changed, it uploaded nothing. Delete the VM, revoke the approval and tell the
+other admins. Never build on your own computer, on Krater's server or on partner compute: the file's author decides what
+runs. The reasons are in [definition-files.md](../compute/definition-files.md).
 
 ## Watching compute
 

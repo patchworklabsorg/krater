@@ -43,6 +43,7 @@ from krater.services import (
     compute_inputs,
     compute_jobs,
     compute_settings,
+    definition_files,
     job_costs,
     live_prices,
     people,
@@ -182,6 +183,14 @@ def _workspace_fields(posted: dict, kind: ComputeJobKind) -> dict:
     return {"workspace_id": workspace_id, "end_holder": posted.get("end_holder") == "on"}
 
 
+def _definition_id(posted: dict) -> uuid.UUID | None:
+    chosen = posted.get("definition", "").strip()
+    try:
+        return uuid.UUID(chosen) if chosen else None
+    except ValueError:
+        raise ValidationFailed({"definition": "Choose a definition file from the list."}) from None
+
+
 def _int(raw: str, field: str, label: str) -> int:
     try:
         return int(raw)
@@ -213,6 +222,7 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
         {
             "project": project,
             "jobs": jobs,
+            "definitions_on": definition_files.enabled(),
             "active_states": ACTIVE_JOB_STATES,
             "can_launch": _is_team(actor, project)
             and project.status in LAUNCHABLE_STATUSES
@@ -343,6 +353,8 @@ def _form_page(
             "errors": errors or {},
             "posted": posted or {},
             "default_image": compute_jobs.DEFAULT_IMAGE,
+            # Offered only when there is one to choose: an approved, built version of the team's own file.
+            "definitions": definition_files.runnable(db_session, project) if definition_files.enabled() else [],
             "smoke_minutes": smoke.DEFAULT_SMOKE_MINUTES,
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoint_upload_max": compute_jobs.MAX_CHECKPOINT_UPLOAD_MINUTES,
@@ -449,6 +461,8 @@ def _posted_from(job: ComputeJob) -> dict:
         "inputs": "\n".join(job.input_names or []),
         "provider": job.provider,
     }
+    if job.definition_build is not None:
+        posted.update(image=compute_jobs.DEFAULT_IMAGE, definition=str(job.definition_build.definition_id))
     if job.smoke_minutes:
         posted["smoke"] = "on"
     if job.checkpoint_upload_minutes:
@@ -525,13 +539,18 @@ async def submit_job(
             else None,
             max_spend_cents=_spend_cap(spend_cap) if spend_cap else None,
             provider=posted.get("provider") or None,
+            definition_id=_definition_id(posted),
             **_workspace_fields(posted, kind),
         )
         store = get_compute_store() if spec.inputs else None
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
             report = compute_jobs.validate_spec(
-                spec, cap_cents=hourly_cap_cents(project, get_settings()), registry=registry, session=db_session
+                spec,
+                cap_cents=hourly_cap_cents(project, get_settings()),
+                registry=registry,
+                session=db_session,
+                project=project,
             )
             spec = replace(spec, min_cuda_major=report.min_cuda_major)
             policy = compute_settings.effective_policy(db_session, project)
