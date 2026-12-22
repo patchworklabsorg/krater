@@ -291,8 +291,8 @@ def test_a_full_store_makes_the_job_wait_and_opens_an_alert(
     assert job.state is ComputeJobState.QUEUED
     assert job.state_reason == "Waiting: Krater's storage is too full for its image. An admin has been told."
     on = Settings(compute_image_imports=True, compute_pin_image_digest=True)
-    assert "1 job image(s)" in ops_alerts._images_no_room(db_session, on)
-    assert ops_alerts._images_no_room(db_session, Settings()) is None  # imports are off: nothing waits for it
+    assert "1 job image(s)" in ops_alerts._images_no_room(db_session, on, NOW)
+    assert ops_alerts._images_no_room(db_session, Settings(), NOW) is None  # imports are off: nothing waits for it
     assert run(NOW + timedelta(minutes=1), _room(0)) is None  # not before the wait is over
 
     upload.upload_id = None
@@ -300,7 +300,7 @@ def test_a_full_store_makes_the_job_wait_and_opens_an_alert(
     row = run(NOW + image_import.NO_ROOM_RETRY, _room(0))
 
     assert (row.state, row.no_room) == (IMPORT_READY, False)
-    assert ops_alerts._images_no_room(db_session, on) is None
+    assert ops_alerts._images_no_room(db_session, on, NOW) is None
 
 
 def test_a_store_that_cant_be_counted_stores_nothing(db_session, member, project, images, imports_on) -> None:
@@ -473,7 +473,7 @@ def test_an_image_that_can_never_fit_fails_its_job_at_once_with_the_sizes(
         )
         assert builder.builds == []
     assert (row.state, row.attempts) == (IMPORT_FAILED, 1)
-    assert ops_alerts._images_no_room(db_session, ON) is None
+    assert ops_alerts._images_no_room(db_session, ON, NOW) is None
 
     _pass(db_session, fake, images, provider=provider, settings=ON)
     assert job.state is ComputeJobState.FAILED

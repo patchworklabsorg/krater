@@ -2562,16 +2562,19 @@ class Scheduler:
         if lock:
             self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         scan = image_scan.find(self.session, image, lock=lock)
-        if scan is not None and scan.scanned_at is not None:
-            reason, kind = image_scan.refusal(scan), "image_blocked"
-        elif scan is not None and scan.attempts >= image_import.MAX_ATTEMPTS:
+        reason, kind = image_scan.refusal(scan) if scan is not None else None, "image_blocked"
+        if reason is None and image_scan.done_at(scan, image) is not None:
+            return False
+        if reason is None and scan is not None and scan.gave_up:
             reason, kind = "Krater couldn't scan its image. An admin has been told.", "image_scan_failed"
-        else:
-            job.state_reason = "Waiting: Krater is scanning its image for secrets and known vulnerabilities."
+        if reason is None:
+            if scan is not None and scan.no_room:
+                waits_for = "Krater's import worker has no disk room to scan its image. An admin has been told."
+            else:
+                waits_for = "Krater is scanning its image for secrets and known vulnerabilities."
+            job.state_reason = f"Waiting: {waits_for}"
             job.held_since = job.held_since or self.now  # its max wait is for offers
             return True
-        if reason is None:
-            return False
         _finish(job, ComputeJobState.FAILED, reason, now=self.now)
         _event(self.session, job, kind, reason, now=self.now)
         return True

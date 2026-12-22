@@ -139,8 +139,8 @@ disk and a way through the egress proxy to `ghcr.io` and `mirror.gcr.io`: [image
 An older release's worker takes jobs from `images` without the tool or the proxy, and fails members' jobs. So, in this
 order, before going back to a release without the import worker:
 
-1. Set `KRATER_COMPUTE_IMAGE_IMPORTS=false` (and `KRATER_COMPUTE_IMAGE_SCANS=false`) for the portal and both workers, and restart them. Jobs that still wait for
-   an import fail, with a reason their team sees.
+1. Set `KRATER_COMPUTE_IMAGE_IMPORTS=false` (and `KRATER_COMPUTE_IMAGE_SCANS=false`) for the portal and both workers, and
+   restart them. Jobs that still wait for an import fail, with a reason their team sees.
 2. Give the main worker every queue again (Compose: unset `KRATER_WORKER_QUEUES`) and restart it.
 3. Stop and remove the import worker and its proxy (Compose: `docker compose --profile imports rm -sf import-worker
    egress-proxy`). An older release's files don't name them, so they would go on running. Then delete the work folder

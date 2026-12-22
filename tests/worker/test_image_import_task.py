@@ -315,11 +315,11 @@ def test_a_blocked_image_is_its_teams_to_fix(scans_on, run_next, blocked) -> Non
     assert report.called is not blocked
 
 
-@pytest.mark.parametrize("attempts", [image_import.MAX_ATTEMPTS - 1, image_import.MAX_ATTEMPTS])
-def test_a_stored_image_that_cant_be_scanned_opens_an_alert_after_its_last_try(scans_on, attempts) -> None:
-    scans_on.next.return_value = SimpleNamespace(id="scan-1", project_id="p", attempts=attempts)
+@pytest.mark.parametrize("gave_up", [True, False])
+def test_a_stored_image_that_cant_be_scanned_opens_an_alert_after_its_last_try(scans_on, gave_up) -> None:
+    scans_on.next.return_value = SimpleNamespace(id="scan-1", project_id="p", gave_up=gave_up)
     with patch("krater.worker.app._report_failure") as report:
         worker_app.image_import(CONTEXT, 0)
-    assert report.called is (attempts == image_import.MAX_ATTEMPTS)
+    assert report.called is gave_up
     if report.called:
         assert report.call_args.args[0] == "image_scan" and "scan-1" in report.call_args.args[1]

@@ -583,11 +583,11 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             if scans is None or context.should_abort():
                 return
             scanned = scans.next(idle=copied is None and built is None, prepare=prepare)
-            if scanned is not None and scanned.attempts >= compute_image_import.MAX_ATTEMPTS:
+            if scanned is not None and scanned.gave_up:
                 _report_failure(
                     "image_scan",
-                    f"Scan {scanned.id} for project {scanned.project_id} failed {scanned.attempts} times. A job on an "
-                    "image that was never scanned fails too.",
+                    f"Scan {scanned.id} for project {scanned.project_id} failed. Its error is in `image_scans`. A job "
+                    "on an image that was never scanned fails too.",
                 )
     except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
         logger.error("krater.image_import: %s", exc)

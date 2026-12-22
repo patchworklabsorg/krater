@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -12,7 +14,7 @@ from pydantic import ValidationError
 
 from krater.compute import image_copy, image_import, image_scan, image_scanner, offers
 from krater.compute.image_import import ApptainerBuilder, NotReady
-from krater.compute.image_scanner import CONFIG_NAME, FakeScanner, Findings, TrivyScanner
+from krater.compute.image_scanner import CONFIG_NAME, SAMPLE_KEY, FakeScanner, Findings, TrivyScanner
 from krater.config import Settings, get_settings
 from krater.models import ComputeInstance, ComputeJobState, ImageCopy, ImageImport, ImageScan
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
@@ -251,6 +253,52 @@ def test_a_refusal_names_each_package_once_and_the_worst_first() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("path", "stops"),
+    [
+        ("/app/id_key", True),
+        ("/home/test/.ssh/id_rsa", True),
+        ("/usr/share/nginx/ssl/server.key", True),
+        ("/app/tests/id_rsa", False),
+        ("/app/node_modules/x/key.pem", False),
+    ],
+)
+def test_a_private_key_in_a_folder_of_samples_only_warns(tmp_path, path, stops) -> None:
+    said = {"secret": "private-key", "title": "Key", "path": path}
+    (tmp_path / "report").write_text(json.dumps(said))
+    found = image_scanner._read_report(str(tmp_path / "report")).secrets
+    scan = ImageScan(secrets=found, vulnerabilities=[], allowed=[])
+    image_scan.judge(scan)
+    assert (scan.blocked == "private_key") is stops
+    assert (path in (image_scan.refusal(scan) or "")) is stops
+
+
+def test_the_refusal_names_only_the_keys_that_block() -> None:
+    found = [SECRET_FOUND | {"type": SAMPLE_KEY, "path": "/app/tests/a"}, SECRET_FOUND | {"path": "/app/b"}]
+    scan = ImageScan(secrets=found, vulnerabilities=[], allowed=[])
+    image_scan.judge(scan)
+    assert "holds a private key: /app/b." in image_scan.refusal(scan)
+
+
+@pytest.mark.parametrize(
+    ("package", "stops"),
+    [
+        ("linux-libc-dev", False),
+        ("linux-headers-6.8.0-31-generic", False),
+        ("linux-aws-headers-6.8.0-1008", False),
+        ("kernel-headers", False),
+        ("kernel-rt-devel", False),
+        ("linux-image-6.8.0-31-generic", True),
+        ("linux-tools-common", True),
+        ("libssl-dev", True),
+    ],
+)
+def test_the_kernels_headers_only_warn(package, stops) -> None:
+    scan = ImageScan(secrets=[], vulnerabilities=[FIXABLE | {"package": package}], allowed=[])
+    image_scan.judge(scan)
+    assert (scan.blocked == "vulnerability") is stops
+
+
 # -- A scanner that fails --------------------------------------------------------------------------------------------
 
 
@@ -320,6 +368,71 @@ def test_nothing_is_locked_or_open_during_a_scan(db_session, submit, faked) -> N
     assert open_during == [False] * 3
 
 
+def test_a_sifs_scan_says_nothing_about_a_copy(db_session, submit, worker, tools, registry, fake) -> None:
+    """The key is in a layer that a later one deletes, so the SIF doesn't have it and the copy's machine would."""
+    publish(registry, [layer(app__id_key=KEY), layer(**{"app__.wh.id_key": b""})])
+    worker.builder.sif = sif(tar(a=b"x"))
+    in_sif = submit("cloud")
+    assert worker.build(scan=False).ready
+    scan = worker.next()
+    assert scan.scanned_at == NOW and scan.layers_at is None and scan.blocked is None
+    worker.schedule(fake, "cloud")
+    assert in_sif.state is ComputeJobState.STARTING, in_sif.state_reason
+
+    job = submit()
+    assert worker.copy().state == IMPORT_FAILED
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.FAILED and "/app/id_key" in job.state_reason
+    assert _started(db_session) == 1
+
+
+def test_a_stored_copy_waits_for_a_scan_of_its_layers(db_session, submit, worker, registry, fake) -> None:
+    publish(registry, [layer(app__id_key=KEY), layer(**{"app__.wh.id_key": b""})])
+    worker.builder.sif = sif(tar(a=b"x"))
+    submit("cloud")
+    worker.build(scan=False)
+    worker.next()
+    job = submit()
+    assert worker.copy(scan=False).ready
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.QUEUED and "is scanning its image" in job.state_reason
+
+    assert worker.next(idle=False).layers_at == NOW
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.FAILED and _started(db_session) == 0
+
+
+@pytest.mark.parametrize("copy_first", [True, False])
+def test_a_sifs_rescan_doesnt_make_an_old_scan_of_the_layers_new(db_session, submit, faked, copy_first) -> None:
+    submit("cloud")
+    assert faked.build().ready
+    faked.now += image_scan.RESCAN_AFTER
+    if copy_first:
+        submit()
+        assert faked.copy(scan=False).ready
+        assert faked.next().layers_at == faked.now  # the copy goes before the SIF
+        assert faked.scanner.scans == ["layers", "layers"]
+        return
+    scan = faked.next()
+    assert scan.scanned_at == faked.now and scan.layers_at == NOW
+    submit()
+    faked.copy()
+    assert faked.scanner.scans == ["layers", "sif", "layers"]
+
+
+def test_a_job_on_a_sif_gets_its_scan_though_nobody_uses_the_copy(db_session, submit, faked, fake) -> None:
+    old = submit()
+    assert faked.copy(scan=False).ready
+    old.state = ComputeJobState.CANCELLED
+    db_session.commit()
+    job = submit("cloud")
+    assert faked.build(scan=False).ready
+    assert faked.next(idle=False) is not None
+    assert faked.scanner.scans == ["layers"]  # by the copy, which has every layer
+    faked.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+
+
 # -- Images from before the setting, and SIFs from definition files --------------------------------------------------
 
 
@@ -356,7 +469,9 @@ def test_a_stored_image_that_cant_be_scanned_fails_its_jobs_in_the_end(db_sessio
     job = submit()
     worker.copy(scan=False)
     for attempt in range(1, image_import.MAX_ATTEMPTS + 1):
-        assert worker.next().attempts == attempt
+        scan = worker.next()
+        assert (scan.attempts, scan.gave_up) == (attempt, attempt == image_import.MAX_ATTEMPTS)
+        assert "exit code 1" in scan.error
         assert worker.next() is None  # it waits
         if attempt < image_import.MAX_ATTEMPTS:
             worker.schedule(fake)
@@ -368,7 +483,143 @@ def test_a_stored_image_that_cant_be_scanned_fails_its_jobs_in_the_end(db_sessio
 
     tools.break_scans(False)
     worker.now += image_scan.FAILED_RETRY
-    assert worker.next().scanned_at == worker.now
+    scan = worker.next()
+    assert scan.scanned_at == worker.now
+    assert (scan.attempts, scan.gave_up, scan.error) == (0, False, None)
+
+
+def _tries_left(db_session, faked, left: int) -> None:
+    db_session.add(ImageScan(project_id=db_session.scalars(sa.select(ImageCopy.project_id)).one(), digest=DIGEST,
+                             created_at=NOW, attempts=image_import.MAX_ATTEMPTS - left))  # fmt: skip
+    db_session.commit()
+
+
+@pytest.mark.parametrize("ends", ["ready", "stopped"])
+def test_jobs_wait_while_the_last_try_runs(db_session, submit, faked, fake, ends) -> None:
+    job = submit()
+    assert faked.copy(scan=False).ready
+    _tries_left(db_session, faked, 1)
+    during = []
+
+    def meanwhile() -> None:
+        faked.schedule(fake)
+        during.append(job.state)
+        if ends == "stopped":
+            raise image_import.ImportStopped
+
+    faked.scanner.on_scan = meanwhile
+    faked.next()
+    assert during == [ComputeJobState.QUEUED]
+    faked.schedule(fake)
+    if ends == "ready":
+        assert job.state is ComputeJobState.STARTING, job.state_reason
+    else:  # given back, so there is still a last try
+        assert job.state is ComputeJobState.QUEUED
+        assert _scan_row(db_session).attempts == image_import.MAX_ATTEMPTS - 1
+
+
+def test_a_try_that_was_killed_counts(db_session, submit, faked, fake) -> None:
+    job = submit()
+    assert faked.copy(scan=False).ready
+    _tries_left(db_session, faked, 0)  # the last one began, and never ended
+    faked.schedule(fake)
+    assert job.state is ComputeJobState.QUEUED
+    scan = faked.next()
+    assert scan.gave_up and "stopped before it finished" in scan.error and faked.scanner.scans == []
+    faked.schedule(fake)
+    assert job.state is ComputeJobState.FAILED and "couldn't scan its image" in job.state_reason
+    assert faked.next() is None
+    faked.now += image_scan.FAILED_RETRY
+    assert faked.next().scanned_at == faked.now
+
+
+# -- The worker's disk -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("short", ["before", "in a tool", "in Krater"])
+def test_a_full_disk_uses_no_try_and_an_admin_is_told(
+    db_session, submit, worker, tools, fake, monkeypatch, short
+) -> None:
+    job = submit()
+    assert worker.copy(scan=False).ready
+    worker.scanner.prepare(worker.now)
+    if short == "before":
+        worker.settings = worker.settings.model_copy(update={"compute_image_work_min_free_gb": 10**6})
+    elif short == "in a tool":
+        worker.scanner.tool = replace(worker.scanner.tool, min_free_bytes=10**18)
+    else:
+
+        def full(*args) -> None:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(image_scanner, "lay_out", full)
+    for _ in range(image_import.MAX_ATTEMPTS + 1):
+        assert worker.next() is None
+        worker.now += image_import.NO_ROOM_RETRY
+    scan = _scan_row(db_session)
+    assert scan.attempts == 0 and scan.no_room and "disk" in scan.error
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.QUEUED and "no disk room to scan its image" in job.state_reason
+    said = ops_alerts._images_no_room(db_session, worker.settings, worker.now)
+    assert said.startswith("1 job image(s)") and "`image_scans.error`" in said
+    assert ops_alerts._images_no_room(db_session, worker.settings, worker.now + 2 * DAY) is None
+    off = worker.settings.model_copy(update={"compute_image_scans": False})
+    assert ops_alerts._images_no_room(db_session, off, worker.now) is None
+
+    monkeypatch.undo()
+    worker.settings = worker.settings.model_copy(update={"compute_image_work_min_free_gb": 0})
+    worker.scanner = FakeScanner()
+    assert not worker.next().no_room
+
+
+def test_a_full_disk_during_an_import_uses_no_try(submit, worker, tools) -> None:
+    submit()
+    worker.scanner.prepare(worker.now)
+    worker.scanner.tool = replace(worker.scanner.tool, min_free_bytes=10**18)
+    row = worker.copy()
+    assert row.state == IMPORT_PENDING and row.no_room and row.attempts == 0
+
+
+@pytest.mark.parametrize("provider", ["vast", "cloud"])
+def test_a_scan_asks_for_the_disk_it_needs(submit, faked, registry, monkeypatch, provider) -> None:
+    asked = []
+    monkeypatch.setattr(image_scan, "require_disk", lambda size, settings: asked.append(size))
+    submit(provider)
+    if provider == "vast":
+        faked.copy(scan=False)
+        need = 2 * sum(blob.size for blob in registry.images[PINNED].blobs)
+    else:
+        need = 3 * faked.build(scan=False).sif_bytes
+    faked.next()
+    assert asked == [need]
+
+
+# -- A config that is too big ----------------------------------------------------------------------------------------
+
+
+def test_a_config_that_is_too_big_is_never_fetched_or_tried_again(db_session, submit, worker, registry, fake) -> None:
+    manifest, blobs = manifest_of([layer(a=b"x")])
+    manifest["config"]["size"] = image_scanner.MAX_CONFIG_BYTES + 1
+    body = json.dumps(manifest).encode()
+    media_type = "application/vnd.oci.image.manifest.v1+json"
+    registry.images[PINNED] = PulledImage([PulledManifest(DIGEST, media_type, body)], [])
+    registry.blobs |= blobs
+    job = submit("cloud")
+    row = worker.build()
+    assert row.state == IMPORT_FAILED and row.attempts == 1 and "Its config has 8 MB" in row.error
+    assert ("blob", manifest["config"]["digest"]) not in registry.calls
+    worker.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.FAILED and "too big for Krater" in job.state_reason
+
+
+def test_a_stored_image_with_a_config_that_is_too_big_fails_at_once(submit, faked, fake, monkeypatch) -> None:
+    job = submit()
+    assert faked.copy(scan=False).ready
+    monkeypatch.setattr(image_scanner, "MAX_CONFIG_BYTES", 1)
+    scan = faked.next()
+    assert scan.gave_up and scan.attempts == 1 and "Its config has" in scan.error
+    faked.schedule(fake)
+    assert job.state is ComputeJobState.FAILED
 
 
 @pytest.mark.parametrize("content", [sif(tar(app__id_key=KEY)), sif(tar(packages=b"torch")), sif(tar(a=b"x"))])
@@ -428,7 +679,7 @@ def test_the_rescan_finds_what_the_database_learned_later(db_session, submit, wo
     queued = submit(name="queued")
 
     assert worker.next() is None  # its scan is new
-    _scan_row(db_session).scanned_at = worker.now - image_scan.RESCAN_AFTER
+    _scan_row(db_session).layers_at = worker.now - image_scan.RESCAN_AFTER
     (tools.work / image_scanner.DB_FOLDER).rename(tools.bin / "yesterdays")
     tools.publish([FIXABLE], worker.now)
     assert worker.next(idle=False) is None  # an import goes first
@@ -476,6 +727,30 @@ def test_a_sifs_rescan_keeps_what_its_layers_had(db_session, submit, faked) -> N
     scan = faked.next()
     assert faked.scanner.scans == ["layers", "sif"]
     assert scan.secrets == [warned] and scan.vulnerabilities == [FIXABLE] and scan.scanner == "Fake 2"
+
+
+@pytest.mark.parametrize("ran", [True, False])
+def test_a_first_scan_that_blocks_an_image_that_jobs_used_tells_an_admin(db_session, submit, faked, ran) -> None:
+    job = submit()
+    assert faked.copy(scan=False).ready
+    job.attempts = int(ran)
+    db_session.commit()
+    faked.scanner.findings = Findings([SECRET_FOUND], [], "Fake 1")
+    assert faked.next().blocked
+    assert (ops_alerts._images_blocked(db_session, faked.settings, faked.now) is not None) is ran
+
+
+def test_a_key_in_an_image_that_was_blocked_already_tells_an_admin(db_session, submit, faked) -> None:
+    submit()
+    assert faked.copy(scan=False).ready
+    faked.scanner.findings = Findings([], [FIXABLE], "Fake 1")
+    assert faked.next().blocked_later_at is None
+    faked.now += image_scan.RESCAN_AFTER
+    assert faked.next().blocked_later_at is None  # the same as before
+    faked.now += image_scan.RESCAN_AFTER
+    faked.scanner.findings = Findings([SECRET_FOUND], [FIXABLE], "Fake 1")
+    assert faked.next().blocked_later_at == faked.now
+    assert ops_alerts._images_blocked(db_session, faked.settings, faked.now) is not None
 
 
 def test_a_finished_projects_images_arent_scanned_again(db_session, submit, faked, project) -> None:

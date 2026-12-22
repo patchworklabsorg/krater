@@ -357,27 +357,36 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 | Finding | What it does |
 | --- | --- |
 | A private key, in any layer, or in the image's settings and build steps | Blocks. Nobody can allow it: the machine's host would read it |
+| A private key in a folder of tests, examples, documentation or installed packages (`is_sample`) | Warns. Many base images have such keys. Only the folder counts: `/root/.ssh/deploy-test.pem` blocks |
 | Another secret (a token, a password) | Warns |
 | A high or critical vulnerability that an update fixes | Blocks |
+| The same in a package with only the kernel's headers (`linux-libc-dev`, `KERNEL_HEADERS`) | Warns. Nothing runs them, and the machine has a kernel of its own |
 | A high or critical vulnerability with no fix | Warns |
+
+`image_scan.blocks` is the one place that decides between the two.
 
 - **What is scanned.** The layers of a Docker image, each on its own, so a key that a later layer deletes is found. A SIF
   has only the last state, so the layers are scanned before the SIF is built, and the SIF is built from exactly the
   manifest that was scanned. A copy is scanned after its layers are stored and before it is ready. A SIF from a
   definition file is scanned as it is (`Scanner.scan_sif`): what `%post` made and deleted again is not in it. An
   uploaded SIF will use the same function (#147).
-- **The result** is one `ImageScan` for each project and digest, and later jobs on the digest use it. It holds the kind
+- **The result** is one `ImageScan` for each project and digest, and later jobs on the digest use it. One rule keeps
+  copies and SIFs apart: a private copy starts no job, and is not made, on a result from a SIF alone, since its machine
+  gets the deleted files too (`layers_at`). It holds the kind
   and the path of each secret, never the secret, with the scanner's version and the date of its database.
 - **A blocked image** fails its import after one try, and its jobs, with a message that names the paths or packages. No
   admin is alerted.
 - **A scan that doesn't finish is a failed try**, never a clean scan. The import tries again as after any error.
 - **Images stored before scans were turned on**, and new SIFs from definition files, get their first scan from the same
   worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
-  hour. After the fifth failed try, jobs on the image fail and the alert "Scanning a stored job image failed" opens.
-  Krater then tries it once a day.
+  hour. When the fifth try has failed, jobs on the image fail and the alert "Scanning a stored job image failed" opens
+  (the error is in `image_scans`). Until that try ends, jobs wait. Krater then tries it once a day.
+- **A full disk.** A scan asks for free space first: twice the compressed layers, or three times the SIF. Without it, or
+  when the disk fills up during the scan, no try is used. The job's page says why it waits, the alert "Job images wait
+  for room in the storage" opens, and Krater tries again after 15 minutes.
 - **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, at most one image an
-  hour, and only when no import waits. If it blocks an image that jobs could run, the alert "Stored job images have new
-  findings that block jobs" opens for 7 days. A job that has a machine goes on. One
+  hour, and only when no import waits. If a scan blocks an image that jobs ran or could run, or finds a private key in a
+  blocked one, the alert "Stored job images have new findings that block jobs" opens for 7 days. A job that has a machine goes on. One
   that is queued, or that loses its machine, fails. So 168 images are the most that get a scan every week.
 - **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay.
 
@@ -417,24 +426,31 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 (`.tar.gz`, `.zip`) or another binary file: any file with a control character in its first 300 bytes. A key in another
 form than PEM, PGP or PuTTY text, such as DER or a Java key store. Anything a job downloads when it runs.
 
-**Measured** on 2026-12-22, in the import worker's container on an arm64 Mac, with 2 GB of memory and 1 CPU:
+**Measured** on 2026-12-22, in the import worker's container on an arm64 Mac, with 2 GB of memory and 1 CPU. "Blocks"
+is the number of vulnerabilities that would block the image. No image has a private key that blocks:
 
-| Image | Compressed | Time | Trivy's memory | Work disk besides the layers | Fixable / unfixable |
-| --- | --- | --- | --- | --- | --- |
-| `python:3.12-slim` | 0.05 GB | 1 s | 34 MB | 0 | 0 / 53 |
-| `python:3.12` | 0.43 GB | 6 s | 111 MB | 0 | 0 / 372 |
-| `tensorflow/tensorflow:latest` | 0.64 GB | 9 s | 128 MB | 0.5 GB | 1 / 895 |
-| `quay.io/jupyter/scipy-notebook:latest` | 1.36 GB | 86 s | 319 MB | 3.5 GB | 2 / 516 |
-| `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` | 4.22 GB | 74 s | 229 MB | 2.0 GB | 1188 / 887 |
+| Image | Compressed | Time | With a fix | In kernel headers | Blocks | No fix | Private keys (all samples) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ubuntu:24.04` | 0.03 GB | 1 s | 2 | 0 | 2 | 0 | 0 |
+| `node:22-slim` | 0.08 GB | 3 s | 36 | 0 | 36 | 13 | 0 |
+| `golang:1.25` | 0.32 GB | 12 s | 660 | 492 | 168 | 151 | 3 |
+| `rocker/r-ver:latest` | 0.44 GB | 8 s | 7 | 0 | 7 | 510 | 0 |
+| `nvidia/cuda:12.8.1-base-ubuntu24.04` | 0.10 GB | 2 s | 20 | 0 | 20 | 0 | 0 |
+| `continuumio/miniconda3:latest` | 0.32 GB | 13 s | 148 | 0 | 148 | 108 | 0 |
+| `python:3.12` | 0.43 GB | 14 s | 0 | 0 | 0 | 372 | 0 |
+| `tensorflow/tensorflow:latest` | 0.64 GB | 31 s | 1 | 0 | 1 | 895 | 0 |
+| `quay.io/jupyter/scipy-notebook:latest` | 1.36 GB | 122 s | 2 | 0 | 2 | 516 | 4 |
+| `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` | 4.22 GB | 69 s | 1189 | 1115 | 74 | 887 | 0 |
+
+Trivy itself took 34 to 319 MB of memory, and up to 3.5 GB of work disk besides the layers (the Jupyter image).
 
 The container reached its 2 GB with the page cache, which the kernel gives back. The database takes about 10 s and 111 MB
 of memory to fetch, and 2 GB of disk, or 4 GB while a new one replaces it. All layers of an image are on the work disk at
 once during its scan, and an image for a SIF is downloaded twice: for the scan, and by `apptainer`.
 
-**Before turning scans on.** Expect many images to be blocked. On that day the current `ubuntu:24.04`, `node:22-slim`,
-`golang:1.25`, `nvidia/cuda:12.8.1-base-ubuntu24.04` and `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime`, which the job
-form suggests, all had fixable high or critical findings. 1115 of the last one's 1188 are in `linux-libc-dev`, the
-kernel's headers, which nothing runs. Decide first what to do about those.
+**Before turning scans on.** Expect many images to be blocked: 9 of these 10 were on that day, with the current tags,
+and one of them is the image that the job form suggests. Decide first whether a vulnerability with a fix blocks or only
+warns (`image_scan.blocks`).
 
 ### Deleting images
 
@@ -472,7 +488,7 @@ service of their own count for their projects too, but not in the total that is 
 - Measure the upload link and set `KRATER_COMPUTE_IMAGE_MAX_PULLS`.
 - Check the host names, and run the staging check ([Private pulls](#private-pulls)).
 - Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too. The check
-  also fetches the scanner's database (4 GB of work disk for a moment).
+  also tries the scanner if scans are on, and fetches its database (4 GB of work disk for a moment).
 - Keep `KRATER_COMPUTE_IMAGE_IMPORTS` and the storage settings for images the same for the portal and both workers.
 
 ### Upgrading with imports already on

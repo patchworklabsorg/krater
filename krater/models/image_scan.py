@@ -36,11 +36,15 @@ class ImageScan(UUIDPrimaryKeyMixin, Base):
     # The last scan that finished, and the scanner's version with its database's date. Empty: no scan has finished yet.
     scanned_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     scanner: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
+    # The last one that saw every layer, as a private copy needs: a SIF doesn't have what a later layer deleted.
+    layers_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # As in `krater.compute.image_scanner.Findings`.
     secrets: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     vulnerabilities: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    left_out: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     blocked: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
-    # When a later scan blocked an image that jobs could run before. The admin alert is about these.
+    # When a scan blocked an image that jobs could run or had run, or found a key in a blocked one. The admin alert is
+    # about these.
     blocked_later_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # The vulnerabilities an admin allowed, each "id package", with who and why. One found later is not among them.
     allowed: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
@@ -53,6 +57,12 @@ class ImageScan(UUIDPrimaryKeyMixin, Base):
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     tried_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     next_try_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # The last of these tries ended: jobs on an image that was never scanned fail.
+    gave_up: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # The worker's disk has no room for the scan. That is no failed try.
+    no_room: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # Why the last try didn't finish, for admins. Krater's own words, with nothing from the image.
+    error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
     def __repr__(self) -> str:
         return f"<ImageScan {self.digest} {self.blocked or 'not blocked'}>"

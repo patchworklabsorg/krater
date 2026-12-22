@@ -78,6 +78,8 @@ IMAGE_IMPORT_LONGEST = timedelta(hours=7)
 #: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
 #: scans.
 IMAGE_SCANS_LONGEST = timedelta(hours=6)
+#: A scan that waits for disk space is tried again within this time (`krater.compute.image_scan`).
+NO_ROOM_WINDOW = timedelta(days=1)
 #: A stored image that a later scan blocked keeps its alert open this long, unless an admin allows it.
 BLOCKED_LATER_WINDOW = timedelta(days=7)
 #: Charges for machines Krater never rented (`krater.compute.reconcile`) keep their alert open this long.
@@ -404,8 +406,9 @@ def _result_archive_waiting(session: Session) -> str | None:
     )
 
 
-def _images_no_room(session: Session, settings: Settings) -> str | None:
-    """Job images that wait for space in the storage (`krater.compute.image_room`), and that a queued job needs."""
+def _images_no_room(session: Session, settings: Settings, now: datetime) -> str | None:
+    """Job images that wait for space in the storage (`krater.compute.image_room`), and that a queued job needs, and
+    stored ones that the import worker's disk has no space to scan."""
     if not settings.compute_image_imports:
         return None
     waiting = sum(
@@ -420,18 +423,22 @@ def _images_no_room(session: Session, settings: Settings) -> str | None:
         )
         for model, column in ((ImageImport, ComputeJob.image_import_id), (ImageCopy, ComputeJob.image_copy_id))
     )
+    if settings.compute_image_scans:
+        # A try sets it again each time, so an old one is of an image that is gone.
+        tried = sa.and_(ImageScan.no_room, ImageScan.tried_at >= now - NO_ROOM_WINDOW)
+        waiting += session.scalar(sa.select(sa.func.count()).select_from(ImageScan).where(tried))
     if not waiting:
         return None
     return (
         f"{waiting} job image(s) wait for room, and so do their jobs. Images stop before the storage is full, so "
         "running jobs still save their work. Make the storage (or the import worker's disk) bigger or delete files, "
         "and check that Krater knows its size (KRATER_COMPUTE_STORE_CAPACITY_GB). The sizes are in "
-        "`image_imports.error` and `image_copies.error`."
+        "`image_imports.error`, `image_copies.error` and `image_scans.error`."
     )
 
 
 def _images_blocked(session: Session, settings: Settings, now: datetime) -> str | None:
-    """Images that jobs could run, until a later scan found something in them (`krater.compute.image_scan`)."""
+    """Images that jobs could run or had run, until a scan found something in them (`krater.compute.image_scan`)."""
     if not settings.compute_image_scans:
         return None
     blocked = session.scalar(
@@ -447,8 +454,8 @@ def _images_blocked(session: Session, settings: Settings, now: datetime) -> str 
     if not blocked:
         return None
     return (
-        f"{blocked} image(s) that jobs ran before. Running jobs go on, and new ones fail. What was found is in "
-        "`image_scans`."
+        f"{blocked} image(s) that jobs ran, or could run, before. Running jobs go on, and new ones fail. What was "
+        "found is in `image_scans`."
     )
 
 
@@ -496,7 +503,7 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "credit_out", _credit_out(session), now=now)
     _set_condition(session, "store_full", _store_full(session, settings), now=now)
     _set_condition(session, "result_archive_waiting", _result_archive_waiting(session), now=now)
-    _set_condition(session, "images_no_room", _images_no_room(session, settings), now=now)
+    _set_condition(session, "images_no_room", _images_no_room(session, settings, now), now=now)
     _set_condition(session, "images_blocked", _images_blocked(session, settings, now), now=now)
     _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
