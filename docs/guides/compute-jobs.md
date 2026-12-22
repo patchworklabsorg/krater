@@ -938,9 +938,9 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--expires 12h` | Cancel a limit order that hasn't started within this long (`90m`, `12h`, `2d`) |
 | `--target $/h --max $/h` | A target-and-max order |
 | `--on-demand` | Rent on demand: nobody can take the machine |
-| `--max-wait MIN`, `--on-max-wait` | How long to wait, then `keep_waiting`, `raise_bid`, `on_demand` or `cancel` |
+| `--max-wait 12h`, `--on-max-wait` | How long to wait (`90m`, `12h`, `2d`, or minutes), then `keep_waiting`, `raise_bid`, `on_demand` or `cancel` |
 | `--on-outbid move\|hold` | When outbid for a while: move, or hold the machine (limit orders hold) |
-| `--max-runtime MIN` | 480 by default |
+| `--max-runtime 8h` | Stop it after running this long (`90m`, `8h`, `2d`, or minutes); 8 hours by default |
 | `--data-in GB`, `--data-out GB` | Your data transfer estimate |
 | `--confirm-transfer-cost` | Queue without asking, even if transfer could cost a large share of the budget |
 | `--estimate` | Say what the job may cost and queue nothing |

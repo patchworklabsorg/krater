@@ -50,22 +50,35 @@ def _json(response: httpx.Response, what: str) -> dict:
 
 
 class _LoopbackServer:
-    """Receives Weave's redirect on 127.0.0.1:<free port>/callback, once."""
+    """Receives Weave's redirect on 127.0.0.1:<free port>/callback. Browsers also ask for other things there (an icon,
+    a connection opened ahead and never used), which must not end the wait."""
 
     def __init__(self) -> None:
         self.code: str | None = None
         self.state: str | None = None
+        self.refused = False
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 5  # a connection that never asks for anything
+
             def do_GET(self) -> None:
-                query = parse_qs(urlparse(self.path).query)
+                url = urlparse(self.path)
+                query = parse_qs(url.query)
+                if url.path != "/callback" or not ("code" in query or "error" in query):
+                    self.send_error(404)
+                    return
                 outer.code = (query.get("code") or [None])[0]
                 outer.state = (query.get("state") or [None])[0]
+                outer.refused = outer.code is None
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(b"Signed in to Krater. You can close this tab.")
+                self.wfile.write(
+                    b"Weave didn't sign you in. Close this tab and run krater login again."
+                    if outer.refused
+                    else b"Signed in to Krater. You can close this tab."
+                )
 
             def log_message(self, *args) -> None:
                 pass
@@ -74,10 +87,17 @@ class _LoopbackServer:
         self.redirect_uri = f"http://127.0.0.1:{self._server.server_port}/callback"
 
     def wait(self, timeout: float) -> tuple[str | None, str | None]:
-        thread = threading.Thread(target=self._server.handle_request, daemon=True)
-        self._server.timeout = timeout
+        deadline = time.monotonic() + timeout
+        self._server.timeout = 1
+
+        def serve() -> None:
+            while self.code is None and not self.refused and time.monotonic() < deadline:
+                self._server.handle_request()
+
+        thread = threading.Thread(target=serve, daemon=True)
         thread.start()
-        thread.join(timeout + 1)
+        while thread.is_alive() and time.monotonic() < deadline + 1:
+            thread.join(0.5)  # short waits, so Ctrl+C works on Windows
         self._server.server_close()
         return self.code, self.state
 
@@ -123,6 +143,8 @@ def login(
             pass
     if loopback is not None:
         code, returned_state = loopback.wait(LOOPBACK_WAIT_SECONDS)
+        if loopback.refused:
+            raise AuthError("Weave didn't sign you in. Run `krater login` to try again.")
         if code is None:
             raise AuthError("No sign-in arrived. Try `krater login --no-browser`.")
         if returned_state != state:
@@ -237,7 +259,7 @@ def current(*, http: httpx.Client) -> dict:
     """The stored sign-in, refreshed if its access token is about to expire."""
     creds = store.load()
     if creds is None:
-        raise AuthError("Not signed in. Run `krater login --url https://<your Krater>`.")
+        raise AuthError("Not signed in. Run `krater login`.")
     if creds.get("expires_at", 0) - REFRESH_MARGIN_SECONDS < time.time():
         creds = refresh(creds, http=http)
     return creds

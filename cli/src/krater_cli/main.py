@@ -80,7 +80,7 @@ def _duration(text: str) -> int:
     number, unit = (cleaned[:-1], units[cleaned[-1]]) if cleaned[-1:] in units else (cleaned, 1)
     try:
         minutes = int(Decimal(number) * unit)
-    except InvalidOperation:
+    except (InvalidOperation, ValueError, OverflowError):  # "nan" and "inf" are numbers to Decimal
         raise argparse.ArgumentTypeError(f"{text!r} isn't a duration such as 90m, 12h or 2d") from None
     if minutes < 1:
         raise argparse.ArgumentTypeError("give at least a minute")
@@ -116,7 +116,7 @@ def _positive(text: str) -> float:
         value = float(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} isn't a number") from None
-    if value <= 0:
+    if not 0 < value < float("inf"):
         raise argparse.ArgumentTypeError("must be above zero")
     return value
 
@@ -181,14 +181,21 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         metavar="DURATION",
         help="cancel it if it hasn't started within this long (90m, 12h, 2d)",
     )
-    parser.add_argument("--max-wait", type=int, help="minutes to wait for the target price (default 720)")
+    parser.add_argument(
+        "--max-wait", type=_duration, metavar="DURATION", help="how long to wait for the target price (default 12h)"
+    )
     parser.add_argument("--on-max-wait", choices=ESCALATIONS, help="then what (default keep_waiting)")
     parser.add_argument(
         "--on-outbid",
         choices=OUTBID,
         help="when outbid for a while: move to another machine, or hold this one (default: hold with --limit)",
     )
-    parser.add_argument("--max-runtime", type=int, help="minutes (default 480)")
+    parser.add_argument(
+        "--max-runtime",
+        type=_duration,
+        metavar="DURATION",
+        help="stop it after running this long: 90m, 8h, 2d, or minutes (default 8h)",
+    )
     parser.add_argument(
         "--provider",
         metavar="NAME",
@@ -374,7 +381,9 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--project", help="the project the sweep is in")
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
-    limits.add_argument("--max-runtime", type=int, metavar="MINUTES", help="minutes of running (1 to 10080)")
+    limits.add_argument(
+        "--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes (at most 7d)"
+    )
     limits.add_argument(
         "--max-spend", metavar="DOLLARS", help="stop it once it has cost this much; `none` removes the cap"
     )
@@ -493,9 +502,10 @@ def _parser() -> argparse.ArgumentParser:
 def _table(rows: list[list[str]], say: Callable[[str], None]) -> None:
     if not rows:
         return
-    widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
+    rows = [[follow.clean(str(cell)).replace("\n", " ") for cell in row] for row in rows]  # names teammates typed
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
-        say("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip())
+        say("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip())
 
 
 def _checked_at(prices: list[dict]) -> str:
@@ -712,6 +722,14 @@ def _live_price(krater: Krater, live: dict | None, *, sleep: Callable[[float], N
     return live
 
 
+def _may_have_arrived(exc: Exception) -> bool:
+    """Whether a submit that failed with `exc` could still have been queued: Krater got it, or may have, and its
+    answer was lost."""
+    if isinstance(exc, KraterError):
+        return exc.status in (502, 504)
+    return not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+
+
 def _queue(
     krater: Krater,
     path: str,
@@ -752,14 +770,29 @@ def _queue(
         return 0
     confirm = bool(args.confirm_transfer_cost)
     queued: list[tuple[dict, dict]] = []
+
+    def submit(body: dict) -> dict:
+        try:
+            return krater.post(path, {**body, "confirm_transfer_cost": True} if confirm else body)
+        except (KraterError, httpx.HTTPError) as exc:
+            if isinstance(exc, KraterError) and exc.confirm == "confirm_transfer_cost" and not confirm:
+                raise  # only a question
+            if queued:
+                say(f"Queued {len(queued)} of {len(runs)} jobs before Krater refused {body['name']}:")
+                _say_queued(queued, say)
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    f"Krater didn't answer, so {body['name']} may or may not be queued. Before you submit it again, "
+                    f"look for it: krater jobs {short(path.split('/')[2])}",
+                    status=1,
+                ) from exc
+            raise
+
     for body, variables in runs:
         try:
-            job = krater.post(path, {**body, "confirm_transfer_cost": True} if confirm else body)
+            job = submit(body)
         except KraterError as exc:
             if exc.confirm != "confirm_transfer_cost" or confirm:
-                if queued:
-                    say(f"Queued {len(queued)} of {len(runs)} jobs before Krater refused {body['name']}:")
-                    _say_queued(queued, say)
                 raise
             say(str(exc) + (f" (each of the {len(runs)} jobs)" if len(runs) > 1 else ""))
             try:
@@ -770,7 +803,7 @@ def _queue(
                 say("Not queued. --confirm-transfer-cost queues it without asking.")
                 return 1
             confirm = True
-            job = krater.post(path, {**body, "confirm_transfer_cost": True})
+            job = submit(body)
         if body.get("smoke_minutes") and not job.get("smoke_minutes"):
             # A Krater from before smoke tests ignores the field and would run the whole job: take it back at once.
             krater.post(f"/jobs/{job['id']}/cancel")
@@ -1010,7 +1043,6 @@ def _project_env_names(http: httpx.Client, project: str, say: Callable[[str], No
     say(f"Running without the project's secrets: couldn't read their names, as {why.rstrip('.')}.")
     say("A job that needs one reads it from your environment here: set it before krater run.")
     return []
-    return [s["name"] for s in data["secrets"]]
 
 
 def _run_here(
@@ -1346,8 +1378,12 @@ def run(
         )
     elif args.command == "show":
         job = krater.get(f"/jobs/{resolve.resolve_job(krater, args.job)}")
+        printed = say
 
         def render() -> None:
+            def say(text: str) -> None:
+                printed(follow.clean(text))  # its name, image and events hold what a teammate or the job wrote
+
             say(
                 f"{job['name']} ({job['kind']}): {job['state']}"
                 + (f" - {job['state_reason']}" if job["state_reason"] else "")
@@ -1652,7 +1688,7 @@ def run(
             if args.file == "-":
                 text = sys.stdin.read()
             else:
-                with open(args.file, encoding="utf-8") as handle:
+                with open(args.file, encoding="utf-8-sig", errors="replace") as handle:  # Notepad may write a BOM
                     text = handle.read()
         else:
             text = args.message
@@ -1871,8 +1907,8 @@ def _download_workspace(
             if refused is not None:
                 refused.raise_for_status()
             _set_mode_and_time(target, entry)
-        except OSError as exc:
-            say(f"{label}  failed: {exc.strerror or exc}")
+        except (OSError, httpx.HTTPError) as exc:  # one file's trouble must not cost the others
+            say(f"{label}  failed: {_file_trouble(exc)}")
             failed += 1
             continue
         fetched += 1
@@ -2113,7 +2149,14 @@ def _put(http: httpx.Client, url: str, handle, offset: int, length: int) -> str:
     """PUT `length` bytes of `handle` from `offset` to a presigned URL (at most one 64 MB part, so it's read whole).
     Returns the ETag storage answers with."""
     handle.seek(offset)
-    response = http.put(url, content=handle.read(length), timeout=httpx.Timeout(300, connect=10))
+    piece = handle.read(length)
+    response = _storage_patiently(lambda: http.put(url, content=piece, timeout=httpx.Timeout(300, connect=10)))
+    if response.status_code == 403:
+        raise KraterError(
+            "Storage refused the upload (403): an upload has an hour, and this one may have run out. Send it over a "
+            "faster connection, or split the file.",
+            status=403,
+        )
     if response.status_code >= 300:
         raise KraterError(
             f"Storage refused the upload ({response.status_code}); try again.", status=response.status_code
@@ -2121,8 +2164,37 @@ def _put(http: httpx.Client, url: str, handle, offset: int, length: int) -> str:
     return response.headers.get("ETag", "")
 
 
+#: Pauses before each new try when storage, or the connection to it, fails for a moment.
+STORAGE_PAUSES = (1.0, 3.0, 8.0)
+
+
+def _storage_patiently(send: Callable[[], httpx.Response | None]) -> httpx.Response | None:
+    """`send`, tried again after `STORAGE_PAUSES` when the connection failed or storage answered 429 or 5xx. Sending
+    or fetching the same bytes twice does no harm."""
+    for pause in STORAGE_PAUSES:
+        try:
+            response = send()
+        except httpx.TransportError:
+            pass
+        else:
+            if response is None or not (response.status_code == 429 or response.status_code >= 500):
+                return response
+        time.sleep(pause)
+    return send()
+
+
+def _file_trouble(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPError):
+        return _unreachable(exc)
+    return getattr(exc, "strerror", None) or str(exc)
+
+
 def _fetch(http: httpx.Client, url: str, target: str) -> httpx.Response | None:
     """Download `url` into `target` (via a .partial file). Returns the response if it was refused, else None."""
+    return _storage_patiently(lambda: _fetch_once(http, url, target))
+
+
+def _fetch_once(http: httpx.Client, url: str, target: str) -> httpx.Response | None:
     partial = target + ".partial"
     try:
         with http.stream("GET", url) as response:  # a presigned URL: no Krater sign-in goes with it
@@ -2181,8 +2253,8 @@ def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Na
                 refused = _fetch(http, again["url"], target)
             if refused is not None:
                 refused.raise_for_status()
-        except OSError as exc:
-            say(f"{label}  failed: {exc.strerror or exc}")
+        except (OSError, httpx.HTTPError) as exc:  # one file's trouble must not cost the others
+            say(f"{label}  failed: {_file_trouble(exc)}")
             failed += 1
             continue
         say(f"{label}  ({_size(file['size_bytes'])})")
@@ -2263,10 +2335,10 @@ def _job_facts(job: dict) -> dict:
     started, ended = job.get("started_at"), job.get("ended_at")
     runtime = "-"
     if started:
-        from datetime import UTC, datetime
+        from datetime import datetime, timezone
 
         begin = datetime.fromisoformat(started)
-        finish = datetime.fromisoformat(ended) if ended else datetime.now(UTC)
+        finish = datetime.fromisoformat(ended) if ended else datetime.now(timezone.utc)
         minutes = max(0, int((finish - begin).total_seconds() // 60))
         runtime = f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
     machine = job.get("machine") or {}
@@ -2318,25 +2390,56 @@ def _best(part: dict) -> int:
     return part["charged_microusd"] if part["charged_microusd"] is not None else part["estimate_microusd"]
 
 
+#: The option behind a field Krater refuses, where the two names differ enough to leave someone looking.
+FIELD_OPTIONS = {
+    "provider": "--provider",
+    "gpu_names": "--gpu",
+    "num_gpus": "--gpus",
+    "min_gpu_ram_gb": "--min-vram",
+    "cpu_cores": "--cores",
+    "memory_gb": "--memory",
+    "disk_gb": "--disk",
+    "limit_usd_per_hour": "--limit",
+    "target_usd_per_hour": "--target",
+    "max_usd_per_hour": "--max",
+    "max_runtime_minutes": "--max-runtime",
+    "max_wait_minutes": "--max-wait",
+    "max_spend_cents": "--max-spend",
+    "smoke_minutes": "--smoke-minutes",
+    "checkpoint_upload_minutes": "--checkpoint-upload",
+    "data_in_gb": "--data-in",
+    "data_out_gb": "--data-out",
+    "inputs": "--input",
+}
+
+
 def report(exc: Exception) -> int:
     """Say what went wrong on stderr, in a line a member can act on. Returns the exit code."""
     if isinstance(exc, KraterError):
         print(f"krater: {exc}", file=sys.stderr)
         for field, problem in exc.fields.items():
-            print(f"  {field}: {problem}", file=sys.stderr)
+            print(f"  {FIELD_OPTIONS.get(field, field)}: {problem}", file=sys.stderr)
     elif isinstance(exc, httpx.HTTPError):
         print(f"krater: {_unreachable(exc)}", file=sys.stderr)
+    elif isinstance(exc, EOFError):
+        print("krater: that needs an answer, and nothing is typing here.", file=sys.stderr)
+    elif isinstance(exc, OSError) and exc.filename:
+        print(f"krater: {exc.filename}: {exc.strerror or exc}", file=sys.stderr)
     else:  # AuthError, ResolveError
         print(f"krater: {exc}", file=sys.stderr)
     return 1
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows console or a redirect may not know a character in a title or a log: show "?" rather than crash.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     # A change (stop, cancel, submit) checks you with Weave first, up to four calls of 10 s each when Weave is slow.
     with httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0)) as http:
         try:
             code = run(sys.argv[1:] if argv is None else argv, http=http)
-        except (auth.AuthError, ResolveError, KraterError, httpx.HTTPError) as exc:
+        except (auth.AuthError, ResolveError, KraterError, httpx.HTTPError, OSError, EOFError) as exc:
             code = report(exc)
         except KeyboardInterrupt:
             code = INTERRUPTED
