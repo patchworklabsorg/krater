@@ -61,3 +61,25 @@ def test_only_reviewers_get_the_reviews_link(client: TestClient, login_as, submi
     assert link in client.get("/").text
     assert link in client.get("/gallery").text  # a page that never loads the user remembers it
     assert '<a class="back-link" href="/reviews">' in client.get(f"/projects/{project.id}").text
+
+
+def test_the_decision_shows_what_it_turns_on_and_folds_the_rare_choices(
+    client: TestClient, login_as, submitted_project
+) -> None:
+    project = submitted_project(login_as(MEMBER_SUB))
+    login_as(REVIEWER_SUB)
+    page = client.get(f"/projects/{project.id}").text
+    card = page[page.index('id="decision"') : page.index('id="team"')]
+    assert "Asks for" in card and "Approvals" in card
+    assert "<details open" not in card.replace(' class="estimator__more"', "").replace(' class="decision__reject"', "")
+    refused = client.post(
+        f"/projects/{project.id}/review",
+        data={
+            "decision": "reject",
+            "reason": "",
+            "csrf_token": page.split('name="csrf_token" value="')[1].split('"')[0],
+        },
+    )
+    assert '<details class="decision__reject" open>' in refused.text
+    login_as(MEMBER_SUB)
+    assert 'id="decision"' not in client.get(f"/projects/{project.id}").text
