@@ -1,7 +1,7 @@
 """add image_imports and compute_jobs.image_import_id: the SIF built from a job's image
 
 Revision ID: d4a9e2c7f1b3
-Revises: c8e1f4a7b2d6
+Revises: d4a7c2e9b1f3
 Create Date: 2026-12-21 14:00:00.000000
 
 See krater.compute.image_import and docs/compute/images.md "One image for every provider". The previous release
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d4a9e2c7f1b3"
-down_revision: str | Sequence[str] | None = "c8e1f4a7b2d6"
+down_revision: str | Sequence[str] | None = "d4a7c2e9b1f3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
