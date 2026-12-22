@@ -379,7 +379,43 @@ def _refuse(slack: Slack, *slack_ids: str) -> None:
         slack.fails[slack_id] = SlackRequestFailedError("no", code="channel_not_found", refused=True)
 
 
-def test_a_team_slack_refuses_entirely_uses_up_nothing_and_holds_up_nobody(
+def test_a_team_slack_refuses_entirely_waits_a_week_and_reaches_the_maximum(
+    db_session: Session, idle_draft, send, slack: Slack
+) -> None:
+    project = idle_draft()
+    _refuse(slack, LEAD)
+
+    runs = {day: send(NOW + day * DAY) for day in range(30)}
+
+    assert [day for day, result in runs.items() if result.reminded] == [0, 7, 14]
+    assert all(result.problems == [] for result in runs.values())
+    assert [(row.project_id, row.number, row.delivered) for row in reminders(db_session)] == [
+        (project.id, number, 0) for number in (1, 2, 3)
+    ]
+
+
+def test_teams_slack_always_refuses_dont_starve_the_others(
+    idle_draft,
+    send,
+    slack: Slack,
+    builder: Actor,  # noqa: F811
+) -> None:
+    for days in (50, 40, 30, 20):
+        idle_draft(days)
+    idle_draft(10, actor=builder)
+    _refuse(slack, LEAD)
+
+    results = [send(NOW + hours * timedelta(hours=1), limit=2) for hours in range(3)]
+
+    assert slack.to == [BUILDER]
+    assert [result.problems for result in results] == [[], [], []]
+
+
+def _refuse_with(slack: Slack, slack_id: str, code: str) -> None:
+    slack.fails[slack_id] = SlackRequestFailedError("no", code=code, refused=True)
+
+
+def test_an_error_krater_doesnt_know_ends_that_team_and_the_run_goes_on(
     db_session: Session,
     idle_draft,
     send,
@@ -387,33 +423,77 @@ def test_a_team_slack_refuses_entirely_uses_up_nothing_and_holds_up_nobody(
     builder: Actor,  # noqa: F811
 ) -> None:
     idle_draft(30)
-    other = idle_draft(20, actor=builder)
-    _refuse(slack, LEAD)
+    idle_draft(20, actor=builder)
+    _refuse_with(slack, LEAD, "something_new")
 
-    result = send(limit=1)
+    result = send()
 
-    assert (result.reminded, result.messages, result.problems) == (1, 1, [])
-    assert [row.project_id for row in reminders(db_session)] == [other.id]
-
-
-def test_slack_refusing_every_team_is_a_problem(db_session: Session, idle_draft, send, slack: Slack) -> None:
-    for days in (30, 20, 10):
-        idle_draft(days)
-    _refuse(slack, LEAD)
-
-    assert send().problems == ["Slack refused every member of 3 teams and took no message"]
-    assert reminders(db_session) == []
+    assert slack.to == [BUILDER]
+    assert (result.reminded, result.messages) == (2, 1)
+    assert result.problems == ["Slack refused a message (something_new)"]
+    assert [row.delivered for row in reminders(db_session)].count(0) == 1
+    assert send(NOW + timedelta(hours=1)) == draft_reminders.Result()  # not tried again at each run
 
 
-def test_refused_teams_have_a_limit_a_run(idle_draft, send, slack: Slack) -> None:
-    for days in (30, 20, 10):
-        idle_draft(days, repo_url=REPO)
-    _refuse(slack, LEAD)
-    asked = []
+@pytest.mark.parametrize(("codes", "messages"), [(("new_one", "new_one"), 0), (("new_one", "another"), 1)])
+def test_a_second_team_with_the_same_unknown_error_stops_the_run(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    make_actor,
+    weave,
+    builder: Actor,  # noqa: F811
+    codes: tuple[str, str],
+    messages: int,
+) -> None:
+    for n, code in enumerate(codes):
+        member = make_actor(groups=frozenset({GROUP_MEMBER}))
+        say(weave, member, slack_id=f"U20{n}")
+        idle_draft(40 - n, actor=member)
+        _refuse_with(slack, f"U20{n}", code)
+    idle_draft(10, actor=builder)
 
-    send(repository=lambda url: asked.append(url) or Access(NOT_CHECKED), limit=1)
+    result = send()
 
-    assert len(asked) == 2
+    assert result.messages == messages
+    assert len(result.problems) == 2
+    assert len(reminders(db_session)) == 2 + messages
+
+
+def test_a_lookup_that_works_starts_the_failure_count_again(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    make_actor,
+    weave,
+    lead: Actor,  # noqa: F811
+    builder: Actor,  # noqa: F811
+    monkeypatch,
+) -> None:
+    """Three teams, each with a member Weave answers about and one it can't: Weave isn't down."""
+    broken = set()
+    for days in (40, 30, 20):
+        project = idle_draft(days)
+        member = make_actor(groups=frozenset({GROUP_MEMBER}))
+        broken.add(member.user.weave_sub)
+        add_to_team(db_session, project, member)
+        db_session.refresh(project)
+    idle_draft(10, actor=builder)
+    lookup = weave.get_user
+
+    def get_user(sub: str, *, fresh: bool = False):
+        if sub in broken:
+            raise WeaveUnavailableError("a malformed record")
+        return lookup(sub, fresh=fresh)
+
+    monkeypatch.setattr(weave, "get_user", get_user)
+
+    result = send()
+
+    assert slack.to == [BUILDER]
+    assert result.problems == ["Weave didn't answer about a member of 3 team(s), so their reminders wait"]
 
 
 def test_one_member_weave_cant_answer_about_only_holds_up_their_own_teams(
@@ -447,7 +527,9 @@ def test_one_member_weave_cant_answer_about_only_holds_up_their_own_teams(
     assert asked.count(lead.user.weave_sub) == 1
 
 
-def test_weave_down_stops_the_run_after_three_teams(db_session: Session, idle_draft, slack: Slack, make_actor) -> None:
+def test_weave_down_stops_the_run_after_three_lookups(
+    db_session: Session, idle_draft, slack: Slack, make_actor
+) -> None:
     asked = []
 
     class Down:

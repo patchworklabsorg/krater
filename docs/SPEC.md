@@ -386,13 +386,16 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
 - **Never twice:** each reminder is committed to `draft_reminders` before its first message, with the project locked and
   the draft checked again, so a submit or a withdrawal stops it. A crash after that loses messages and never repeats
   one, and a message that may have arrived isn't tried again. Each message is one request to Slack that is never sent
-  again. Only when Slack clearly refused every message (a revoked token, a rate limit) is the reminder taken back.
+  again. Only when an error that stops the run (below) meets a team before anyone got a message, and Slack clearly
+  refused it, is the reminder taken back.
 - **Who:** the members on the team as each message goes out, in the Slack account Weave's directory gives at that time,
   never the stored one: the text holds what that person still has to do. A member with no Slack account there, or no
   longer active in Weave, is skipped; a team with nobody to message uses up no reminder.
-- **Failures:** an error about one member's Slack account skips that member. Any other error from Slack stops the run. A
-  member Weave can't answer about holds up only their own teams; 3 such failures in a row stop the run. The admin alert
-  "Draft reminders keep failing" opens after 2 runs with a problem in 4 hours.
+- **Failures:** an error about one member's Slack account skips that member, and a team where Slack refuses everyone has
+  still used up its reminder. An error every message would meet (the token, a scope, a rate limit) stops the run. Any
+  other refusal ends that team's reminder, and stops the run when a second team meets the same one. A member Weave can't
+  answer about holds up only their own teams; 3 failed lookups in a row stop the run. The admin alert "Draft reminders
+  keep failing" opens after 2 runs with a problem in 73 hours, longer than a weekend between two runs.
 
 ## Proposal & review workflow
 

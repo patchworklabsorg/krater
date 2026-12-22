@@ -12,13 +12,16 @@ times on each weekday; the drafts and their checks are `krater.services.drafts`,
 - **Never twice.** The reminder is committed before its first message goes out, and each message is one request that is
   never sent again. A crash between the two loses that reminder (or the rest of its messages) and never repeats one. A
   message Slack may have taken before the connection broke isn't tried again either: the next reminder comes a week
-  later. Only when Slack clearly refused every message is the reminder taken back, so it is due again.
+  later. Only when an error that stops the run (below) meets a team before anyone got a message, and Slack clearly
+  refused it, is the reminder taken back, so it is due again.
 - **It stops** when the draft is submitted or the project withdrawn, and for a person who leaves the team: that is
   checked again, with the project locked, as the reminder is recorded, and once more before each message.
-- **Slack trouble** stops the run and is reported, unless the error is about one member's account
-  (`MEMBER_ERRORS`): a revoked token or a rate limit would refuse every other message too.
+- **Slack trouble.** An error about one member's account (`MEMBER_ERRORS`) skips that member; a team where Slack refuses
+  everyone has still used up its reminder, so it isn't tried again at every run. An error every message would meet
+  (`APP_ERRORS`), or an unclear one, stops the run and is reported. Any other error is reported and ends that team's
+  reminder, and the run stops when a second team meets the same one.
 - **Weave trouble** skips that team before anything is recorded, so it is due again at the next run. After
-  `drafts.WEAVE_FAILURES` failures in a row the run stops.
+  `drafts.WEAVE_FAILURES` failed lookups in a row the run stops.
 """
 
 from __future__ import annotations
@@ -48,10 +51,30 @@ logger = logging.getLogger(__name__)
 WEEK = timedelta(days=7)
 #: Projects reminded in one run. Each may cost one of Stash's 20 repository checks a minute, which submits need too.
 PROJECTS_PER_RUN = 10
-#: Slack's errors about the one account a message was for. Any other would meet the next member too.
+#: Slack's errors about the one account a message was for.
 MEMBER_ERRORS = frozenset({"cannot_dm_bot", "channel_not_found", "user_disabled", "user_not_found", "user_not_visible"})
-#: Teams in one run whose every member Slack refused, with no message sent, that say Slack or the app is at fault.
-REFUSED_TEAMS = 3
+#: Slack's errors about Krater's app or token, which every other message would meet too.
+APP_ERRORS = frozenset(
+    {
+        "access_denied",
+        "account_inactive",
+        "accesslimited",
+        "ekm_access_denied",
+        "enterprise_is_restricted",
+        "invalid_auth",
+        "messages_tab_disabled",
+        "missing_scope",
+        "no_permission",
+        "not_allowed_token_type",
+        "not_authed",
+        "org_login_required",
+        "rate_limited",
+        "ratelimited",
+        "team_access_not_granted",
+        "token_expired",
+        "token_revoked",
+    }
+)
 
 
 @dataclass
@@ -136,28 +159,25 @@ def run(
     result = Result()
     if not site_settings.current(session).draft_reminders_enabled:
         return result
-    asked = refused = skipped = in_a_row = 0
-    failed: set[str] = set()
+    skipped = 0
+    lookups = _Lookups()
+    unknown: set[str] = set()
     for project, draft in due(session, now=now):
-        # Twice the limit: teams Slack refuses use up no reminder, but each still costs a check of its repository.
-        if result.reminded >= limit or asked >= 2 * limit:
+        if result.reminded >= limit:
             break
         try:
-            checked = _checklists(session, weave_client, slack_client, repository, project, draft, failed)
+            checked = _checklists(session, weave_client, slack_client, repository, project, draft, lookups)
         except WeaveUnavailableError:
             skipped += 1
-            in_a_row += 1
-            if in_a_row >= drafts.WEAVE_FAILURES:
+            if lookups.in_a_row >= drafts.WEAVE_FAILURES:
                 result.problems.append("Weave couldn't be reached, so the rest of the draft reminders wait")
                 break
             continue
         if checked is None:
-            skipped += 1  # somebody on it is in `failed`: asking again would only look like a down Weave
+            skipped += 1  # somebody on it is in `lookups.failed`: asking again would only look like a down Weave
             continue
-        in_a_row = 0
         if not checked.members:
             continue  # nobody on the team has Slack
-        asked += 1
         reminder = _record(session, project, draft, checked, now=now)
         if reminder is None:
             session.rollback()  # it was submitted, withdrawn or saved while Krater checked: free the lock
@@ -166,30 +186,32 @@ def run(
         session.commit()
         outcome = _send(session, slack_client, project, draft, checked, reminder, maximum)
         result.messages += reminder.delivered
-        if reminder.delivered or outcome.unclear:
-            result.reminded += 1
-        else:
+        if outcome.stop and not outcome.unclear and not reminder.delivered:
             session.delete(reminder)  # nobody can have got it, so it's due again
             session.commit()
-            refused += outcome.refused
+        else:
+            result.reminded += 1
         if outcome.problem:
             result.problems.append(outcome.problem)
+        if outcome.stop or outcome.unknown in unknown:
             break
+        if outcome.unknown:
+            unknown.add(outcome.unknown)
     if skipped:
         result.problems.append(f"Weave didn't answer about a member of {skipped} team(s), so their reminders wait")
-    if refused >= REFUSED_TEAMS and not result.messages:
-        result.problems.append(f"Slack refused every member of {refused} teams and took no message")
     return result
 
 
 @dataclass(frozen=True)
 class _Outcome:
-    #: What stopped the run, for the admin alert.
+    #: What went wrong, for the admin alert.
     problem: str = ""
+    #: Every other message would meet it too.
+    stop: bool = False
     #: A message may or may not have arrived.
     unclear: bool = False
-    #: Slack refused at least one member's account.
-    refused: bool = False
+    #: The error Slack refused with, when Krater doesn't know whether it's about the member or the app.
+    unknown: str | None = None
 
 
 def _send(
@@ -202,7 +224,6 @@ def _send(
     maximum: int,
 ) -> _Outcome:
     """Message each member once, counting on `reminder` the messages Slack took."""
-    refused = False
     for user_id, slack_id, checklist in checked.members:
         waits = _still_waits(session, project, draft) and teams.on_team(project, user_id)
         session.commit()  # hold no transaction open while Slack answers
@@ -221,16 +242,19 @@ def _send(
         except SlackRequestFailedError as exc:
             logger.warning("krater.draft_reminders: Slack refused a message about project %s (%s)", project.id, exc)
             if exc.refused and exc.code in MEMBER_ERRORS:
-                refused = True
                 continue  # this member's account; the others still get theirs
-            problem = f"Slack refused a message ({exc.code or 'no reason given'}), so the rest of the reminders wait"
-            return _Outcome(problem, unclear=not exc.refused)
+            problem = f"Slack refused a message ({exc.code or 'no reason given'})"
+            if exc.refused and exc.code and exc.code not in APP_ERRORS:
+                return _Outcome(problem, unknown=exc.code)
+            return _Outcome(f"{problem}, so the rest of the reminders wait", stop=True, unclear=not exc.refused)
         except SlackUnavailableError:
             logger.exception("krater.draft_reminders: Slack couldn't be reached for project %s", project.id)
-            return _Outcome("Slack couldn't be reached, so the rest of the draft reminders wait", unclear=True)
+            return _Outcome(
+                "Slack couldn't be reached, so the rest of the draft reminders wait", stop=True, unclear=True
+            )
         reminder.delivered += 1
         session.commit()
-    return _Outcome(refused=refused)
+    return _Outcome()
 
 
 def _still_waits(session: Session, project: Project, draft: ProjectRevision) -> bool:
@@ -249,6 +273,16 @@ class _Checked:
     answer: repo_access.AccessAnswer | None
 
 
+@dataclass
+class _Lookups:
+    """How this run's directory lookups went."""
+
+    #: The members Weave couldn't answer about.
+    failed: set[str] = field(default_factory=set)
+    #: Failures since the last lookup that worked.
+    in_a_row: int = 0
+
+
 def _checklists(
     session: Session,
     weave_client: WeaveClient,
@@ -256,20 +290,22 @@ def _checklists(
     repository: Callable[[str], repo_access.AccessAnswer],
     project: Project,
     draft: ProjectRevision,
-    failed: set[str],
+    lookups: _Lookups,
 ) -> _Checked | None:
     """Ask Weave, Slack and Stash what each member would need. Before the lock: these can be slow. `None` when Weave
-    already failed to answer about a member in this run (`failed`, which a new failure joins)."""
+    already failed to answer about a member in this run (`lookups`, which this keeps up to date)."""
     team = team_users(session, project)
-    if any(user.weave_sub in failed for user in team):
+    if any(user.weave_sub in lookups.failed for user in team):
         return None
     people = []
     for user in team:
         try:
             record = weave_client.get_user(user.weave_sub, fresh=True)
         except WeaveUnavailableError:
-            failed.add(user.weave_sub)
+            lookups.failed.add(user.weave_sub)
+            lookups.in_a_row += 1
             raise
+        lookups.in_a_row = 0
         if record is not None and record.active and record.slack_id:
             people.append((user, record))
     url = repo_access.url_to_check(project) if people else None
@@ -382,6 +418,7 @@ def _line(item: submit_checks.Item, base: str) -> str:
 
 
 __all__ = [
+    "APP_ERRORS",
     "MEMBER_ERRORS",
     "PROJECTS_PER_RUN",
     "WEEK",
