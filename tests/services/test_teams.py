@@ -262,6 +262,7 @@ def test_nobody_leaves_or_is_removed_with_a_job_still_running(db_session: Sessio
             teams.remove(db_session, actor, project=project, member_id=row.id)
 
     job.state = ComputeJobState.CANCELLED
+    db_session.flush()
     teams.remove(db_session, member, project=project, member_id=row.id)
     assert project.members == []
 

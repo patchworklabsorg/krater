@@ -103,8 +103,10 @@ def test_a_retry_gives_the_import_all_its_tries_once(db_session, admin, project)
     other = _failed(db_session, project, digit="e")
 
     image_imports.retry(db_session, admin, row.id, now=NOW)
+    db_session.commit()
     with pytest.raises(InvalidState, match="already being tried again"):  # the second click
         image_imports.retry(db_session, admin, row.id, now=NOW)
+    db_session.commit()
 
     assert (row.state, row.attempts, row.error, row.finished_at, row.next_try_at) == (
         IMPORT_PENDING,
@@ -139,6 +141,7 @@ def _run(db_session, builder, *, now=NOW) -> ImageImport | None:
 def test_the_worker_tries_it_again_though_no_job_waits(db_session, admin, project) -> None:
     row = _failed(db_session, project)
     image_imports.retry(db_session, admin, row.id, now=NOW)
+    db_session.commit()
 
     assert _run(db_session, image_import.FakeBuilder(fail="not yet")) is row
     assert (row.state, row.attempts) == (IMPORT_PENDING, 1)
@@ -147,12 +150,14 @@ def test_the_worker_tries_it_again_though_no_job_waits(db_session, admin, projec
 
     # The retry is over: when the file is lost, it's made again only for a job.
     image_import.rebuild_lost(db_session, row, now=NOW)
+    db_session.commit()
     assert _run(db_session, image_import.FakeBuilder(), now=NOW + timedelta(hours=2)) is None
 
 
 def test_a_retry_that_fails_again_is_over(db_session, admin, project) -> None:
     row = _failed(db_session, project)
     image_imports.retry(db_session, admin, row.id, now=NOW)
+    db_session.commit()
 
     for tries in range(1, image_import.MAX_ATTEMPTS + 1):
         assert _run(db_session, image_import.FakeBuilder(fail="no"), now=NOW + timedelta(days=tries)) is row

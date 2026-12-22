@@ -381,9 +381,11 @@ def test_a_project_that_ended_or_is_held_meanwhile_completes_no_upload(
 ) -> None:
     upload = _begin(db_session, member, allowed, store).upload
     allowed.funding_hold = FundingHold.AWAITING_FUNDING
+    db_session.flush()
     with pytest.raises(funding_holds.FundingHeld):
         _complete(db_session, member, upload, store)
     allowed.funding_hold, allowed.status = None, ProjectStatus.WITHDRAWN
+    db_session.flush()
     with pytest.raises(InvalidState, match="withdrawn project"):
         _complete(db_session, member, upload, store)
     assert upload.state == SIF_UPLOADING and len(store.multipart_uploads) == 1

@@ -115,8 +115,10 @@ def test_quilts_backlog_and_refused_events_open_an_alert(db_session: Session) ->
     # Old, but never tried: sending was just switched on, and it goes out within minutes.
     assert _watch(db_session, slack, NOW, settings) == []
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE + timedelta(minutes=1)
+    db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == []
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
+    db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == ["quilt_backlog"]
     assert "trying to send an event since" in _texts(slack)[-1]
     db_session.execute(sa.update(QuiltOutbox).values(state=QuiltOutboxState.SENT))
@@ -140,11 +142,14 @@ def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
     # Never tried: archiving was just switched on, and it goes out within minutes.
     assert _watch(db_session, slack, NOW, settings) == []
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE + timedelta(minutes=1)
+    db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == []
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
+    db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == ["stash_backlog"]
     assert "trying to archive a submitted link" in _texts(slack)[-1]
     row.state = StashArchiveState.ARCHIVED
+    db_session.flush()
     assert _watch(db_session, slack, NOW + timedelta(minutes=5), settings) == ["stash_backlog"]
     assert "cleared" in _texts(slack)[-1]
 
@@ -468,11 +473,13 @@ def test_a_machine_that_wont_be_destroyed_opens_an_alert(db_session: Session, me
     assert db_session.get(OpsAlert, "destroy_stuck") is None
 
     row.last_seen_at = NOW + timedelta(minutes=10)
+    db_session.flush()
     ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=10))
     alert = db_session.get(OpsAlert, "destroy_stuck")
     assert alert.opened_at is not None and "77 (Vast)" in alert.message
 
     row.state = ComputeInstanceState.DESTROYED
+    db_session.flush()
     ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=11))
     assert alert.opened_at is None and db_session.get(OpsAlert, "machines_unwatched") is None
 
@@ -484,5 +491,6 @@ def test_machines_no_pass_has_seen_open_an_alert(db_session: Session, member) ->
     assert alert.opened_at is not None and "77 (Vast)" in alert.message
 
     row.last_seen_at = NOW + timedelta(minutes=15)
+    db_session.flush()
     ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=16))
     assert alert.opened_at is None
