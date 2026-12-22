@@ -935,6 +935,21 @@ def test_an_amd_gpu_is_named_as_such(client: TestClient, login_as, project, db_s
     assert "GPU 0 (AMD)" in page and "AMD Instinct MI300X" in page and "61%" in page
 
 
+def test_only_an_ended_job_says_its_command_printed_nothing(
+    client: TestClient, login_as, project, db_session, store
+) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _job(db_session, project, member)
+    db_session.commit()
+
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert "Nothing yet." in page and "printed nothing" not in page
+
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.commit()
+    assert "the command printed nothing" in client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+
 def test_a_machine_without_figures_says_so(client: TestClient, login_as, project, db_session, store) -> None:
     member = login_as(MEMBER_SUB)
     job = _running_with_metrics(db_session, project, member, [])
