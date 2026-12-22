@@ -8,7 +8,7 @@
       <li>
         <p>
           <strong>{{ change_log_names.get(entry.actor_sub, "An admin") }}</strong>
-          &middot; {{ entry.at.strftime("%Y-%m-%d %H:%M UTC") }}
+          &middot; {{ entry.at | when }}
           {%- if entry.revision_number %} &middot; revision {{ entry.revision_number }}{% endif %}
         </p>
         <p>Reason: {{ entry.reason }}</p>

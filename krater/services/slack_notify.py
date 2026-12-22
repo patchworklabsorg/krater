@@ -965,7 +965,7 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
         )
     elif event.action == AUDIT_BOX_SAVE_FAILING:
         saved = payload.get("saved_at")
-        last = f" The last save that worked began at {saved[:16].replace('T', ' ')} UTC." if saved else ""
+        last = f" The last save that worked began at {_local_time(datetime.fromisoformat(saved))}." if saved else ""
         text = (
             f":warning: *Workspace not saving*: {who}, the last {payload.get('failures', 3)} saves of *{name}*'s "
             f"/workspace failed: {_escape_mrkdwn(payload.get('error', '').rstrip('.'))}.{last} "
@@ -985,17 +985,17 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
         at = ""
         if payload.get("stopped_at") and hours:
             when = datetime.fromisoformat(payload["stopped_at"]) + timedelta(hours=int(hours))
-            at = f" at {when.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC"
+            at = f" at {_local_time(when)}"
         text = (
             f":zzz: *Box stopped*: {who}, your box *{name}* stopped ({_escape_mrkdwn(payload.get('reason', ''))}); "
             f"{saved}.{cost} <{link}|Resume it> within {hours} hours, or Krater destroys its machine and disk{at}. "
             f"{kept}"
         )
     elif event.action == AUDIT_BOX_DESTROY_SOON:
-        at = payload.get("destroy_at", "")[:16].replace("T", " ")
+        at = f"at {_local_time(datetime.fromisoformat(payload['destroy_at']))}" if payload.get("destroy_at") else "soon"
         text = (
             f":hourglass_flowing_sand: *Box destroyed soon*: {who}, your stopped box *{name}*'s machine and disk "
-            f"will be destroyed at {at} UTC unless you <{link}|resume it>; anything on the disk outside /workspace "
+            f"will be destroyed {at} unless you <{link}|resume it>; anything on the disk outside /workspace "
             f"goes with them. {kept}"
         )
     else:
@@ -1291,7 +1291,14 @@ def past_project_message(
         slack_client.post_message(slack_id, blocks=_text_block(text), text=text)
 
 
+def _local_time(at: datetime) -> str:
+    """A time Slack shows each reader in their own time zone, with the UTC one where it can't (a notification)."""
+    fallback = at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    return f"<!date^{int(at.timestamp())}^{{date_num}} {{time}}|{fallback}>"
+
+
 def _text_block(text: str) -> list[dict]:
+
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 

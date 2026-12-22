@@ -55,10 +55,10 @@
           <tr>
             <td class="cell-title">
               <a href="/projects/{{ row.project.id }}">{{ row.project.title or "Untitled proposal" }}</a>
-              <span class="cell-sub">{{ "Amendment" if row.draft.kind.value == "amendment" else "Changes requested" if row.project.status.value == "changes_requested" else "Proposal" }}, started {{ row.draft.created_at.strftime("%Y-%m-%d") }}</span>
+              <span class="cell-sub">{{ "Amendment" if row.draft.kind.value == "amendment" else "Changes requested" if row.project.status.value == "changes_requested" else "Proposal" }}, started {{ row.draft.created_at | day }}</span>
             </td>
             <td class="nowrap">
-              {{ row.edited_at.strftime("%Y-%m-%d") }}
+              {{ row.edited_at | day }}
               {% if not row.edit_recorded %}<span class="cell-sub">Or later: not recorded</span>{% endif %}
             </td>
             <td>
@@ -71,8 +71,8 @@
               {% if row.repository %}
                 <div>
                   {% if row.repository_checked_at is none %}Repository not checked
-                  {% elif row.repository.done %}Repository readable on {{ row.repository_checked_at.strftime("%Y-%m-%d") }}
-                  {% else %}Repository not readable on {{ row.repository_checked_at.strftime("%Y-%m-%d") }}{% endif %}
+                  {% elif row.repository.done %}Repository readable on {{ row.repository_checked_at | day }}
+                  {% else %}Repository not readable on {{ row.repository_checked_at | day }}{% endif %}
                 </div>
               {% endif %}
             </td>
@@ -90,7 +90,7 @@
             <td class="nowrap">
               {% set reminders = sent.get(row.draft.id) %}
               {% if reminders %}
-                {{ reminders.count }}, last {{ reminders.last_at.strftime("%Y-%m-%d") }}
+                {{ reminders.count }}, last {{ reminders.last_at | day }}
                 {% if not reminders.delivered %}<span class="cell-sub">Slack took no message</span>{% endif %}
               {% else %}None{% endif %}
             </td>

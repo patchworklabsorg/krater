@@ -44,7 +44,7 @@
         <tbody>
           {% for row in ledger.rows %}
             <tr>
-              <td class="nowrap">{{ row.entry.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+              <td class="nowrap">{{ row.entry.created_at | when }}</td>
               <td>{{ row.kind }}</td>
               <td class="num">{{ ("+" if row.entry.amount_cents > 0 else "") ~ (row.entry.amount_cents | dollars) }}</td>
               <td>{{ row.actor }}</td>

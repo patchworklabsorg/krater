@@ -60,6 +60,11 @@
     update();
   }
 
+  // A server sentence with its time in the reader's zone (local-time.js).
+  function localTimes(text, iso) {
+    return window.kraterTime ? window.kraterTime.sentence(text, iso) : text;
+  }
+
   // The estimate's live price: the worker searches Vast for this job's shape, and this asks for the answer every
   // 2 seconds for up to a minute (krater/services/live_prices.py).
   function pollQuote() {
@@ -73,7 +78,7 @@
         .then(function (quote) {
           if (quote && quote.status !== "checking") {
             el.setAttribute("data-status", quote.status);
-            el.querySelector("strong").textContent = quote.text;
+            el.querySelector("strong").textContent = localTimes(quote.text, quote.checked_at);
           } else if (tries < 30) {
             setTimeout(ask, 2000);
           } else {
@@ -99,7 +104,7 @@
         var row = rows[cell.getAttribute("data-live")];
         if (!row) return;
         cell.querySelector('[data-part="text"]').textContent = row.text;
-        cell.querySelector('[data-part="at"]').textContent = row.at;
+        cell.querySelector('[data-part="at"]').textContent = localTimes(row.at, row.checked_at);
       });
       if (note && answer.note) {
         note.textContent = answer.note;

@@ -17,7 +17,7 @@
 {% if switch.paused_at or switch.halt_reason %}
   <p class="budget-banner" role="status">
     <strong>Compute is stopped:</strong>
-    {% if switch.paused_at %}an admin stopped it at {{ switch.paused_at.strftime("%Y-%m-%d %H:%M UTC") }} ({{ switch.paused_reason }}).{% else %}{{ switch.halt_reason }}.{% endif %}
+    {% if switch.paused_at %}an admin stopped it at {{ switch.paused_at | when }} ({{ switch.paused_reason }}).{% else %}{{ switch.halt_reason }}.{% endif %}
     <a href="/admin/compute#stop-switch">Stop switch</a>
   </p>
 {% endif %}
@@ -80,8 +80,8 @@
                 <a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a>
                 <div class="muted">
                   {{ project.status.value.replace('_', ' ') }}
-                  {% if project.files_deleted_at %}· files deleted {{ project.files_deleted_at.strftime("%Y-%m-%d") }}
-                  {% elif project.files_delete_on %}· files deleted {{ project.files_delete_on.strftime("%Y-%m-%d") }}{% endif %}
+                  {% if project.files_deleted_at %}· files deleted {{ project.files_deleted_at | day }}
+                  {% elif project.files_delete_on %}· files deleted {{ project.files_delete_on | day }}{% endif %}
                   · <a href="/admin/compute/projects/{{ project.id }}">settings</a>
                 </div>
               </td>
@@ -98,7 +98,7 @@
                 {% if row.check %}
                   Krater ${{ "%.2f" | format(row.check.estimate_microusd / 1000000) }},
                   Vast ${{ "%.2f" | format(row.check.actual_microusd / 1000000) }}
-                  <div class="muted">{{ row.check.checked_at.strftime("%Y-%m-%d %H:%M UTC") }}{% if row.check.alerted %} · didn't match{% endif %}</div>
+                  <div class="muted">{{ row.check.checked_at | when }}{% if row.check.alerted %} · didn't match{% endif %}</div>
                 {% else %}
                   <span class="muted">None yet</span>
                 {% endif %}
@@ -132,7 +132,7 @@
   </div>
   {% if counted_at %}
     <p>
-      {{ stored_bytes | filesize }} stored as of {{ counted_at.strftime("%Y-%m-%d %H:%M UTC") }}, counted every hour:
+      {{ stored_bytes | filesize }} stored as of {{ counted_at | when }}, counted every hour:
       checkpoints, outputs, logs and workspaces by project,{% if not job_images_apart %} the images Krater keeps for its
       jobs, which don't count against its quota,{% endif %} plus {{ image_bytes | filesize }} of proposal and gallery
       images, which share the store.

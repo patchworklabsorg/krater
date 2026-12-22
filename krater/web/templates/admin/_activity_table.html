@@ -14,7 +14,7 @@
       <tbody>
         {% for row in rows %}
           <tr>
-            <td class="nowrap">{{ row.event.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+            <td class="nowrap">{{ row.event.created_at | when }}</td>
             <td>{{ row.label }}</td>
             {% if not project %}
               <td>

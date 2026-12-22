@@ -907,7 +907,9 @@ def test_box_notices_mention_the_owner_in_the_project_channel_once(db_session: S
     assert len(slack_client.messages) == 1
     (message,) = slack_client.messages.values()
     text = message["blocks"][0]["text"]["text"]
-    assert "<@U_OWNER>" in text and "2026-10-12 14:00 UTC" in text
+    assert (
+        "<@U_OWNER>" in text and "destroyed at <!date^1791813600^{date_num} {time}|2026-10-12 14:00 UTC> unless" in text
+    )
     assert "<!channel>" not in text  # the box's name is escaped
 
 
@@ -941,7 +943,7 @@ def test_a_box_stopped_notice_says_what_it_costs_while_stopped_and_when_it_goes(
     assert "stays in Krater as the workspace *notebook*" in text and "/files|download it>" in text
     if new_fields:
         assert "only its disk bills: $0.0088/h, about $0.22 a day" in text
-        assert "destroys its machine and disk at 2026-11-14 09:30 UTC" in text
+        assert "destroys its machine and disk at <!date^1794648600^{date_num} {time}|2026-11-14 09:30 UTC>." in text
     else:
         assert "disk bills" not in text and " UTC" not in text
 

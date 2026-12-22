@@ -46,7 +46,7 @@
     {% if job.command %}<dt>Command</dt><dd><code>{{ job.command }}</code></dd>{% endif %}
     {% if job.smoke_minutes %}<dt>Smoke test</dt><dd>the command is stopped after {{ job.smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set; it passes if it hasn't failed by then. Run it again without the smoke test for the full run.</dd>{% endif %}
     {% if job.kind.value == "job" %}<dt>Checkpoint uploads</dt><dd>changed files in <code>$KRATER_CHECKPOINT_DIR</code> go up every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes{% if not job.checkpoint_upload_minutes %} (the default){% endif %}, and when the command ends</dd>{% endif %}
-    {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest.strftime("%H:%M UTC") }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
+    {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest | clock }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
     {% if job.input_names %}<dt>Inputs</dt><dd>{% for name in job.input_names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %} ({{ job.inputs_bytes | filesize }}), in <code>$KRATER_INPUT_DIR</code></dd>{% endif %}
     {% if job.cpu_only %}
       <dt>Machine</dt>
@@ -96,7 +96,7 @@
     <span class="badge badge--{{ 'bad' if image_scan.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_scan.blocked else "Warnings" if found else "Nothing found" }}</span>
   </div>
   <p class="muted">
-    {{ image_scan.scanned_at.strftime("%Y-%m-%d %H:%M UTC") }}, with {{ image_scan.scanner }}.
+    {{ image_scan.scanned_at | when }}, with {{ image_scan.scanner }}.
     {% if image_scan.allowed %}An admin allowed vulnerabilities of this image.{% endif %}
     {% if found and not image_scan.blocked %}None of this stops a job.{% endif %}
   </p>
@@ -135,11 +135,11 @@
   <h2>/workspace isn't saving</h2>
   <p>
     {% if box.trouble.failures == 1 %}The last save{% else %}The last {{ box.trouble.failures }} saves{% endif %} of
-    <code>/workspace</code> failed (last at {{ box.trouble.at.strftime("%Y-%m-%d %H:%M UTC") }}):
+    <code>/workspace</code> failed (last at {{ box.trouble.at | when }}):
     <code class="break">{{ box.trouble.error }}</code>
   </p>
   <p class="muted">
-    Work since the last good save ({{ box.saved_at.strftime("%Y-%m-%d %H:%M UTC") if box.saved_at else "none yet" }})
+    Work since the last good save ({{ box.saved_at | when if box.saved_at else "none yet" }})
     is only on the machine's disk until a save works. A full storage quota is the usual cause: delete old files or
     workspaces on the <a href="/projects/{{ project.id }}/files">project's Files page</a>. The box's log below says more.
   </p>
@@ -184,7 +184,7 @@
   </div>
   {% if use %}
     <p class="muted">
-      {% if machine_use.fresh %}The last minute{% else %}The minute to {{ use.at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}:
+      {% if machine_use.fresh %}The last minute{% else %}The minute to {{ use.at | when }}{% endif %}:
       its mean, and its peak. The machine's runner measures every 15 seconds; a machine that loses Krater for a while
       keeps its figures and sends them when it's back.
     </p>
@@ -264,7 +264,7 @@
         </ul>
         {% for chart in machine_use.charts %}
           <figure>
-            <figcaption>{{ chart.caption }}, last {{ machine_use.hours }} hours (UTC)</figcaption>
+            <figcaption>{{ chart.caption }}, last {{ machine_use.hours }} hours (<span data-local="zone">UTC</span>)</figcaption>
             {{ chart.svg | safe }}
           </figure>
         {% endfor %}
@@ -314,7 +314,7 @@
         <thead><tr><th scope="col">When</th><th scope="col">Event</th></tr></thead>
         <tbody>
           {% for event in events %}
-            <tr><td class="nowrap">{{ event.at.strftime("%Y-%m-%d %H:%M UTC") }}</td><td>{{ event.message }}</td></tr>
+            <tr><td class="nowrap">{{ event.at | when }}</td><td>{{ event.message }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -348,13 +348,13 @@
         <dt>State</dt><dd>{{ instance.state.value }}</dd>
         {% if box and box.destroy_at %}
           <dt>Destroyed</dt>
-          <dd>at {{ box.destroy_at.strftime("%Y-%m-%d %H:%M UTC") }} unless you resume it: the machine and its disk go;
+          <dd>at {{ box.destroy_at | when }} unless you resume it: the machine and its disk go;
             its saved <code>/workspace</code> stays in its workspace</dd>
         {% endif %}
         {% if box %}
           <dt>Workspace saved</dt>
           <dd>
-            {{ box.saved_at.strftime("%Y-%m-%d %H:%M UTC") if box.saved_at else "not yet" }}{% if box.files is not none and box.saved_at %},
+            {{ box.saved_at | when if box.saved_at else "not yet" }}{% if box.files is not none and box.saved_at %},
               {{ "{:,}".format(box.files) }} files ({{ (box.bytes or 0) | filesize }}){% endif %}
           </dd>
         {% endif %}
@@ -378,7 +378,7 @@
       <h2 id="workspace-head">Workspace</h2>
       <p>
         <a href="/projects/{{ project.id }}/files/workspaces/{{ box.workspace.id }}">{{ box.workspace.name }}</a>{% if box.workspace.last_saved_at %},
-          last saved {{ box.workspace.last_saved_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}
+          last saved {{ box.workspace.last_saved_at | when }}{% endif %}
       </p>
       <p class="muted">
         This box's saved <code>/workspace</code>. It stays after the box ends: the team can browse and download it, or
@@ -482,14 +482,14 @@
         <p class="muted">
           {% if job.state.value == "stopped" %}
             End box destroys the stopped machine and its disk now, which ends the disk charge. Its saved
-            <code>/workspace</code> stays in its workspace{% if box.saved_at %} (saved {{ box.saved_at.strftime("%Y-%m-%d %H:%M UTC") }}){% endif %}.
+            <code>/workspace</code> stays in its workspace{% if box.saved_at %} (saved {{ box.saved_at | when }}){% endif %}.
           {% elif job.state.value == "running" %}
             <strong>End box</strong> saves <code>/workspace</code> first, then destroys the machine; its workspace stays.
             <strong>End now</strong> destroys it at once, without a save: work since the last one
-            ({{ box.saved_at.strftime("%H:%M UTC") if box.saved_at else "none yet" }}) is lost.
+            ({{ box.saved_at | clock if box.saved_at else "none yet" }}) is lost.
           {% else %}
             End box destroys the machine now; nothing can be saved while it isn't running. Its workspace keeps the last
-            save{% if box.saved_at %} ({{ box.saved_at.strftime("%Y-%m-%d %H:%M UTC") }}){% endif %}.
+            save{% if box.saved_at %} ({{ box.saved_at | when }}){% endif %}.
           {% endif %}
         </p>
       {% endif %}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -22,7 +23,7 @@ REPO = "https://github.com/someone/rover"
 def _text(client: TestClient) -> str:
     response = client.get("/admin/drafts")
     assert response.status_code == 200
-    return " ".join(response.text.split())
+    return " ".join(re.sub(r"</?time[^>]*>", "", response.text).split())  # each `<time>` as its words
 
 
 @pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])

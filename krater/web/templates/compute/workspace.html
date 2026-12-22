@@ -9,7 +9,7 @@
     <h1>{{ workspace.name }}</h1>
     <p class="page-subtitle">
       A saved <code>/workspace</code>{% if workspace.last_saved_at %}, last saved
-      {{ workspace.last_saved_at.strftime("%Y-%m-%d %H:%M UTC") }}{% else %}, not saved yet{% endif %}.
+      {{ workspace.last_saved_at | when }}{% else %}, not saved yet{% endif %}.
       {% if holder %}In use by the box <a href="/projects/{{ project.id }}/compute/{{ holder.id }}">{{ holder.name }}</a>
         ({{ holder.state.value }}), which saves here every 10 minutes.{% endif %}
       Everyone on the project's team can open, download and continue it.
@@ -59,7 +59,7 @@
                 {% endif %}
               </td>
               <td class="num">{% if row.kind != "link" %}{{ row.size_bytes | filesize }}{% endif %}</td>
-              <td class="nowrap">{{ row.modified.strftime("%Y-%m-%d %H:%M") if row.modified else "" }}</td>
+              <td class="nowrap">{{ row.modified | when if row.modified else "" }}</td>
             </tr>
           {% endfor %}
         </tbody>

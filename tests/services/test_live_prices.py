@@ -197,7 +197,12 @@ def test_opening_the_form_refreshes_the_table_once_and_fills_it_in(db_session: S
     shown = live_prices.view_table(db_session)
     assert shown["done"] is True and shown["note"] is None
     # The hourly table's measure: GPU price plus 32 GB of disk, no bid margin, 1-GPU offers, no direct port needed.
-    assert shown["rows"]["A100 SXM4|ondemand"] == {"status": "ready", "text": "$0.4044/h", "at": "03:00:05 UTC"}
+    assert shown["rows"]["A100 SXM4|ondemand"] == {
+        "status": "ready",
+        "text": "$0.4044/h",
+        "at": "03:00:05 UTC",
+        "checked_at": "2026-11-13T03:00:05+00:00",
+    }
     assert shown["rows"]["A100 SXM4|bid"]["text"] == "$0.2044/h"
     assert shown["rows"]["RTX 4090|bid"]["text"] == "$0.1544/h"
     assert db_session.scalar(sa.select(sa.func.count()).select_from(GpuPriceSample)) == 0

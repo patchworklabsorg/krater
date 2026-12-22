@@ -369,7 +369,7 @@
     <article class="revision">
       <div class="revision__head">
         <h3>{{ names_by_id.get(update.author_id, "A former team member") }}
-          &middot; {{ update.created_at.strftime("%Y-%m-%d") }}</h3>
+          &middot; {{ update.created_at | day }}</h3>
         {% if update.is_topup %}
           {% set outcome = update.revision.outcome.value if update.revision else "pending" %}
           <span class="badge badge--outcome-{{ outcome }}">Top-up {{ update.topup_cents | dollars }}: {{ outcome | replace("_", " ") }}</span>
@@ -408,7 +408,7 @@
         {% endif %}
       </div>
       <p class="muted">
-        {% if revision.submitted_at %}Submitted {{ revision.submitted_at.strftime("%Y-%m-%d %H:%M UTC") }}{% else %}Draft, not yet submitted{% endif %}
+        {% if revision.submitted_at %}Submitted {{ revision.submitted_at | when }}{% else %}Draft, not yet submitted{% endif %}
         &middot; Budget requested: {{ revision.budget_requested_cents | dollars }}
         {%- if revision.granted_other_amount %} &middot; Approved for {{ revision.budget_approved_cents | dollars }}{% endif %}
       </p>
@@ -427,7 +427,7 @@
           {% for record in edits %}
             <li>
               <strong>Edited by {{ names_by_id.get(record.actor_id, "the team" if record.by_team else "a reviewer") }}{% if record.by_team %} (team){% endif %}</strong>
-              <span class="muted">{{ record.at.strftime("%Y-%m-%d %H:%M UTC") }}</span> &middot;
+              <span class="muted">{{ record.at | when }}</span> &middot;
               {{ record.labels | join(", ") }}
               {% if record.reason %}<span class="muted"> &mdash; {{ record.reason }}</span>{% endif %}
             </li>

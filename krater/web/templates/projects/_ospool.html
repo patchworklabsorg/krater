@@ -38,7 +38,7 @@
   </p>
   <p class="muted">
     From {{ "OSG's public accounting" if ospool_named else "the partner's accounting" }}, which runs about a day behind and corrects recent days.
-    {% if ospool_grant.last_imported_at %}Last read {{ ospool_grant.last_imported_at.strftime("%Y-%m-%d %H:%M") }} UTC.{% else %}Not read yet: the first daily import fills this in.{% endif %}
+    {% if ospool_grant.last_imported_at %}Last read {{ ospool_grant.last_imported_at | when }}.{% else %}Not read yet: the first daily import fills this in.{% endif %}
   </p>
   {% if ospool_grant.last_import_error and is_admin %}
     <p class="field-error">The last import failed: {{ ospool_grant.last_import_error }}</p>

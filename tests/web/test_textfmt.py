@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from pathlib import Path
+
 import pytest
 from markupsafe import Markup
 
-from krater.web.textfmt import LINK_REL, duration, markdown, minutes_ago, nl2br
+import krater.web
+from krater.web.textfmt import LINK_REL, clock, day, duration, markdown, minutes_ago, nl2br, when
 
 _HOSTED = "/projects/11111111-1111-4111-8111-111111111111/images/22222222-2222-4222-8222-222222222222.png"
 
@@ -147,3 +151,23 @@ def test_minutes_ago(minutes, said) -> None:
 )
 def test_duration(minutes, said) -> None:
     assert duration(minutes) == said
+
+
+def test_times_carry_the_moment_for_the_readers_zone_and_read_in_utc_without_javascript() -> None:
+    at = datetime(2026, 12, 21, 14, 3, 11, tzinfo=UTC)
+
+    assert when(at) == '<time datetime="2026-12-21T14:03:11+00:00" data-local="when">2026-12-21 14:03 UTC</time>'
+    assert clock(at) == '<time datetime="2026-12-21T14:03:11+00:00" data-local="clock">14:03 UTC</time>'
+    assert day(at) == '<time datetime="2026-12-21T14:03:11+00:00" data-local="day">2026-12-21</time>'
+
+
+def test_no_template_writes_a_time_only_in_utc() -> None:
+    """A new page uses the `when`, `clock` and `day` filters; a month ("May 2026") is the same everywhere."""
+    templates = Path(krater.web.__file__).parent / "templates"
+    raw = [
+        f"{path.relative_to(templates)}: {line.strip()}"
+        for path in templates.rglob("*.html")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "strftime(" in line and 'strftime("%B %Y")' not in line
+    ]
+    assert raw == []

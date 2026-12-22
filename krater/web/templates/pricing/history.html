@@ -64,7 +64,7 @@
           <tbody>
             {% for p in points | reverse %}
               <tr>
-                <td class="nowrap">{{ p.at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+                <td class="nowrap">{{ p.at | when }}</td>
                 <td class="num">{{ p.min_microusd | rate }}</td>
                 <td class="num">{{ p.p10_microusd | rate }}</td>
                 <td class="num">{{ p.median_microusd | rate }}</td>

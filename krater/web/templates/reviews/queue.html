@@ -57,7 +57,7 @@
         <li class="project-list__item">
           <div class="project-list__main">
             <a class="project-list__title" href="/projects/{{ each.project_id }}/definitions/{{ each.id }}">{{ each.project.title or "Untitled proposal" }}</a>
-            <span class="project-list__meta">Version {{ each.version }} &middot; submitted {{ each.created_at.strftime("%Y-%m-%d") }}</span>
+            <span class="project-list__meta">Version {{ each.version }} &middot; submitted {{ each.created_at | day }}</span>
           </div>
           <a class="button button--small" href="/projects/{{ each.project_id }}/definitions/{{ each.id }}">Review</a>
         </li>

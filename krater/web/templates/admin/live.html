@@ -36,10 +36,10 @@
               {% set instance = row.instance %}
               <td>{% if instance %}{% if job.cpu_only %}{{ job.cores_text }}{% else %}{{ job.num_gpus }}× {{ instance.gpu_name }}{% endif %}{% else %}<span class="muted">None yet</span>{% endif %}</td>
               <td class="num">{% if instance %}{{ instance.full_microusd | rate }}{% endif %}</td>
-              <td class="nowrap">{% if instance and instance.last_heartbeat_at %}{{ instance.last_heartbeat_at.strftime("%Y-%m-%d %H:%M UTC") }}{% else %}<span class="muted">None</span>{% endif %}</td>
+              <td class="nowrap">{% if instance and instance.last_heartbeat_at %}{{ instance.last_heartbeat_at | when }}{% else %}<span class="muted">None</span>{% endif %}</td>
               <td class="num">{{ job.spend_cents | dollars }}</td>
             {% else %}
-              <td class="nowrap">{{ job.queued_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+              <td class="nowrap">{{ job.queued_at | when }}</td>
               <td>{{ job.state_reason or "" }}</td>
             {% endif %}
             <td class="num">{{ job.hold_cents | dollars }}</td>
@@ -56,7 +56,7 @@
     <a class="back-link" href="/admin">&larr; Admin</a>
     <h1>Live compute</h1>
     <p class="page-subtitle">
-      Every job and box queued or holding a machine, across all projects, as of {{ now.strftime("%H:%M UTC") }}.
+      Every job and box queued or holding a machine, across all projects, as of {{ now | clock }}.
       Each links to its job page, where an admin can cancel it.
     </p>
   </div>

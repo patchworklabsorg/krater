@@ -67,14 +67,14 @@
             <dt>Project</dt><dd><a href="/projects/{{ item.project.id }}">{{ item.project.title or "Untitled proposal" }}</a></dd>
             <dt>Import</dt><dd><code class="break">{{ row.id }}</code></dd>
             <dt>Digest</dt><dd><code class="break">{{ row.source_digest }}</code></dd>
-            <dt>Tries</dt><dd>{{ row.attempts }}{% if row.state == "pending" and row.next_try_at %}, the next after {{ row.next_try_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}</dd>
+            <dt>Tries</dt><dd>{{ row.attempts }}{% if row.state == "pending" and row.next_try_at %}, the next after {{ row.next_try_at | when }}{% endif %}</dd>
             {% if row.error %}<dt>{{ {"failed": "Error", "deleted": "Reason"}.get(item.state, "Last error") }}</dt><dd><code class="break">{{ row.error }}</code></dd>{% endif %}
             {% if row.ready %}
               <dt>SIF size</dt><dd>{{ row.sif_bytes | filesize }}</dd>
               <dt>SIF sha256</dt><dd><code class="break">{{ row.sif_sha256 }}</code></dd>
             {% endif %}
-            <dt>Asked for</dt><dd>{{ row.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</dd>
-            {% if row.finished_at %}<dt>Ended</dt><dd>{{ row.finished_at.strftime("%Y-%m-%d %H:%M UTC") }}</dd>{% endif %}
+            <dt>Asked for</dt><dd>{{ row.created_at | when }}</dd>
+            {% if row.finished_at %}<dt>Ended</dt><dd>{{ row.finished_at | when }}</dd>{% endif %}
             {% if item.waiting %}
               <dt>Jobs waiting</dt>
               <dd>{% for job in item.waiting %}<a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
@@ -120,10 +120,10 @@
           </div>
           <dl class="details">
             <dt>Project</dt><dd><a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a></dd>
-            {% if scan.scanned_at %}<dt>Scanned</dt><dd>{{ scan.scanned_at.strftime("%Y-%m-%d %H:%M UTC") }}, with {{ scan.scanner }}</dd>{% endif %}
+            {% if scan.scanned_at %}<dt>Scanned</dt><dd>{{ scan.scanned_at | when }}, with {{ scan.scanner }}</dd>{% endif %}
             {% if scan.attempts %}<dt>Failed tries since</dt><dd>{{ scan.attempts }}</dd>{% endif %}
             {% if scan.error %}<dt>Last error</dt><dd>{{ scan.error }}</dd>{% endif %}
-            {% if scan.allowed_at %}<dt>Allowed</dt><dd>{{ scan.allowed_at.strftime("%Y-%m-%d %H:%M UTC") }}: {{ scan.allowed_reason }}</dd>{% endif %}
+            {% if scan.allowed_at %}<dt>Allowed</dt><dd>{{ scan.allowed_at | when }}: {{ scan.allowed_reason }}</dd>{% endif %}
           </dl>
           {{ scan_view.findings(found) }}
           {% if can_allow %}
@@ -165,7 +165,7 @@
           </div>
           <p class="muted">
             {{ item.jobs }} job{{ "" if item.jobs == 1 else "s" }} on {{ item.projects }}
-            project{{ "" if item.projects == 1 else "s" }}, last queued {{ item.last.strftime("%Y-%m-%d %H:%M UTC") }}.
+            project{{ "" if item.projects == 1 else "s" }}, last queued {{ item.last | when }}.
           </p>
           {% if item.digests %}
             <div class="table-scroll">
@@ -186,10 +186,10 @@
                         <div class="muted">{{ "pinned: exactly this ran" if each.pinned else "looked up at rental; launched by tag" }}</div>
                       </td>
                       <td class="num">{{ each.machines }}</td>
-                      <td class="nowrap">{{ each.last.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+                      <td class="nowrap">{{ each.last | when }}</td>
                       <td>
                         {% if each.inspection %}
-                          <a href="/admin/images/inspections/{{ each.inspection.id }}">{{ each.inspection.created_at.strftime("%Y-%m-%d") }}</a>
+                          <a href="/admin/images/inspections/{{ each.inspection.id }}">{{ each.inspection.created_at | day }}</a>
                         {% elif each.reference %}
                           {{ inspect_button(each.reference, "Inspect") }}
                         {% endif %}

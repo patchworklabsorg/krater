@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import escapeHtml
 from markupsafe import Markup, escape
@@ -88,7 +90,27 @@ def format_size(size_bytes: int) -> str:
     raise AssertionError("unreachable")
 
 
-__all__ = ["LINK_REL", "duration", "format_size", "markdown", "minutes_ago", "nl2br"]
+def _local(at: datetime, style: str, text: str) -> Markup:
+    """A time in UTC that `static/js/local-time.js` rewrites in the reader's own time zone."""
+    return Markup('<time datetime="{}" data-local="{}">{}</time>').format(at.isoformat(), style, text)
+
+
+def when(at: datetime) -> Markup:
+    """The day and time: "2026-12-21 14:03 UTC", or the reader's own zone with JavaScript."""
+    return _local(at, "when", at.strftime("%Y-%m-%d %H:%M UTC"))
+
+
+def clock(at: datetime) -> Markup:
+    """The time alone: "14:03 UTC", or the reader's own zone with JavaScript."""
+    return _local(at, "clock", at.strftime("%H:%M UTC"))
+
+
+def day(at: datetime) -> Markup:
+    """The day a moment falls on. A plain calendar date (`date`) belongs to no zone: write that with `isoformat`."""
+    return _local(at, "day", at.strftime("%Y-%m-%d"))
+
+
+__all__ = ["LINK_REL", "clock", "day", "duration", "format_size", "markdown", "minutes_ago", "nl2br", "when"]
 
 
 def duration(minutes: int) -> str:
