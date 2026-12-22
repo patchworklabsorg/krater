@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import ipaddress
 import json
+import logging
 import re
 import socket
 import threading
@@ -35,6 +36,8 @@ from typing import Protocol
 from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 DOCKER_HUB = "docker.io"
 DOCKER_HUB_API = "registry-1.docker.io"
@@ -56,15 +59,21 @@ ANSWER_SECONDS = 20.0
 #: For one attempt to connect or to agree on TLS, when a host has many addresses and little time is left for each.
 MIN_CONNECT_SECONDS = 3.0
 #: The scheduler asks on every pass. A registry that cost it `PAUSE_COST_SECONDS` in the last `PAUSE_SECONDS`, counting
-#: only the time over `QUICK_SECONDS` of each question, isn't asked for the next `PAUSE_SECONDS`.
-QUICK_SECONDS = 1.0
+#: only the time over `QUICK_SECONDS` of each question, isn't asked for the next `PAUSE_SECONDS`. Known limit: nothing
+#: bounds what a whole pass waits, so many registries, or many answers just under `QUICK_SECONDS`, still add up.
+QUICK_SECONDS = 3.0
 PAUSE_COST_SECONDS = 15.0
 PAUSE_SECONDS = 300.0
+#: The size question after a digest that took less than this is asked in a pause too: its machine is about to be rented.
+PROMPT_DIGEST_SECONDS = 10.0
+#: The compressed layers of one image.
+MAX_IMAGE_BYTES = 10**12
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_CONFIG_BYTES = 8 << 20
 MAX_TOKEN_BYTES = 64 << 10
 MAX_REDIRECTS = 5
 
+_HOST_RE = re.compile(r"^([a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?\Z")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _COMPONENT_RE = re.compile(r"^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
@@ -113,9 +122,11 @@ class ImageRef:
         return self.digest or self.tag or "latest"
 
     @property
-    def host_name(self) -> str:
-        """The registry's host, however the reference spells it (its case, a port, a trailing dot)."""
-        return (urlsplit(f"https://{self.api_host}").hostname or "").rstrip(".")
+    def pause_key(self) -> tuple[str, bool]:
+        """What a pause is for: the host, however the reference spells it, and whether it's at the usual port. All its
+        other ports count as one, apart from the usual one, so that they say nothing about the registry there."""
+        host, port = _HOST_RE.match(self.api_host).groups()
+        return host.rstrip("."), port is None or int(port) == 443
 
     def pinned(self, digest: str) -> str:
         """This image at exactly `digest`, as a machine pulls it: `ubuntu@sha256:...`, `ghcr.io/me/x@sha256:...`."""
@@ -145,6 +156,9 @@ def parse_reference(image: str) -> ImageRef:
         registry, path = parts[0], parts[1:]
     else:
         registry, path = DOCKER_HUB, parts
+    registry = registry.lower()
+    if not _HOST_RE.match(registry):
+        raise RegistryError(f"{image!r} names a registry Krater can't read.")
     if registry in ("index.docker.io", "registry-1.docker.io"):
         registry = DOCKER_HUB
     if registry == DOCKER_HUB and len(path) == 1:
@@ -153,7 +167,7 @@ def parse_reference(image: str) -> ImageRef:
         raise RegistryError(f"{image!r} isn't an image name Krater can read.")
     if tag is None and digest is None:
         tag = "latest"
-    return ImageRef(registry=registry.lower(), repository="/".join(path), tag=tag, digest=digest)
+    return ImageRef(registry=registry, repository="/".join(path), tag=tag, digest=digest)
 
 
 @dataclass(frozen=True)
@@ -208,7 +222,7 @@ Resolver = Callable[[str], list[str]]
 def _system_resolve(host: str) -> list[str]:
     try:
         return sorted({info[4][0] for info in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)})
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:  # UnicodeError: a name that can't be one, as with a label that is too long
         raise RegistryError(f"{host} doesn't resolve: {exc}") from None
 
 
@@ -266,12 +280,12 @@ class LiveRegistry:
         self._tokens: dict[tuple[str, str], str] = {}
         self._pauses = pauses
         self._lock = threading.Lock()  # for the three below, whose times are `time.monotonic`
-        #: By host, each question that wasn't quick: when it ended, and its time over `QUICK_SECONDS`.
-        self._slow: dict[str, list[tuple[float, float]]] = {}
-        #: By host, until when not to ask it.
-        self._paused: dict[str, float] = {}
-        #: The last digest found, and its host. The scheduler asks for that image's size next.
-        self._found: tuple[str, str] | None = None
+        #: By `ImageRef.pause_key`, each question that wasn't quick: when it ended, and its time over `QUICK_SECONDS`.
+        self._slow: dict[tuple[str, bool], list[tuple[float, float]]] = {}
+        #: By the same, until when not to ask it.
+        self._paused: dict[tuple[str, bool], float] = {}
+        #: The last digest found, and where. The scheduler asks for that image's size next.
+        self._found: tuple[tuple[str, bool], str] | None = None
 
     def close(self) -> None:
         self._http.close()
@@ -280,7 +294,8 @@ class LiveRegistry:
 
     def _ask[T](self, ref: ImageRef, question: Callable[[float], T]) -> T:
         """Answer `question(deadline)` within `ANSWER_SECONDS`. It runs in a thread of its own, so that the
-        caller stops waiting then whatever the request is doing (a name lookup, for one, can't be ended)."""
+        caller stops waiting then whatever the request is doing (a name lookup, for one, can't be ended). Whatever
+        goes wrong is a `RegistryError`: what a registry sends can have any shape, and callers handle only that."""
         began = time.monotonic()
         self._refuse_paused(ref, began)
         deadline = began + ANSWER_SECONDS
@@ -289,8 +304,12 @@ class LiveRegistry:
         def work() -> None:
             try:
                 answer.set_result(question(deadline))
-            except BaseException as exc:
+            except RegistryError as exc:
                 answer.set_exception(exc)
+            except BaseException as exc:
+                logger.warning("krater.registry: couldn't read an answer of %s", ref.registry, exc_info=exc)
+                problem = RegistryError(f"{ref.registry}'s answer isn't one Krater can read ({type(exc).__name__}).")
+                answer.set_exception(problem)
 
         threading.Thread(target=work, name="registry", daemon=True).start()
         try:
@@ -302,8 +321,8 @@ class LiveRegistry:
 
     def _refuse_paused(self, ref: ImageRef, now: float) -> None:
         with self._lock:
-            follows, self._found = self._found == (ref.host_name, ref.digest), None
-            if self._paused.get(ref.host_name, now) > now and not follows:
+            follows, self._found = self._found == (ref.pause_key, ref.digest), None
+            if self._paused.get(ref.pause_key, now) > now and not follows:
                 raise RegistryPaused(f"{ref.registry} was too slow; Krater will ask it again in a few minutes.")
 
     def _count_time(self, ref: ImageRef, began: float, now: float) -> None:
@@ -316,10 +335,10 @@ class LiveRegistry:
                 host: [each for each in slow if each[0] > now - PAUSE_SECONDS] for host, slow in self._slow.items()
             }
             self._slow = {host: slow for host, slow in recent.items() if slow}
-            slow = self._slow.setdefault(ref.host_name, [])
+            slow = self._slow.setdefault(ref.pause_key, [])
             slow.append((now, over))
             if sum(each for _, each in slow) >= PAUSE_COST_SECONDS:
-                self._paused[ref.host_name] = now + PAUSE_SECONDS
+                self._paused[ref.pause_key] = now + PAUSE_SECONDS
 
     @contextlib.contextmanager
     def _open(
@@ -449,9 +468,11 @@ class LiveRegistry:
         ref = parse_reference(image)
         if ref.digest:
             return ref.digest
+        began = time.monotonic()
         digest = self._ask(ref, lambda deadline: self._digest(ref, deadline))
-        with self._lock:
-            self._found = (ref.host_name, digest)
+        if time.monotonic() - began < PROMPT_DIGEST_SECONDS:
+            with self._lock:
+                self._found = (ref.pause_key, digest)
         return digest
 
     def _digest(self, ref: ImageRef, deadline: float) -> str:
@@ -476,10 +497,7 @@ class LiveRegistry:
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         if _DIGEST_RE.match(reference) and digest != reference:
             raise RegistryError("The registry's manifest doesn't match its digest.")
-        try:
-            manifest = json.loads(body)
-        except ValueError:
-            raise RegistryError("The registry's manifest isn't JSON.") from None
+        manifest = _object(body, "manifest")
         media_type = manifest.get("mediaType") or response.headers.get("content-type", "").split(";")[0]
         return digest, manifest, media_type
 
@@ -488,32 +506,23 @@ class LiveRegistry:
         digest, manifest, media_type = self._manifest(ref, ref.reference, deadline)
         platform_digest = None
         if media_type in _INDEX_TYPES or "manifests" in manifest:
-            wanted = next(
-                (
-                    each
-                    for each in manifest.get("manifests", [])
-                    if (each.get("platform", {}).get("os"), each.get("platform", {}).get("architecture")) == PLATFORM
-                ),
-                None,
-            )
+            entries = [(_platform(each), each) for each in manifest.get("manifests") or [] if isinstance(each, dict)]
+            wanted = next((each for platform, each in entries if platform == PLATFORM), None)
             if wanted is None:
-                found = sorted(
-                    f"{each.get('platform', {}).get('os')}/{each.get('platform', {}).get('architecture')}"
-                    for each in manifest.get("manifests", [])
-                    if each.get("platform", {}).get("os") not in (None, "unknown")
-                )
+                found = sorted("/".join(platform) for platform, _ in entries if platform and platform[0] != "unknown")
                 raise WrongPlatform(
                     f"This image is built only for {', '.join(found) or 'other platforms'}, and Vast's machines are "
                     "linux/amd64. Build it with docker buildx build --platform linux/amd64, then push it again."
                 )
+            if not _DIGEST_RE.match(str(wanted.get("digest"))):
+                raise RegistryError("The registry's manifest names an image Krater can't read.")
             platform_digest, manifest, _ = self._manifest(ref, wanted["digest"], deadline)
         return digest, platform_digest, manifest
 
     def image_size(self, image: str) -> int:
         """The linux/amd64 image's compressed size in bytes: the sum of its layers, from the manifest only."""
         ref = parse_reference(image)
-        _, _, manifest = self._ask(ref, lambda deadline: self._platform_manifest(ref, deadline))
-        return _layers_size(manifest)
+        return self._ask(ref, lambda deadline: _layers_size(self._platform_manifest(ref, deadline)[2]))
 
     def inspect(self, image: str) -> ImageDetails:
         ref = parse_reference(image)
@@ -529,16 +538,36 @@ class LiveRegistry:
         )
         if "sha256:" + hashlib.sha256(body).hexdigest() != config_digest:
             raise RegistryError("The image's config doesn't match its digest.")
-        try:
-            config = json.loads(body)
-        except ValueError:
-            raise RegistryError("The image's config isn't JSON.") from None
-        return _details(digest, platform_digest, manifest, config)
+        return _details(digest, platform_digest, manifest, _object(body, "image config"))
+
+
+def _object(body: bytes, what: str) -> dict:
+    try:
+        value = json.loads(body)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise RegistryError(f"The registry's {what} isn't a JSON object.")
+    return value
+
+
+def _platform(entry: dict) -> tuple[str, str] | None:
+    """An index entry's (os, architecture), or `None` when it doesn't give them as plain names."""
+    platform = entry.get("platform")
+    names = (platform.get("os"), platform.get("architecture")) if isinstance(platform, dict) else (None, None)
+    return names if all(isinstance(each, str) and _TAG_RE.match(each) for each in names) else None
 
 
 def _layers_size(manifest: dict) -> int:
     layers = manifest.get("layers") or []
-    return sum(int(layer.get("size") or 0) for layer in layers if isinstance(layer, dict))
+    sizes = [layer.get("size") if isinstance(layer, dict) else None for layer in layers]
+    if any(type(size) is not int or size < 0 for size in sizes) or sum(sizes) > MAX_IMAGE_BYTES:
+        raise RegistryError("The registry's manifest has layer sizes Krater can't read.")
+    return sum(sizes)
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _strings(value) -> list[str]:
@@ -547,25 +576,27 @@ def _strings(value) -> list[str]:
 
 def _details(digest: str, platform_digest: str | None, manifest: dict, config: dict) -> ImageDetails:
     run = config.get("config") or {}
+    if not isinstance(run, dict):
+        raise RegistryError("The image's config isn't one Krater can read.")
     layers = manifest.get("layers") or []
     labels = run.get("Labels") or {}
     return ImageDetails(
         digest=digest,
         platform_digest=platform_digest,
         platform=f"{config.get('os', '?')}/{config.get('architecture', '?')}",
-        created=config.get("created"),
+        created=_text(config.get("created")),
         size_bytes=_layers_size(manifest),
         layers=len(layers),
         entrypoint=_strings(run.get("Entrypoint")),
         cmd=_strings(run.get("Cmd")),
-        user=run.get("User") or None,
-        working_dir=run.get("WorkingDir") or None,
+        user=_text(run.get("User")),
+        working_dir=_text(run.get("WorkingDir")),
         env=_strings(run.get("Env")),
         labels={str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {},
         exposed_ports=sorted(str(port) for port in (run.get("ExposedPorts") or {})),
         history=[
             HistoryStep(
-                created=step.get("created"),
+                created=_text(step.get("created")),
                 created_by=str(step.get("created_by") or ""),
                 empty_layer=bool(step.get("empty_layer")),
             )
