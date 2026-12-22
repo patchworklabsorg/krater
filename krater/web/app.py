@@ -14,6 +14,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError, SQLAlchemyError
+from sqlalchemy.orm import object_session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import StaticFiles
@@ -71,6 +73,21 @@ class RevalidatedStaticFiles(StaticFiles):
 
 SESSION_COOKIE_NAME = "krater_session"
 _HTML_ERROR_PAGES = {403: "errors/403.html", 404: "errors/404.html", 503: "errors/503.html"}
+
+
+def _recover_session(request: Request) -> None:
+    """End the request's failed transaction, so an error page can still read the signed-in user for its header: after
+    a failed write, every read on the same session fails too, and the page would be a second error."""
+    user = getattr(request.state, "nav_user", None)
+    session = object_session(user) if user is not None else None
+    if session is not None:
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            request.state.nav_user = None  # the database is gone: a page without the admin links
+
+
+_UNSTORABLE = "Something you sent can't be saved: a number that's far too large, or a hidden character in some text."
 
 
 def _is_api(request: Request) -> bool:
@@ -182,7 +199,17 @@ def create_app() -> FastAPI:
     def _handle_not_allowed(request: Request, exc: NotAllowed):
         if _is_api(request):
             return JSONResponse({"error": exc.message}, status_code=403)
-        return templates.TemplateResponse(request, "errors/403.html", status_code=403)
+        return templates.TemplateResponse(request, "errors/403.html", {"reason": exc.message}, status_code=403)
+
+    @app.exception_handler(DataError)
+    def _handle_unstorable_input(request: Request, exc: DataError):
+        # Postgres refused a value itself: a NUL character in a text field, or a number past its column's range. The
+        # forms catch the likely ones; this is the rest, and it's the input that's wrong, not Krater.
+        logger.warning("refused input %s %s: %s", request.method, request.url.path, type(exc.orig).__name__)
+        _recover_session(request)
+        if _is_api(request) or "text/html" not in request.headers.get("accept", ""):
+            return JSONResponse({"error": _UNSTORABLE}, status_code=400)
+        return templates.TemplateResponse(request, "errors/400.html", {"reason": _UNSTORABLE}, status_code=400)
 
     @app.exception_handler(NotFound)
     def _handle_not_found(request: Request, exc: NotFound):
@@ -199,7 +226,11 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
         if exc.status_code in _HTML_ERROR_PAGES and "text/html" in request.headers.get("accept", ""):
             return templates.TemplateResponse(
-                request, _HTML_ERROR_PAGES[exc.status_code], status_code=exc.status_code, headers=exc.headers
+                request,
+                _HTML_ERROR_PAGES[exc.status_code],
+                {"reason": exc.detail},
+                status_code=exc.status_code,
+                headers=exc.headers,
             )
         return await http_exception_handler(request, exc)
 
@@ -217,7 +248,16 @@ def create_app() -> FastAPI:
         # asking them to look at logs that are, in this case, right there in the terminal.
         if get_settings().env != "production":
             raise exc
-        response = templates.TemplateResponse(request, "errors/500.html", {"request_id": request_id}, status_code=500)
+        if _is_api(request):  # the CLI reads `{"error": ...}`, and shows it
+            message = "Something went wrong in Krater. It's been logged; try again in a minute."
+            if request_id:
+                message += f" If you report it, include this reference: {request_id}"
+            response = JSONResponse({"error": message}, status_code=500)
+        else:
+            _recover_session(request)
+            response = templates.TemplateResponse(
+                request, "errors/500.html", {"request_id": request_id}, status_code=500
+            )
         if request_id:
             response.headers[REQUEST_ID_HEADER] = request_id
         # This handler runs on Starlette's `ServerErrorMiddleware`, outside `SecurityHeadersMiddleware` --

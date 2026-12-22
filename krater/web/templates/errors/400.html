@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block title %}Not saved{% endblock %}
+
+{% block content %}
+<section class="card narrow message-card">
+  <p class="eyebrow">Error 400</p>
+  <h1>Not saved</h1>
+  <p>{{ reason }} Go back, check the form and send it again.</p>
+  <div class="action-row"><a class="button button--primary" href="/">Back to Krater</a></div>
+</section>
+{% endblock %}

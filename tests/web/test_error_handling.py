@@ -138,3 +138,46 @@ def test_the_api_docs_are_off_in_production(monkeypatch) -> None:
     assert app.docs_url is None
     assert app.redoc_url is None
     assert app.openapi_url is None
+
+
+def test_a_500_after_a_failed_write_still_shows_the_page(client: TestClient, login_as, db_session, monkeypatch) -> None:
+    """The header reads the signed-in user, which fails too while the request's transaction is broken."""
+    from krater.models import User
+    from krater.services import projects as project_service
+    from tests.conftest import MEMBER_SUB, get_csrf_token
+
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(client.get("/projects/new").text)
+
+    def _breaks_a_constraint(session, actor, **answers):
+        session.add(User(weave_sub=MEMBER_SUB))
+        session.flush()
+
+    monkeypatch.setattr(project_service, "create_project", _breaks_a_constraint)
+    monkeypatch.setattr(get_settings(), "env", "production")
+    no_raise_client = TestClient(client.app, raise_server_exceptions=False)
+    no_raise_client.cookies = client.cookies
+
+    response = no_raise_client.post(
+        "/projects/new", data={"csrf_token": csrf, "title": "Rover", "write_up": "x", "poc_budget": "10"}
+    )
+
+    assert response.status_code == 500
+    assert "Something went wrong" in response.text
+
+
+def test_an_unexpected_error_in_the_api_is_json_with_a_reference(client: TestClient, monkeypatch) -> None:
+    from krater.web.routers import api
+
+    def _boom():
+        raise RuntimeError("boom")
+
+    client.app.dependency_overrides[api.api_actor] = _boom
+    monkeypatch.setattr(get_settings(), "env", "production")
+    no_raise_client = TestClient(client.app, raise_server_exceptions=False)
+
+    response = no_raise_client.get("/api/v1/projects")
+
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] in response.json()["error"]
+    assert "boom" not in response.text
