@@ -395,10 +395,10 @@ STORAGE_CLEANUP_LOCK = "compute_storage_cleanup"
 @app.task(name="compute_storage_cleanup", lock=STORAGE_CLEANUP_LOCK, queueing_lock=STORAGE_CLEANUP_LOCK)
 def compute_storage_cleanup(timestamp: int) -> None:
     """Hourly: delete the files of finished projects whose date has come, count what's stored per project
-    (`krater.services.compute_watch`), delete image files that no ready image uses (`krater.compute.image_cleanup`),
-    and, with compute on, abort unfinished multipart uploads of jobs that have ended (`krater.compute.storage_cleanup`).
-    The first three run with compute off too: finished projects keep files from when it was on, and the images share the
-    store."""
+    (`krater.services.compute_watch`), end the definition builds that no new job can run and delete image files that no
+    ready image uses (`krater.compute.image_cleanup`), and, with compute on, abort unfinished multipart uploads of jobs
+    that have ended (`krater.compute.storage_cleanup`). All but the last run with compute off too: finished projects
+    keep files from when it was on, and the images share the store."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
     session = get_sessionmaker()()
     try:
@@ -412,6 +412,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
                 logger.info("krater compute_storage_cleanup: deleted the files of %d finished projects", len(deleted))
         except StorageError as exc:
             failed = exc
+        image_cleanup.release_builds(session, now=now)
         unused = image_cleanup.delete_unused(session, images)
         failed = failed or unused.error
         if unused.objects:

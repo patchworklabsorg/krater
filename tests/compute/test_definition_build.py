@@ -6,11 +6,13 @@ import dataclasses
 import hashlib
 import io
 import subprocess
+import uuid
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
 
 from krater import providers
 from krater.compute import (
@@ -32,10 +34,14 @@ from krater.models import (
     ComputeInstance,
     ComputeJobKind,
     ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
     ImageCopy,
     ImageImport,
+    Project,
     ProjectStatus,
     StorageUsage,
+    User,
 )
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
@@ -119,13 +125,14 @@ def _room(*stores, capacity=10**15) -> Room:
     return Room(stores, capacity, 40)
 
 
-def _start(db_session, admin, definition, store, builder, now=NOW, room=None):
+def _start(db_session, admin, definition, store, builder, now=NOW, room=None, files=None):
     return definition_build.start(
         db_session,
         admin,
         definition=definition,
         weave_client=current_weave[0],
         store=store,
+        files=files or store,
         room=room or _room(store),
         builder=builder,
         now=now,
@@ -364,6 +371,14 @@ def test_the_file_goes_to_the_store_for_images_and_the_quota_counts_the_projects
     # The import worker clears its own unfinished uploads, and not this one.
     image_import.abort_unfinished_uploads(store)
     assert len(store.multipart_uploads) == 1
+
+
+def test_no_build_starts_when_the_quota_is_used_up(db_session, admin, project, approved, store, builder) -> None:
+    files, quota = FakeObjectStore(), compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
+    files.put(f"projects/{project.id}/inputs/a", content_type="x", size_bytes=quota)
+    with pytest.raises(InvalidState, match="storage quota"):
+        _start(db_session, admin, approved, store, builder, files=files)
+    assert approved.builds == [] and builder.started == []
 
 
 def test_no_build_starts_or_uploads_without_room(db_session, member, admin, project, approved, store, builder) -> None:
@@ -635,6 +650,89 @@ def test_a_job_that_has_not_ended_keeps_its_built_file(
     db_session.commit()
     assert compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW) == [project.id]
     assert list(store.list_prefix("")) == []
+
+
+def _two_builds(db_session, admin, approved, store, builder) -> list:
+    first = _ready(db_session, admin, approved, store, builder)
+    db_session.expire_all()
+    second = _ready(db_session, admin, approved, store, builder, now=NOW + timedelta(hours=1))
+    db_session.commit()
+    return [first, second]
+
+
+def test_a_build_that_a_newer_one_replaced_goes_once_no_job_runs_it(
+    db_session, member, admin, project, approved, store, builder
+) -> None:
+    first = _ready(db_session, admin, approved, store, builder)
+    job = _submit(db_session, member, project, approved)
+    job.state = ComputeJobState.PAUSED
+    db_session.expire_all()
+    second = _ready(db_session, admin, approved, store, builder, now=NOW + timedelta(hours=1))
+    db_session.commit()
+    assert image_cleanup.release_builds(db_session, now=NOW) == 0
+    assert (first.state, second.state) == (BUILD_READY, BUILD_READY)
+
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.commit()
+    assert image_cleanup.release_builds(db_session, now=NOW) == 1
+    assert (first.state, first.sif_key, first.error) == (BUILD_FAILED, None, image_cleanup.BUILD_REPLACED)
+    assert first.sif_sha256  # what its jobs ran
+    assert sif.built(db_session, project.id) == [second.sif_bytes]
+    image_cleanup.delete_unused(db_session, store)
+    assert [item.key for item in store.list_prefix("")] == [second.sif_key]
+    assert image_cleanup.release_builds(db_session, now=NOW) == 0  # the newest one stays
+
+
+def test_the_builds_of_a_revoked_version_go(db_session, admin, project, approved, store, builder) -> None:
+    builds = _two_builds(db_session, admin, approved, store, builder)
+    definition_files.revoke(db_session, admin, definition=approved, reason="no", now=NOW)
+    db_session.commit()
+    assert image_cleanup.release_builds(db_session, now=NOW) == 2
+    assert {build.error for build in builds} == {image_cleanup.BUILD_REVOKED}
+    image_cleanup.delete_unused(db_session, store)
+    assert store.list_prefix("") == [] and sif.built(db_session, project.id) == []
+
+
+def test_a_build_stays_while_a_job_on_it_is_being_submitted(engine) -> None:
+    """Two sessions, so with rows of its own (`tests/services/test_concurrency.py`)."""
+    with Session(engine) as setup:
+        user = User(weave_sub=f"BUILD-{uuid.uuid4()}")
+        setup.add(user)
+        setup.flush()
+        project = Project(title="Race", submitter_id=user.id)
+        setup.add(project)
+        setup.flush()
+        definition = DefinitionFile(
+            project_id=project.id,
+            version=1,
+            content=TEXT,
+            content_sha256="c" * 64,
+            state="approved",
+            submitted_by_id=user.id,
+            created_at=NOW,
+        )
+        same = {"definition": definition, "state": BUILD_READY, "expires_at": NOW, "started_by_id": user.id}
+        same |= {"sif_key": "x", "sif_sha256": "a" * 64, "sif_bytes": 1, "created_at": NOW}
+        old = DefinitionBuild(finished_at=NOW, **same)
+        setup.add(old)
+        setup.commit()
+        ids = (user.id, project.id, definition.id, old.id)
+        try:
+            with Session(engine) as submitting, Session(engine) as cleaning:
+                picked = definition_files.build_for_job(submitting, submitting.get(Project, ids[1]), ids[2])
+                assert picked.id == ids[3]
+                setup.add(DefinitionBuild(finished_at=NOW + timedelta(hours=1), **same))
+                setup.commit()
+                assert image_cleanup.release_builds(cleaning, now=NOW) == 0
+                submitting.commit()  # with no job in the end
+                assert image_cleanup.release_builds(cleaning, now=NOW) == 1
+        finally:
+            setup.rollback()
+            setup.execute(sa.delete(DefinitionBuild).where(DefinitionBuild.definition_id == ids[2]))
+            setup.execute(sa.delete(DefinitionFile).where(DefinitionFile.id == ids[2]))
+            setup.execute(sa.delete(Project).where(Project.id == ids[1]))
+            setup.execute(sa.delete(User).where(User.id == ids[0]))
+            setup.commit()
 
 
 def test_an_import_can_never_name_a_built_file(db_session, admin, project, approved, store, builder) -> None:

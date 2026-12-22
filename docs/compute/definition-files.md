@@ -74,9 +74,10 @@ An unknown, ended or expired ticket always gets the same 403. A size over 20 GB 
 stores nothing. A `complete` that is sent again for the same build, because its answer got lost, gets the same answer.
 
 **Quota.** SIFs built from definition files count against the project's storage quota when somebody chooses to store
-more: a new build, or a member's upload of an input. They never stop a running job from saving its checkpoints, outputs
-or workspace. SIFs that Krater converted from a job's Docker image, and its private copies of those images,
-count in no quota, because the team doesn't choose them. The Files page shows both.
+more: a new build, or a member's upload of an input. No build starts while the quota is used up. They never stop a
+running job from saving its checkpoints, outputs or workspace. SIFs that Krater converted from a job's Docker image,
+and its private copies of those images, count in no quota, because the team doesn't choose them. The Files page shows
+both.
 
 **Room.** Images may not fill the storage that running jobs save to ([images.md](images.md), "Room for images"). So
 Krater must know the size of its storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`, or `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`
@@ -91,6 +92,10 @@ So an active project can store up to its quota in SIFs, and its quota again in i
 **Deletion.** A project's SIFs go with its other files, on the date it got when it finished
 ([images.md](images.md#deleting-images)). An unfinished job keeps its SIF until it ends. A build that is still open ends.
 What a failed build left goes within the hour.
+
+In a project that goes on, two kinds of ready SIF go too, within the hour: each one of a revoked version, and each one
+with a newer ready build of the same version. No new job can run them, and they would count against the quota. One that
+an unfinished job runs stays until that job ends. The build then shows as failed, with the reason, and keeps its sha256.
 
 The upload is always multipart. Its URLs stop working when it completes, so nobody can change the file after Krater
 computed its sha256.

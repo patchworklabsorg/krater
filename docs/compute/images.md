@@ -363,6 +363,8 @@ message tells the team, and the audit event counts them (`image_objects`, `image
   tries again. One file that never goes doesn't keep the others. An import keeps its `sif_key` until that file is gone,
   so the file is found wherever it is in that store.
 - **A project whose other files are gone already,** deleted by a release that kept images, still loses its images.
+- **Definition builds** that no new job can run go in projects that go on, too
+  ([definition-files.md](definition-files.md), "Deletion").
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
   point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
   it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a

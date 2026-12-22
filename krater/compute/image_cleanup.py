@@ -2,13 +2,14 @@
 the copies that Docker machines pull. The SIFs built from a team's definition file (`krater.compute.definition_build`)
 are among them.
 
-Two things leave one behind: a finished project, whose images go with its other compute files
-(`krater.services.compute_watch.delete_due_files`), and a try that stored a file, or a part of it, and then failed.
+Three things leave one behind: a finished project, whose images go with its other compute files
+(`krater.services.compute_watch.delete_due_files`), a definition build that no new job can run (`release_builds`), and a
+try that stored a file, or a part of it, and then failed.
 
 A ready image must never lack its files: a machine would be rented for it. So the database always goes first. `release`
-ends a finished project's images, and the caller commits. Only then does `delete_unused` delete the files that no ready
-image uses, which is also how leftovers go. A stop in between leaves files that the next run finds, never a ready image
-without its file.
+ends a finished project's images, `release_builds` the builds that nobody can run, and each is committed. Only then
+does `delete_unused` delete the files that no ready image uses, which is also how leftovers go. A stop in between leaves
+files that the next run finds, never a ready image without its file.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from krater.compute import definition_build, image_copy
 from krater.compute.image_import import IMAGES_PREFIX, project_prefix, sif_folder
 from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport
 from krater.models.compute_job import FINISHED_JOB_STATES
-from krater.models.definition_file import BUILD_FAILED
+from krater.models.definition_file import BUILD_FAILED, BUILD_READY, DEFINITION_REVOKED
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING
 from krater.storage import ObjectStore, StorageError
 from krater.storage.types import ListedObject, MultipartUpload
@@ -37,6 +38,10 @@ logger = logging.getLogger(__name__)
 
 #: `error` of a definition build whose file went with its finished project's. Only an admin can make it again.
 BUILD_DELETED = "The project finished, so Krater deleted this file. An admin can build the version again."
+
+#: The same, for one of a project that goes on (`release_builds`).
+BUILD_REVOKED = "The version's approval was revoked, so Krater deleted this file."
+BUILD_REPLACED = "A newer build of this version is ready, so Krater deleted this file."
 
 
 @dataclass
@@ -115,6 +120,42 @@ def _release_builds(session: Session, project_id: uuid.UUID, *, now: datetime) -
         definition_build.fail(build, BUILD_DELETED, builder=definition_build.get_builder(), now=now)
         build.sif_key = None
     return kept
+
+
+def release_builds(session: Session, *, now: datetime) -> int:
+    """End the ready builds that no new job can run, in projects that go on: those of a revoked version, and those with
+    a newer ready build of the same version (`definition_files.build_for_job` takes the newest). They count against the
+    project's quota, and nobody can delete one by hand. One that an unfinished job runs stays until that job ends.
+    Returns how many it ended. Commits after each, before `delete_unused` deletes the files."""
+    newer = sa.orm.aliased(DefinitionBuild)
+    replaced = sa.exists().where(
+        newer.definition_id == DefinitionBuild.definition_id,
+        newer.state == BUILD_READY,
+        sa.tuple_(newer.finished_at, newer.id) > sa.tuple_(DefinitionBuild.finished_at, DefinitionBuild.id),
+    )
+    ended = (
+        sa.select(DefinitionBuild.id, DefinitionFile.project_id)
+        .join(DefinitionFile)
+        .where(DefinitionBuild.state == BUILD_READY, sa.or_(DefinitionFile.state == DEFINITION_REVOKED, replaced))
+        .order_by(DefinitionFile.project_id, DefinitionBuild.id)
+    )
+    released = 0
+    for build_id, project_id in session.execute(ended).all():
+        definition_build.lock_project(session, project_id)
+        # A job that is being submitted on it holds the build's lock (`definition_files.build_for_job`): the next run.
+        build = session.scalar(
+            sa.select(DefinitionBuild)
+            .where(DefinitionBuild.id == build_id, DefinitionBuild.state == BUILD_READY)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if build is not None and not _needed(session, build):
+            why = BUILD_REVOKED if build.definition.state == DEFINITION_REVOKED else BUILD_REPLACED
+            definition_build.fail(build, why, builder=definition_build.get_builder(), now=now)
+            build.sif_key = None
+            released += 1
+        session.commit()
+    return released
 
 
 def _builds(project_id: uuid.UUID) -> sa.Select[tuple[DefinitionBuild]]:

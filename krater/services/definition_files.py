@@ -212,7 +212,8 @@ def runnable(session: Session, project: Project) -> list[DefinitionFile]:
 
 def build_for_job(session: Session, project: Project, definition_id: uuid.UUID) -> DefinitionBuild:
     """The build a new job on `definition_id` runs: the newest ready one of an approved version of the job's own
-    project. Raises `ValidationFailed`, with one answer for an unknown version and another project's."""
+    project. Raises `ValidationFailed`, with one answer for an unknown version and another project's. The build stays
+    locked until the caller commits the job, so `image_cleanup.release_builds` can't take it in between."""
     definition = session.get(DefinitionFile, definition_id)
     if definition is None or definition.project_id != project.id:
         raise ValidationFailed({"definition": "The project has no such definition file."})
@@ -223,8 +224,9 @@ def build_for_job(session: Session, project: Project, definition_id: uuid.UUID) 
     build = session.scalars(
         sa.select(DefinitionBuild)
         .where(DefinitionBuild.definition_id == definition.id, DefinitionBuild.state == BUILD_READY)
-        .order_by(DefinitionBuild.finished_at.desc())
+        .order_by(DefinitionBuild.finished_at.desc(), DefinitionBuild.id.desc())
         .limit(1)
+        .with_for_update(read=True, key_share=True)
     ).first()
     if build is None:
         raise ValidationFailed({"definition": f"Version {definition.version} is approved but not built yet."})

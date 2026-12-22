@@ -133,13 +133,15 @@ def start(
     definition: DefinitionFile,
     weave_client: WeaveClient,
     store: ObjectStore,
+    files: ObjectStore,
     room: Room,
     builder: DefinitionBuilder,
     now: datetime,
 ) -> tuple[DefinitionBuild, str]:
     """Open a build of the approved `definition`, by an admin. Returns it and its ticket, which Krater shows once and
     keeps only as a hash. Needs what a job needs: an approved project with no funding hold, and a cleared team. `store`
-    is the one for job images (`krater.storage.get_job_image_store`), and `room` says what it has free."""
+    is the one for job images (`krater.storage.get_job_image_store`), `room` says what it has free, and `files` has the
+    project's other files, for its quota."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin can start a build.")
     if not can_start(actor, definition):
@@ -166,6 +168,14 @@ def start(
     session.refresh(definition, ["builds"])
     if any(build.open for build in definition.builds):
         raise InvalidState("This version already has an open build. Cancel it first.")
+    # As for the room: `begin_upload` knows the size, but that is hours later.
+    quota = _quota_bytes(session, definition.project)
+    used = runner_api.stored_total(session, files, definition.project_id, now=now)
+    if used >= quota:
+        raise InvalidState(
+            f"The project uses all of its storage quota of {quota // 1024**3} GB, so a new build would have no space. "
+            "Delete files of the project first, or raise its quota."
+        )
     ticket = secrets.token_urlsafe(32)
     build = DefinitionBuild(
         definition=definition,
@@ -181,6 +191,10 @@ def start(
     build.builder_ref = builder.start(BuildRequest(build.id, ticket, build.expires_at))
     session.flush()
     return build, ticket
+
+
+def _quota_bytes(session: Session, project: Project) -> int:
+    return compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
 
 
 def cancel(
@@ -259,7 +273,7 @@ def begin_upload(
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MAX_SIF_BYTES:
         raise ValidationFailed({"size": f"A SIF can be up to {MAX_SIF_BYTES // 1024**3} GB."})
     project = build.definition.project
-    quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
+    quota = _quota_bytes(session, project)
     # Under the project's row lock, so two uploads can't use the same space. Without this build's own earlier try.
     own = build.upload_bytes or 0
     used = runner_api.stored_total(session, files, project.id, now=now) - own
