@@ -36,6 +36,8 @@ BUILD_UPLOADED = "uploaded"
 BUILD_READY = "ready"
 BUILD_FAILED = "failed"
 BUILD_STATES = (BUILD_WAITING, BUILD_UPLOADED, BUILD_READY, BUILD_FAILED)
+#: The folder of a project's built files, under its images. Only a `DefinitionBuild` may name a file in it.
+BUILT_FOLDER = "definitions/"
 OPEN_BUILD_STATES = (BUILD_WAITING, BUILD_UPLOADED)
 
 

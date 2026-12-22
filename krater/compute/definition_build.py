@@ -30,7 +30,14 @@ from krater.compute import definition_text, image_room, runner_api, sif
 from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
 from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.models import DefinitionBuild, DefinitionFile, Project
-from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING, OPEN_BUILD_STATES
+from krater.models.definition_file import (
+    BUILD_FAILED,
+    BUILD_READY,
+    BUILD_UPLOADED,
+    BUILD_WAITING,
+    BUILT_FOLDER,
+    OPEN_BUILD_STATES,
+)
 from krater.services import audit, clearance, compute_settings, funding_holds, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -94,7 +101,7 @@ def get_builder() -> DefinitionBuilder:
 def folder(project_id: uuid.UUID) -> str:
     """Where a project's built files are. It doesn't name the project, since a machine's host sees it
     (`image_import.project_prefix`)."""
-    return f"{project_prefix(project_id)}definitions/"
+    return f"{project_prefix(project_id)}{BUILT_FOLDER}"
 
 
 def key_for(build: DefinitionBuild) -> str:

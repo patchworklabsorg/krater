@@ -12,9 +12,10 @@ from datetime import datetime
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from krater.db import Base
+from krater.models.definition_file import BUILT_FOLDER
 from krater.models.mixins import UUIDPrimaryKeyMixin
 
 #: `ImageImport.state` values.
@@ -63,6 +64,13 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     @property
     def ready(self) -> bool:
         return self.state == IMPORT_READY
+
+    @validates("sif_key")
+    def _own_file(self, _name: str, key: str | None) -> str | None:
+        """One row owns a stored file: `image_cleanup` deletes the file that a failed import names, wherever it is."""
+        if key is not None and f"/{BUILT_FOLDER}" in key:
+            raise ValueError("An import can't own the file of a definition build.")
+        return key
 
     def __repr__(self) -> str:
         return f"<ImageImport {self.source_digest} {self.state}>"

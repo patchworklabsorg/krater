@@ -637,6 +637,12 @@ def test_a_job_that_has_not_ended_keeps_its_built_file(
     assert list(store.list_prefix("")) == []
 
 
+def test_an_import_can_never_name_a_built_file(db_session, admin, project, approved, store, builder) -> None:
+    built = _ready(db_session, admin, approved, store, builder)
+    with pytest.raises(ValueError, match="definition build"):
+        ImageImport(project_id=project.id, sif_key=built.sif_key)
+
+
 def test_the_hourly_cleanup_keeps_built_files_and_uploads_that_go_on(
     db_session, member, admin, project, approved, store, builder
 ) -> None:
