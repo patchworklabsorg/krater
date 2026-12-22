@@ -23,7 +23,7 @@ from krater.services import site_settings
 from krater.web import report_pdf
 from krater.web.routers import reports as reports_router
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.services.reports_support import SENDING, age, at, rental
+from tests.services.reports_support import SENDING, age, at, complete, rental
 
 SITE = "PTN-1234"
 PAGE = f"/admin/reports/partners/{SITE}"
@@ -167,7 +167,12 @@ def test_a_partners_report_from_contact_to_approval(
     db_session.add(PartnerContact(source=SITE, email="old@example.org", added_by_id=lead.id))
     db_session.commit()
 
-    assert "3.0 GPU-hours, 1 project" in _text(client.get("/admin/reports"))
+    complete(db_session, project, at(28))
+    db_session.commit()
+
+    assert "3.0 GPU-hours, 1 project, 1 completed" in _text(client.get("/admin/reports"))
+    form = client.get(PAGE).text
+    assert re.search(rf'value="{project.id}" checked', form)  # its gallery post is public, so it starts ticked
     _post(client, f"{PAGE}/contacts", PAGE, email="lab@example.org")
     old = db_session.scalar(sa.select(PartnerContact).where(PartnerContact.email == "old@example.org"))
     _post(client, f"/admin/reports/partners/contacts/{old.id}/delete", PAGE)
@@ -176,6 +181,9 @@ def test_a_partners_report_from_contact_to_approval(
     _post(client, f"{PAGE}/save", PAGE, month="2027-01", project_id=str(project.id), note="Thanks!")
     page = client.get(PAGE)
     assert "Cave rover: Maps caves." in _text(page) and "Not approved yet" in _text(page)
+    assert "Cave rover: 3.0 GPU-hours on RTX 4090, 1 job" in _text(page)
+    link = re.search(r'href="[^"]*(/gallery/[^"]+)"', page.text).group(1)
+    assert "Cave rover" in _text(client.get(link))
 
     pdf = client.get(f"{PAGE}/2027-01.pdf")
     assert pdf.headers["content-type"] == "application/pdf"
@@ -231,3 +239,4 @@ def test_the_pdf_holds_long_text_of_any_kind_and_is_the_same_each_time() -> None
     assert pdf.startswith(b"%PDF-")
     assert len(re.findall(rb"/Type /Page\b", pdf)) > 2
     assert pdf == report_pdf.to_pdf("Subject", blocks)
+    assert b"/URI (https://krater.test)" in pdf

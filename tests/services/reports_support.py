@@ -22,6 +22,7 @@ from krater.models import (
     Project,
     ProjectMember,
     ProjectRevision,
+    ProjectStatus,
     ProjectUpdate,
     Review,
     SpendSnapshot,
@@ -85,6 +86,7 @@ def rental(
     hours: float = 1,
     gpus: int = 1,
     cents: int = 100,
+    gpu: str = "RTX 4090",
     state: ComputeJobState = ComputeJobState.SUCCEEDED,
 ) -> ComputeJob:
     job = ComputeJob(
@@ -116,7 +118,7 @@ def rental(
             provider_offer_id="1",
             provider_machine_id=machine,
             state=ComputeInstanceState.DESTROYED,
-            gpu_name="RTX4090",
+            gpu_name=gpu,
             interruptible=True,
             gpu_microusd=1_000,
             disk_microusd=0,
@@ -154,6 +156,12 @@ def ospool_use(session: Session, project: Project, actor: User, days: dict[date,
         )
     session.flush()
     return grant
+
+
+def complete(session: Session, project: Project, when: datetime) -> Project:
+    project.status, project.finished_at = ProjectStatus.COMPLETED, when
+    session.flush()
+    return project
 
 
 def words(blocks: list[dict]) -> str:

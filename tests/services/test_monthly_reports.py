@@ -299,7 +299,7 @@ def approved(db_session: Session, admin: Actor):
     _turn_on(db_session, admin, {"partner_reports_enabled"})
     contact = partner_reports.add_contact(db_session, admin, source="PTN-1234", email="lab@example.org")
     row = partner_reports.save(
-        db_session, admin, source="PTN-1234", month=JANUARY, project_ids=set(), note="", now=SENDING
+        db_session, admin, source="PTN-1234", month=JANUARY, project_ids=set(), note="", base_url=BASE_URL, now=SENDING
     )
     return contact, row
 

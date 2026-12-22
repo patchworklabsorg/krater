@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
+from functools import reduce
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -28,12 +30,13 @@ from krater.models import (
     PartnerReport,
     PartnerReportState,
     Project,
+    ProjectStatus,
 )
 from krater.services import audit, site_settings
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.services.partner_usage import PROVIDER, site_code
-from krater.services.report_blocks import Month, Report, count, digest
+from krater.services.report_blocks import MAX_ITEMS, Month, Report, count, digest
 from krater.services.report_writer import UNTITLED, in_month, summary_of
 
 AUDIT_CONTACT_ADD = "partner_contact_add"
@@ -126,81 +129,170 @@ def remove_contact(session: Session, actor: Actor, *, contact_id: uuid.UUID) -> 
 
 
 @dataclass(frozen=True)
-class Lent:
-    """What one group's compute did for Ganymede in a month."""
+class Use:
+    """What one project (or several together) ran on one group's compute in a month."""
 
-    gpu_hours: Decimal
+    gpu_hours: Decimal = Decimal(0)
     #: `None` where Krater doesn't count them (a partner site's machines).
-    core_hours: Decimal | None
-    jobs: int
-    #: The projects that used it, by title.
-    projects: tuple[Project, ...]
+    core_hours: Decimal | None = None
+    #: The part of `core_hours` from jobs with no GPU, or `None` when the accounting didn't say.
+    cpu_only_hours: Decimal | None = None
+    jobs: int = 0
+    #: GPU-hours by GPU model. Empty for the OSPool, whose accounting doesn't say which GPU a job had: the model on
+    #: the grant only prices the hours, so it is never told as fact.
+    gpus: dict[str, Decimal] = field(default_factory=dict)
 
     @property
     def used(self) -> bool:
         return bool(self.jobs or self.gpu_hours or self.core_hours)
 
+    def __add__(self, other: Use) -> Use:
+        return Use(
+            gpu_hours=self.gpu_hours + other.gpu_hours,
+            core_hours=_both(self.core_hours, other.core_hours),
+            cpu_only_hours=_both(self.cpu_only_hours, other.cpu_only_hours),
+            jobs=self.jobs + other.jobs,
+            gpus={
+                name: self.gpus.get(name, Decimal(0)) + other.gpus.get(name, Decimal(0))
+                for name in {**self.gpus, **other.gpus}
+            },
+        )
+
+
+def _both(one: Decimal | None, other: Decimal | None) -> Decimal | None:
+    return None if one is None or other is None else one + other
+
+
+def _sum(uses: Iterable[Use]) -> Use:
+    uses = list(uses)
+    return reduce(Use.__add__, uses) if uses else Use()
+
+
+@dataclass(frozen=True)
+class Lent:
+    """What one group's compute did for Ganymede in a month."""
+
+    total: Use
+    #: The projects that used it in the month, by title, with what each used.
+    by_project: tuple[tuple[Project, Use], ...]
+    #: The projects that were completed in the month and used it at any time, by title. Each has a public gallery post.
+    completed: tuple[Project, ...]
+
+    @property
+    def used(self) -> bool:
+        return self.total.used
+
+    @property
+    def projects(self) -> tuple[Project, ...]:
+        """Those an admin may name: every project that used it in the month or was completed in it."""
+        return _by_title({project for project, _ in self.by_project} | set(self.completed))
+
 
 def lent(session: Session, source: str, month: Month) -> Lent:
-    return _ospool_lent(session, month) if source == OSPOOL else _site_lent(session, source, month)
+    uses = _ospool_uses(session, month) if source == OSPOOL else _site_uses(session, source, month)
+    found = {project.id: project for project in _projects(session, Project.id.in_(uses))} if uses else {}
+    projects = _by_title(found.values())
+    return Lent(
+        total=_sum(uses.values()),
+        by_project=tuple((project, uses[project.id]) for project in projects),
+        completed=_completed(session, source, month),
+    )
 
 
-def _projects(session: Session, ids: set[uuid.UUID]) -> tuple[Project, ...]:
-    if not ids:
+def _projects(session: Session, *where) -> list[Project]:
+    return list(session.scalars(sa.select(Project).where(*where)))
+
+
+def _by_title(projects: Iterable[Project]) -> tuple[Project, ...]:
+    return tuple(sorted(projects, key=lambda project: (project.title.lower(), str(project.id))))
+
+
+def _completed(session: Session, source: str, month: Month) -> tuple[Project, ...]:
+    done = _projects(session, Project.status == ProjectStatus.COMPLETED, in_month(Project.finished_at, month))
+    if not done:
         return ()
-    found = session.scalars(sa.select(Project).where(Project.id.in_(ids))).all()
-    return tuple(sorted(found, key=lambda project: (project.title.lower(), str(project.id))))
+    ids = {project.id for project in done}
+    if source == OSPOOL:
+        used = set(
+            session.scalars(
+                sa.select(OspoolGrant.project_id)
+                .join(OspoolUsageDay, OspoolUsageDay.grant_id == OspoolGrant.id)
+                .where(
+                    OspoolGrant.project_id.in_(ids),
+                    OspoolUsageDay.day <= month.last_day,
+                    sa.or_(OspoolUsageDay.gpu_hours > 0, OspoolUsageDay.core_hours > 0, OspoolUsageDay.jobs > 0),
+                )
+            )
+        )
+    else:
+        rows = _site_rentals(session, source, ComputeJob.project_id.in_(ids), ComputeInstance.created_at < month.end)
+        used = {row.project_id for row in rows}
+    return _by_title(project for project in done if project.id in used)
 
 
-def _site_lent(session: Session, source: str, month: Month) -> Lent:
+def _site_rentals(session: Session, source: str, *where) -> list:
     rows = session.execute(
         sa.select(
             ComputeInstance.provider_machine_id,
             ComputeInstance.run_seconds,
+            ComputeInstance.gpu_name,
             ComputeJob.num_gpus,
             ComputeJob.id,
             ComputeJob.project_id,
         )
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeInstance.provider == PROVIDER, in_month(ComputeInstance.created_at, month))
+        .where(ComputeInstance.provider == PROVIDER, *where)
     ).all()
     # Matched on the whole code, never on a prefix of the machine id: a group must not read another's hours. A machine
     # that never ran the job isn't use.
-    rows = [row for row in rows if site_code(row.provider_machine_id) == source and row.run_seconds]
-    seconds = sum(row.run_seconds * max(row.num_gpus or 0, 0) for row in rows)
-    return Lent(
-        gpu_hours=Decimal(seconds) / 3600,
-        core_hours=None,
-        jobs=len({row.id for row in rows}),
-        projects=_projects(session, {row.project_id for row in rows}),
-    )
+    return [row for row in rows if site_code(row.provider_machine_id) == source and row.run_seconds]
 
 
-def _ospool_lent(session: Session, month: Month) -> Lent:
+def _site_uses(session: Session, source: str, month: Month) -> dict[uuid.UUID, Use]:
+    uses: dict[uuid.UUID, Use] = {}
+    jobs: set[uuid.UUID] = set()
+    for row in _site_rentals(session, source, in_month(ComputeInstance.created_at, month)):
+        hours = Decimal(row.run_seconds * max(row.num_gpus or 0, 0)) / 3600
+        # A job that moved between the group's machines is still one job.
+        use = Use(gpu_hours=hours, jobs=int(row.id not in jobs), gpus={row.gpu_name: hours} if hours else {})
+        jobs.add(row.id)
+        uses[row.project_id] = uses[row.project_id] + use if row.project_id in uses else use
+    return uses
+
+
+def _ospool_uses(session: Session, month: Month) -> dict[uuid.UUID, Use]:
     rows = session.execute(
         sa.select(
             OspoolGrant.project_id,
-            sa.func.sum(OspoolUsageDay.gpu_hours),
-            sa.func.sum(OspoolUsageDay.core_hours),
-            sa.func.sum(OspoolUsageDay.jobs),
+            sa.func.sum(OspoolUsageDay.gpu_hours).label("gpu_hours"),
+            sa.func.sum(OspoolUsageDay.core_hours).label("core_hours"),
+            sa.func.sum(OspoolUsageDay.cpu_core_hours).label("cpu_only_hours"),
+            sa.func.sum(OspoolUsageDay.jobs).label("jobs"),
+            # Days imported before Krater read the CPU-only part: a sum without them would be too low.
+            sa.func.bool_or(OspoolUsageDay.cpu_core_hours.is_(None)).label("unsplit"),
         )
         .join(OspoolUsageDay, OspoolUsageDay.grant_id == OspoolGrant.id)
         .where(OspoolUsageDay.day >= month.first, OspoolUsageDay.day <= month.last_day)
         .group_by(OspoolGrant.project_id)
     ).all()
-    rows = [row for row in rows if row[1] or row[2] or row[3]]
-    return Lent(
-        gpu_hours=sum((row[1] for row in rows), Decimal(0)),
-        core_hours=sum((row[2] for row in rows), Decimal(0)),
-        jobs=int(sum(row[3] for row in rows)),
-        projects=_projects(session, {row[0] for row in rows}),
-    )
+    uses = {
+        row.project_id: Use(
+            gpu_hours=row.gpu_hours,
+            core_hours=row.core_hours,
+            cpu_only_hours=None if row.unsplit else row.cpu_only_hours,
+            jobs=int(row.jobs),
+        )
+        for row in rows
+    }
+    return {project_id: use for project_id, use in uses.items() if use.used}
 
 
 # -- The report --------------------------------------------------------------------------------------------------
 
 
-def write(session: Session, source: str, month: Month, *, project_ids: set[uuid.UUID], note: str) -> Report:
+def write(
+    session: Session, source: str, month: Month, *, project_ids: set[uuid.UUID], note: str, base_url: str
+) -> Report:
     """What the group reads. Hours only, never dollars (maintainer decision, Dec 15, 2026, for the OSPool packet)."""
     now, before = lent(session, source, month), lent(session, source, month.previous)
     report = Report(f"Your compute at Project Ganymede in {month.label}")
@@ -211,28 +303,79 @@ def write(session: Session, source: str, month: Month, *, project_ids: set[uuid.
     report.text(note)
     report.heading("Use of your compute")
     if now.used:
-        report.facts(_use_facts(now, before, month))
+        report.facts(_total_facts(now, before, month))
     else:
         report.text(f"No Ganymede project ran on your compute in {month.label}.")
-    named = [project for project in now.projects if project.id in project_ids]
-    if named:
-        report.heading("Projects that used it")
-        for project in named:
+    completed = [project for project in now.completed if project.id in project_ids]
+    if completed:
+        report.heading("Completed projects")
+        report.text(f"These projects used your compute and were completed in {month.label}.")
+        for project in completed:
+            title = project.title or UNTITLED
+            report.facts([(title, summary_of(project) or "No summary yet.")])
+            report.link(f"See {title} in our gallery", f"{base_url.rstrip('/')}/gallery/{project.id}")
+    if now.used:
+        report.heading("Compute by project")
+        report.facts(_project_facts(now, project_ids))
+        if source == OSPOOL:
+            report.text("OSPool's accounting doesn't say which GPU model a job used.")
+    others = [project for project, _ in now.by_project if project.id in project_ids and project not in completed]
+    if others:
+        report.heading("About the projects")
+        for project in others:
             report.facts([(project.title or UNTITLED, summary_of(project) or "No summary yet.")])
     report.text("Thank you for making this possible. To ask a question, reply to the email it came in.")
     return report
 
 
-def _use_facts(now: Lent, before: Lent, month: Month) -> list[tuple[str, str]]:
-    facts = [("GPU-hours", f"{now.gpu_hours:,.1f}")]
-    if now.core_hours is not None:
-        facts.append(("CPU core-hours", f"{now.core_hours:,.1f}"))
-    facts += [("Jobs", f"{now.jobs:,}"), ("Projects", f"{len(now.projects):,}")]
+def _hours(hours: Decimal) -> str:
+    # A few minutes on a machine is use, and "0.0" would read as none.
+    return "under 0.1" if 0 < hours < Decimal("0.05") else f"{hours:,.1f}"
+
+
+def _total_facts(now: Lent, before: Lent, month: Month) -> list[tuple[str, str]]:
+    total = now.total
+    facts = [("GPU-hours", _hours(total.gpu_hours))]
+    if total.core_hours is not None:
+        facts.append(("CPU core-hours", _hours(total.core_hours)))
+    facts += [("Jobs", f"{total.jobs:,}"), ("Projects", f"{len(now.by_project):,}")]
     if before.used:
-        facts.append(
-            (f"In {month.previous.label}", f"{before.gpu_hours:,.1f} GPU-hours in {count(before.jobs, 'job')}"),
-        )
+        last = f"{_hours(before.total.gpu_hours)} GPU-hours in {count(before.total.jobs, 'job')}"
+        facts.append((f"In {month.previous.label}", last))
     return facts
+
+
+def _project_facts(now: Lent, project_ids: set[uuid.UUID]) -> list[tuple[str, str]]:
+    """Each ticked project's use, the most GPU-hours first, and the others together, so the lines add up."""
+    named = [(project, use) for project, use in now.by_project if project.id in project_ids]
+    named.sort(key=lambda each: (-each[1].gpu_hours, -(each[1].core_hours or 0)))
+    # Room for the last line: a report's list of facts has a limit.
+    named = named[: MAX_ITEMS - 1]
+    listed = {project.id for project, _ in named}
+    facts = [(project.title or UNTITLED, use_text(use)) for project, use in named]
+    rest = [use for project, use in now.by_project if project.id not in listed]
+    if rest:
+        facts.append((count(len(rest), "other project" if named else "project"), use_text(_sum(rest))))
+    return facts
+
+
+def use_text(use: Use) -> str:
+    """How much, on what kind of compute: `48.5 GPU-hours (42.0 on RTX 4090, 6.5 on A100), 3 jobs`."""
+    parts = []
+    if use.gpu_hours:
+        text = f"{_hours(use.gpu_hours)} GPU-hours"
+        models = sorted(use.gpus.items(), key=lambda each: (-each[1], each[0]))
+        if len(models) == 1:
+            text += f" on {models[0][0]}"
+        elif models:
+            text += " (" + ", ".join(f"{_hours(hours)} on {name}" for name, hours in models) + ")"
+        parts.append(text)
+    if use.core_hours:
+        text = f"{_hours(use.core_hours)} CPU core-hours"
+        if use.cpu_only_hours and use.gpu_hours:
+            text += f" ({_hours(use.cpu_only_hours)} in jobs with no GPU)"
+        parts.append(text)
+    return ", ".join([*parts, count(use.jobs, "job")])
 
 
 def saved(session: Session, source: str, month: Month) -> PartnerReport | None:
@@ -251,9 +394,18 @@ def open_months(now: datetime) -> list[Month]:
 
 
 def save(
-    session: Session, actor: Actor, *, source: str, month: Month, project_ids: set[uuid.UUID], note: str, now: datetime
+    session: Session,
+    actor: Actor,
+    *,
+    source: str,
+    month: Month,
+    project_ids: set[uuid.UUID],
+    note: str,
+    base_url: str,
+    now: datetime,
 ) -> PartnerReport:
-    """Write the group's report with the ticked projects and the admin's note, for them to read and approve."""
+    """Write the group's report with the ticked projects and the admin's note, for them to read and approve.
+    `base_url` is where the gallery is."""
     _require_admin(actor)
     _require_source(source)
     if month not in open_months(now):
@@ -267,7 +419,7 @@ def save(
             raise InvalidState("This report is approved already, so it can't change.")
     # Only projects that used this group's compute: ticking another one would tell it about work it had no part in.
     kept = {project.id for project in lent(session, source, month).projects} & project_ids
-    report = write(session, source, month, project_ids=kept, note=note.strip())
+    report = write(session, source, month, project_ids=kept, note=note.strip(), base_url=base_url)
     if row is None:
         row = PartnerReport(source=source, month=month.first)
         session.add(row)
@@ -333,7 +485,8 @@ def approve(
 
 
 def to_approve(session: Session, month: Month) -> list[str]:
-    """The groups with a contact whose compute was used in the month, and no approved report for it yet."""
+    """The groups with a contact and something to read (their compute was used in the month, or a project that used it
+    was completed), and no approved report for it yet."""
     if month < FIRST_MONTH:
         return []
     done = set(
@@ -344,4 +497,4 @@ def to_approve(session: Session, month: Month) -> list[str]:
         )
     )
     waiting = set(session.scalars(sa.select(PartnerContact.source).distinct())) - done
-    return sorted(source for source in waiting if lent(session, source, month).used)
+    return sorted(source for source in waiting if lent(session, source, month).projects)

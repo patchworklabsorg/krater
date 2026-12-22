@@ -74,15 +74,16 @@
         {% if lent.projects %}
           <div class="field">
             <fieldset class="choice-list choice-list--stacked">
-              <legend class="field-label">Projects to name, with their summaries</legend>
+              <legend class="field-label">Projects to name, with their summaries and hours</legend>
               {% for project in lent.projects %}
+                {% set ticked = (project.id | string in report.project_ids) if report else (project in lent.completed) %}
                 <label class="choice">
-                  <input type="checkbox" name="project_id" value="{{ project.id }}"{% if report and project.id | string in report.project_ids %} checked{% endif %}>
-                  <span>{{ project.title or "Untitled proposal" }}</span>
+                  <input type="checkbox" name="project_id" value="{{ project.id }}"{% if ticked %} checked{% endif %}>
+                  <span>{{ project.title or "Untitled proposal" }}{% if project in lent.completed %} <span class="badge badge--good">Completed</span>{% endif %}</span>
                 </label>
               {% endfor %}
             </fieldset>
-            <p class="field-hint">These used the group's compute in {{ chosen.label }}. The report counts them all, and names only the ones you tick.</p>
+            <p class="field-hint">These used the group's compute in {{ chosen.label }}, or used it before and were completed then. The report names only the ones you tick, and puts the others' hours together. A completed project gets a link to its gallery post, which is public already, so it starts ticked.</p>
           </div>
         {% else %}
           <p>No project used this group's compute in {{ chosen.label }}.</p>

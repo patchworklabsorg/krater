@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, MonthlyReport, PartnerContact, PartnerReportState
+from krater.models import (
+    AuditEvent,
+    ComputeInstance,
+    MonthlyReport,
+    OspoolGrant,
+    PartnerContact,
+    PartnerReportState,
+    ProjectStatus,
+)
 from krater.services import partner_reports, site_settings
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.services.report_blocks import Month, digest
 from tests.factories import approved_project
 from tests.services.conftest import PROFILES
-from tests.services.reports_support import JANUARY, SENDING, age, at, ospool_use, rental, words
+from tests.services.reports_support import BASE_URL, JANUARY, SENDING, age, at, complete, ospool_use, rental, words
 
 SITE, OTHER = "PTN-1234", "PTN-9876"
 
@@ -54,7 +63,9 @@ def lending(db_session: Session, admin: Actor, projects):
 
 def _save(session: Session, actor: Actor, ticked=(), *, source: str = SITE, note: str = "", month: Month = JANUARY):
     ids = {project.id for project in ticked}
-    return partner_reports.save(session, actor, source=source, month=month, project_ids=ids, note=note, now=SENDING)
+    return partner_reports.save(
+        session, actor, source=source, month=month, project_ids=ids, note=note, base_url=BASE_URL, now=SENDING
+    )
 
 
 def _approve(session: Session, actor: Actor, row, read: str | None = None):
@@ -88,6 +99,101 @@ def test_the_ospool_reads_its_own_hours(db_session: Session, admin: Actor, lendi
     assert "GPU-hours: 7.0\nCPU core-hours: 20.0\nJobs: 2\nProjects: 1" in text
     assert "Gamma" not in text  # counted, and not named until an admin ticks it
     assert "PTN-" not in text and "$" not in text
+
+
+def test_each_project_shows_its_hours_by_kind_of_gpu(db_session: Session, admin: Actor, lending) -> None:
+    alpha, beta, _ = lending
+    rental(db_session, alpha, at(20), provider="partner", machine=f"{SITE}/m-3", hours=2, gpu="A100 SXM4")
+
+    text = words(_save(db_session, admin, [alpha, beta]).blocks)
+
+    assert "Alpha: 8.0 GPU-hours (6.0 on RTX 4090, 2.0 on A100 SXM4), 2 jobs\n" in text
+    assert "Beta: 1.5 GPU-hours on RTX 4090, 1 job\n" in text
+
+
+def test_projects_not_ticked_are_counted_together_and_not_named(db_session: Session, admin: Actor, lending) -> None:
+    text = words(_save(db_session, admin, lending[1:2]).blocks)
+    assert "Beta: 1.5 GPU-hours on RTX 4090, 1 job\n1 other project: 6.0 GPU-hours on RTX 4090, 1 job\n" in text
+    assert "Alpha" not in text
+
+    text = words(_save(db_session, admin).blocks)
+    assert "2 projects: 7.5 GPU-hours on RTX 4090, 2 jobs\n" in text
+    assert "Alpha" not in text and "Beta" not in text
+
+
+def test_a_job_that_moved_between_machines_is_one_job(db_session: Session, admin: Actor, projects) -> None:
+    job = rental(db_session, projects[0], at(5), provider="partner", machine=f"{SITE}/m-1", hours=1)
+    second = rental(db_session, projects[0], at(6), provider="partner", machine=f"{SITE}/m-2", hours=2)
+    moved = db_session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == second.id)).one()
+    moved.job_id, moved.attempt = job.id, 2
+    db_session.flush()
+
+    assert "Alpha: 3.0 GPU-hours on RTX 4090, 1 job\n" in words(_save(db_session, admin, projects).blocks)
+
+
+def test_the_ospool_is_never_told_a_gpu_model(db_session: Session, admin: Actor, lending) -> None:
+    grant = db_session.scalars(sa.select(OspoolGrant)).one()
+    days = {day.day: day for day in grant.usage_days}
+    text = words(_save(db_session, admin, lending, source="ospool").blocks)
+    assert "Gamma: 7.0 GPU-hours, 20.0 CPU core-hours, 2 jobs\n" in text  # imported before the CPU-only part was read
+    assert "doesn't say which GPU model" in text
+    assert "4090" not in text
+
+    days[date(2027, 1, 31)].cpu_core_hours = Decimal(5)
+    db_session.flush()
+    text = words(_save(db_session, admin, lending, source="ospool").blocks)
+    assert "Gamma: 7.0 GPU-hours, 20.0 CPU core-hours (5.0 in jobs with no GPU), 2 jobs\n" in text
+
+
+def test_a_completed_project_links_to_its_gallery_post(db_session: Session, admin: Actor, lending) -> None:
+    alpha, beta, _ = lending
+    complete(db_session, alpha, at(28))
+
+    row = _save(db_session, admin, [alpha, beta])
+
+    text = words(row.blocks)
+    assert "were completed in January 2027." in text
+    assert f"Alpha: Alpha summary.\nSee Alpha in our gallery\n{BASE_URL}/gallery/{alpha.id}\n" in text
+    assert text.count("Alpha summary.") == 1  # not again under the other projects
+    assert text.count("/gallery/") == 1
+
+
+def test_a_project_completed_after_it_used_the_compute_counts(db_session: Session, admin: Actor, projects) -> None:
+    """It ran in November and was completed in January, when nothing ran on the group's compute."""
+    alpha, beta, _ = projects
+    rental(db_session, alpha, at(9, 11, 2026), provider="partner", machine=f"{SITE}/m-1", hours=4)
+    complete(db_session, alpha, at(28))
+    _ready(db_session, admin)
+
+    assert partner_reports.to_approve(db_session, JANUARY) == [SITE]
+    text = words(_save(db_session, admin, [alpha, beta]).blocks)
+    assert "No Ganymede project ran on your compute in January 2027." in text
+    assert f"/gallery/{alpha.id}" in text
+    assert "Compute by project" not in text
+
+
+def test_only_projects_completed_that_month_on_their_compute_are_listed(
+    db_session: Session, admin: Actor, lending
+) -> None:
+    alpha, beta, gamma = lending
+    complete(db_session, alpha, at(1, 2))  # a month later
+    complete(db_session, beta, at(28)).status = ProjectStatus.WITHDRAWN
+    complete(db_session, gamma, at(28))  # never ran on the site
+    db_session.flush()
+
+    text = words(_save(db_session, admin, lending).blocks)
+
+    assert "Completed projects" not in text and "/gallery/" not in text and "Gamma" not in text
+    assert partner_reports.lent(db_session, "ospool", JANUARY).completed == (gamma,)
+    assert partner_reports.lent(db_session, OTHER, JANUARY).completed == ()
+
+
+def test_a_completed_project_that_isnt_ticked_isnt_named(db_session: Session, admin: Actor, lending) -> None:
+    complete(db_session, lending[0], at(28))
+
+    text = words(_save(db_session, admin, lending[1:2]).blocks)
+
+    assert "Alpha" not in text and "/gallery/" not in text
 
 
 def test_no_member_is_named(db_session: Session, admin: Actor, lead: Actor, lending) -> None:

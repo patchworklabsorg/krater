@@ -11,6 +11,8 @@ from reportlab.platypus import CondPageBreak, Flowable, Paragraph, SimpleDocTemp
 
 from krater.web import funder_export as packet
 
+_LINK = "#6c3ec1"
+
 
 def _flowables(block: dict, styles) -> list[Flowable]:
     kind = block["type"]
@@ -33,7 +35,10 @@ def _flowables(block: dict, styles) -> list[Flowable]:
     if kind == "list":
         style = styles.indented(styles.body, 14, bulletIndent=2)
         return [Paragraph(packet._printable(item), style, bulletText="•") for item in block["items"]]
-    return []  # a link leads into Krater, which a partner can't open
+    if kind == "link":  # the public gallery: nothing else in a partner's report is theirs to open
+        href = packet._attr(block["url"])
+        return [Paragraph(f'<a href="{href}" color="{_LINK}">{packet._printable(block["text"])}</a>', styles.body)]
+    return []
 
 
 def _text(text: str, style) -> Paragraph:

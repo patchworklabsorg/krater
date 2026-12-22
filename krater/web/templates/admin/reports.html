@@ -48,7 +48,7 @@
             <tr>
               <td class="cell-title"><a href="/admin/reports/partners/{{ group.source }}">{{ group.label }}</a></td>
               <td class="num">{{ group.contacts }}</td>
-              <td>{% if group.lent.used %}{{ "{:,.1f}".format(group.lent.gpu_hours) }} GPU-hours, {{ group.lent.projects | length }} project{{ "s" if group.lent.projects | length != 1 }}{% else %}Not used{% endif %}</td>
+              <td>{% if group.lent.used %}{{ "{:,.1f}".format(group.lent.total.gpu_hours) }} GPU-hours, {{ group.lent.by_project | length }} project{{ "s" if group.lent.by_project | length != 1 }}{% else %}Not used{% endif %}{% if group.lent.completed %}, {{ group.lent.completed | length }} completed{% endif %}</td>
               <td>
                 {% if group.report and group.report.state.value == "approved" %}<span class="badge badge--good">Approved</span>
                 {% elif group.report %}<span class="badge badge--info">Not approved yet</span>

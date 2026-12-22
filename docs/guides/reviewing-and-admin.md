@@ -382,7 +382,10 @@ On the 1st at 10:00 US Eastern, Krater can email a report about the month before
    and press **Approve and send**. Nothing goes to a group before that, and nothing can change after it.
 3. **What went out** counts the reports sent, waiting, not wanted (unsubscribed) and failed.
 
-A group's report covers only the compute that group lent, in hours and never in dollars. Don't name another group, or a
+A group's report covers only the compute that group lent, in hours and never in dollars. It shows each project you
+ticked with its hours by kind of GPU, and adds the others together without their names. Where a
+group's accounting doesn't say which GPU a job used, the report shows GPU and CPU hours only. A project completed that month starts ticked and
+links to its gallery post. That page is public, and shows the team and what the project spent. Don't name another group, or a
 member, in your note.
 
 Parents choose in Weave whether they get reports, and Weave's admins keep their names and email addresses there.

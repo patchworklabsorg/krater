@@ -231,6 +231,7 @@ def save_partner_report(
             month=chosen,
             project_ids=set(project_id or []),
             note=note,
+            base_url=get_settings().base_url,
             now=datetime.now(UTC),
         )
     except (InvalidState, ValidationFailed) as exc:
