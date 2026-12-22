@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_PHASES, ENDING_PHASES, LOST
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -80,6 +80,11 @@ class Poll:
     available: bool
     agent_version: str | None
     jobs: tuple[Report, ...]
+
+
+def polling(machine: PartnerMachine, now: datetime) -> bool:
+    """Whether `machine`'s agent reported so lately that Krater gives it new jobs."""
+    return machine.last_seen_at >= now - AGENT_FRESH
 
 
 def _text(value: object, limit: int) -> str | None:
@@ -330,4 +335,4 @@ def _machine(session: Session, code: str, report: Poll, now: datetime) -> Partne
     return session.scalar(sa.select(PartnerMachine).where(*where).with_for_update())
 
 
-__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "parse", "poll"]
+__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "parse", "poll", "polling"]
