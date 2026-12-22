@@ -109,8 +109,8 @@ FAILURE_RULES = {
     "result_archive": FailureRule("Archiving a completed project's results keeps failing", 2, timedelta(hours=3)),
     "stash": FailureRule("Archiving submission links in Stash keeps failing", 5, timedelta(minutes=15)),
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
-    # Hourly, three times on a weekday: the "slack" rule's half hour would never see two of them.
-    "draft_reminders": FailureRule("Draft reminders keep failing", 2, timedelta(hours=4)),
+    # Three hourly runs a weekday, so two in trouble may have a weekend between them.
+    "draft_reminders": FailureRule("Draft reminders keep failing", 2, timedelta(hours=73)),
     # The worker's `stalled_jobs_sweep`: one is enough, since a job cut off mid-run may have left work half done.
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
     # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).

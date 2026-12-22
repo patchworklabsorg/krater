@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy.orm import Session
 
 from krater.models import OpsAlert
@@ -51,11 +52,12 @@ def test_a_crash_counts_too_and_never_escapes() -> None:
     assert report.call_args.args[0] == "draft_reminders"
 
 
-def test_two_hourly_runs_in_trouble_open_the_alert(db_session: Session) -> None:
-    at = datetime(2026, 12, 22, 15, tzinfo=UTC)
+@pytest.mark.parametrize("gap", [timedelta(hours=1), timedelta(hours=72)])
+def test_two_runs_in_trouble_open_the_alert_even_over_a_weekend(db_session: Session, gap: timedelta) -> None:
+    at = datetime(2026, 12, 18, 15, tzinfo=UTC)  # a Friday
     ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at)
     assert db_session.get(OpsAlert, "draft_reminders").opened_at is None
 
-    ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at + timedelta(hours=1))
+    ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at + gap)
 
     assert db_session.get(OpsAlert, "draft_reminders").opened_at is not None
