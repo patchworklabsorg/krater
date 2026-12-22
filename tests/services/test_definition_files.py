@@ -75,6 +75,16 @@ def test_what_krater_never_builds_isnt_stored(db_session, member, project) -> No
     assert definition_files.for_project(db_session, project) == []
 
 
+def test_a_private_key_is_refused_wherever_a_person_writes(db_session, member, admin, project) -> None:
+    key = "-----BEGIN PRIVATE KEY-----\\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw" * 3
+    with pytest.raises(ValidationFailed) as refused:
+        _submit(db_session, member, project, text=f"{TEXT}    echo '{key}' > /key\n", note=key)
+    assert set(refused.value.errors) == {"content", "note"} and "MIIE" not in str(refused.value.errors)
+    definition = _submit(db_session, member, project)
+    with pytest.raises(ValidationFailed, match="private key"):
+        _decide(db_session, admin, definition, reason=key)
+
+
 def test_the_same_text_needs_no_second_review_but_can_come_back_after_a_refusal(
     db_session, member, admin, project
 ) -> None:

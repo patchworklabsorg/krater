@@ -37,6 +37,7 @@ nobody can submit a file. Keep the setting off until they do.
   check, and `%files` without `from <stage>`, which copies files of the build machine. With
   `from <stage>`, one or two plain absolute paths on a line.
 - Every section and header the check doesn't know.
+- A private key in the text, as everywhere in Krater (`krater.services.private_keys`).
 
 The hints (a base without a digest, a script piped into a shell, a download, setuid bits and more) are common patterns
 only. The approval is a person's reading of the text. Krater looks for each pattern on each line, and then in commands

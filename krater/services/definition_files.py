@@ -26,7 +26,7 @@ from krater.models.definition_file import (
     DEFINITION_REFUSED,
     DEFINITION_REVOKED,
 )
-from krater.services import audit, teams
+from krater.services import audit, private_keys, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
@@ -65,6 +65,7 @@ def submit(
             raise InvalidState("Submit the project's proposal first: reviewers can't see a draft.")
         raise InvalidState(f"A {project.status.value} project can't submit definition files.")
     content, note = definition_text.clean(content), note.strip()
+    private_keys.refuse({"content": content, "note": note}, message=private_keys.FOUND_IN_JOB)
     hints = definition_text.check(content)
     if len(note) > MAX_NOTE_CHARS or "\x00" in note:
         raise ValidationFailed({"note": f"Write up to {MAX_NOTE_CHARS:,} characters of plain text."})
@@ -161,6 +162,7 @@ def _reason(reason: str) -> str:
     reason = reason.strip()
     if not reason or len(reason) > MAX_NOTE_CHARS or "\x00" in reason:
         raise ValidationFailed({"reason": f"Give a reason of up to {MAX_NOTE_CHARS:,} characters. The team sees it."})
+    private_keys.refuse({"reason": reason})
     return reason
 
 
