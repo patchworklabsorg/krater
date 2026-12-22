@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,6 +90,10 @@ type Agent struct {
 	// The runner that didn't take a job from this agent, by its sum. No job comes until Krater serves another one.
 	misfit   string
 	servedAt time.Time // when Krater was last asked for the runner that it serves
+	// After a runner that couldn't prepare its job, how often in a row, and until when no job comes.
+	unprepared int
+	heldUntil  time.Time
+	doubts     int // how often doubt or relayGone was called: a test that began before says nothing about it
 	// Projects whose shared folder is full. Their next job waits until it is emptied.
 	full map[string]bool
 }
@@ -478,13 +483,33 @@ func (a *Agent) idle() bool {
 // biggestImage: Krater takes no image that is bigger than its job's disk, and by default none over 30 GB compressed.
 const biggestImage = 30 << 30
 
-// request describes the machine now, and returns the jobs whose end Krater learns with it. The free disk is what a new
-// job can have for sure, with room for its image, which Krater doesn't count. Images that no job needs make room for it,
-// and keepFree is never more than what is taken off here.
+// spare is the disk for new jobs, beside all that the jobs here may still need: accept and the promise to Krater both go
+// by it, and keepFree is never more than what is taken off here. Images that no job needs make room. `more` are jobs that
+// aren't here yet. a.mu is held.
+func (a *Agent) spare(more ...*agentJob) (int64, error) {
+	free, err := a.Host.Free(a.State)
+	if err != nil {
+		return 0, err
+	}
+	free -= a.Config.ReserveDiskGB << 30
+	projects, images := map[string]bool{}, map[string]int64{}
+	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
+		if !j.gone {
+			free -= j.disk
+			projects[j.Project] = true
+			if j.phase == phaseStarting {
+				images[j.sif.SHA256] = j.sif.Bytes
+			}
+		}
+	}
+	return free + a.images.spare(images) - int64(len(projects))*a.Config.SharedGB<<30, nil
+}
+
+// request describes the machine now, and returns the jobs whose end Krater learns with it. Krater may give a job to each
+// free GPU before the next poll, and counts only their disk. So room for an image and a shared folder for each is off
+// the free disk.
 func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.look()
-	free, err := a.Host.Free(a.State)
-	free += a.images.idle() - a.Config.ReserveDiskGB<<30
 	jobs := a.held(m)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -492,20 +517,21 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
-	projects := map[string]bool{"": true} // the new job's own may be one that isn't here yet
-	for _, j := range a.jobs {            // what they may still write
-		if !j.gone {
-			free -= j.disk
-			projects[j.Project] = true
-			if j.phase == phaseStarting {
-				free -= j.sif.Bytes
-			}
+	taken := a.taken()
+	open := func(gpus []GPU) (n int64) {
+		for _, g := range gpus {
+			n += int64(1 - btoi(taken[g.UUID]))
 		}
+		return n
 	}
-	free -= int64(len(projects)) * a.Config.SharedGB << 30
-	if err == nil && !a.relayAway && a.misfit == "" { // without disk, Krater gives no new job, and those that run go on
+	free, err := a.spare()
+	for _, each := range a.machines {
+		free -= open(each.GPUs) * a.Config.SharedGB << 30
+	}
+	// Without disk, Krater gives no new job, and those that run go on.
+	if err == nil && !a.relayAway && a.misfit == "" && !time.Now().Before(a.heldUntil) {
 		share := max(free, 0) / int64(len(a.machines))
-		r.DiskFreeGB = max(share-biggestImage, share/2) >> 30
+		r.DiskFreeGB = max(share-max(open(m.GPUs), 1)*biggestImage, share/2) >> 30
 	}
 	// Those with processes first: they hold GPUs, and Krater must not count them as lost.
 	slices.SortStableFunc(jobs, func(x, y agentJob) int { return btoi(x.gone) - btoi(y.gone) })

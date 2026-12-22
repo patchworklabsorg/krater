@@ -53,6 +53,9 @@ const (
 	ExitStuck       = 71 // processes of the job don't end: the machine isn't free
 	ExitShared      = 72 // the project's shared folder is full or can't be counted: nothing ran. The agent empties it
 	ExitImage       = 73 // the image file isn't the one Krater named: nothing ran. The agent gets it again
+	ExitMisfit      = 74 // the agent that started it is for another version of this program: nothing ran
+	ExitNoInternet  = 76 // of the escape test: all attempts failed, but the internet didn't answer the job
+	ExitNotReady    = 77 // of the escape test: it couldn't be prepared, so it says nothing about the sandbox
 )
 
 // What Run returns with those codes: a job's command can end with any code itself.

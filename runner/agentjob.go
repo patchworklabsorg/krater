@@ -109,14 +109,14 @@ func (a *Agent) assign(m *machine, job assignment) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if job.RunnerSHA256 != "" {
-		a.otherRunner(job.RunnerSHA256)
-	}
 	if j := a.jobs[job.ID]; j != nil {
 		if job.SIF != nil && job.SIF.SHA256 == j.sif.SHA256 {
 			j.sif.URL = job.SIF.URL // blank for null: then there is none until the next answer
 		}
 		if job.RunnerSHA256 != "" {
+			if j.phase == phaseStarting {
+				a.otherRunner(job.RunnerSHA256) // Krater names the old one for as long as a job runs
+			}
 			j.runnerSHA = job.RunnerSHA256
 		}
 		return
@@ -135,7 +135,6 @@ func (a *Agent) assign(m *machine, job assignment) {
 	logf("%s: accepted, %d GPUs", j.Label, len(j.gpus))
 	var ctx context.Context
 	ctx, j.cancel = context.WithCancel(context.Background())
-	j.sif = *job.SIF
 	a.images.hold(j.sif.SHA256, 1)
 	go a.live(ctx, j, job, folder)
 }
@@ -150,6 +149,9 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 	}
 	if err := writeFile(seen, nil); err != nil {
 		return errors.New("the machine can't write to its disk")
+	}
+	if sha256Hex.MatchString(job.RunnerSHA256) {
+		a.otherRunner(job.RunnerSHA256)
 	}
 	switch {
 	case !a.available(m), a.proving: // the test has a GPU and its place at the relay
@@ -177,6 +179,11 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 		}
 		taken[m.GPUs[i].UUID] = true
 		gpus = append(gpus, m.GPUs[i].GPUDevice)
+	}
+	// In the order of the answer: a job that comes now can't take the room of one before it.
+	j.sif = *job.SIF
+	if spare, err := a.spare(j); err != nil || spare < 0 {
+		return errors.New("the machine's disk is almost full")
 	}
 	// Krater gives the job's environment until the first poll that reports the job, so it is on the disk before that.
 	env, err := json.Marshal(job.Env)
@@ -416,6 +423,9 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	}
 
 	proc, err := a.start(ctx, j, folder, runner, spec)
+	if errors.Is(err, errAccount) {
+		a.doubt()
+	}
 	if err != nil {
 		return notStarted("the runner can't be started", err)
 	}
@@ -426,12 +436,15 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if code != 0 && code != ExitInterrupted {
 		logf("%s: the runner ended with %d. Its last words:\n%s", j.Label, code, proc.Tail())
 	}
+	a.prepared(code != SetupFailed)
 	switch code {
 	case 0:
 		return phaseExited, "done"
-	case SetupFailed: // it couldn't read what this agent wrote for it: nothing ran
+	case ExitMisfit:
 		a.dontFit(runner)
 		detail = errMisfit.Error()
+	case SetupFailed: // nothing ran
+		detail = "the runner couldn't prepare the job on this machine"
 	case ExitUnsafe:
 		a.doubt()
 		detail = "the machine's sandbox failed its check"
@@ -459,6 +472,8 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	}
 	return phaseInterrupted, detail
 }
+
+var errAccount = errors.New("the agent needs an account of its own that can't become root")
 
 // start starts the runner under the lock that stop takes: either stop sees the process, or this sees the stop.
 func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, spec JobSpec) (jobProcess, error) {
@@ -506,8 +521,9 @@ func (a *Agent) place(uuid string) int {
 // --- the escape test ---
 
 const (
-	proveAgain = time.Hour   // after a hole: a person has to look, and what it was may also pass
-	relayAgain = time.Minute // after no answer from the relay
+	proveAgain = time.Hour        // after a hole: a person has to look, and what it was may also pass
+	relayAgain = time.Minute      // after no answer from the relay
+	testAgain  = 10 * time.Minute // after a test that didn't get to an answer
 	proveMax   = 15 * time.Minute
 )
 
@@ -516,6 +532,7 @@ func (a *Agent) doubt() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proven, a.proveAt = false, time.Now()
+	a.doubts++
 	logf("a job's sandbox failed its check: this machine takes no job until the escape test passes")
 }
 
@@ -523,7 +540,23 @@ func (a *Agent) relayGone() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
+	a.doubts++
 	logf("the relay doesn't answer: this machine takes no job until it does")
+}
+
+// prepared notes if the job's runner got past its first steps. After one that didn't (a full disk, for example), no job
+// comes for 10 minutes, then 20, 40 and 60: else a job could use up all its tries here in minutes.
+func (a *Agent) prepared(ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ok {
+		a.unprepared = 0
+		return
+	}
+	wait := min(10*time.Minute<<min(a.unprepared, 3), time.Hour)
+	a.unprepared++
+	a.heldUntil = time.Now().Add(wait)
+	logf("a job's runner couldn't prepare the job: this machine takes no job for %s", wait)
 }
 
 // --- an agent that is too old for Krater's runner ---
@@ -581,15 +614,15 @@ func (a *Agent) prove(ctx context.Context) {
 	taken := a.taken()
 	for _, m := range a.machines {
 		for _, g := range m.GPUs {
-			if !a.proving && !taken[g.UUID] {
+			if !a.proving && !taken[g.UUID] && m.absent == 0 { // a GPU that doesn't answer fails the test for nothing
 				a.proving = true
-				go a.runProof(ctx, g.GPUDevice)
+				go a.runProof(ctx, g.GPUDevice, a.doubts)
 			}
 		}
 	}
 }
 
-func (a *Agent) runProof(ctx context.Context, gpu GPUDevice) {
+func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
 	defer cancel()
 	go func() { // the partner's own use comes first
@@ -604,7 +637,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice) {
 	}()
 	folder := filepath.Join(a.State, "check")
 	removeFolder(folder)
-	code := ExitUnsafe
+	code := ExitNotReady
 	if err := os.Mkdir(folder, 0o700); err != nil {
 		logf("the escape test has no folder: %v", err)
 	} else {
@@ -617,15 +650,21 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proving = false
+	// Only what says nothing about the sandbox is named here. All else is a hole, and ends the jobs that run.
 	switch {
+	case code == 0 && doubts != a.doubts:
+		a.proveAt = time.Now() // a job found something after this test began
 	case code == 0:
 		a.proven, a.relayAway = true, false
 		logf("the sandbox holds: this machine takes jobs")
-	case ctx.Err() != nil && ctx.Err() != context.DeadlineExceeded:
-		a.proveAt = time.Now() // it was interrupted
-	case code == ExitNoRelay:
+	case code == ExitInterrupted && ctx.Err() == context.Canceled:
+		a.proveAt = time.Now()
+	case code == ExitNoRelay, code == ExitNoInternet:
 		a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
 		logf("the relay, or the address that says who asks, doesn't answer: this machine takes no job until it does")
+	case code == ExitNotReady, code == ExitInterrupted && ctx.Err() == context.DeadlineExceeded:
+		a.proveAt = time.Now().Add(testAgain)
+		logf("the escape test got to no answer. The next one is in %s", testAgain)
 	default:
 		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
 		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")

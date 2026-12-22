@@ -415,7 +415,7 @@ func TestSandboxAnUnknownJobFileIsRefused(t *testing.T) {
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)
 	j.spec.Version = 99
-	if code := j.run("true"); code != SetupFailed || f.starts != 0 {
+	if code := j.run("true"); code != ExitMisfit || f.starts != 0 {
 		t.Errorf("sif-job ended with %d after %d starts", code, f.starts)
 	}
 }

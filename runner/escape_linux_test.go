@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -25,10 +26,10 @@ func escapeOutput(t *testing.T, image, echo string) (string, bool) {
 	j.write("job.json", j.spec)
 	var out bytes.Buffer
 	bad, err := runSandboxCheck(j.folder, echo, &out)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoInternet) {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	return out.String(), bad
+	return out.String(), bad || err != nil
 }
 
 func failures(out string) string {
@@ -76,7 +77,7 @@ func TestSandboxTheEscapeTestBelievesNoImage(t *testing.T) {
 }
 
 func TestSandboxTheEscapeTestKnowsWhatIsNotTheMachinesFault(t *testing.T) {
-	const echo = "tcp://44.30.0.3:8000"
+	const echo, onlyTheHost = "tcp://44.30.0.3:8000", "tcp://10.77.0.2:8000" // the second doesn't answer a job
 	for name, c := range map[string]struct {
 		change func(*hostJob)
 		echo   string
@@ -85,6 +86,19 @@ func TestSandboxTheEscapeTestKnowsWhatIsNotTheMachinesFault(t *testing.T) {
 		"the relay is away":               {func(j *hostJob) { j.spec.Relay.Endpoint = "10.88.0.2:9" }, echo, ExitNoRelay},
 		"nobody says which address":       {func(*hostJob) {}, "tcp://44.30.0.3:9", ExitNoRelay},
 		"the relay lets jobs to the site": {func(j *hostJob) { j.spec.SiteNetworks = []string{"46.7.0.0/16"} }, echo, ExitUnsafe},
+		"the internet is away":            {func(*hostJob) {}, onlyTheHost, ExitNoInternet},
+		"a file can't be made":            {func(j *hostJob) { _ = os.WriteFile(filepath.Join(j.folder, "other-job"), nil, 0o600) }, echo, ExitNotReady},
+		"the internet is away, and a file of the host changes": {func(j *hostJob) {
+			go func() {
+				file := filepath.Join(j.folder, "escape-env")
+				for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+					if data, _ := os.ReadFile(file); len(data) > 0 {
+						_ = os.WriteFile(file, []byte("changed"), 0o600)
+						return
+					}
+				}
+			}()
+		}, onlyTheHost, 1},
 	} {
 		j := newHostJob(t, newFakeKrater(t))
 		c.change(j)
@@ -92,6 +106,21 @@ func TestSandboxTheEscapeTestKnowsWhatIsNotTheMachinesFault(t *testing.T) {
 		j.write("job.json", j.spec)
 		if code := sandboxCheck([]string{"--echo", c.echo, j.folder}); code != c.want {
 			t.Errorf("%s: %d, want %d", name, code, c.want)
+		}
+	}
+}
+
+func TestAHoleIsAHoleAlsoWithoutTheInternet(t *testing.T) {
+	for _, c := range []struct {
+		e    escape
+		want string
+	}{
+		{escape{failed: 1, noInternet: true}, onlyNoInternet},
+		{escape{failed: 2, noInternet: true}, "2 failed"},
+		{escape{failed: 1}, "1 failed"},
+	} {
+		if got := c.e.verdict(); got != c.want {
+			t.Errorf("%+v: %q", c.e, got)
 		}
 	}
 }

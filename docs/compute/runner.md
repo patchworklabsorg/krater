@@ -95,9 +95,11 @@ The job folder is the interface between the agent and the runner (`JobSpec` in `
 | 71 | processes of the job do not end. The machine is not free |
 | 72 | the project's shared folder is full, or its files can't be counted. Nothing ran. The agent empties the folder |
 | 73 | the SIF file is missing, or it is not the one that Krater named. Nothing ran. The agent gets the file again |
-| 1, 125 | the runner itself failed |
+| 74 | the agent is for another version of the runner. Nothing ran |
+| 125 | the runner couldn't prepare the job, for example because the disk was full. Nothing ran |
+| 1 | the runner itself failed |
 
-For 75, 70, 69, 72 and 73 it sends no exit report, because Krater would then end the job rather than move it. When only
+For 75, 70, 69, 72, 73 and 74 it sends no exit report, because Krater would then end the job rather than move it. When only
 the job's own image can't start, that is the job's fault, and Krater gets an exit report. The runner says this only after
 it saw that the file has the right hash, and that an image of its own starts.
 
@@ -278,8 +280,8 @@ if something of the job is left, or came to the host.
   image runs, not even its shell. The last line carries a number that only the guard was given. So no image can print
   that the sandbox holds.
 - Exit code 0: `The sandbox holds on this machine.` 1: an attempt worked, or something that a job needs is missing. 70: the
-  sandbox did not start, or the test could not run. 69: the relay, or the address in `--echo`, does not answer. This says
-  nothing about the machine.
+  sandbox did not start. 69: the relay, or the address in `--echo`, does not answer. 76: all attempts failed, but the
+  internet did not answer the job. 77: the test could not be prepared. 69, 76 and 77 say nothing against the sandbox.
 - `--echo` must answer over IPv4. The host asks it too, without a proxy, to know the address that a job must not have.
 - One test runs at a time for a folder. It removes what a test that was killed left there.
 - `--offline` leaves the internet out. Its result does not prove the machine, and says so.

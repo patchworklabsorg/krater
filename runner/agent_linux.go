@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,8 +45,8 @@ func agentMain(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if os.Getuid() == 0 {
-		return fail(errors.New("the agent doesn't run as root: give it a user of its own"))
+	if err := checkAccount(); err != nil {
+		return fail(err)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -98,6 +100,61 @@ func agentMain(args []string) int {
 	agent.Run(ctx)
 	agent.Shutdown()
 	return 0
+}
+
+// rootGroups give their members root, or the files and devices of the whole machine. setup-machine.sh has the same list.
+var rootGroups = []string{"sudo", "admin", "wheel", "adm", "root", "docker", "lxd", "incus", "libvirt", "kvm", "disk", "shadow",
+	"systemd-journal"}
+
+var ownStatus = "/proc/self/status" // tests change it
+
+// checkAccount refuses an account that can become root: a job that got out of the sandbox would have all its rights. No
+// setting skips it. In the service the agent doesn't see the machine's own list of groups, so the service also runs
+// setup-machine.sh's check as root before each start. What counts here is what the kernel says about this process.
+func checkAccount() error {
+	status, err := os.ReadFile(ownStatus)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errAccount, err)
+	}
+	var listed []string
+	if u, err := user.LookupId(strconv.Itoa(os.Getuid())); err == nil {
+		if listed, err = u.GroupIds(); err != nil {
+			return fmt.Errorf("%w: %w", errAccount, err)
+		}
+	}
+	return accountIsSafe(string(status), listed, func(gid string) string {
+		if g, err := user.LookupGroupId(gid); err == nil {
+			return g.Name
+		}
+		return ""
+	})
+}
+
+// accountIsSafe reads /proc/self/status. `listed` are the groups that the account has in /etc/group.
+func accountIsSafe(status string, listed []string, nameOf func(gid string) string) error {
+	field := map[string][]string{}
+	for _, line := range strings.Split(status, "\n") {
+		key, values, _ := strings.Cut(line, ":")
+		field[key] = strings.Fields(values)
+	}
+	_, hasGroups := field["Groups"]
+	if len(field["Uid"]) != 4 || len(field["Gid"]) != 4 || !hasGroups {
+		return fmt.Errorf("%w: the kernel doesn't say which account this is", errAccount)
+	}
+	if slices.Contains(field["Uid"], "0") {
+		return fmt.Errorf("%w: it runs as root", errAccount)
+	}
+	own := field["Gid"][0]
+	for _, gid := range slices.Concat(field["Gid"], field["Groups"], listed) {
+		name := nameOf(gid)
+		group := strings.TrimSpace(gid + " " + name)
+		if gid == "0" || slices.Contains(rootGroups, name) {
+			return fmt.Errorf("%w: it is in the group %s", errAccount, group)
+		} else if gid != own {
+			return fmt.Errorf("%w: it is in the group %s besides its own", errAccount, group)
+		}
+	}
+	return nil
 }
 
 // findHosts looks up each host that the agent needs, with the machine's own name servers.
@@ -260,6 +317,9 @@ func (h *linuxHost) Start(id, folder, runner string, spec JobSpec) (jobProcess, 
 
 // start runs the program in a new cgroup of its own, from its first instruction.
 func (h *linuxHost) start(name, folder string, spec JobSpec, cmd *exec.Cmd) (*hostProcess, error) {
+	if err := checkAccount(); err != nil {
+		return nil, err
+	}
 	job, err := newJobCgroup(h.service, name, spec.Limits)
 	if err != nil {
 		h.service.child(name).remove()
@@ -268,7 +328,9 @@ func (h *linuxHost) start(name, folder string, spec JobSpec, cmd *exec.Cmd) (*ho
 	spec.Cgroup = string(job)
 	data, err := json.Marshal(spec)
 	if err == nil {
-		err = writeFile(filepath.Join(folder, "job.json"), data)
+		if err = writeFile(filepath.Join(folder, "job.json"), data); err != nil {
+			err = fmt.Errorf("%w: %w", errNotReady, err)
+		}
 	}
 	p := &hostProcess{cmd: cmd, cgroup: job, log: filepath.Join(folder, "runner.log")}
 	var out *os.File
@@ -326,11 +388,14 @@ func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int 
 	}
 	if err != nil {
 		logf("the escape test can't be prepared: %v", err)
-		return ExitUnsafe
+		return ExitNotReady
 	}
 	p, err := h.start(proveCgroup, folder, spec, exec.Command(exe, "sandbox-check", "--echo", h.config.EchoURL, folder))
 	if err != nil {
 		logf("the escape test can't be started: %v", err)
+		if errors.Is(err, errNotReady) {
+			return ExitNotReady
+		}
 		return ExitUnsafe
 	}
 	ended := make(chan int, 1)
@@ -339,6 +404,9 @@ func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int 
 	select {
 	case code = <-ended:
 	case <-ctx.Done():
+		if code = ExitInterrupted; strings.Contains("\n"+p.Tail(), "\nFAIL ") {
+			code = 1 // it had found something
+		}
 	}
 	if err := p.Kill(); err != nil {
 		logf("the escape test: %v", err)

@@ -272,8 +272,17 @@ Krater serves now, makes a job folder and a cgroup, and starts `krater-runner si
 
 **The sandbox comes first.** The agent runs the escape test ([runner.md](runner.md#the-escape-test)) when it starts,
 with the settings that a job gets. Until the test passes, the machine is not available to Krater. After a job whose
-sandbox failed its check, the test must pass again. No setting skips it. After a failure the next test is an hour later,
-or when the service starts again.
+sandbox failed its check, a test that began after that must pass. No setting skips it. After a failure the next test is
+an hour later, or when the service starts again.
+
+A test that fails beside running jobs makes the machine unavailable, and Krater stops those jobs. Only these results
+don't, because they say nothing about the sandbox: the relay or the echo address doesn't answer; all attempts failed, but
+the internet didn't answer the job; the test's files couldn't be prepared; the test took longer than 15 minutes and had
+found nothing so far. The agent then tries again, after 1 minute (relay, internet) or 10. Every other result counts as a
+hole.
+
+**The account.** The agent refuses to start, and to start a job, as root or when its process has any group besides the
+account's own. The service also checks the account as root before each start ("Setting up a machine").
 
 **When it stops jobs.** In each case a job gets 3.5 minutes to save, and then its processes are ended:
 
@@ -288,19 +297,27 @@ agent starts again after a crash or a reboot, it ends what is left of the old jo
 job stays in the reports until all its processes are gone.
 
 **Without the relay.** When the relay doesn't answer, a machine without jobs is not available. A machine with jobs
-reports no free disk, so it gets no new ones, and those that run go on. Only a passed escape test ends this. The agent
+reports no free disk, so it gets no new ones, and those that run go on. Only a passed escape test that began after that
+ends this. The agent
 tries one each minute, with a GPU that is free and that GPU's place at the relay. While every GPU has a job, it waits.
 
 **When the agent is too old.** Krater stores and shows `agent_version`, and compares it with nothing. If Krater's
-runner can't read what this agent writes for it, the runner ends before anything starts (exit code 125). The agent
+runner can't read what this agent writes for it, the runner ends before anything starts (exit code 74). The agent
 gives that job back with "the machine's agent and Krater's runner don't fit together" and says so in the journal. The
 machine then gets no new jobs, in the same way as without the relay. This ends when Krater has another runner (the agent
 looks every 10 minutes) or when the agent starts again, normally after an update.
 
-**Disk.** `disk_free_gb` is what a new job can have for sure: the free disk and the images that no job needs, less
-`reserve_disk_gb`, what the jobs here may still write, `shared_gb` for each of their projects and one more, and room for
-the new job's image (30 GB, or half when less than 60 GB is left), which Krater doesn't count. Before a job starts, the
-agent removes images that no job needs until all of that is free.
+**When a job can't be prepared.** If the runner ends before the start for another reason (exit code 125), for example a
+disk that is full for a moment, the job goes back as `interrupted`. The machine then reports no free disk for 10 minutes,
+after the next such job in a row for 20, then 40, then 60. So a job can't use up its attempts here in a few minutes.
+
+**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here may
+still write, `shared_gb` for each of their projects, and for each free GPU `shared_gb` and room for an image (30 GB),
+which Krater doesn't count. So a job on each free GPU has the disk that Krater gave it, if no image is larger than that
+and nothing else fills the disk. On a small disk the room for images is at most half of what is left, and then an image
+may not fit. The agent decides about each new job in the order in which Krater names them, and counts all jobs before it:
+the first gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent removes images that
+no job needs until all of that is free.
 
 **Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
 
@@ -364,7 +381,9 @@ and then make user namespaces. That gives such a user more of the kernel to atta
 site doesn't trust, decide about that first. The script says so before it asks.
 
 The service uses the machine's own name servers, from the file behind `/etc/resolv.conf`. The script stops if there are
-none. After a change from or to systemd-resolved, run the script again. Its checks run with the service's own account and
+none. After a change from or to systemd-resolved, run the script again. On a machine without systemd-resolved, restart the
+service after its name servers change (`sudo systemctl restart krater-agent`): it keeps the file that it started with. The
+script's checks run with the service's own account and
 view of the machine, and look up the hosts of `krater_url`, `echo_url` and the relay.
 
 At the end it shows:
@@ -379,11 +398,39 @@ It doesn't start the service. When the relay knows the keys:
 
 ```bash
 sudo systemctl start krater-agent
-journalctl -fu krater-agent      # "the sandbox holds: this machine takes jobs"
+journalctl -fu krater-agent -u krater-agent-account   # "the sandbox holds: this machine takes jobs"
 ```
 
-- **The account.** `--user` names another account. Use one of its own: a job that gets out of the sandbox, for example by
-  a fault in the kernel, has the rights of that account.
+### The account that jobs run as
+
+Leave `--user` out: the script then makes the account `krater-agent`, with no password, no shell, no `sudo` rights and no
+group besides its own. It owns nothing but the agent's folder, `/var/lib/krater-agent`.
+
+`--user` can name another account, but the script refuses, before it changes anything:
+
+- root, and a person's account (a user id from 1000 with a login shell);
+- a member of `sudo`, `admin`, `wheel`, `adm`, `root`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow` or
+  `systemd-journal`, and of any other group besides its own;
+- an account with any `sudo` rule, or when its rules can't be read.
+
+No option skips this. The service `krater-agent-account` makes the same check as root before each start of the agent. If
+somebody gives the account such rights later, the agent doesn't start again, and `journalctl -u krater-agent-account`
+says why. An update of a machine that was set up with such an account stops too. Run `remove --purge` there, then
+install without `--user`.
+
+**What this means for the person who installs.** That person needs `sudo` for the script, and jobs get nothing of it. A
+job doesn't run as that person. It doesn't see their home folder, SSH keys or `sudo` session, and copies of `sudo`, `su`
+or `pkexec` in its image give it no rights.
+
+**What stays open.** All jobs use the machine's kernel, and Apptainer starts them. With a fault in one of these, a job
+could get out of the sandbox. It would then have the rights of the account `krater-agent`, which owns nothing but the
+agent's folder. It could read and change that folder, with the relay keys and the files of other jobs, take the site's
+token from the agent, use the GPUs, and read what every local user can read, also in home folders that are open to
+everyone. It would not have the rights of the person who installed it, or root. A second fault, or a fault in the kernel
+that gives root directly, would give it more. Keep the machine's kernel up to date.
+
+### Daily work
+
 - **To pause**: `sudo touch /var/lib/krater-agent/pause`. Remove the file to go on.
 - **To update**: run the script with the new program, then `sudo systemctl restart krater-agent`. Jobs save and move to
   another machine. The runner itself needs no update here: the agent gets it from Krater for each job. When the
@@ -392,8 +439,8 @@ journalctl -fu krater-agent      # "the sandbox holds: this machine takes jobs"
   account stay, and the script lists them. If a disk is mounted at the agent's folder, `--purge` empties it, and the
   folder stays.
 
-`runner/test-setup.sh` proves this on a virtual machine: install, a second run, jobs, a pause, a crash, an update and a
-reboot.
+`runner/test-setup.sh` proves this on a virtual machine: accounts that are refused, install, a second run,
+jobs, a job that tries to become root, a pause, a crash, an update and a reboot.
 
 ## Usage
 

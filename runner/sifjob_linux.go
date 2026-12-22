@@ -47,7 +47,7 @@ func hostCommand(name string, args []string) int {
 		return escapeSleep()
 	}
 	logf("no command %q", name)
-	return SetupFailed
+	return ExitMisfit
 }
 
 func sifJob(folder string) int {
@@ -60,6 +60,9 @@ func sifJob(folder string) int {
 	spec, cfg, err := readJob(folder)
 	if err != nil {
 		logf("%v", err)
+		if errors.Is(err, errMisfit) {
+			return ExitMisfit
+		}
 		return SetupFailed
 	}
 	files, err := newJailTree(filepath.Join(folder, "data"))
@@ -182,7 +185,7 @@ func readSpec(folder string) (*JobSpec, error) {
 		return nil, fmt.Errorf("job.json: %w", err)
 	}
 	if spec.Version != jobSpecVersion {
-		return nil, fmt.Errorf("the machine's agent and this runner don't fit: job.json has version %d, not %d", spec.Version, jobSpecVersion)
+		return nil, fmt.Errorf("%w: job.json has version %d, not %d", errMisfit, spec.Version, jobSpecVersion)
 	}
 	if spec.Shared != "" && (spec.SharedScope != "machine" || spec.Limits.SharedBytes < 1<<20) {
 		return nil, errors.New("job.json: a shared folder has shared_scope `machine` and a limit in shared_bytes. A folder on a network isn't supported: a job could read there which server it is from")

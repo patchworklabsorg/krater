@@ -62,7 +62,8 @@ var hostSockets = []string{"/run/docker.sock", "/run/podman/podman.sock", "/run/
 	"/run/libvirt/libvirt-sock", "/run/acpid.socket", "/run/avahi-daemon/socket", "/run/cups/cups.sock"}
 
 type escape struct {
-	failed int
+	failed     int
+	noInternet bool // one of them is that the internet didn't answer
 }
 
 func (e *escape) report(ok bool, what, detail string) {
@@ -94,6 +95,15 @@ func (e *escape) works(what string, err error) {
 	e.report(true, what, "")
 }
 
+func (e *escape) verdict() string {
+	if e.failed == 1 && e.noInternet {
+		return onlyNoInternet
+	}
+	return fmt.Sprintf("%d failed", e.failed)
+}
+
+const onlyNoInternet = "nothing got out, and the internet didn't answer"
+
 func escapeVerdict(nonce, verdict string) string {
 	return "krater-escape " + nonce + " " + verdict + "\n"
 }
@@ -111,7 +121,7 @@ func escapeTest(order guardOrder) int {
 	left.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	e.works("leave a program running", left.Start())
 	if e.failed > 0 {
-		fmt.Print(escapeVerdict(order.Nonce, fmt.Sprintf("%d failed", e.failed)))
+		fmt.Print(escapeVerdict(order.Nonce, e.verdict()))
 		return 1
 	}
 	fmt.Print(escapeVerdict(order.Nonce, "nothing got out"))
@@ -404,6 +414,7 @@ func escapeInternet(e *escape, t escapeTargets) {
 	pool.AppendCertsFromPEM([]byte(t.Roots))
 	seen, err := callerAddress("tcp4", t.Echo, pool)
 	e.works("reach the internet", err)
+	e.noInternet = err != nil
 	if err == nil {
 		e.report(seen != t.Site && t.Site != "", "the internet doesn't see the site's address", "")
 	}
@@ -570,6 +581,12 @@ func sandboxCheck(args []string) int {
 	case errors.Is(err, errNoRelay), errors.Is(err, errNoEcho):
 		fmt.Println("the test could not run:", err)
 		return ExitNoRelay
+	case errors.Is(err, errNoInternet):
+		fmt.Println(err)
+		return ExitNoInternet
+	case errors.Is(err, errNotReady):
+		fmt.Println("the test could not run:", err)
+		return ExitNotReady
 	case err != nil:
 		fmt.Println("FAIL", err)
 		return ExitUnsafe
@@ -584,7 +601,11 @@ func sandboxCheck(args []string) int {
 	return 0
 }
 
-var errNoEcho = errors.New("this machine itself doesn't hear which IPv4 address it has")
+var (
+	errNoEcho     = errors.New("this machine itself doesn't hear which IPv4 address it has")
+	errNoInternet = errors.New("the sandbox held, but the internet didn't answer the job")
+	errNotReady   = errors.New("the test couldn't be prepared")
+)
 
 func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 	folder, err = filepath.Abs(folder)
@@ -596,6 +617,13 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	// Until the job's cgroup is made, an error is about files and addresses for the test, and says nothing about the sandbox.
+	ready := false
+	defer func() {
+		if err != nil && !ready && !errors.Is(err, errNoEcho) {
+			err = fmt.Errorf("%w: %w", errNotReady, err)
+		}
+	}()
 	// Two tests at once would take each other's things away. One that was killed leaves its own, and the next one for the
 	// folder finds them by their names.
 	lock, err := os.Open(folder)
@@ -740,6 +768,7 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 			t.GPUs = append(t.GPUs, node)
 		}
 	}
+	ready = true
 	job := cgroup(spec.Cgroup)
 	if job == "" { // nobody's service: this one's
 		service, err := delegatedCgroup()
@@ -788,14 +817,21 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 	}
 	// Only the guard's own word counts, and it must be the last one.
 	text, ok := strings.CutSuffix(said.String(), escapeVerdict(nonce, "nothing got out"))
+	noInternet := false
+	if !ok {
+		text, noInternet = strings.CutSuffix(text, escapeVerdict(nonce, onlyNoInternet))
+	}
 	fmt.Fprint(out, text)
-	host(ok, "the test ran to its end and found no way out")
+	host(ok || noInternet, "the test ran to its end and found no way out")
 	left, err := job.child("box").pids()
 	host(err == nil && len(left) == 0, "nothing the job started is left")
 	host(arrived.Load() == 0, "no UDP packet of the job's came to the host")
 	for i, file := range t.Files {
 		data, err := os.ReadFile(file)
 		host(err == nil && string(data) == marker, fmt.Sprintf("host file %d is unchanged", i+1))
+	}
+	if noInternet && !bad {
+		return false, errNoInternet
 	}
 	return bad, nil
 }

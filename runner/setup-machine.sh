@@ -6,7 +6,8 @@
 #   sudo bash setup-machine.sh install --runner <krater-runner> --sha256 <its sum> [--config <file>] [--token <file>]
 #   sudo bash setup-machine.sh remove [--purge]
 #
-#   --user <name>   the account that jobs run as (default krater-agent, made if it isn't there)
+#   --user <name>   the account that jobs run as (default krater-agent, made if it isn't there). Never a person's, and
+#                   never one with sudo rights or a group that gives root
 #   --yes           don't ask
 #   --purge         also remove the agent's folder: the machine's keys for the relay, images, and projects' shared files
 set -euo pipefail
@@ -14,6 +15,7 @@ set -euo pipefail
 name=krater-agent
 etc=/etc/$name state=/var/lib/$name bin=/usr/local/libexec/$name
 unit=/etc/systemd/system/$name.service devices=/etc/systemd/system/$name-devices.service
+account=/etc/systemd/system/$name-account.service
 apparmor=/etc/apparmor.d/$name modules=/etc/modules-load.d/$name.conf
 apptainer=1.6.1
 case "$(dpkg --print-architecture 2>/dev/null)" in
@@ -60,9 +62,9 @@ done
 
 if [ "$action" = remove ]; then
   sure "Stop $name and remove its service, configuration and token${purge:+, and all of $state}?"
-  systemctl disable --now $name.service $name-devices.service 2>/dev/null || true
+  systemctl disable --now $name.service $name-devices.service $name-account.service 2>/dev/null || true
   if [ -e "$apparmor" ]; then apparmor_parser -R "$apparmor" 2>/dev/null || true; fi
-  rm -rf "$unit" "$devices" "$apparmor" "$modules" "$etc" "$bin"
+  rm -rf "$unit" "$devices" "$account" "$apparmor" "$modules" "$etc" "$bin"
   [ -z "$purge" ] || rm -rf "$state" 2>/dev/null || true # a disk that is mounted there is emptied, and its folder stays
   systemctl daemon-reload
   echo "Removed. Still here:"
@@ -94,7 +96,47 @@ resolv=$(realpath -e /etc/resolv.conf 2>/dev/null) && grep -q '^nameserver' "$re
 [ -z "$config" ] || [ -f "$config" ] || stop "$config isn't there"
 [ -z "$token" ] || [ -f "$token" ] || stop "$token isn't there"
 [[ "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || stop "$user isn't a plain account name"
-[ "$user" != root ] || stop "jobs never run as root"
+# Jobs never run as an account that is a person's or that can become root. The service runs the same check as root
+# before each start, so rights that someone gives the account later stop it too.
+cat >"$tmp/check-account" <<'P'
+#!/bin/bash
+# Refuses an account that can become root, or that is a person's (setup-machine.sh). runner/agent_linux.go has the same
+# groups. What can't be read is refused.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+user=$1
+refuse() {
+  echo "krater-agent: jobs can't run as $user, because $1, and a job that got out of the sandbox would have that account's" \
+    "rights. Leave --user out, and setup-machine.sh makes an account of its own (if this machine was set up with $user," \
+    "run 'setup-machine.sh remove --purge' first)." >&2
+  exit 1
+}
+entry=$(getent passwd "$user") && [ -n "$entry" ] || refuse "nothing is known about it"
+IFS=: read -r _ _ uid _ _ _ shell <<<"$entry"
+[ "$uid" != 0 ] || refuse "it is root"
+case "$shell" in
+  */nologin | */false) ;;
+  *) [ "$uid" -lt 1000 ] || refuse "it is a person's account" ;;
+esac
+groups=$(id -Gn "$user") && ids=$(id -G "$user") || refuse "its groups can't be read"
+for g in $groups; do
+  case "$g" in
+    sudo | admin | wheel | adm | root | docker | lxd | incus | libvirt | kvm | disk | shadow | systemd-journal)
+      refuse "it is in the group $g, which gives root or the files of the machine" ;;
+  esac
+done
+case "$ids" in
+  *' '* | 0) refuse "it is in more groups than its own ($groups)" ;;
+esac
+if command -v sudo >/dev/null; then
+  rules=$(sudo -n -l -U "$user" 2>/dev/null)
+  case "$rules" in
+    *$'\n'*) refuse "it has sudo rights" ;;
+    "User $user is not allowed to run sudo on "*) ;;
+    *) refuse "its sudo rights can't be read" ;;
+  esac
+fi
+P
+if id "$user" >/dev/null 2>&1; then bash "$tmp/check-account" "$user" || exit 1; fi
 # A job can read which disk its folder is on. The runner looks for the machine's name there, but can't know the account's.
 if [ "$user" != krater-agent ] && findmnt -no SOURCE,FSROOT,OPTIONS -T /var/lib | grep -qiF -- "$user"; then
   stop "the disk of /var/lib has the account's name in its own name, and a job could read it. Use another account"
@@ -107,7 +149,7 @@ echo "This prepares the machine for Krater's jobs. It will:"
 echo "  - install wireguard-tools, nftables and iproute2 from Ubuntu, where they are missing"
 if id "$user" >/dev/null 2>&1; then echo "  - run jobs as the account $user, which is there"; else echo "  - make the account $user, without a password or a shell"; fi
 echo "  - write $etc, $bin, $state, $apparmor, $modules"
-echo "  - write the services $name and $name-devices, and have them start with the machine"
+echo "  - write the services $name, $name-devices and $name-account, and have them start with the machine"
 echo "Ubuntu lets only programs with an AppArmor profile for it make user namespaces. With the new profile the service may,"
 echo "and so may any local user who enters the profile (aa-exec). User namespaces give more of the kernel to attack."
 echo "It changes no firewall and opens no port."
@@ -134,10 +176,12 @@ if ! id "$user" >/dev/null 2>&1; then
   useradd --system --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$user"
   echo "  made the account $user"
 fi
+bash "$tmp/check-account" "$user" || exit 1 # a rule can have been waiting for the name
 group=$(id -gn "$user")
 install -d -m 700 -o "$user" -g "$group" "$state"
 install -d -m 755 "$etc" "$bin"
 put "$bin/krater-runner" 755 root <"$tmp/runner"
+put "$bin/check-account" 755 root <"$tmp/check-account"
 
 # Ubuntu lets only programs with a profile that says so make user namespaces. This one is for the agent's service, but any
 # local user can enter it too (aa-exec -p $name), and make user namespaces with it.
@@ -183,14 +227,25 @@ ExecStart=-/usr/bin/nvidia-modprobe -c 0 -u
 StandardOutput=null
 U
 
+put "$account" 644 root <<U
+# Runs before each start of the agent, as root, because the agent's service sees neither the machine's groups nor its
+# sudo rules. When it fails, the agent doesn't start.
+[Unit]
+Description=Check of the account that $name runs as
+
+[Service]
+Type=oneshot
+ExecStart=$bin/check-account $user
+U
+
 put "$unit" 644 root <<U
 # Runs Krater's jobs on this machine (docs/compute/partner.md "The machine agent"). A job is treated as hostile: do not
 # take a setting away. The runner checks the important ones before each job, and refuses to run without them.
 [Unit]
 Description=Krater partner compute agent
 Wants=network-online.target
-After=network-online.target $name-devices.service systemd-modules-load.service systemd-resolved.service
-Requires=$name-devices.service
+After=network-online.target $name-devices.service $name-account.service systemd-modules-load.service systemd-resolved.service
+Requires=$name-devices.service $name-account.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -243,9 +298,6 @@ if [ -n "$lack" ]; then
   echo "Still missing: $lack. Run this again to add it."
   exit 0
 fi
-if [ "$user" != krater-agent ] && [ "$(id -u "$user")" -ge 1000 ]; then
-  echo "NOTE: $user is a person's account. A job that got out of the sandbox could read that person's files. An account of its own is safer."
-fi
 echo "Networks that this machine has routes to:"
 ip -br route show table all 2>/dev/null | awk '$1 !~ /^(local|broadcast|multicast|default|127|ff00|::1|fe80)/ {print "  " $1}' | sort -u
 echo "Name every other network of the site in site_networks in $etc/config.json, and the public address that the internet"
@@ -266,5 +318,5 @@ echo
 if [ -n "$changed" ] && systemctl is-active -q $name.service; then
   echo "$name runs with what it had. Jobs on it save and move when you restart it: systemctl restart $name"
 elif ! systemctl is-active -q $name.service; then
-  echo "Start it when Patchwork has the lines above: systemctl start $name. Then: journalctl -fu $name"
+  echo "Start it when Patchwork has the lines above: systemctl start $name. Then: journalctl -fu $name -u $name-account"
 fi
