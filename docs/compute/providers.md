@@ -202,6 +202,18 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   checked against the live API) and raises on a `num_gpus = 0` query.
 - The contract kit checks a `cpu_only` provider's CPU-only search finds only CPU-only machines with enough cores.
 
+### Providers that run SIF files (2026-12-21, #132)
+
+- `ProviderInfo.runs_sif` (false for Vast and Lambda): the provider runs Apptainer SIF files, not Docker images (the
+  OSPool, a self-hosted provider with rootless Apptainer). A `ProviderInfo` flag for the same reason as `cpu_only`.
+- Submit refuses every job on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and, with it on, a job whose
+  image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF only for a job on such a
+  provider, and the scheduler starts that job only once its import has one.
+- With imports on, the scheduler launches the job with `Launch.sif_key`, the SIF's key in the compute bucket
+  (`krater.compute.image_import`). How the provider gets the SIF onto its machine (a presigned download, OSDF) and
+  runs it (the runner on the host, `apptainer exec` with the fixed sandbox flags) is the provider's own launch code:
+  not built yet. See [images.md](images.md#one-image-for-every-provider).
+
 ## Generic clouds: AWS and GCP
 
 Their GPU VMs fit the machine-market model. The differences are in pricing, interruption and billing. These are facts
