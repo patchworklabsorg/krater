@@ -113,6 +113,15 @@ class StashFollowAction(enum.StrEnum):
     STOP = "stop"  # DELETE /api/v1/follows/{id}
 
 
+class ResultArchiveState(enum.StrEnum):
+    """Where a completed project's `ResultArchive` stands (docs/compute/result-archive.md)."""
+
+    PENDING = "pending"  # moved on the project's file deletion date
+    NEEDS_DECISION = "needs_decision"  # over the size cap: nothing is moved or deleted until an admin decides
+    ARCHIVED = "archived"
+    REMOVED = "removed"  # an admin deleted it
+
+
 class ApprovalStage(enum.StrEnum):
     PROPOSAL = "proposal"
     COMPLETION = "completion"

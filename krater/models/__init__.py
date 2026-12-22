@@ -23,6 +23,7 @@ from krater.models.enums import (
     GalleryMinorNames,
     ProjectStatus,
     QuiltOutboxState,
+    ResultArchiveState,
     ReviewDecision,
     ReviewSource,
     RevisionKind,
@@ -45,6 +46,7 @@ from krater.models.project_revision import ProjectRevision
 from krater.models.project_secret import ProjectSecret
 from krater.models.project_update import ProjectUpdate
 from krater.models.quilt_outbox import QuiltOutbox
+from krater.models.result_archive import ResultArchive, ResultArchiveFile
 from krater.models.review import Review
 from krater.models.site_settings import SiteSettings
 from krater.models.slack_notification import SlackDirectMessage, SlackNotification
@@ -103,6 +105,9 @@ __all__ = [
     "ProjectStatus",
     "QuiltOutbox",
     "QuiltOutboxState",
+    "ResultArchive",
+    "ResultArchiveFile",
+    "ResultArchiveState",
     "Review",
     "FundingHold",
     "ReviewDecision",

@@ -50,6 +50,7 @@ from krater.services import (
     project_files,
     project_secrets,
     provider_settings,
+    result_archive,
     smoke,
     ssh_keys,
     teams,
@@ -790,6 +791,8 @@ def job_page(
             and job.state is ComputeJobState.RUNNING
             and job.end_requested_at is None,
             "can_rerun": is_team and actor.is_member,
+            "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
+            and result_archive.can_mark(db_session, actor, job),
             "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
             "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,
@@ -872,6 +875,10 @@ def project_files_page(
             "files": files,
             "areas": project_files.JOB_AREAS,
             "finished_files_days": compute_settings.org_limits(db_session).finished_files_days,
+            # The notice for a project still going, and for one that finished: only a completed one is archived.
+            "results_archived": result_archive.is_kept(db_session, project)
+            if project.finished_at is not None
+            else result_archive.enabled(),
         },
     )
 
@@ -1012,6 +1019,8 @@ _ACTIONS = {
     "stop": (compute_jobs.stop_box, "Stopping: the box saves /workspace first."),
     "resume": (compute_jobs.resume_box, "Resuming on the same machine."),
     "move": (compute_jobs.move_box, "Starting it elsewhere from its last saved workspace."),
+    "mark-final": (result_archive.mark_final, "Marked as a final run."),
+    "unmark-final": (result_archive.unmark_final, "No longer marked as a final run."),
 }
 
 
