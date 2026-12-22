@@ -73,6 +73,22 @@ def dec(value: Any) -> Decimal | None:
     return Decimal(str(value))
 
 
+def _price(raw: dict[str, Any], key: str) -> Decimal:
+    """A price an offer must have. Raises `ValueError` when it's missing, negative or not a number."""
+    price = dec(raw.get(key))
+    if price is None or not price.is_finite() or price < 0:
+        raise ValueError(f"no usable {key}")
+    return price
+
+
+def _maybe_price(value: Any) -> Decimal | None:
+    """A price on one of Krater's own machines, where an odd value mustn't keep the machine from being watched."""
+    try:
+        return dec(value)
+    except ArithmeticError:
+        return None
+
+
 def _float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -133,12 +149,13 @@ class Offer(neutral.Offer):
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> Offer:
-        dph_base = dec(raw.get("dph_base")) or Decimal(0)
+        # A missing price raises: read as $0, the offer would be the cheapest there is, and Krater would rent it.
+        dph_base = _price(raw, "dph_base")
         dph_total = dec(raw.get("dph_total")) or Decimal(0)
         min_bid = dec(raw.get("min_bid"))
-        storage_cost = dec(raw.get("storage_cost")) or Decimal(0)
-        inet_up_cost = dec(raw.get("inet_up_cost")) or Decimal(0)
-        inet_down_cost = dec(raw.get("inet_down_cost")) or Decimal(0)
+        storage_cost = _price(raw, "storage_cost")
+        inet_up_cost = _price(raw, "inet_up_cost")
+        inet_down_cost = _price(raw, "inet_down_cost")
         dlperf_per_dphtotal = _float(raw.get("dlperf_per_dphtotal"))
         geolocation = raw.get("geolocation")
         return cls(
@@ -338,7 +355,7 @@ class Instance(neutral.Instance):
         actual_status = raw.get("actual_status")
         intended_status = raw.get("intended_status")
         cur_state = raw.get("cur_state")
-        min_bid = dec(raw.get("min_bid"))
+        min_bid = _maybe_price(raw.get("min_bid"))
         return cls(
             id=str(int(raw["id"])),
             label=raw.get("label"),
@@ -350,7 +367,7 @@ class Instance(neutral.Instance):
             ssh_host=raw.get("ssh_host"),
             ssh_port=_int(raw.get("ssh_port")),
             public_ipaddr=raw.get("public_ipaddr"),
-            ports=raw.get("ports") or {},
+            ports=ports if isinstance(ports := raw.get("ports"), dict) else {},
             going_price=min_bid,
             actual_status=actual_status,
             intended_status=intended_status,
@@ -358,8 +375,8 @@ class Instance(neutral.Instance):
             next_state=raw.get("next_state"),
             gpu_util=_float(raw.get("gpu_util")),
             cpu_util=_float(raw.get("cpu_util")),
-            dph_total=dec(raw.get("dph_total")),
-            dph_base=dec(raw.get("dph_base")),
+            dph_total=_maybe_price(raw.get("dph_total")),
+            dph_base=_maybe_price(raw.get("dph_base")),
             min_bid=min_bid,
             is_bid=bool(raw.get("is_bid")),
             gpu_name=raw.get("gpu_name"),

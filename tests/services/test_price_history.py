@@ -27,6 +27,8 @@ def _offer(offer_id: int, min_bid: str, *, storage_cost: str = "0", num_gpus: in
             "dph_total": 0,
             "min_bid": float(min_bid),
             "storage_cost": float(storage_cost),
+            "inet_up_cost": 0.0,
+            "inet_down_cost": 0.0,
         }
     )
 
@@ -115,7 +117,7 @@ def test_record_shows_only_hosts_under_the_transfer_cap(db_session: Session) -> 
 
 def test_one_failing_search_is_skipped(db_session: Session) -> None:
     fake = FakeVast()
-    fake.fail_next(502)
+    fake.fail_next(502, times=3)  # every try
 
     result = price_history.record(db_session, fake.client(), gpu_names=["RTX 3060"], disk_gb=32, now=NOW)
 
@@ -127,7 +129,7 @@ def test_a_rate_limit_stops_the_run(db_session: Session) -> None:
 
     def rate_limit_after_two(request):
         if len(fake.search_bodies) >= 2:
-            fake.fail_next(429)
+            fake.fail_next(429)  # each try
         return fake.handle(request)
 
     client = fake.client()

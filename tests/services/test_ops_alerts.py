@@ -10,6 +10,12 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings
 from krater.models import (
+    ComputeEscalation,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobKind,
+    ComputeJobState,
     EdgePing,
     GpuPrice,
     OpsAlert,
@@ -22,6 +28,7 @@ from krater.models import (
 from krater.services import ops_alerts
 from krater.slack.errors import SlackRequestFailedError
 from krater.slack.fake import FakeSlackClient
+from tests.factories import new_project
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
 CHANNEL = "C_ALERTS"
@@ -413,3 +420,69 @@ def test_alerts_that_all_say_the_network_is_down_are_posted_as_one(db_session: S
     assert len(_texts(slack)) == 2 and "cleared" in _texts(slack)[-1] and "network or DNS" in _texts(slack)[-1]
     assert _watch(db_session, slack, later + timedelta(minutes=5)) == []
     assert len(_texts(slack)) == 2
+
+
+def _machine(db_session: Session, member, **fields) -> ComputeInstance:
+    job = ComputeJob(
+        project_id=new_project(db_session, member).id,
+        submitter_id=member.user.id,
+        kind=ComputeJobKind.JOB,
+        name="train",
+        image="ghcr.io/a/b:1",
+        command="python t.py",
+        gpu_names=["RTX 3060"],
+        num_gpus=1,
+        disk_gb=32,
+        target_microusd=50_000,
+        max_microusd=60_000,
+        interruptible=True,
+        max_wait_minutes=60,
+        on_max_wait=ComputeEscalation.KEEP_WAITING,
+        max_runtime_minutes=60,
+        state=ComputeJobState.RUNNING,
+        queued_at=NOW,
+    )
+    db_session.add(job)
+    db_session.flush()
+    fields = {"state": ComputeInstanceState.RUNNING, "provider_instance_id": "77", "created_at": NOW} | fields
+    row = ComputeInstance(
+        job_id=job.id,
+        attempt=1,
+        label=f"krater-job-{job.id.hex[:12]}-1",
+        provider_offer_id="1",
+        gpu_name="RTX 3060",
+        interruptible=True,
+        gpu_microusd=50_000,
+        disk_microusd=1_000,
+        runner_token_hash=job.id.hex,
+        **fields,
+    )
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+def test_a_machine_that_wont_be_destroyed_opens_an_alert(db_session: Session, member) -> None:
+    row = _machine(db_session, member, destroy_requested_at=NOW, last_seen_at=NOW)
+    ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=9))
+    assert db_session.get(OpsAlert, "destroy_stuck") is None
+
+    row.last_seen_at = NOW + timedelta(minutes=10)
+    ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=10))
+    alert = db_session.get(OpsAlert, "destroy_stuck")
+    assert alert.opened_at is not None and "77 (Vast)" in alert.message
+
+    row.state = ComputeInstanceState.DESTROYED
+    ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=11))
+    assert alert.opened_at is None and db_session.get(OpsAlert, "machines_unwatched") is None
+
+
+def test_machines_no_pass_has_seen_open_an_alert(db_session: Session, member) -> None:
+    row = _machine(db_session, member, last_seen_at=None)
+    ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=10))
+    alert = db_session.get(OpsAlert, "machines_unwatched")
+    assert alert.opened_at is not None and "77 (Vast)" in alert.message
+
+    row.last_seen_at = NOW + timedelta(minutes=15)
+    ops_alerts.check(db_session, Settings(), now=NOW + timedelta(minutes=16))
+    assert alert.opened_at is None

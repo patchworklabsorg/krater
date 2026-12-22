@@ -103,9 +103,10 @@ def test_one_provider_down_doesnt_stop_the_other(db_session, member, project, cl
     result = _run(db_session, client, cloud)
 
     assert on_vast.state is ComputeJobState.STARTING
-    assert result.errors == 1 and result.problems[0].startswith("Fake Cloud: watching its machines")
-    # Its starts still run: the cloud's search and create work, only its listing failed.
-    assert on_cloud.state is ComputeJobState.STARTING
+    assert result.errors == 1 and result.problems[0].startswith("Fake Cloud: listing its machines")
+    # Nothing new is rented where Krater can't see what it already rents.
+    assert on_cloud.state is ComputeJobState.QUEUED
+    assert on_cloud.state_reason == "Waiting: Fake Cloud isn't answering right now. Krater keeps trying."
 
 
 def test_a_provider_whose_client_cant_be_made_doesnt_stop_the_others(

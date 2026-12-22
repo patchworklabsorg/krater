@@ -16,6 +16,10 @@ class ProviderError(Exception):
 class ProviderUnavailableError(ProviderError):
     """The provider couldn't be reached, timed out, failed on its side, or rate-limited us. Safe to retry later."""
 
+    #: The request certainly did nothing: it never reached the provider, or was turned away unread. A create that
+    #: failed this way made no machine; any other may have, and is looked for by its label.
+    not_done: bool = False
+
 
 class ProviderRateLimitedError(ProviderUnavailableError):
     """The provider rate-limited us. Back off before the next call."""

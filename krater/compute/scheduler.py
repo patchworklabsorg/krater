@@ -115,8 +115,23 @@ logger = logging.getLogger(__name__)
 
 #: How long a create with no Vast id may stay unresolved before Krater decides it never happened.
 CREATE_SETTLE = timedelta(minutes=5)
+#: The same after an answer that said no, though a machine may exist (Vast's `success: false`). Each pass in between
+#: looked for it, and one that turns up later is swept.
+REFUSED_SETTLE = timedelta(minutes=2)
+#: Offers a pass tries for one job when the provider says each is gone. On staging (2026-12-22) Vast turned down 3 of 10
+#: rentals this way, and each cost the job a wait of minutes with other good offers already in hand.
+RENT_TRIES = 4
 #: How long a machine may take from create to running (the image pull bills disk) before Krater gives up on it.
 PROVISION_TIMEOUT = timedelta(minutes=30)
+#: A machine the provider doesn't show must stay missing this long before Krater believes it's gone and starts its job
+#: elsewhere: one wrong answer (an empty list during an outage) must not throw a running job's machine away.
+MISSING_GRACE = timedelta(minutes=2)
+#: While its runner still reports, a missing machine is kept for up to this long: the provider is wrong, not the runner.
+MISSING_MAX = timedelta(minutes=15)
+#: With the machine list unavailable, a pass stops asking for machines one by one after this many unanswered calls.
+UNANSWERED_MAX = 3
+#: How often a destroy that isn't confirmed is written to the job's history again (it's tried on every pass).
+DESTROY_REMINDER = timedelta(hours=1)
 #: A machine whose container never ran, and that its provider has stopped or interrupted, gets this long to come back
 #: before Krater tries another machine. On staging (2026-10-15) a V100 host couldn't give the container its GPU (a CDI
 #: error): Vast stopped it at once, and Krater waited out PROVISION_TIMEOUT, then failed the job and blamed the image.
@@ -462,6 +477,8 @@ class Scheduler:
         # Whether that halt lets running machines save first (every halt but an emergency stop).
         self.save_first = True
         self._org: compute_settings.OrgLimits | None = None
+        # Whether the provider listed its machines this pass: nothing new is rented without that (`start_step`).
+        self.listed = True
         # Whether the provider account is out of credit, once asked this pass (`_credit_out`).
         self._credit_out_now: bool | None = None
 
@@ -493,8 +510,16 @@ class Scheduler:
         self.save_first = compute_halt.saves_first(self.session, provider=self.provider.name)
 
     def watch_step(self) -> None:
-        """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest."""
-        listing = {i.id: i for i in self.client.list_instances(label_prefix=self.prefix)}
+        """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest. Without the
+        list, each machine is asked for by its id: runtime, spend and budget stops can't wait for the list to work."""
+        try:
+            listing = {i.id: i for i in self.client.list_instances(label_prefix=self.prefix)}
+        except ProviderError as exc:
+            logger.exception("krater.compute: listing %s's machines failed", self.provider.name)
+            self._note_error(f"{self.provider.title}: listing its machines", exc)
+            self.listed = False
+            self._watch({})
+            return
         by_label = {i.label: i for i in listing.values() if i.label}
         self._settle_creates(by_label)
         self._sweep(listing)
@@ -513,6 +538,8 @@ class Scheduler:
             logger.error(
                 "krater.compute: no runner binary at %s; not renting anything", self.settings.compute_runner_binary_path
             )
+        elif not self.listed:
+            self._hold_queue(f"Waiting: {self.provider.title} isn't answering right now. Krater keeps trying.")
         elif self._credit_out():
             # The provider rents nothing on an empty account: wait without searching.
             self._hold_queue(
@@ -639,7 +666,7 @@ class Scheduler:
                     instance=row,
                     provider_instance_id=found.id,
                 )
-            elif self.now - row.created_at >= CREATE_SETTLE:
+            elif self.now - row.created_at >= (REFUSED_SETTLE if self._create_was_refused(row) else CREATE_SETTLE):
                 row.state = ComputeInstanceState.CREATE_FAILED
                 _event(
                     self.session,
@@ -658,15 +685,18 @@ class Scheduler:
     # -- 3. Sweep --------------------------------------------------------------------------------------
 
     def _sweep(self, listing: dict[int, Instance]) -> None:
-        live_labels = set(
-            self.session.scalars(
-                sa.select(ComputeInstance.label).where(
+        live = {
+            label: known_id
+            for label, known_id in self.session.execute(
+                sa.select(ComputeInstance.label, ComputeInstance.provider_instance_id).where(
                     ComputeInstance.state.not_in([ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED])
                 )
             )
-        )
+        }
         for instance in listing.values():
-            if instance.label in live_labels:
+            # A second machine under a live one's label is as unknown as any other: a provider that made two for one
+            # create would bill for it until someone noticed. (No id yet: `_settle_creates` still has to match it.)
+            if instance.label in live and live[instance.label] in (None, instance.id):
                 continue
             logger.warning(
                 "krater.compute: destroying instance %s (%s): Krater has no live record of it",
@@ -712,12 +742,25 @@ class Scheduler:
             ComputeInstance.provider_instance_id.is_not(None),
             self._ours(),
         )
+        stmt = stmt.order_by(ComputeInstance.created_at, ComputeInstance.id)
         self.session.commit()  # so that a rollback below undoes one machine's watch and nothing before it
-        for row, instance_id, job_id in [(r, r.provider_instance_id, r.job_id) for r in self.session.scalars(stmt)]:
+        unanswered = 0
+        rows = [(row, row.provider_instance_id, row.job_id) for row in self.session.scalars(stmt)]
+        if not self.listed and rows:
+            # Start further on each minute, so that a few machines the provider can't answer for don't keep the others
+            # from being watched pass after pass.
+            first = int(self.now.timestamp()) // 60 * UNANSWERED_MAX % len(rows)
+            rows = rows[first:] + rows[:first]
+        for row, instance_id, job_id in rows:
+            if not self.listed and unanswered >= UNANSWERED_MAX:
+                logger.error("krater.compute: %s isn't answering; the other machines wait a pass", self.provider.name)
+                return
             try:
                 try:
                     self._watch_one(row, listing.get(instance_id))
+                    unanswered = 0
                 except ProviderError as exc:
+                    unanswered = unanswered + 1 if isinstance(exc, ProviderUnavailableError) else 0
                     logger.exception("krater.compute: watching instance %s failed", instance_id)
                     self._note_error(f"watching instance {instance_id} (job {job_id})", exc)
                 self.session.commit()
@@ -748,20 +791,53 @@ class Scheduler:
                 reason=reason,
             )
             return True
-        _event(
-            self.session,
-            row.job,
-            "destroy_pending",
-            f"Instance {row.provider_instance_id} is still listed after destroy; retrying next pass.",
-            now=self.now,
-            instance=row,
-        )
+        said_at = self._last_event_at(row, "destroy_pending")
+        if said_at is None or self.now - said_at >= DESTROY_REMINDER:
+            _event(
+                self.session,
+                row.job,
+                "destroy_pending",
+                f"Instance {row.provider_instance_id} is still listed after destroy; Krater tries again every minute.",
+                now=self.now,
+                instance=row,
+            )
         return False
+
+    def _last_event_at(self, row: ComputeInstance, kind: str) -> datetime | None:
+        return self.session.scalar(
+            sa.select(sa.func.max(ComputeEvent.at)).where(ComputeEvent.instance_id == row.id, ComputeEvent.kind == kind)
+        )
+
+    @property
+    def _missing_reason(self) -> str:
+        return f"{self.provider.title} doesn't show this machine right now. Krater checks again before moving the job."
+
+    def _missing(self, row: ComputeInstance, job: ComputeJob) -> bool:
+        """The provider doesn't show a machine Krater hasn't destroyed. Whether to wait before believing it
+        (`MISSING_GRACE`), rather than start the job again elsewhere."""
+        since = self._last_event_at(row, "missing")
+        if since is None or (row.last_seen_at is not None and row.last_seen_at > since):
+            title = self.provider.title
+            job.state_reason = job.state_reason or self._missing_reason
+            _event(
+                self.session,
+                job,
+                "missing",
+                f"{title} doesn't show instance {row.provider_instance_id}; checking again before moving the job.",
+                now=self.now,
+                instance=row,
+            )
+            return True
+        missing_for = self.now - since
+        reporting = row.last_heartbeat_at is not None and self.now - row.last_heartbeat_at < MISSING_GRACE
+        return missing_for < (MISSING_MAX if reporting else MISSING_GRACE)
 
     def _watch_one(self, row: ComputeInstance, seen: Instance | None) -> None:
         job = row.job
         if seen is None:
             seen = self.client.show_instance(row.provider_instance_id)  # the list may lag; ask directly
+        if seen is None and row.destroy_requested_at is None and self._still_active(job) and self._missing(row, job):
+            return
         if seen is None:
             row.state = ComputeInstanceState.DESTROYED
             row.destroyed_at = self.now
@@ -791,6 +867,8 @@ class Scheduler:
             return
 
         previously_seen = row.last_seen_at
+        if job.state_reason == self._missing_reason:
+            job.state_reason = None  # back again
         if previously_seen is not None and self.now - previously_seen >= WATCH_GAP:
             # Krater was away (down, or its passes failing): the runner may have been reporting into the void, and its
             # heartbeats get through again within a minute. Don't fail it for Krater's own silence.
@@ -2202,7 +2280,10 @@ class Scheduler:
                 try:
                     try:
                         self._check_stored(job)
-                        stop = self._start_one(job, taken)
+                        for _ in range(RENT_TRIES):
+                            stop = self._start_one(job, taken)
+                            if stop or not self._offer_was_gone(job):
+                                break
                     except ProviderSearchQuotaError as exc:
                         logger.warning("krater.compute: %s; not searching until then", exc)
                         job.state_reason = _quota_reason(exc.reset_at, self.provider.title)
@@ -2232,6 +2313,27 @@ class Scheduler:
             for key in self._searched:
                 self.pacer.searched(key, now=self.now, rented=key in self._rented_from)
             self.pacer.forget_old(self.now)
+
+    def _back_in_queue(self, job: ComputeJob, reason: str) -> None:
+        """Queue `job` again after a rental that made nothing, in its old place and with its wait: it never ran. Not
+        when a member cancelled it while the provider was being asked."""
+        if self._still_active(job, ComputeJobState.STARTING):
+            _requeue_in_place(self.session, job, reason, now=self.now)
+
+    def _offer_was_gone(self, job: ComputeJob) -> bool:
+        """Whether `job`'s last rental, in this pass, was refused because the offer can't be rented now: its machine is
+        out of the next choice (`_bad_machines`), and nothing was made, so the next offer can be tried at once."""
+        if job.state is not ComputeJobState.QUEUED:
+            return False
+        self.session.flush()  # the refusal isn't written yet, and Krater's sessions don't autoflush
+        stmt = (
+            sa.select(ComputeInstance.destroy_reason, ComputeInstance.created_at)
+            .where(ComputeInstance.job_id == job.id)
+            .order_by(ComputeInstance.attempt.desc())
+            .limit(1)
+        )
+        last = self.session.execute(stmt).first()
+        return last is not None and last.destroy_reason == UNAVAILABLE and last.created_at == self.now
 
     def _held_for_verification(self, project: Project) -> str | None:
         """Why `project`'s queued jobs can't rent yet, or `None` once Weave has cleared every team member
@@ -2943,16 +3045,26 @@ class Scheduler:
         )
         try:
             vast_id = self.client.create_instance(choice.offer.id, request)
-        except ProviderUnavailableError:
+        except ProviderUnavailableError as exc:
+            if exc.not_done:
+                # It never reached the provider, so there's no machine to look for: the job keeps its place.
+                row.state = ComputeInstanceState.CREATE_FAILED
+                self._back_in_queue(
+                    job, f"Waiting: {self.provider.title} isn't answering right now. Krater keeps trying."
+                )
+                _event(self.session, job, "create_not_sent", f"Couldn't rent: {exc}.", now=self.now, instance=row)
+                self._note_error(f"renting for job {job.id}", exc)
+                return True
             logger.warning("krater.compute: create for %s unconfirmed; the next pass settles it by label", label)
             _event(
                 self.session,
                 job,
                 "create_unconfirmed",
-                f"{self.provider.title} didn't confirm the rental; checking next pass.",
+                f"{self.provider.title} didn't confirm the rental ({exc}); checking next pass.",
                 now=self.now,
                 instance=row,
             )
+            self._note_error(f"renting for job {job.id}", exc)
             return True
         except ProviderRequestFailedError as exc:
             if exc.may_have_happened:
@@ -2968,14 +3080,11 @@ class Scheduler:
                     error=exc.error,
                     refused=True,
                 )
-                return True
+                return False  # the provider answers: the next job gets its turn
             row.state = ComputeInstanceState.CREATE_FAILED
             if exc.unavailable:
                 row.destroy_reason = UNAVAILABLE  # nothing to destroy: this keeps the machine out of the next search
-            queued_at, wait_started_at = job.queued_at, job.wait_started_at
-            _requeue(self.session, job, "The offer was taken before Krater could rent it; trying again.", now=self.now)
-            # Keep its place in the queue and its wait: it never ran.
-            job.queued_at, job.wait_started_at = queued_at, wait_started_at
+            self._back_in_queue(job, "The offer was taken before Krater could rent it; trying again.")
             _event(
                 self.session,
                 job,

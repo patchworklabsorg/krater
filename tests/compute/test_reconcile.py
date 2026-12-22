@@ -145,7 +145,8 @@ def test_charges_for_an_unconfirmed_create_count_against_its_job(db_session, mem
     refusing = fake.client()
     refusing._http = httpx.Client(transport=httpx.MockTransport(handler))
     _pass(db_session, refusing)  # refused (a 4xx), but the fake did rent it
-    row = _instance(db_session, job)
+    _instance(db_session, job)
+    row = job.instances[0]  # the pass tried the other offer at once, so there may be a second
     vast_id = str(next(iter(fake.instances)))
     fake.add_charge(vast_id, gpu="0.002", disk="0.001")
 
@@ -155,6 +156,8 @@ def test_charges_for_an_unconfirmed_create_count_against_its_job(db_session, mem
     assert row.provider_instance_id == vast_id and row.state.value == "create_failed"
     assert row.accrued_microusd == 3_000
     assert job.spend_cents == 1
+    _pass(db_session, fake.client(), NOW + timedelta(minutes=11))
+    assert int(vast_id) not in fake.instances  # and the machine nobody asked for is destroyed
 
 
 def test_an_instance_with_no_charges_yet_keeps_its_estimate(db_session, member, project, client, fake) -> None:  # noqa: F811

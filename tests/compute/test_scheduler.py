@@ -993,12 +993,12 @@ def test_a_bid_its_machine_cant_start_is_refused_and_that_machine_avoided(
 
     row = _instance(db_session, first)
     assert bodies[0]["cancel_unavail"] is True
-    assert row.state is ComputeInstanceState.CREATE_FAILED and row.destroy_reason == scheduler.UNAVAILABLE
-    assert row.provider_machine_id == "501" and fake.instances == {}
-    assert first.state is ComputeJobState.QUEUED and "create_refused" in _events(db_session, first)
-
-    _pass(db_session, refusing, NOW + timedelta(minutes=1))
-    assert _instance(db_session, first).provider_machine_id not in ("501", None)
+    # Refused, and the next offer rented in the same pass.
+    refused = next(one for one in first.instances if one.attempt == 1)
+    assert refused.state is ComputeInstanceState.CREATE_FAILED and refused.destroy_reason == scheduler.UNAVAILABLE
+    assert refused.provider_machine_id == "501" and "create_refused" in _events(db_session, first)
+    assert row.attempt == 2 and row.provider_machine_id not in ("501", None) and len(fake.instances) == 1
+    assert first.state is ComputeJobState.STARTING
 
     second = _submit(db_session, member, project, now=NOW + timedelta(minutes=2), target_microusd=100_000)
     _pass(db_session, refusing, NOW + timedelta(minutes=2))
@@ -1015,10 +1015,10 @@ def test_vasts_other_unavailable_answer_avoids_the_machine_too(db_session, membe
     refusing, _ = _unavailable_on(fake, "501", status=404, error="invalid_args", msg="error 404/3603: no_such_ask")
     job = _submit(db_session, member, project, target_microusd=100_000)
     _pass(db_session, refusing)
-    assert _instance(db_session, job).destroy_reason == scheduler.UNAVAILABLE
 
-    _pass(db_session, refusing, NOW + timedelta(minutes=1))
-    assert _instance(db_session, job).provider_machine_id not in ("501", None)
+    first, second = sorted(job.instances, key=lambda one: one.attempt)
+    assert first.provider_machine_id == "501" and first.destroy_reason == scheduler.UNAVAILABLE
+    assert second.provider_machine_id not in ("501", None)
 
 
 def test_a_gpu_conflict_avoids_the_machine_too(db_session, member, project, fake) -> None:  # noqa: F811
@@ -1032,10 +1032,77 @@ def test_a_gpu_conflict_avoids_the_machine_too(db_session, member, project, fake
     )
     job = _submit(db_session, member, project, target_microusd=100_000)
     _pass(db_session, refusing)
-    assert _instance(db_session, job).destroy_reason == scheduler.UNAVAILABLE
 
-    _pass(db_session, refusing, NOW + timedelta(minutes=1))
-    assert _instance(db_session, job).provider_machine_id not in ("501", None)
+    first, second = sorted(job.instances, key=lambda one: one.attempt)
+    assert first.provider_machine_id == "501" and first.destroy_reason == scheduler.UNAVAILABLE
+    assert second.provider_machine_id not in ("501", None)
+
+
+def test_a_pass_tries_only_so_many_gone_offers(db_session, member, project, fake) -> None:  # noqa: F811
+    for number in range(6):
+        fake.add_offer(
+            3000 + number, 3000 + number, "RTX 3060", dph_base=0.06, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=12288
+        )
+    asked = []
+
+    def gone(request: httpx.Request) -> httpx.Response | None:
+        if request.method != "PUT":
+            return None
+        asked.append(request.url.path)
+        return httpx.Response(410, json={"success": False, "error": "no_such_ask", "msg": "gone"})
+
+    job = _submit(db_session, member, project)
+    queued_at = job.queued_at
+    _pass(db_session, _breaking(fake, gone))
+
+    assert len(asked) == len(set(asked)) == scheduler.RENT_TRIES
+    assert job.state is ComputeJobState.QUEUED and job.queued_at == queued_at
+
+
+@pytest.mark.parametrize("answer", [400, 410, None])
+def test_a_job_cancelled_while_krater_asks_for_a_machine_stays_cancelled(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+    answer,
+) -> None:
+    """The refusal put it back in the queue, and the next pass rented a machine for it."""
+    job = _submit(db_session, member, project)
+
+    def cancelled_meanwhile(request: httpx.Request) -> httpx.Response | None:
+        if request.method != "PUT":
+            return None
+        # As another request's transaction would: the pass's own copy of the row doesn't change.
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a team member.", ended_at=NOW)
+            .execution_options(synchronize_session=False)
+        )
+        if answer is None:
+            raise httpx.ConnectError("no route")
+        error = "no_such_ask" if answer == 410 else "invalid_args"
+        return httpx.Response(answer, json={"success": False, "error": error, "msg": "no"})
+
+    _pass(db_session, _breaking(fake, cancelled_meanwhile))
+    _pass(db_session, client, NOW + timedelta(minutes=5))
+
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a team member."
+    assert job.attempts == 1 and fake.instances == {}
+
+
+def test_a_refused_create_without_a_machine_is_given_up_sooner(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job = _submit(db_session, member, project)
+    no = _breaking(fake, lambda r: httpx.Response(200, json={"success": False}) if r.method == "PUT" else None)
+    _pass(db_session, no)
+    _pass(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.STARTING and job.attempts == 1
+
+    _pass(db_session, client, NOW + timedelta(minutes=2))
+
+    assert job.attempts == 2 and len(fake.instances) == 1
 
 
 def test_a_create_refused_but_started_is_kept(db_session, member, project, fake) -> None:  # noqa: F811
@@ -1108,7 +1175,7 @@ def test_a_vanished_machine_requeues_the_job(db_session, member, project, client
     fake.instances.pop(row.provider_instance_id)
     fake.offers[1001]["rented"] = True  # the host is gone
 
-    _pass(db_session, client, NOW + timedelta(minutes=6))
+    _passes(db_session, client, 6, 8)
 
     assert row.state is ComputeInstanceState.DESTROYED
     assert "lost" in _events(db_session, job)
@@ -1357,10 +1424,175 @@ def test_bid_rounding_and_clamping() -> None:
 
     offer = Offer.from_json(
         {"id": 1, "gpu_name": "x", "num_gpus": 1, "dph_base": 0.1, "dph_total": 0.1, "min_bid": 0.0533333}
+        | {"storage_cost": 0.1, "inet_up_cost": 0.0, "inet_down_cost": 0.0}
     )
     assert bid_for(offer, margin_percent=10, max_gpu=Decimal("1")) == Decimal("0.0587")
     assert bid_for(offer, margin_percent=10, max_gpu=Decimal("0.055")) == Decimal("0.055")
     assert bid_for(offer, margin_percent=10, max_gpu=Decimal("0.05")) is None
+
+
+# -- When the provider answers wrongly or not at all --------------------------------------------------------
+
+
+def _breaking(fake, broken):
+    """A client whose requests `broken(request)` may answer (or raise on) in place of the fake."""
+    client = fake.client()
+    client._http = httpx.Client(transport=httpx.MockTransport(lambda request: broken(request) or fake.handle(request)))
+    return client
+
+
+def _is_list(request: httpx.Request) -> bool:
+    return request.method == "GET" and request.url.path == "/api/v1/instances/"
+
+
+def test_one_answer_that_a_machine_is_gone_isnt_believed(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    hidden = dict(fake.instances)
+    fake.instances.clear()
+
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+    assert row.state is ComputeInstanceState.RUNNING and job.state is ComputeJobState.RUNNING
+    assert "doesn't show this machine" in job.state_reason
+
+    fake.instances.update(hidden)
+    _pass(db_session, client, NOW + timedelta(minutes=7))
+    assert job.state is ComputeJobState.RUNNING and job.state_reason is None
+    assert _events(db_session, job).count("missing") == 1 and len(job.instances) == 1
+
+
+def test_a_machine_that_stays_gone_is_replaced(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    fake.instances.pop(row.provider_instance_id)
+
+    _passes(db_session, client, 6, 9)
+
+    assert row.state is ComputeInstanceState.DESTROYED and "lost" in _events(db_session, job)
+    assert _instance(db_session, job).attempt == 2
+
+
+def test_a_missing_machine_whose_runner_reports_is_kept_longer(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    fake.instances.pop(row.provider_instance_id)
+
+    for minute in range(6, 21):
+        _beat(db_session, row, NOW + timedelta(minutes=minute))
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+    assert row.state is ComputeInstanceState.RUNNING
+
+    _beat(db_session, row, NOW + timedelta(minutes=21))
+    _pass(db_session, client, NOW + timedelta(minutes=21))
+    assert row.state is ComputeInstanceState.DESTROYED
+
+
+def test_a_list_without_its_machines_moves_nothing(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    odd = _breaking(fake, lambda request: httpx.Response(200, json={"success": True}) if _is_list(request) else None)
+
+    result = _pass(db_session, odd, NOW + timedelta(minutes=6))
+
+    assert result.errors == 1 and "listing its machines" in result.problems[0]
+    assert job.state is ComputeJobState.RUNNING and "missing" not in _events(db_session, job)
+
+
+def test_limits_hold_while_the_list_is_down_and_nothing_is_rented(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    row.run_seconds = job.max_runtime_minutes * 60
+    waiting = _submit(db_session, member, project, name="waiting")
+    db_session.commit()
+    down = _breaking(fake, lambda request: httpx.Response(503) if _is_list(request) else None)
+
+    result = _pass(db_session, down, NOW + timedelta(minutes=6))
+
+    assert job.state is ComputeJobState.FAILED and row.state is ComputeInstanceState.DESTROYED
+    assert result.rented == [] and waiting.state is ComputeJobState.QUEUED
+    assert waiting.state_reason == "Waiting: Vast.ai isn't answering right now. Krater keeps trying."
+
+
+def test_a_pass_gives_up_on_a_provider_that_answers_nothing(db_session, member, project, client, fake) -> None:  # noqa: F811
+    for number in range(5):
+        fake.add_offer(
+            3000 + number, 3000 + number, "RTX 3060", dph_base=0.06, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=1
+        )
+        _submit(db_session, member, project, name=f"job-{number}")
+    _pass(db_session, client)
+    live = [i for i in db_session.scalars(sa.select(ComputeInstance)) if i.state is ComputeInstanceState.PROVISIONING]
+    assert len(live) > scheduler.UNANSWERED_MAX
+    asked: list[str] = []
+
+    def dead(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        raise httpx.ConnectTimeout("no answer")
+
+    _pass(db_session, _breaking(fake, dead), NOW + timedelta(minutes=1))
+
+    # The list, tried in full, then one try for each of the first machines.
+    assert len(asked) == 3 + scheduler.UNANSWERED_MAX
+
+    _pass(db_session, _breaking(fake, dead), NOW + timedelta(minutes=2))
+
+    # The next pass starts with others: every machine gets its turn.
+    assert {path for path in asked if path.startswith("/api/v0/instances/")} == {
+        f"/api/v0/instances/{row.provider_instance_id}/" for row in live
+    }
+
+
+def test_a_second_machine_under_a_live_label_is_destroyed(db_session, member, project, client, fake) -> None:  # noqa: F811
+    from krater.vast import CreateInstance
+
+    job, row = _running_job(db_session, member, project, client, fake)
+    fake.add_offer(2002, 2002, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
+    twin = client.create_instance("2002", CreateInstance(image="x", disk_gb=8, label=row.label))
+
+    result = _pass(db_session, client, NOW + timedelta(minutes=6))
+
+    assert result.swept == [twin] and twin not in fake.instances
+    assert row.provider_instance_id in fake.instances and job.state is ComputeJobState.RUNNING
+
+
+def test_a_create_that_never_left_keeps_the_jobs_place(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job = _submit(db_session, member, project)
+    queued_at = job.queued_at
+
+    def no_route(request: httpx.Request) -> None:
+        if request.method == "PUT":
+            raise httpx.ConnectError("no route")
+
+    _pass(db_session, _breaking(fake, no_route))
+    assert job.state is ComputeJobState.QUEUED and job.queued_at == queued_at
+    assert "create_not_sent" in _events(db_session, job)
+
+    # No five-minute wait for a machine that can't exist.
+    _pass(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_a_create_cut_off_midway_is_never_sent_twice(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job = _submit(db_session, member, project)
+    sent = []
+
+    def cut(request: httpx.Request) -> None:
+        if request.method == "PUT" and "/asks/" in request.url.path:
+            sent.append(fake.handle(request))
+            raise httpx.ReadTimeout("cut off")
+
+    _pass(db_session, _breaking(fake, cut))
+    assert len(sent) == 1 and len(fake.instances) == 1 and job.state is ComputeJobState.STARTING
+
+    _pass(db_session, client, NOW + timedelta(minutes=1))
+    assert len(fake.instances) == 1
+    assert _instance(db_session, job).provider_instance_id in fake.instances
+
+
+def test_a_destroy_that_never_takes_is_said_once_an_hour(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
+    stuck = _breaking(
+        fake, lambda request: httpx.Response(200, json={"success": True}) if request.method == "DELETE" else None
+    )
+
+    _passes(db_session, stuck, 7, 40)
+
+    assert _events(db_session, job).count("destroy_pending") == 1
 
 
 # -- The runner ---------------------------------------------------------------------------------------------

@@ -23,8 +23,9 @@ BACKOFF_MINUTES = (1, 1, 2, 4, 8, 15)
 #: Below this share of the quota left, searches are at least `LOW_QUOTA_MINUTES` apart.
 LOW_QUOTA_FRACTION = 0.25
 LOW_QUOTA_MINUTES = 15
-#: Passes start on the minute but not exactly: a search due "a minute later" must not slip to the pass after.
-PASS_JITTER = timedelta(seconds=10)
+#: Passes start on the minute but not exactly, and one that overran (a provider call that hung) delays the next: a
+#: search due "a minute later" must not slip to the pass after.
+PASS_JITTER = timedelta(seconds=30)
 #: Searches not repeated for this long are forgotten.
 FORGET_AFTER = timedelta(days=1)
 

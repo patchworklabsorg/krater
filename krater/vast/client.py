@@ -14,6 +14,11 @@ Rules learned on the live API (2026-10-11 spike; see docs/compute/vast-api.md), 
   answer carries `x-ratelimit-limit/remaining/reset`; the client keeps the latest as `search_quota`, and a 429 with
   `search_quota_exceeded` raises `VastSearchQuotaError` with the reset time. The worker shares one client, so the
   scheduler and price history see the same numbers.
+- **A call that is safe to repeat is repeated** when Vast doesn't answer, answers 5xx or rate-limits it: reads, and the
+  calls that set a state rather than add something (stop, start, bid, destroy). A create isn't: it's sent again only
+  when it certainly never reached Vast (no connection, or a 429). Any other failed create is settled by its label.
+- **An answer Krater can't read is an error, never "nothing there".** An instance list without its list, or an
+  instance that can't be parsed, must not look like machines that are gone.
 
 Only Krater's worker builds one of these: the portal never holds the Vast key.
 """
@@ -30,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from krater.net_retry import LookupRetry
+from krater.net_retry import LookupRetry, lookup_failed
 from krater.providers.launch import hide_logins
 from krater.vast.errors import (
     VastRateLimitedError,
@@ -57,6 +62,18 @@ DEFAULT_BASE_URL = "https://console.vast.ai"
 INSTANCE_PAGE_SIZE = 25
 #: Vast's page size for charges is at most 500.
 CHARGES_PAGE_SIZE = 500
+#: Pages read of one list before Krater takes it for a page token that never ends (5,000 instances, 100,000 charges).
+MAX_PAGES = 200
+#: How long to wait before each further try of a call that is safe to repeat.
+RETRY_WAITS = (1.0, 3.0)
+#: A call isn't tried again once it has taken this many seconds: a scheduler pass holds the job's row while it waits,
+#: and a member's cancel waits for that row.
+RETRY_WINDOW = 20.0
+#: The longest `Retry-After` waited out within a call. A longer one is left to the next scheduler pass.
+MAX_RETRY_AFTER = 10.0
+#: After a call failed every try, the next ones get a single try for this long: with Vast down, a scheduler pass over
+#: many machines must not wait out every retry for each of them.
+DOWN_SECONDS = 60.0
 
 
 class VastClient:
@@ -72,6 +89,7 @@ class VastClient:
         logs_http_client: httpx.Client | None = None,
         timeout_seconds: float = 30.0,
         sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if not api_key:
             raise ValueError("VastClient needs an API key")
@@ -81,7 +99,10 @@ class VastClient:
         # A separate client so nothing configured on the API client (headers, auth) can reach the log host.
         self._logs_http = logs_http_client if logs_http_client is not None else httpx.Client(timeout=timeout_seconds)
         self._sleep = sleep
-        self._retry = LookupRetry("Vast", sleep=lambda seconds: self._sleep(seconds))
+        self._retry = LookupRetry("Vast", sleep=lambda seconds: self._sleep(seconds), clock=monotonic)
+        self._monotonic = monotonic
+        # Until when Vast counts as down (`DOWN_SECONDS`), on the monotonic clock.
+        self._down_until: float | None = None
         #: The latest search quota Vast reported; `None` until the first search answers.
         self.search_quota: SearchQuota | None = None
 
@@ -92,8 +113,14 @@ class VastClient:
 
     def search_offers(self, query: OfferQuery) -> list[Offer]:
         """Offers matching `query`, cheapest `dph_total` first. Vast returns at most 512 per search."""
-        data = self._request("POST", "/api/v0/bundles/", json=query_body(query), on_response=self._note_search_quota)
-        return [Offer.from_json(raw) for raw in data.get("offers") or ()]
+        path = "/api/v0/bundles/"
+        data = self._request("POST", path, json=query_body(query), on_response=self._note_search_quota, repeat=True)
+        rows = _rows(data, "offers", f"POST {path}")
+        offers = _readable(rows, Offer.from_json, "offer")
+        if rows and not offers:
+            # Not "no offers": Vast must have changed its answer, and every job would wait for good without a word.
+            raise VastUnavailableError(f"none of the {len(rows)} offers Vast returned could be read")
+        return offers
 
     def _note_search_quota(self, response: httpx.Response) -> None:
         """Keep the quota a search answer reports; on `search_quota_exceeded`, raise `VastSearchQuotaError`."""
@@ -134,33 +161,43 @@ class VastClient:
         """Rent `offer_id` and start `request` on it. Returns the new instance id; record it before anything
         else can fail. The response's `instance_api_key` is dropped here and never stored or logged."""
         data = self._request("PUT", f"/api/v0/asks/{vast_id(offer_id)}/", json=request.to_body())
-        instance_id = data.get("new_contract")
-        if not isinstance(instance_id, int) or isinstance(instance_id, bool):
-            raise VastRequestFailedError("Vast's create response had no new_contract id")
-        return str(instance_id)
+        try:
+            return str(vast_id(data.get("new_contract")))
+        except ValueError:
+            # Vast said yes, so there may well be a machine: with the 200, the caller looks for it by its label.
+            raise VastRequestFailedError("Vast's create response had no new_contract id", status_code=200) from None
 
     def show_instance(self, instance_id: str) -> Instance | None:
         """The instance, or `None` when Vast says the account has no such instance (destroyed, or never ours)."""
-        data = self._request("GET", f"/api/v0/instances/{vast_id(instance_id)}/", params={"owner": "me"})
-        raw = data.get("instances")
-        return Instance.from_json(raw) if isinstance(raw, dict) else None
+        path = f"/api/v0/instances/{vast_id(instance_id)}/"
+        try:
+            data = self._request("GET", path, params={"owner": "me"}, repeat=True)
+        except VastRequestFailedError as exc:
+            if exc.error == "no_such_instance":
+                return None
+            raise
+        if "instances" in data and data["instances"] is None:
+            return None
+        try:
+            return Instance.from_json(data["instances"])
+        except _UNREADABLE as exc:
+            raise VastUnavailableError(f"Vast's answer to GET {path} couldn't be read ({type(exc).__name__})") from exc
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[Instance]:
-        """Every instance on the account (all pages). `label_prefix` filters client-side."""
-        instances: list[Instance] = []
-        after: str | None = None
-        while True:
-            params: dict[str, Any] = {"limit": INSTANCE_PAGE_SIZE}
-            if after:
-                params["after_token"] = after
-            data = self._request("GET", "/api/v1/instances/", params=params)
-            for raw in data.get("instances") or ():
-                instance = Instance.from_json(raw)
-                if label_prefix is None or (instance.label or "").startswith(label_prefix):
-                    instances.append(instance)
-            after = data.get("next_token")
-            if not after:
-                return instances
+        """Every instance on the account (all pages). `label_prefix` filters client-side. One of those that can't be
+        read makes the whole list unusable: without it a lost create would look like one that made nothing, and be
+        rented again. The scheduler then asks for each machine by its id, and rents nothing."""
+        rows = self._pages("/api/v1/instances/", "instances", {"limit": INSTANCE_PAGE_SIZE})
+        found = []
+        for raw in rows:
+            label = raw.get("label") if isinstance(raw, dict) else None
+            if label_prefix is not None and isinstance(raw, dict) and not str(label or "").startswith(label_prefix):
+                continue
+            try:
+                found.append(Instance.from_json(raw))
+            except _UNREADABLE as exc:
+                raise VastUnavailableError(f"Vast's list has an instance ({label}) that couldn't be read") from exc
+        return found
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         """Set an interruptible instance's bid, in dollars per hour."""
@@ -168,22 +205,23 @@ class VastClient:
             "PUT",
             f"/api/v0/instances/bid_price/{vast_id(instance_id)}/",
             json={"client_id": "me", "price": float(price)},
+            repeat=True,
         )
 
     def stop_instance(self, instance_id: str) -> None:
         """Stop the container. The GPU stops billing; the disk keeps billing. A member can start a stopped
         instance again with the container's own key, so budget and runtime stops must `destroy_instance`."""
-        self._request("PUT", f"/api/v0/instances/{vast_id(instance_id)}/", json={"state": "stopped"})
+        self._request("PUT", f"/api/v0/instances/{vast_id(instance_id)}/", json={"state": "stopped"}, repeat=True)
 
     def start_instance(self, instance_id: str) -> None:
         """Start a stopped instance. Vast restarts it only if the machine's GPU is still free."""
-        self._request("PUT", f"/api/v0/instances/{vast_id(instance_id)}/", json={"state": "running"})
+        self._request("PUT", f"/api/v0/instances/{vast_id(instance_id)}/", json={"state": "running"}, repeat=True)
 
     def destroy_instance(self, instance_id: str) -> bool:
         """Destroy the instance and its disk. Returns `False` if Vast says it doesn't exist (already gone).
         Callers confirm with `show_instance` that it really is gone."""
         try:
-            self._request("DELETE", f"/api/v0/instances/{vast_id(instance_id)}/")
+            self._request("DELETE", f"/api/v0/instances/{vast_id(instance_id)}/", repeat=True)
         except VastRequestFailedError as exc:
             if exc.status_code == 404 or exc.error == "no_such_instance":
                 return False
@@ -222,7 +260,7 @@ class VastClient:
     def account_credit(self) -> Decimal | None:
         """Credit left on the account, in dollars: `credit` from `GET /api/v0/users/current/`. `None` if the answer
         has none."""
-        data = self._request("GET", "/api/v0/users/current/")
+        data = self._request("GET", "/api/v0/users/current/", repeat=True)
         raw = data.get("credit") if isinstance(data, dict) else None
         if raw is None:
             return None
@@ -239,25 +277,65 @@ class VastClient:
             "day": {"gte": int(since.timestamp()), "lte": int(until.timestamp())},
             "type": {"in": ["instance"]},
         }
-        charges: list[Charge] = []
-        after: str | None = None
-        while True:
-            params: dict[str, Any] = {"select_filters": json.dumps(filters), "limit": CHARGES_PAGE_SIZE}
-            if after:
-                params["after_token"] = after
-            data = self._request("GET", "/api/v0/charges/", params=params)
-            charges.extend(Charge.from_json(raw) for raw in data.get("results") or ())
-            after = data.get("next_token")
-            if not after:
-                return charges
+        params = {"select_filters": json.dumps(filters), "limit": CHARGES_PAGE_SIZE}
+        rows = self._pages("/api/v0/charges/", "results", params)
+        try:
+            # All or nothing: a bill with a row left out would look like a complete one.
+            return [Charge.from_json(raw) for raw in rows]
+        except _UNREADABLE as exc:
+            raise VastUnavailableError(f"Vast's charges couldn't be read ({type(exc).__name__})") from exc
 
     # -- Plumbing --------------------------------------------------------------------------------------
 
-    def _request_any(self, method: str, path: str) -> Any:
-        """Like `_request`, for the few calls that answer with a bare JSON list."""
-        return self._request(method, path, allow_list=True)
+    def _pages(self, path: str, key: str, params: dict[str, Any]) -> list[Any]:
+        """Every row of a list that Vast answers in pages. A page token that comes back twice would go round for
+        ever, and hold the scheduler's lock with it: that's an error."""
+        rows: list[Any] = []
+        seen: set[str] = set()
+        after: str | None = None
+        while True:
+            data = self._request("GET", path, params=params | ({"after_token": after} if after else {}), repeat=True)
+            rows.extend(_rows(data, key, f"GET {path}"))
+            after = data.get("next_token")
+            if not after:
+                return rows
+            if str(after) in seen or len(seen) >= MAX_PAGES:
+                raise VastUnavailableError(f"Vast's pages for GET {path} never end")
+            seen.add(str(after))
 
-    def _request(
+    def _request_any(self, method: str, path: str) -> Any:
+        """Like `_request`, for the few reads that answer with a bare JSON list."""
+        return self._request(method, path, allow_list=True, repeat=True)
+
+    def _request(self, method: str, path: str, *, repeat: bool = False, **options: Any) -> Any:
+        """One call, tried again after `RETRY_WAITS` when Vast doesn't answer, fails or rate-limits it. Without
+        `repeat` (a create), only when the request certainly did nothing (`VastUnavailableError.not_done`)."""
+        now = self._monotonic()
+        waits = () if self._down_until is not None and now < self._down_until else RETRY_WAITS
+        for wait in (*waits, None):
+            try:
+                data = self._send(method, path, **options)
+            except VastSearchQuotaError:
+                raise  # used up until midnight: trying again can't help
+            except VastUnavailableError as exc:
+                asked = exc.retry_after if isinstance(exc, VastRateLimitedError) else None
+                looked_up = exc.__cause__ is not None and lookup_failed(exc.__cause__)  # `LookupRetry` tried it enough
+                give_up = wait is None or looked_up or self._monotonic() - now >= RETRY_WINDOW
+                if give_up or not (repeat or exc.not_done) or (asked or 0) > MAX_RETRY_AFTER:
+                    if not isinstance(exc, VastRateLimitedError):
+                        self._down_until = self._monotonic() + DOWN_SECONDS
+                    raise
+                logger.info("krater.vast: %s; trying again", exc)
+                self._sleep(max(wait, asked or 0))
+            except VastRequestFailedError:
+                self._down_until = None  # it answered
+                raise
+            else:
+                self._down_until = None
+                return data
+        raise AssertionError("unreachable")
+
+    def _send(
         self,
         method: str,
         path: str,
@@ -281,6 +359,10 @@ class VastClient:
                     follow_redirects=False,
                 )
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise VastUnavailableError(
+                f"could not reach Vast for {method} {path}: {type(exc).__name__}", not_done=True
+            ) from exc
         except httpx.TimeoutException as exc:
             raise VastUnavailableError(f"Vast timed out on {method} {path}") from exc
         except httpx.HTTPError as exc:
@@ -294,8 +376,10 @@ class VastClient:
                 f"Vast redirected {method} {path} ({status}); the request did nothing", status_code=status
             )
         if status == 429:
-            raise VastRateLimitedError(f"Vast rate-limited {method} {path}")
-        if status >= 500:
+            raise VastRateLimitedError(
+                f"Vast rate-limited {method} {path}", retry_after=_retry_after(response), not_done=True
+            )
+        if status >= 500 or status == 408:
             raise VastUnavailableError(f"Vast answered {status} to {method} {path}")
 
         try:
@@ -304,6 +388,9 @@ class VastClient:
             data = None
         if allow_list and isinstance(data, list) and status < 400:
             return data
+        if not isinstance(data, dict) and status < 400:
+            # A maintenance page, or an answer cut short: Vast didn't answer the question.
+            raise VastUnavailableError(f"Vast answered {status} to {method} {path} without a JSON object")
         if not isinstance(data, dict):
             raise VastRequestFailedError(
                 f"Vast answered {status} to {method} {path} without a JSON object", status_code=status
@@ -318,3 +405,36 @@ class VastClient:
                 error=hide_logins(error) if error else None,
             )
         return data
+
+
+#: What reading a row of an unexpected shape raises (`ArithmeticError`: a price that isn't a number).
+_UNREADABLE = (KeyError, TypeError, ValueError, AttributeError, ArithmeticError)
+
+
+def _rows(data: dict[str, Any], key: str, call: str) -> list[Any]:
+    """The list an answer carries under `key`. Without one, the answer isn't an empty list: it's unreadable."""
+    rows = data.get(key)
+    if not isinstance(rows, list):
+        raise VastUnavailableError(f"Vast's answer to {call} had no list of {key}")
+    return rows
+
+
+def _readable[T](rows: list[Any], parse: Callable[[Any], T], what: str) -> list[T]:
+    """The rows that can be read; one that can't is logged, by its id alone, and left out."""
+    found = []
+    for raw in rows:
+        try:
+            found.append(parse(raw))
+        except _UNREADABLE as exc:
+            row_id = raw.get("id") if isinstance(raw, dict) else None
+            logger.error("krater.vast: %s %r couldn't be read: %s", what, row_id, type(exc).__name__)
+    return found
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """Seconds from a `Retry-After` header; `None` without one, or for one given as a date."""
+    try:
+        seconds = float(response.headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return seconds if 0 <= seconds < float("inf") else None

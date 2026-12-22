@@ -51,6 +51,31 @@ each behavior that would cost money to get wrong, and `tests/vast/test_client.py
 - **Open:** the bill showed $0.059/h after the bid was raised to $0.064. Is a bid charged at its own price or at a
   clearing price? And what does a paused instance's `actual_status` say?
 
+## When Vast fails or answers wrongly
+
+What `krater/vast/client.py` and the scheduler do, so that no outage loses a job, leaves a machine billing, or rents one
+twice:
+
+- **Calls that are safe to repeat are repeated** after 1 s and 3 s (or Vast's `Retry-After`, up to 10 s) when Vast
+  doesn't answer, answers 5xx, 408 or 429, or sends something that isn't JSON: every read, and stop, start, bid and
+  destroy, which set a state. After a call fails every try, the next ones get one try each for a minute, so a pass
+  over many machines doesn't wait out every retry.
+- **A create is sent again only when it certainly did nothing** (no connection, or a 429). If it still never got
+  through, the job keeps its place in the queue. After any other failure there may be a machine: the next pass looks
+  for it by its label, and gives up after 5 minutes (`CREATE_SETTLE`).
+- **Unreadable is not empty.** A list answer without its list, a page token that comes back twice, or an instance that
+  can't be parsed is an error, never "no machines". An offer without its prices is left out, never read as $0.
+- **An offer that's gone costs no time.** On staging (2026-12-22) Vast turned down 3 of 10 rentals with `no_such_ask`,
+  seconds after listing the offer. The same pass tries the next offer, up to 4 (`RENT_TRIES`). A `success: false` with
+  no machine to show for it is given up after 2 minutes (`REFUSED_SETTLE`).
+- **The list is down:** the pass asks for each machine by its id, so runtime, spend and budget stops still happen, and
+  rents nothing new.
+- **A machine Vast stops showing** (`"instances": null`) must stay missing for 2 minutes before its job starts elsewhere
+  (`MISSING_GRACE`), or 15 while its runner still reports (`MISSING_MAX`).
+- **A second machine under a live job's label** is destroyed like any machine Krater doesn't know.
+- **Admins are told** when a destroy isn't confirmed within 10 minutes (`destroy_stuck`), or no pass has seen a rented
+  machine for 10 minutes (`machines_unwatched`).
+
 ## Checked on the staging round (2026-10-11)
 
 Krater rented nine RTX 3060 bids on staging through its own scheduler (seven confirmed, two from "refused" creates),
