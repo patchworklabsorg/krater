@@ -10,7 +10,7 @@ import secrets
 from typing import Annotated
 from urllib.parse import urlencode, urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
@@ -97,7 +97,7 @@ def auth_callback(
 ):
     next_path = _safe_next_path(request.session.get(SESSION_NEXT_KEY))
     expected_state = request.session.get(SESSION_STATE_KEY)
-    if not state or not expected_state or not secrets.compare_digest(state, expected_state):
+    if not state or not expected_state or not secrets.compare_digest(state.encode(), expected_state.encode()):
         return _sign_in_failed(request, next_path, reason="invalid or expired state")
     if error or not code:
         # OAuth's error redirect (e.g. `access_denied`); `error` is Weave's short code, never a secret.
@@ -130,8 +130,12 @@ def auth_callback(
     return RedirectResponse(next_path, status_code=status.HTTP_302_FOUND)
 
 
-@router.post("/logout", dependencies=[Depends(verify_csrf_token)])
-def logout(request: Request) -> RedirectResponse:
+@router.post("/logout")
+def logout(request: Request, csrf_token: Annotated[str | None, Form()] = None) -> RedirectResponse:
+    # Already signed out (in another tab, or the sign-in ran out): there's nothing to protect, and asking them to
+    # sign in so they can sign out would be silly.
+    if request.session.get(SESSION_USER_ID_KEY):
+        verify_csrf_token(request, csrf_token)
     request.session.clear()
     return RedirectResponse("/", status_code=status.HTTP_302_FOUND)
 

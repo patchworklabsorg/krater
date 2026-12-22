@@ -17,7 +17,6 @@
 <section class="card">
   <h2>{{ "Box" if job.kind.value == "box" else "Job" }}</h2>
   <dl class="details">
-    <dt>Kind</dt><dd>{{ "Box (SSH workspace)" if job.kind.value == "box" else "Job" }}</dd>
     <dt>{{ 'Runs' if job.definition_build or job.sif_upload else 'Image' }}</dt>
     <dd>
       {% if job.definition_build %}
@@ -73,7 +72,7 @@
         starts at or under {{ job.target_microusd | rate }}, never above {{ job.max_microusd | rate }}
         ({{ "interruptible" if job.interruptible else "on demand" }}){% if job.on_outbid.value == "hold" %}, keeps its
         machine when outbid{% endif %}
-      {% endif %}; after {{ job.max_wait_minutes }} minutes waiting to start: {{ escalations[job.on_max_wait] | lower }}
+      {%- endif %}; after {{ job.max_wait_minutes | duration }} waiting to start: {{ escalations[job.on_max_wait] | lower }}
     </dd>
     <dt>Spent</dt><dd>{{ job.spend_cents | dollars }}{% if job.exit_code is not none %}; exit code {{ job.exit_code }}{% endif %}</dd>
     <dt>May cost</dt>
@@ -142,7 +141,7 @@
   <p class="muted">
     Work since the last good save ({{ box.saved_at.strftime("%Y-%m-%d %H:%M UTC") if box.saved_at else "none yet" }})
     is only on the machine's disk until a save works. A full storage quota is the usual cause: delete old files or
-    workspaces on the <a href="/projects/{{ project.id }}/files">project's Files page</a>. The box's log above says more.
+    workspaces on the <a href="/projects/{{ project.id }}/files">project's Files page</a>. The box's log below says more.
   </p>
 </section>
 {% endif %}
@@ -282,7 +281,8 @@
   <h2>Files</h2>
   <p class="muted">
     What the job saved in <code>$KRATER_OUTPUT_DIR</code> (uploaded when the command exits) and
-    <code>$KRATER_CHECKPOINT_DIR</code> (every 10 minutes and at exit), and its output logs. A link works for 15 minutes
+    <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit)
+, and its output logs. A link works for 15 minutes
     after you click it. From a terminal: <code>krater download {{ job.id }}</code>.
   </p>
   {% if files %}

@@ -165,7 +165,7 @@
           <div class="form-actions">
             <button type="submit" class="button button--primary">Turn {{ row.title }} back on</button>
             {% if row.settings.paused_mode == "regular" %}
-              <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger">Emergency stop: don't wait for saves</button>
+              <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger" data-confirm="Stop every {{ row.title }} machine now, without saving?">Emergency stop: don't wait for saves</button>
             {% endif %}
           </div>
         </form>
@@ -203,7 +203,8 @@
           <button type="submit" class="button button--primary">Save {{ row.title }}</button>
           {% if not row.settings.paused %}
             <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="regular" class="button">Stop {{ row.title }} and save</button>
-            <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger">Emergency stop {{ row.title }}</button>
+            <button type="submit" formaction="/admin/compute/providers/{{ row.name }}/stop" name="mode" value="emergency" class="button button--danger" data-confirm="Stop every {{ row.title }} machine now, without saving?">Emergency stop {{ row.title }}</button>
+
           {% endif %}
         </div>
       </form>

@@ -35,7 +35,7 @@
               <td class="nowrap">{{ each.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
               {% if on_team %}
                 <td>
-                  <form method="post" action="/projects/{{ project.id }}/sifs/{{ each.id }}/delete" class="inline-form">
+                  <form method="post" action="/projects/{{ project.id }}/sifs/{{ each.id }}/delete" class="inline-form" data-confirm="Delete this file for good?">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="button button--small button--danger" aria-label="Delete {{ each.name }}">Delete</button>
                   </form>
