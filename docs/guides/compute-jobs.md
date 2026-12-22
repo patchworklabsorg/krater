@@ -482,10 +482,10 @@ See [Choosing a price](#choosing-a-price). In short, choose an order type and fi
 
 | Field | What it does |
 | --- | --- |
-| **Order** | **Limit order** (one price) or **Target and max** (two prices) |
+| **Order** | **One price** (a limit order) or **Target and max** (two prices) |
 | **Limit** | For a limit order: the most you'll pay per hour, all in |
 | **Start at or under** / **Never pay more than** | For a target-and-max order |
-| **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand (target-and-max only) |
+| **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand, which never pauses |
 | **Wait at most (minutes)** | How long to wait for a machine at your price. 720 (12 hours) by default, up to 7 days |
 | **Then** | What happens after that wait: keep waiting, accept offers up to your max price, rent on demand up to your max price, or cancel the job |
 | **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default, up to 7 days |
@@ -542,7 +542,8 @@ One price. The job:
 - when outbid, **keeps its machine**, and what's on its disk, while Krater raises the bid up to your limit. It moves
   to another machine only when one is free under the limit. Nothing on the machine is lost while it waits.
 
-Use it when you know what an hour is worth to you and can wait. It's always interruptible.
+Use it when you know what an hour is worth to you and can wait. With *Interruptible* unticked it rents **on demand**:
+nobody can take the machine, and the limit is the most you'll pay per hour.
 
 ### Target and max
 
@@ -553,8 +554,7 @@ Two prices. The job:
 - if it's still paused after a while (30 minutes by default), Krater destroys that machine and starts the job on
   another one, from its last uploaded checkpoint.
 
-Use it when you'd rather move than wait on a paused machine, or for **on demand** (untick *Interruptible*), which
-needs this form. With on demand nobody can take the machine, so the target is simply the most you'll pay to start.
+Use it when you'd rather move than wait on a paused machine.
 
 ### When nothing is free at your price
 
@@ -937,7 +937,7 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--limit $/h` | A limit order |
 | `--expires 12h` | Cancel a limit order that hasn't started within this long (`90m`, `12h`, `2d`) |
 | `--target $/h --max $/h` | A target-and-max order |
-| `--on-demand` | Rent on demand (needs `--target` and `--max`) |
+| `--on-demand` | Rent on demand: nobody can take the machine |
 | `--max-wait MIN`, `--on-max-wait` | How long to wait, then `keep_waiting`, `raise_bid`, `on_demand` or `cancel` |
 | `--on-outbid move\|hold` | When outbid for a while: move, or hold the machine (limit orders hold) |
 | `--max-runtime MIN` | 480 by default |

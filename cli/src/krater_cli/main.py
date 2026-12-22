@@ -1272,9 +1272,7 @@ def run(
         if args.limit is None and (args.target is None or args.max is None):
             _explain_prices(krater, args, say)
             return 2
-        if args.limit is not None and args.on_demand:
-            say("A limit order bids, so it can't be --on-demand. Use --target and --max for an on-demand machine.")
-            return 2
+
         prices = (
             {"limit_usd_per_hour": args.limit}
             if args.limit is not None

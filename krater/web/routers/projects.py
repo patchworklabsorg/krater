@@ -995,8 +995,10 @@ def _build_detail_context(
         "can_invite": team_open and (is_team or actor.is_admin),
         "is_admin": actor.is_admin,
         "show_compute_off_notice": not compute_on and project.status in LAUNCHABLE_STATUSES,
-        "compute_on": compute_on,
-        "definitions_on": definition_files.enabled(),
+        # Before a first approval there's no budget to run on, so the page doesn't point at Compute.
+        "compute_on": compute_on and project.approved_revision_id is not None,
+        # A definition file may go to the reviewers with the proposal, so this doesn't wait for the approval.
+        "definitions_on": compute_on and definition_files.enabled(),
         "has_draft": has_draft,
         "can_edit_draft": is_team and has_draft,
         "can_submit": is_team and has_draft and current.kind is not RevisionKind.COMPLETION,

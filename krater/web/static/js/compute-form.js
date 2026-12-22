@@ -1,7 +1,7 @@
 /*
- * The new-job form's price section: shows the limit field for a limit order and the target and max fields
- * otherwise. Progressive enhancement only: without this both show, and the server reads the ones the chosen order
- * needs (krater/web/routers/compute.py). CSP forbids inline handlers, hence this file.
+ * The new-job form: shows only the fields that the chosen kind (job or box), machine and order use. Progressive
+ * enhancement only: without this they all show, and the server reads the ones the choices need
+ * (krater/web/routers/compute.py). CSP forbids inline handlers, hence this file.
  */
 (function () {
   "use strict";
@@ -37,6 +37,26 @@
     choices.forEach(function (choice) {
       choice.addEventListener("change", update);
     });
+    update();
+  }
+
+  // Job or box: shows only the chosen kind's fields. The hidden ones are disabled too, so what was typed for a job
+  // isn't sent with a box, which would be refused over a field nobody can see.
+  function initKind() {
+    var choices = document.querySelectorAll('input[name="kind"]');
+    if (!choices.length) return;
+    function update() {
+      var chosen = document.querySelector('input[name="kind"]:checked');
+      var kind = chosen ? chosen.value : "job";
+      document.querySelectorAll("[data-kind]").forEach(function (el) {
+        el.hidden = el.getAttribute("data-kind") !== kind;
+        el.querySelectorAll("input[name], textarea[name], select[name]").forEach(function (field) { field.disabled = el.hidden; });
+      });
+    }
+    choices.forEach(function (choice) {
+      choice.addEventListener("change", update);
+    });
+    window.addEventListener("pageshow", update); // Back: the browser restores the choice after this script ran
     update();
   }
 
@@ -102,6 +122,7 @@
   function start() {
     init();
     initMachine();
+    initKind();
     pollQuote();
     pollTable();
   }

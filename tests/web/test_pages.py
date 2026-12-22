@@ -4,7 +4,9 @@ from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
+from krater.services import projects as project_service
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.web.conftest import actor_for
 
 
 def test_healthz_runs_a_query_and_reports_ok(client: TestClient) -> None:
@@ -102,3 +104,21 @@ def test_healthz_edge_records_alastors_ping_signed_out(client: TestClient, db_se
     client.get("/healthz/edge")
     db_session.expire_all()
     assert network_watch.last_edge_ping(db_session) > first - timedelta(minutes=1)
+
+
+def test_home_page_says_whose_turn_each_project_is(
+    client: TestClient, login_as, create_project, submitted_project, approved_project, db_session
+) -> None:
+    reviewer = login_as(REVIEWER_SUB)
+    member = login_as(MEMBER_SUB)
+    create_project(member)
+    submitted_project(member)
+    project = approved_project(member, reviewer)
+    project_service.start_amendment(db_session, actor_for(member), project=project)
+    db_session.commit()
+
+    page = client.get("/").text
+
+    assert "Not submitted yet" in page
+    assert "With the reviewers" in page
+    assert "You have an unfinished amendment draft" in page

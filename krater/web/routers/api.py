@@ -327,7 +327,8 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         if "target_usd_per_hour" in body or "max_usd_per_hour" in body:
             raise ValidationFailed({"limit_usd_per_hour": "Give a limit, or a target and a max, not both."})
         target = high = _price(body, "limit_usd_per_hour")
-        outbid_default = ComputeOutbid.HOLD.value
+        # On demand is never outbid, so a limit there is just the most it pays.
+        outbid_default = (ComputeOutbid.HOLD if body.get("interruptible", True) else ComputeOutbid.MOVE).value
     else:
         target, high = _price(body, "target_usd_per_hour"), _price(body, "max_usd_per_hour")
         outbid_default = ComputeOutbid.MOVE.value

@@ -77,7 +77,9 @@ price a job:
 - **A target and a max**, `--target 0.07 --max 0.10`: it starts at or under the target; outbid, the bid rises up to
   the max, and after a while (the project's "move after", 30 minutes by default) it moves elsewhere and resumes from
   its last stored checkpoint. `--max-wait` and `--on-max-wait` say what happens if nothing is free at the target.
-  `--on-outbid hold` keeps the machine instead, as a limit order does. On demand (`--on-demand`) needs this form.
+  `--on-outbid hold` keeps the machine instead, as a limit order does.
+
+`--on-demand` rents a machine nobody can take, with either form: `--limit` is then the most it pays per hour.
 
 Leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
 model with offers if you named none; on demand with `--on-demand`, otherwise interruptible), explains the options,
