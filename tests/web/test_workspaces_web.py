@@ -203,6 +203,15 @@ def test_the_box_form_offers_the_projects_workspaces(client: TestClient, login_a
     assert f'value="{first.workspace_id}" checked' in again
 
 
+def test_continuing_a_workspace_starts_from_the_same_choices_as_a_new_box(
+    client: TestClient, login_as, project, db_session, store
+):
+    job = _box(db_session, project, login_as(MEMBER_SUB))
+    page = client.get(f"/projects/{project.id}/compute/new?workspace={job.workspace_id}").text
+    assert 'name="order" value="limit" data-role="order-choice" checked' in page
+    assert 'name="interruptible" checked' in page
+
+
 def test_continuing_a_workspace_in_use_is_a_form_error(client: TestClient, login_as, project, db_session, store):
     member = login_as(MEMBER_SUB)
     first = _box(db_session, project, member, name="first")

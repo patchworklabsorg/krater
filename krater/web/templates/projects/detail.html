@@ -50,10 +50,10 @@
       <p class="page-subtitle project-link"><a href="{{ project.repo_url }}">{{ project.repo_url }}</a></p>
     {% endif %}
   </div>
-  {% if compute_on %}
+  {% if compute_on or definitions_on %}
     <div class="page-actions">
       {% if definitions_on %}<a class="button" href="/projects/{{ project.id }}/definitions">Definition files</a>{% endif %}
-      <a class="button button--primary" href="/projects/{{ project.id }}/compute">Compute</a>
+      {% if compute_on %}<a class="button button--primary" href="/projects/{{ project.id }}/compute">Compute</a>{% endif %}
     </div>
   {% endif %}
 </div>
@@ -527,7 +527,7 @@
       working meanwhile.
     {% elif status == "approved" and cur and cur.kind.value == "completion" and not cur.submitted_at %}
       finish your final write-up with <strong>Edit draft</strong>, then choose
-      <strong>Submit completion for review</strong>.
+      <strong>Save and submit for review</strong>.
       <a href="/help/using-krater#finishing-completion-and-the-gallery">About completion</a>
     {% elif status == "approved" and ospool_grant %}
       {% if ospool_named %}run your work on the OSPool (see <strong>OSPool grant</strong>){% else %}run your work on the partner's

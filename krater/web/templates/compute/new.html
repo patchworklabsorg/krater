@@ -46,7 +46,7 @@
 {% endif %}
 
 <section class="card form-card">
-  <form method="post" action="/projects/{{ project.id }}/compute" class="form">
+  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <fieldset class="form-fieldset">
@@ -62,20 +62,22 @@
           <label><input type="radio" name="kind" value="job" {% if posted.kind != "box" %}checked{% endif %}> Job: runs a command, then the machine is destroyed</label>
           <label><input type="radio" name="kind" value="box" {% if posted.kind == "box" %}checked{% endif %}> Box: a workspace you SSH into, stopped when idle</label>
         </div>
-        <p class="field-hint">A box needs one of your <a href="/account/ssh-keys">SSH keys</a>. Krater admins' SSH keys go on every box too, so they can help or check on it; an admin who logs in can read the project's secrets.</p>
+        <p class="field-hint" data-kind="box">A box needs one of your <a href="/account/ssh-keys">SSH keys</a>. Krater admins' SSH keys go on every box too, so they can help or check on it; an admin who logs in can read the project's secrets.</p>
       </div>
-      <div class="field" id="workspace-field">
+      {% if not has_ssh_key %}
+        <p class="notice notice--warn" data-kind="box">You haven't added an SSH key yet, so you couldn't log in to a box.
+          <a href="/account/ssh-keys" target="_blank" rel="noopener">Add one in a new tab</a>, then come back here.</p>
+      {% endif %}
+      <div class="field" id="workspace-field" data-kind="box">
         <span class="field-label">Workspace (boxes only)</span>
         {% set chosen = posted.workspace or "new" %}
         <div class="choice-list choice-list--stacked">
-          <label><input type="radio" name="workspace" value="new" {% if chosen == "new" %}checked{% endif %}> Start a new, empty <code>/workspace</code></label>
+          <label><input type="radio" name="workspace" value="new" {% if chosen == "new" %}checked{% endif %}> <span>Start a new, empty <code>/workspace</code></span></label>
           {% for ws in workspaces %}
             <label>
-              <input type="radio" name="workspace" value="{{ ws.id }}" {% if chosen == ws.id | string %}checked{% endif %}>
-              Continue <strong>{{ ws.name }}</strong>:
+              <input type="radio" name="workspace" value="{{ ws.id }}" {% if chosen == ws.id | string %}checked{% endif %}> <span>Continue <strong>{{ ws.name }}</strong>:
               {% if ws.last_saved_at %}last saved {{ ws.last_saved_at.strftime("%Y-%m-%d %H:%M UTC") }}{% if ws.files is not none %}, {{ "{:,}".format(ws.files) }} files ({{ (ws.bytes or 0) | filesize }}){% endif %}{% else %}never saved{% endif %}{% if ws.holder %};
-                in use by the box <a href="/projects/{{ project.id }}/compute/{{ ws.holder.id }}">{{ ws.holder.name }}</a> ({{ ws.holder.state.value }}){% endif %}
-            </label>
+                in use by the box <a href="/projects/{{ project.id }}/compute/{{ ws.holder.id }}">{{ ws.holder.name }}</a> ({{ ws.holder.state.value }}){% endif %}</span></label>
           {% endfor %}
         </div>
         <div class="field">
@@ -107,7 +109,7 @@
       </div>
       {% if definitions or posted.definition %}
       {% set known = definitions | map(attribute="id") | map("string") | list %}
-      <div class="field">
+      <div class="field" data-kind="job">
         <label for="job-definition">Or your own definition file</label>
         <select id="job-definition" name="definition">
           <option value="">Use the container image above</option>
@@ -122,7 +124,7 @@
       {% endif %}
       {% if sifs_on or posted.sif %}
       {% set known = sifs | map(attribute="id") | map("string") | list %}
-      <div class="field">
+      <div class="field" data-kind="job">
         <label for="job-sif">Or your own SIF</label>
         <select id="job-sif" name="sif">
           <option value="">No uploaded SIF</option>
@@ -133,9 +135,9 @@
         <p class="field-hint">One of the project's <a href="/projects/{{ project.id }}/sifs">uploaded SIFs</a>, for jobs on a provider that runs Apptainer. The image above is then not used, and Krater skips the checks that read an image from its registry: it can't warn about a CUDA version or a missing tool.</p>
         {% if errors.sif %}<p class="field-error">{{ errors.sif }}</p>{% endif %}
       </div>
-      {% if sifs_on %}{% include "compute/_sif_upload.html" %}{% endif %}
+      {% if sifs_on %}<div data-kind="job">{% include "compute/_sif_upload.html" %}</div>{% endif %}
       {% endif %}
-      <div class="field">
+      <div class="field" data-kind="job">
         <label for="job-command">Command (jobs)</label>
         <textarea id="job-command" name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
         <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
@@ -187,7 +189,7 @@
           {% if errors.min_gpu_ram_gb %}<p class="field-error">{{ errors.min_gpu_ram_gb }}</p>{% endif %}
         </div>
         <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
-          <label for="job-gpus">GPUs</label>
+          <label for="job-gpus">How many GPUs</label>
           <input type="text" inputmode="numeric" id="job-gpus" name="num_gpus" value="{{ posted.num_gpus or '1' }}">
           {% if errors.num_gpus and not cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
         </div>
@@ -212,7 +214,10 @@
     </fieldset>
 
     <fieldset class="form-fieldset">
-      <legend>Data transfer</legend>
+      <legend>Data and checkpoints</legend>
+      {# Open whenever it holds something: a value that's folded away would be a surprise on the bill. #}
+      <details class="estimator__more"{% if posted.data_in_gb or posted.data_out_gb or posted.checkpoint_upload_minutes or posted.inputs or errors.data_in_gb or errors.data_out_gb or errors.checkpoint_upload_minutes or errors.inputs %} open{% endif %}>
+      <summary>Inputs, checkpoints and data transfer (all optional)</summary>
       <p class="field-hint">
         Vast bills each GB into and out of the machine at the host's own price, on top of the hourly price.
         Krater only rents hosts that charge at most ${{ transfer_cap_per_tb }} per TB each way, and with an estimate it prefers hosts where your data costs less.
@@ -233,7 +238,7 @@
           {% if errors.data_out_gb %}<p class="field-error">{{ errors.data_out_gb }}</p>{% endif %}
         </div>
       </div>
-      <div class="field">
+      <div class="field" data-kind="job">
         <label for="job-checkpoint-upload">Upload checkpoints every (minutes, jobs only, optional)</label>
         <input type="text" inputmode="numeric" id="job-checkpoint-upload" name="checkpoint_upload_minutes" placeholder="{{ checkpoint_upload_default }}" value="{{ posted.checkpoint_upload_minutes or '' }}">
         <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work. Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</p>
@@ -245,6 +250,7 @@
         <p class="field-hint">One per line: a file from the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a>, or a folder ending in /. Copied into <code>$KRATER_INPUT_DIR</code> before the command starts, and counted as data in.</p>
         {% if errors.inputs %}<p class="field-error">{{ errors.inputs }}</p>{% endif %}
       </div>
+      </details>
     </fieldset>
 
     <fieldset class="form-fieldset">
@@ -253,8 +259,9 @@
       <div class="field">
         <span class="field-label">Order</span>
         <div class="choice-list choice-list--stacked">
-          <label><input type="radio" name="order" value="limit" data-role="order-choice" {% if limit_order %}checked{% endif %}> Limit order: one price. It starts at or under it, never pays more, and if it's outbid it keeps its machine (and what's on its disk) until it wins again, moving only when another machine is free under the limit.</label>
-          <label><input type="radio" name="order" value="range" data-role="order-choice" {% if not limit_order %}checked{% endif %}> Target and max: it starts at or under the target; if it's outbid, Krater raises the bid up to the max, then moves it elsewhere after a while.</label>
+          <label><input type="radio" name="order" value="limit" data-role="order-choice" {% if limit_order %}checked{% endif %}> One price (a limit order, best for most jobs): it never pays more. If it's outbid it waits with its files, or moves when another machine is free under your price.</label>
+          <label><input type="radio" name="order" value="range" data-role="order-choice" {% if not limit_order %}checked{% endif %}> Target and max: it starts at or under the target. If it's outbid, Krater raises the bid up to the max, then moves it to another machine.</label>
+
         </div>
         {% if errors.on_outbid %}<p class="field-error">{{ errors.on_outbid }}</p>{% endif %}
       </div>
@@ -277,7 +284,7 @@
         </div>
       </div>
       <div class="field">
-        <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible (bid; cheaper, can pause)</label>
+        <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible: much cheaper, but it can pause when someone bids more. Untick it to rent on demand, which never pauses.</label>
       </div>
       <div class="form-grid">
         <div class="field">
@@ -305,8 +312,8 @@
           {% if errors.max_spend %}<p class="field-error">{{ errors.max_spend }}</p>{% endif %}
         </div>
       </div>
-      <div class="field">
-        <label class="choice"><input type="checkbox" name="smoke" {% if posted.smoke %}checked{% endif %}> Smoke test first (jobs only): stop the command after {{ smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set. It passes if the command hasn't failed by then. Then queue it again without the tick for the full run.</label>
+      <div class="field" data-kind="job">
+        <label class="choice"><input type="checkbox" name="smoke"{% if posted.smoke %} checked{% endif %}> <span>Smoke test first (jobs only): stop the command after {{ smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set. It passes if the command hasn't failed by then. Then queue it again without the tick for the full run.</span></label>
         {% if errors.smoke_minutes %}<p class="field-error">{{ errors.smoke_minutes }}</p>{% endif %}
       </div>
     </fieldset>

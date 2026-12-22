@@ -349,3 +349,13 @@ def test_a_costly_transfer_estimate_asks_for_confirmation(client: TestClient, pr
 
     assert queued.status_code == 201, queued.text
     assert queued.json()["data_in_gb"] == 100_000 and queued.json()["data_out_gb"] is None
+
+
+def test_a_limit_on_demand_has_nothing_to_hold(client: TestClient, project) -> None:
+    order = {k: v for k, v in JOB.items() if not k.endswith("_usd_per_hour")}
+    order |= {"limit_usd_per_hour": "0.08", "interruptible": False}
+
+    response = client.post(f"/api/v1/projects/{project.id}/jobs", json=order, headers=_as(MEMBER_SUB))
+
+    assert response.status_code == 201, response.text
+    assert response.json()["on_outbid"] == "move"

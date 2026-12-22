@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from krater.db import get_session
-from krater.models import User
+from krater.models import Project, ProjectStatus, RevisionKind, RevisionOutcome, User
 from krater.services import funding_holds, grants, network_watch, ops_alerts, ospool_grants, people, teams
 from krater.services import projects as project_service
 from krater.services import users as user_service
@@ -61,12 +61,34 @@ def home(
                     )
                 )
             },
+            "next_steps": {project.id: _next_step(project) for project in my_projects},
             "invitations": [(invitation, leads[invitation.project.submitter_id]) for invitation in invitations],
             "is_reviewer": actor.is_reviewer,
             "is_admin": actor.is_admin,
             "review_queue_count": review_queue_count,
         },
     )
+
+
+_NEXT_STEPS = {
+    ProjectStatus.DRAFT: "Not submitted yet: it goes to reviewers once you submit it.",
+    ProjectStatus.PENDING_REVIEW: "With the reviewers. They ask questions in the project's Slack channel.",
+    ProjectStatus.CHANGES_REQUESTED: "A reviewer asked for changes: open it to read why, then submit it again.",
+    ProjectStatus.PENDING_COMPLETION_REVIEW: "Reviewers are reading your write-up.",
+    ProjectStatus.COMPLETION_CHANGES_REQUESTED: "A reviewer asked for changes to your write-up: open it to read why.",
+}
+
+
+def _next_step(project: Project) -> str | None:
+    """One line under a project in the home list: whose turn it is. The project page says it in full."""
+    current = project.current_revision
+    if project.status is ProjectStatus.APPROVED and current is not None:
+        name = "completion" if current.kind is RevisionKind.COMPLETION else "amendment"
+        if current.submitted_at is None:
+            return f"You have an unfinished {name} draft: open it to finish or discard it."
+        if current.kind is RevisionKind.AMENDMENT and current.outcome is RevisionOutcome.PENDING:
+            return f"Your {'top-up request' if current.topup else 'amendment'} is with the reviewers."
+    return _NEXT_STEPS.get(project.status)
 
 
 @router.get("/healthz")

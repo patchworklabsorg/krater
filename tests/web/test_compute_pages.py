@@ -963,3 +963,49 @@ def test_the_team_and_admins_download_the_machines_use_and_reviewers_dont(
     assert reviewer.status_code == 403
     assert 'id="machine-use"' not in reviewer_page
     assert outsider.status_code == 404
+
+
+def test_one_price_works_on_demand_too(client: TestClient, login_as, project, db_session) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new")
+    form = {k: v for k, v in FORM.items() if k not in ("target", "max", "interruptible")}
+
+    response = client.post(
+        f"/projects/{project.id}/compute",
+        data={**form, "order": "limit", "limit": "0.08", "csrf_token": get_csrf_token(page.text)},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    job = db_session.scalars(sa.select(ComputeJob).where(ComputeJob.project_id == project.id)).one()
+    assert (job.max_microusd, job.interruptible, job.on_outbid) == (80_000, False, ComputeOutbid.MOVE)
+
+
+def test_the_form_warns_a_member_without_an_ssh_key(client: TestClient, login_as, project, db_session) -> None:
+    from krater.services import ssh_keys
+
+    member = login_as(MEMBER_SUB)
+    url = f"/projects/{project.id}/compute/new"
+    assert "You haven't added an SSH key yet" in client.get(url).text
+
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl mia"
+    ssh_keys.add_key(db_session, actor_for(member), name="", text=key)
+    db_session.commit()
+    assert "You haven't added an SSH key yet" not in client.get(url).text
+
+
+def test_optional_settings_are_folded_until_one_is_used(client: TestClient, login_as, project) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    assert '<details class="estimator__more">' in page
+
+    again = client.post(
+        f"/projects/{project.id}/compute",
+        data={**FORM, "data_in_gb": "lots", "csrf_token": get_csrf_token(page)},
+    )
+    assert '<details class="estimator__more" open>' in again.text
+
+
+def test_the_project_page_points_at_compute_only_once_approved(client: TestClient, login_as, submitted_project) -> None:
+    project = submitted_project(login_as(MEMBER_SUB))
+    assert f"/projects/{project.id}/compute" not in client.get(f"/projects/{project.id}").text

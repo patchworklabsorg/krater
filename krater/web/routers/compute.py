@@ -374,6 +374,7 @@ def _form_page(
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoint_upload_max": compute_jobs.MAX_CHECKPOINT_UPLOAD_MINUTES,
             "workspaces": workspace_choices,
+            "has_ssh_key": bool(ssh_keys.authorized_keys_for(db_session, request.state.nav_user.id)),
             # Compute is held until Weave clears every team member (`krater.services.clearance`); the page says who
             # first, and the submit checks Weave fresh. `None`: Weave couldn't say right now.
             **_verification(db_session, weave_client, project),
@@ -433,8 +434,10 @@ def new_job(
     # Opening the form searches Vast again for the "Cheapest now" column, if it's stale (`live_prices.TABLE_FRESH`).
     live_table = live_quote.start_table(db_session)
     if source is None:
-        # "Continue in a new box" on a workspace's page: a box with that workspace chosen.
-        posted = {"kind": "box", "workspace": str(workspace)} if workspace is not None else None
+        # "Continue in a new box" on a workspace's page: the empty form's choices, with a box and that workspace.
+        posted = None
+        if workspace is not None:
+            posted = {"kind": "box", "workspace": str(workspace), "order": "limit", "interruptible": "on"}
         return _form_page(request, db_session, project, weave_client, posted=posted, live_table=live_table)
     # "Run again": the same job's fields, to queue as they are or change first. Only a job of this project.
     return _form_page(
@@ -542,7 +545,8 @@ def submit_job(
         inputs = [line.strip() for line in posted.get("inputs", "").splitlines() if line.strip()]
         if posted.get("order") == "limit":
             target = high = _rate(posted.get("limit", ""), "limit")
-            on_outbid = ComputeOutbid.HOLD
+            # On demand is never outbid, so there's nothing to hold: the limit is just the most it pays.
+            on_outbid = ComputeOutbid.HOLD if posted.get("interruptible") == "on" else ComputeOutbid.MOVE
         else:
             target, high = _rate(posted.get("target", ""), "target"), _rate(posted.get("max", ""), "max")
             on_outbid = ComputeOutbid.MOVE

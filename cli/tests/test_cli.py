@@ -980,7 +980,6 @@ def test_submit_with_a_limit_places_a_limit_order(http, fake) -> None:
     ("extra", "complaint"),
     [
         (["--limit", "0.07", "--target", "0.05", "--max", "0.08"], "not both"),
-        (["--limit", "0.07", "--on-demand"], "can't be --on-demand"),
     ],
 )
 def test_a_limit_with_other_prices_is_refused_before_asking_krater(http, fake, extra, complaint) -> None:
@@ -2646,3 +2645,8 @@ def test_the_packaged_starter_matches_examples_starter() -> None:
     for packaged, target in main.init_mod.FILES:
         with open(os.path.join(root, *target.split("/")), encoding="utf-8") as handle:
             assert main.init_mod.read(packaged) == handle.read(), target
+
+
+def test_a_limit_can_be_on_demand(http, fake) -> None:
+    body = main._job_body(main._parser().parse_args([*SUBMIT, "--limit", "0.07", "--on-demand"]), {})
+    assert body["interruptible"] is False
