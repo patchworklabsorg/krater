@@ -1,19 +1,21 @@
 {% extends "base.html" %}
 {% import "gallery/_parts.html" as gallery %}
 
-{% block title %}{{ project.title or "Untitled project" }}{% endblock %}
+{% block title %}{{ title or "Untitled project" }}{% endblock %}
 
 {% block content %}
 {{ gallery.page(
-  project.title,
-  revision.summary if revision else "",
-  revision.tags if revision else [],
-  revision.demo_url if revision else None,
-  project.repo_url,
+  title,
+  entry.summary if entry else "",
+  entry.tags if entry else [],
+  entry.demo_url if entry else None,
+  repo_url,
   image_url,
-  revision.write_up if revision else None,
+  entry.write_up if entry else None,
   spend_cents,
   team,
   unnamed,
+  finished_on=finished_on,
+
 ) }}
 {% endblock %}

@@ -1,0 +1,91 @@
+{#
+  The image upload widgets (krater/web/static/js/screenshot-upload.js), for a completion draft and a project from
+  before Krater. `base` is the path their endpoints share: `/presign`, `/confirm` and `/<key>/delete`. The page loads
+  the script itself.
+#}
+{% set max_bytes = 5242880 %}
+
+{# The images a write-up shows, under its text box (id `write_up`). #}
+{% macro inline_widget(base, csrf, inline_images, max_inline) %}
+  <div
+    class="image-widget image-widget--inline"
+    data-image-widget="inline"
+    data-presign-url="{{ base }}/presign"
+    data-confirm-url="{{ base }}/confirm"
+    data-delete-url="{{ base }}/"
+    data-csrf-token="{{ csrf }}"
+    data-max-bytes="{{ max_bytes }}"
+    data-max-count="{{ max_inline }}"
+    data-textarea="write_up"
+  >
+    <p class="image-widget__label" id="inline-images-label">Images in the write-up</p>
+    <ul class="image-list" data-role="list" aria-labelledby="inline-images-label">
+      {% for image in inline_images %}
+        <li class="image-list__item" data-key="{{ image.key }}" data-path="{{ image.path }}">
+          <img class="image-list__thumb" src="{{ image.url }}" alt="" loading="lazy">
+          <code class="image-list__snippet">![Describe the image]({{ image.path }})</code>
+          <span class="image-list__actions">
+            <button type="button" class="button button--small" data-role="insert" hidden>Insert</button>
+            <button type="submit" class="button button--small button--danger" form="remove-image-{{ loop.index }}">Remove</button>
+          </span>
+        </li>
+      {% endfor %}
+    </ul>
+    <noscript>
+      <p class="field-hint">Uploading images needs JavaScript. Without it, copy an image's Markdown above into the text.</p>
+    </noscript>
+    <div data-role="controls" hidden>
+      <label class="button button--small" for="inline-image-input">Upload images</label>
+      <input type="file" id="inline-image-input" class="visually-hidden" accept="image/png,image/jpeg,image/webp" multiple data-role="file-input">
+      <p class="field-hint">
+        PNG, JPEG or WebP, up to 5 MB each, {{ max_inline }} at most. Each goes in where the cursor is.
+        Krater hosts them, and they go public with the write-up.
+      </p>
+    </div>
+    <p class="field-hint" data-role="status" role="status"></p>
+  </div>
+{% endmacro %}
+
+{% macro inline_remove_forms(base, csrf, inline_images) %}
+  {# The inline images' Remove buttons sit inside the form above and point here (form=...): a form can't hold a form. #}
+  {% for image in inline_images %}
+    <form id="remove-image-{{ loop.index }}" method="post" action="{{ base }}/{{ image.key }}/delete" hidden>
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    </form>
+  {% endfor %}
+{% endmacro %}
+
+{% macro primary_widget(base, csrf, primary_image, title) %}
+  <div class="field edit-section">
+    <label for="primary-image-input">Primary image</label>
+    <p class="field-hint">
+      The one picture the gallery shows on its list and at the top of the project's page. It's saved as soon as
+      it uploads, and a new one replaces it.
+    </p>
+    <div
+      class="image-widget"
+      data-image-widget="primary"
+      data-presign-url="{{ base }}/presign"
+      data-confirm-url="{{ base }}/confirm"
+      data-delete-url="{{ base }}/"
+      data-csrf-token="{{ csrf }}"
+      data-max-bytes="{{ max_bytes }}"
+    >
+      <div class="primary-image" data-role="current"{% if not primary_image %} hidden{% endif %}>
+        <img class="primary-image__img" src="{{ primary_image.url if primary_image else '' }}" alt="{{ title or 'Project' }}" data-role="thumb">
+        <form method="post" action="{{ base }}/{{ primary_image.key if primary_image else '' }}/delete" data-role="remove-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <button type="submit" class="button button--small button--danger">Remove</button>
+        </form>
+      </div>
+      <noscript>
+        <p class="field-hint">Uploading an image needs JavaScript. You can still remove the one above.</p>
+      </noscript>
+      <div data-role="controls" hidden>
+        <input type="file" id="primary-image-input" accept="image/png,image/jpeg,image/webp" data-role="file-input">
+        <p class="field-hint">PNG, JPEG or WebP, up to 5 MB. Wide images (about 16:9) look best.</p>
+      </div>
+      <p class="field-hint" data-role="status" role="status"></p>
+    </div>
+  </div>
+{% endmacro %}

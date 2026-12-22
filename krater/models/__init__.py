@@ -46,6 +46,7 @@ from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
 from krater.models.partner import PartnerAssignment, PartnerMachine
+from krater.models.past_project import PastProject, PastProjectInvite
 from krater.models.project import Project
 from krater.models.project_member import ProjectMember
 from krater.models.project_revision import ProjectRevision
@@ -104,6 +105,8 @@ __all__ = [
     "OspoolUsageDay",
     "PartnerAssignment",
     "PartnerMachine",
+    "PastProject",
+    "PastProjectInvite",
     "Project",
     "ProjectComputeSettings",
     "ProjectMember",

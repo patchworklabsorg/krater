@@ -14,7 +14,16 @@ from sqlalchemy.orm import Session
 
 from krater.db import get_session
 from krater.models import ApprovalPolicy, Project, ProjectStatus
-from krater.services import clearance, funding_holds, grants, ospool_grants, people, quilt_events, site_settings
+from krater.services import (
+    clearance,
+    funding_holds,
+    grants,
+    ospool_grants,
+    past_projects,
+    people,
+    quilt_events,
+    site_settings,
+)
 from krater.services import projects as project_service
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, ValidationFailed
@@ -84,6 +93,7 @@ def admin_overview(
             "policies": policies,
             "statuses": list(ProjectStatus),
             "quilt": quilt_events.delivery_overview(db_session, actor),
+            "past_waiting": past_projects.waiting_count(db_session),
             "gallery_minor_names": site_settings.current(db_session).gallery_minor_names.value,
             "gallery_choices": [
                 (choice.value, label) for choice, label in site_settings.GALLERY_MINOR_NAMES_LABELS.items()

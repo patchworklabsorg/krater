@@ -45,6 +45,7 @@ from krater.web.routers import (
     image_registry,
     pages,
     partner_agent,
+    past_projects,
     pricing,
     projects,
     reviews,
@@ -169,6 +170,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_activity.router)
     app.include_router(admin_archives.router)
     app.include_router(admin_drafts.router)
+    app.include_router(past_projects.router)
     app.include_router(admin_images.router)
     app.include_router(funders.router)
     app.include_router(account.router)

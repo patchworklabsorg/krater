@@ -15,12 +15,13 @@
   <ul class="gallery-list">
     {% for entry in entries %}
       {{ gallery.card(
-        entry.project.title,
-        entry.revision.summary if entry.revision else "",
-        entry.revision.tags if entry.revision else [],
+        entry.title,
+        entry.summary,
+        entry.tags,
         entry.spend_cents,
         entry.thumbnail_url,
-        href="/gallery/" ~ entry.project.id,
+        href="/gallery/" ~ entry.id,
+        finished_on=entry.finished_on,
       ) }}
     {% endfor %}
   </ul>

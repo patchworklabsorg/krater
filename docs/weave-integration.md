@@ -54,6 +54,8 @@ Weave is the one place that stores member data (patchworklabsorg/internal-docs, 
 Krater keeps only each member's Patchwork ID (`users.weave_sub`), plus Weave's `slack_id` and roles for routing Slack
 clicks and for navigation. It stores no names, emails or other personal details:
 
+- **The one exception** is the gallery's projects from before Krater (`past_projects.credit_names`): the public names
+  of people who built one and have no Patchwork account, so Weave holds nothing about them. Each agreed to it.
 - **Names and emails** are read from the directory when Krater needs them (`krater.services.people`), through the
   directory client's short in-memory cache. A page that can't reach Weave shows the Patchwork ID instead of failing.
 - **Who did what** is recorded by Patchwork ID: audit events carry `actor_sub`, the worker's admin-override notice

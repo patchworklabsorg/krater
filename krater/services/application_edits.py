@@ -35,9 +35,9 @@ from krater.services.projects import (
     AFFILIATIONS,
     SUMMARY_MAX_CHARS,
     WORD_LIMITS,
-    _clean_url,
     _lock_project,
     clean_links,
+    clean_url,
     word_count,
 )
 
@@ -175,7 +175,7 @@ def _clean(posted: dict, changed: tuple[str, ...]) -> dict:
         errors["affiliation"] = "Choose one of the answers."
     if "repo_url" in changed:
         try:
-            values["repo_url"] = _clean_url("repo_url", values["repo_url"]) or ""
+            values["repo_url"] = clean_url("repo_url", values["repo_url"]) or ""
         except ValidationFailed as exc:
             errors.update(exc.errors)
     if "links" in changed:

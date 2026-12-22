@@ -265,6 +265,10 @@ You can keep running compute while your completion is under review.
 **Names in the gallery.** The gallery names the team as Weave does, except members under 18 (or whose age Weave
 doesn't know), who are shown by first name only unless an admin chose otherwise.
 
+**A project from before Krater.** If an admin invited you, your home page has a link to add a Project Ganymede project
+you finished before it ran on Krater. Write it up, credit everyone who built it, add pictures and submit it. An admin
+publishes it or sends it back with a note; Krater tells you on Slack either way.
+
 ## Withdrawing
 
 The project's lead, or an admin, can **Withdraw project** from its page at any point before it's completed. It

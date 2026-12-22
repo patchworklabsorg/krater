@@ -857,6 +857,29 @@ def slack_post_project_update(update_id: str) -> None:
         session.close()
 
 
+@app.task(name="slack_past_project")
+def slack_past_project(kind: str, target_id: str) -> None:
+    """Tell the admins about a submitted project from before Krater, or its owner about an invitation or a decision
+    (`krater.services.slack_notify.past_project_message`). Once: the pages say the same if this fails."""
+    session = get_sessionmaker()()
+    try:
+        slack_notify.past_project_message(
+            session,
+            get_slack_client(),
+            get_weave_client(),
+            kind=kind,
+            target_id=uuid.UUID(target_id),
+            admin_channel_id=get_settings().slack_alerts_channel_id or None,
+        )
+        session.commit()
+    except SlackError as exc:
+        logger.exception("krater.slack_past_project failed")
+        session.rollback()
+        _report_failure("slack", f"slack_past_project: {_failure(exc)}")
+    finally:
+        session.close()
+
+
 @app.task(name="slack_notify_decision")
 def slack_notify_decision(revision_id: str) -> None:
     """Update the review message to show a revision's decided outcome. A no-op if the revision is

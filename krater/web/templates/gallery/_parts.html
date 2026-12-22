@@ -4,8 +4,9 @@
   passes the team's unsaved edits, the gallery passes the approved completion revision.
 #}
 
-{# One entry in the gallery list. `href` is the entry's page; the preview passes none, so its card links nowhere. #}
-{% macro card(title, summary, tags, spend_cents, image_url, href=None) %}
+{# One entry in the gallery list. `href` is the entry's page; the preview passes none, so its card links nowhere.
+   A project from before Krater has no `spend_cents`, and `finished_on` when that's known. #}
+{% macro card(title, summary, tags, spend_cents, image_url, href=None, finished_on=None) %}
   <li class="gallery-list__item">
     {% if image_url %}
       <img class="gallery-list__thumb" src="{{ image_url }}" alt="{{ title or 'Project' }}" loading="lazy">
@@ -23,13 +24,17 @@
           {% for tag in tags %}<span class="tag">{{ tag }}</span>{% endfor %}
         </p>
       {% endif %}
-      <p class="muted">&asymp; {{ spend_cents | dollars }} estimated compute</p>
+      {% if spend_cents is not none %}
+        <p class="muted">&asymp; {{ spend_cents | dollars }} estimated compute</p>
+      {% elif finished_on %}
+        <p class="muted">Finished {{ finished_on.strftime("%B %Y") }}</p>
+      {% endif %}
     </div>
   </li>
 {% endmacro %}
 
 {# A project's own gallery page, below the site header. #}
-{% macro page(title, summary, tags, demo_url, repo_url, image_url, write_up, spend_cents, team, unnamed) %}
+{% macro page(title, summary, tags, demo_url, repo_url, image_url, write_up, spend_cents, team, unnamed, finished_on=None) %}
   <div class="page-head">
     <div>
       <a class="back-link" href="/gallery">&larr; Gallery</a>
@@ -64,12 +69,22 @@
     </section>
 
     <aside class="stack">
-      <dl class="stats">
-        <div class="stat">
-          <dt>Compute spend</dt>
-          <dd>&asymp; {{ spend_cents | dollars }}</dd>
-        </div>
-      </dl>
+      {% if spend_cents is not none or finished_on %}
+        <dl class="stats">
+          {% if spend_cents is not none %}
+            <div class="stat">
+              <dt>Compute spend</dt>
+              <dd>&asymp; {{ spend_cents | dollars }}</dd>
+            </div>
+          {% else %}
+            <div class="stat">
+              <dt>Finished</dt>
+              <dd>{{ finished_on.strftime("%B %Y") }}</dd>
+            </div>
+          {% endif %}
+        </dl>
+      {% endif %}
+
       {% if team or unnamed %}
         <section class="card">
           <h2>Built by</h2>

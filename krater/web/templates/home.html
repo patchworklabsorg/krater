@@ -60,6 +60,13 @@
 </nav>
 {% endif %}
 
+{% if past_invited %}
+  <div class="notice" role="note">
+    <p><strong>Finished a project before Krater?</strong> You're invited to put it in the public gallery.
+      <a href="/past-projects">Add it, or see the ones you added</a>.</p>
+  </div>
+{% endif %}
+
 {% if invitations %}
   <section class="card" aria-labelledby="invitations">
     <h2 id="invitations">Team invitations</h2>

@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "past_projects/_parts.html" as parts %}
+
+{% block title %}Projects from before Krater{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/">&larr; My projects</a>
+    <h1>Projects from before Krater</h1>
+    <p class="page-subtitle">
+      Finished a Project Ganymede project before it ran on Krater? Write it up here. An admin reads it, then it goes in
+      the <a href="/gallery">public gallery</a>.
+    </p>
+  </div>
+</div>
+
+{% if entries %}
+  <section class="card card--flush" aria-label="Your projects from before Krater">
+    <ul class="project-list">
+      {% for past, state in entries %}
+        <li class="project-list__item">
+          <span class="project-list__main">
+            <a class="project-list__title" href="/past-projects/{{ past.id }}">{{ past.title }}</a>
+            {% if state == "changes_requested" %}<span class="project-list__meta">An admin asked for a change: open it to see what.</span>{% endif %}
+          </span>
+          {{ parts.state_badge(state) }}
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
+{% if invited %}
+  <section class="card form-card" aria-labelledby="add-past">
+    <h2 id="add-past">Add a project</h2>
+    <p class="muted">Start with its name. You write the rest, and add pictures, on the next page.</p>
+    {{ parts.new_form(csrf_token(), title, errors) }}
+  </section>
+{% else %}
+  <div class="empty-state">
+    <p class="empty-state__title">Adding one is by invitation.</p>
+    <p>Ask a Project Ganymede admin to invite you, and give them your Patchwork ID.</p>
+  </div>
+{% endif %}
+{% endblock %}

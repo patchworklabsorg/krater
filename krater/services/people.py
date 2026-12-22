@@ -64,14 +64,21 @@ def names(weave_client: WeaveClient, users: Iterable[User]) -> dict[uuid.UUID, s
 def public_names(
     weave_client: WeaveClient, users: Iterable[User], *, minors: GalleryMinorNames
 ) -> tuple[list[str], int]:
-    """How the public gallery names `users`: (the names it shows, how many it leaves unnamed). Anyone Weave doesn't
-    say is an adult counts as under 18 here, since this is public: a first name is all that unknown age costs. Someone
-    Weave doesn't return (gone, consent withdrawn, or Weave down) is left unnamed: the fallback label is their
+    """How the public gallery names `users`: `public_names_of` their Patchwork IDs."""
+    return public_names_of(weave_client, (user.weave_sub for user in users), minors=minors)
+
+
+def public_names_of(
+    weave_client: WeaveClient, subs: Iterable[str], *, minors: GalleryMinorNames
+) -> tuple[list[str], int]:
+    """How the public gallery names these Patchwork IDs: (the names it shows, how many it leaves unnamed). Anyone Weave
+    doesn't say is an adult counts as under 18 here, since this is public: a first name is all that unknown age costs.
+    Someone Weave doesn't return (gone, consent withdrawn, or Weave down) is left unnamed: the fallback label is their
     Patchwork ID, which never goes on a public page."""
     shown: list[str] = []
     unnamed = 0
-    for user in users:
-        person = lookup(weave_client, user.weave_sub)
+    for sub in subs:
+        person = lookup(weave_client, sub)
         if not person.known:
             unnamed += 1
         elif person.minor is False or minors is GalleryMinorNames.FULL:
@@ -120,4 +127,14 @@ def user_for(session: Session, record: WeaveUser) -> User:
     return user
 
 
-__all__ = ["NO_EMAIL_SEARCH", "Person", "find_member", "is_email", "lookup", "names", "public_names", "user_for"]
+__all__ = [
+    "NO_EMAIL_SEARCH",
+    "Person",
+    "find_member",
+    "is_email",
+    "lookup",
+    "names",
+    "public_names",
+    "public_names_of",
+    "user_for",
+]

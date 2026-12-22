@@ -1,0 +1,19 @@
+{% macro state_badge(state) %}
+  {%- set look = {"draft": "draft", "submitted": "pending_review", "changes_requested": "changes_requested", "published": "completed"} -%}
+  <span class="badge badge--{{ look[state] }}">{{ {"draft": "Draft", "submitted": "Waiting for an admin", "changes_requested": "Changes requested", "published": "In the gallery"}[state] }}</span>
+{%- endmacro %}
+
+{# Only the title: the rest, and the images, go on the entry's own page. #}
+{% macro new_form(csrf, title, errors) %}
+  <form method="post" action="/past-projects" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <div class="field">
+      <label for="past-title">Project name</label>
+      <input type="text" id="past-title" name="title" value="{{ title }}" maxlength="255" required>
+      {% if errors.title %}<p class="field-error">{{ errors.title }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Add it</button>
+    </div>
+  </form>
+{% endmacro %}

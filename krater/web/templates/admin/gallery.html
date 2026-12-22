@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% import "past_projects/_parts.html" as parts %}
+
+{% block title %}Projects from before Krater{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin">&larr; Admin</a>
+    <h1>Projects from before Krater</h1>
+    <p class="page-subtitle">
+      Put projects people finished before Krater in the <a href="/gallery">public gallery</a>: write them up yourself,
+      or invite the people who built them to. Nothing goes public until an admin publishes it.
+    </p>
+  </div>
+</div>
+
+<section aria-labelledby="entries">
+  <div class="section-head"><h2 id="entries">Entries</h2></div>
+  {% if entries %}
+    <div class="card card--flush">
+      <ul class="project-list">
+        {% for past, state in entries %}
+          <li class="project-list__item">
+            <span class="project-list__main">
+              <a class="project-list__title" href="/past-projects/{{ past.id }}">{{ past.title }}</a>
+              <span class="project-list__meta">Added by {{ names[past.created_by_id] }}</span>
+            </span>
+            {{ parts.state_badge(state) }}
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% else %}
+    <div class="empty-state"><p>None yet.</p></div>
+  {% endif %}
+</section>
+
+<section class="card form-card" aria-labelledby="add-past">
+  <h2 id="add-past">Add a project yourself</h2>
+  <p class="muted">Start with its name. The write-up, people and pictures go on the next page.</p>
+  {{ parts.new_form(csrf_token(), title, errors) }}
+</section>
+
+<section class="card form-card" id="invitations" aria-labelledby="invitations-title">
+  <h2 id="invitations-title">Invite a past participant</h2>
+  <p class="muted">
+    Only people invited here can add their own. Krater messages them on Slack with the link, and shows it on their home
+    page.
+  </p>
+  <form method="post" action="/admin/gallery/invites" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="patchwork-id">Patchwork ID</label>
+      <input type="text" id="patchwork-id" name="patchwork_id" value="{{ patchwork_id }}" autocomplete="off" required>
+      <p class="field-hint">The Weave ID on their Weave account page. Someone without an account can't sign in: add their project yourself.</p>
+      {% if errors.patchwork_id %}<p class="field-error">{{ errors.patchwork_id }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Invite</button>
+    </div>
+  </form>
+  {% if invites %}
+    <h3>Invited</h3>
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Member</th>
+            <th scope="col">Invited</th>
+            <th scope="col"><span class="visually-hidden">Withdraw</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row, name in invites %}
+            <tr>
+              <td>{{ name }}</td>
+              <td class="nowrap">{{ row.created_at.strftime("%Y-%m-%d") }}</td>
+              <td class="num">
+                <form method="post" action="/admin/gallery/invites/{{ row.id }}/withdraw"
+                      data-confirm="Withdraw {{ name }}'s invitation? What they already added stays.">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="button button--small">Withdraw</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

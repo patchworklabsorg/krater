@@ -13,7 +13,16 @@ from sqlalchemy.orm import Session
 
 from krater.db import get_session
 from krater.models import Project, ProjectStatus, RevisionKind, RevisionOutcome, User
-from krater.services import funding_holds, grants, network_watch, ops_alerts, ospool_grants, people, teams
+from krater.services import (
+    funding_holds,
+    grants,
+    network_watch,
+    ops_alerts,
+    ospool_grants,
+    past_projects,
+    people,
+    teams,
+)
 from krater.services import projects as project_service
 from krater.services import users as user_service
 from krater.weave import WeaveClient, get_weave_client
@@ -66,6 +75,8 @@ def home(
             "is_reviewer": actor.is_reviewer,
             "is_admin": actor.is_admin,
             "review_queue_count": review_queue_count,
+            # An admin's way there is the admin page.
+            "past_invited": not actor.is_admin and past_projects.is_invited(db_session, actor),
         },
     )
 
