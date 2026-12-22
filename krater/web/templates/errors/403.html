@@ -6,7 +6,7 @@
 <section class="card narrow message-card">
   <p class="eyebrow">Error 403</p>
   <h1>Not allowed</h1>
-  <p>You don't have permission to do that.</p>
+  <p>{{ reason or "You don't have permission to do that." }}</p>
   <div class="action-row"><a class="button button--primary" href="/">Back to Krater</a></div>
 </section>
 {% endblock %}
