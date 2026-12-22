@@ -48,39 +48,6 @@ func hostCommand(name string, args []string) int {
 	return SetupFailed
 }
 
-// jobSpecVersion is the version of job.json that this runner reads. The agent that writes it is installed on the
-// machine and the runner comes from Krater, so the two can differ: the runner refuses a version it doesn't know.
-const jobSpecVersion = 1
-
-// JobSpec is <job folder>/job.json: how the machine's agent tells the runner what to run, and within what. The job's
-// token is not in it but in env.json beside it.
-type JobSpec struct {
-	Version      int         `json:"version"`
-	SIF          string      `json:"sif"`
-	SIFBytes     int64       `json:"sif_bytes"` // the file's size and hash, as Krater named them
-	SIFSHA256    string      `json:"sif_sha256"`
-	Cgroup       string      `json:"cgroup"`
-	GPUs         []GPUDevice `json:"gpus"`
-	Limits       Limits      `json:"limits"`
-	SiteNetworks []string    `json:"site_networks"`
-	Resolvers    []string    `json:"resolvers"`
-	Shared       string      `json:"shared"`       // the project's shared folder on the host; blank: none
-	SharedScope  string      `json:"shared_scope"` // machine: one that other machines share isn't supported
-	Relay        RelaySpec   `json:"relay"`
-}
-
-// The job folder on the host. Only data and work are ever in the sandbox.
-//
-//	job.json, env.json, stop-by   from the agent
-//	data/                         /krater: checkpoints, outputs, inputs
-//	work/                         /tmp and /var/tmp
-//	state/                        the runner's own state and the job's log
-//	run/                          files for one start of Apptainer
-
-// stopLead is how long before the machine must be free the job is asked to stop: 30 s for the command, two minutes
-// for the last uploads, and some room.
-const stopLead = 3*time.Minute + 30*time.Second
-
 func sifJob(folder string) int {
 	folder, err := filepath.Abs(folder)
 	if err != nil {

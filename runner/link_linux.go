@@ -33,14 +33,6 @@ import (
 //
 // When the runner ends, its sockets close and the job has no network. There is no path that needs a rule to be shut.
 
-// RelaySpec is one GPU's place at the relay.
-type RelaySpec struct {
-	Endpoint  string `json:"endpoint"`   // host:port. The site's setting, without a default
-	PublicKey string `json:"public_key"` // the relay's
-	KeyFile   string `json:"key_file"`   // this place's own, made on this machine
-	Address   string `json:"address"`    // this place's own, inside the tunnel
-}
-
 const (
 	jobLink = "krater0"
 	// Room for WireGuard inside Tailscale (1280). The relay has the same number.

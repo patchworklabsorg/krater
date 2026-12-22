@@ -84,19 +84,6 @@ func TestSandboxNothingOfTheImageRunsBeforeTheGuard(t *testing.T) {
 	}
 }
 
-// capped keeps the first `max` bytes.
-type capped struct {
-	bytes.Buffer
-	max int
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	if c.Len() < c.max {
-		c.Buffer.Write(p)
-	}
-	return len(p), nil
-}
-
 func TestSandboxAnImageWithTheMachinesFolderNamesRuns(t *testing.T) {
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)
