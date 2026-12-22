@@ -193,9 +193,15 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 
 Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
 stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
-to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
-(`/admin/images`, every image members used, and inspecting one), the funder page (a
-button at the top of `/admin`) and **Compute settings** (`/admin/compute`).
+to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box),
+**Images** (`/admin/images`), the funder page (a button at the top of `/admin`) and **Compute settings**
+(`/admin/compute`).
+
+**Images** lists every image members used, except definition files, and can inspect one. Above that list are the
+**Imports**: the Apptainer files that Krater builds from job images, each with its state, its error and the jobs that
+wait for it. You can show one state only. **Try again** builds a failed import again, and is audited. The button is there
+only while imports are on and the project can run jobs. Jobs that failed with the import stay failed, so their team must
+submit them again.
 
 ## Admin overrides
 
