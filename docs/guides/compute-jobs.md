@@ -75,7 +75,7 @@ Check these, in order. Each one stops a job from starting.
    isn't yet and why, with a link to Weave's verification page.
 4. **You're on the team.** Only the lead and members who accepted their invitation can queue jobs. Reviewers can see
    your jobs, but not their files or output.
-5. **For a box: an SSH key.** Add your public key under **SSH keys** (in the top bar, `/account/ssh-keys`). It's the
+5. **For a box: an SSH key.** Add your public key under **SSH keys** (in the menu under your name, `/account/ssh-keys`). It's the
    contents of a `.pub` file, such as `~/.ssh/id_ed25519.pub`. Never paste a private key: Krater refuses it,
    and you should replace a key you've pasted anywhere.
 
