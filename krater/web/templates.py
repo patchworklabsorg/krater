@@ -8,7 +8,7 @@ from fastapi.templating import Jinja2Templates
 
 from krater.config import get_settings
 from krater.services import compute_requests, funding_holds, submit_checks
-from krater.services.actor import GROUP_ADMIN
+from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
 from krater.web.csrf import register_csrf_template_global
 from krater.web.estimator_form import summary_text_from_dict
 from krater.web.flash import register_flash_template_global
@@ -33,11 +33,12 @@ templates.env.filters["ask_text"] = compute_requests.ask_text
 
 #: Session key remembering the last answer, for pages that never load the user (the gallery, pricing, error pages).
 NAV_ADMIN_KEY = "nav_admin"
+NAV_REVIEWER_KEY = "nav_reviewer"
 
 
-def nav_is_admin(request) -> bool:
-    """Whether the navigation bar shows the Admin link. Display only, from the roles Weave last gave
-    (`users.roles_cached`); `/admin` itself checks Weave fresh. False on a page with no signed-in user.
+def _nav_has_role(request, role: str, key: str) -> bool:
+    """Whether the navigation bar shows `role`'s link. Display only, from the roles Weave last gave
+    (`users.roles_cached`); the page behind the link checks Weave fresh. False on a page with no signed-in user.
 
     A page that loaded the user (`krater.web.deps.current_user`) answers from it and remembers the answer in the
     signed session cookie, as sign-in does the name; a page that didn't uses the remembered answer."""
@@ -46,14 +47,24 @@ def nav_is_admin(request) -> bool:
         return False
     user = getattr(request.state, "nav_user", None)
     if user is None:
-        return bool(session.get(NAV_ADMIN_KEY))
-    is_admin = GROUP_ADMIN in (user.roles_cached or [])
-    if session.get(NAV_ADMIN_KEY) != is_admin:
-        session[NAV_ADMIN_KEY] = is_admin
-    return is_admin
+        return bool(session.get(key))
+    has_role = role in (user.roles_cached or [])
+    if bool(session.get(key)) != has_role:
+        session[key] = has_role
+    return has_role
+
+
+def nav_is_admin(request) -> bool:
+    return _nav_has_role(request, GROUP_ADMIN, NAV_ADMIN_KEY)
+
+
+def nav_is_reviewer(request) -> bool:
+    return _nav_has_role(request, GROUP_REVIEWER, NAV_REVIEWER_KEY)
 
 
 templates.env.globals["nav_is_admin"] = nav_is_admin
+templates.env.globals["nav_is_reviewer"] = nav_is_reviewer
+
 # Read at render time, not import time, so a test can change the setting.
 templates.env.globals["is_staging"] = lambda: get_settings().staging
 templates.env.globals["funding_hold_label"] = lambda hold: funding_holds.LABELS[hold].lower()

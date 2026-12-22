@@ -44,7 +44,11 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <a class="back-link" href="/">&larr; My projects</a>
+    {% if not is_team and nav_is_reviewer(request) %}
+      <a class="back-link" href="/reviews">&larr; Review queue</a>
+    {% else %}
+      <a class="back-link" href="/">&larr; My projects</a>
+    {% endif %}
     <h1>{{ project.title or "Untitled proposal" }} {{ macros.status_badge(project.status, approval_hold) }}</h1>
     {% if project.repo_url %}
       <p class="page-subtitle project-link"><a href="{{ project.repo_url }}">{{ project.repo_url }}</a></p>
@@ -59,7 +63,8 @@
 </div>
 
 <dl class="stats">
-  <div class="stat stat--accent"><dt>Ceiling</dt><dd>{{ summary.ceiling_cents | dollars }}</dd></div>
+  <div class="stat stat--accent"><dt>Budget</dt>
+<dd>{{ summary.ceiling_cents | dollars }}</dd></div>
   <div class="stat"><dt>Estimated spend</dt><dd>{{ summary.spend_cents | dollars }}</dd></div>
   <div class="stat{% if summary.remaining_cents < 0 %} stat--bad{% endif %}"><dt>Remaining</dt><dd>{{ summary.remaining_cents | dollars }}</dd></div>
   {% if partner_usage and partner_usage.used %}

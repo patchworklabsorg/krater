@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB
 
@@ -32,3 +35,29 @@ def test_reviewer_sees_their_queue(client: TestClient, login_as, submitted_proje
     assert response.status_code == 200
     assert "Needs review" in response.text
     assert f"/projects/{project.id}" in response.text
+
+
+def test_the_queue_says_who_asks_what_and_how_long_it_waited(
+    client: TestClient, login_as, submitted_project, db_session: Session
+) -> None:
+    project = submitted_project(login_as(MEMBER_SUB), summary="A rover that maps caves.")
+    project.current_revision.submitted_at = datetime.now(UTC) - timedelta(days=3, hours=1)
+    db_session.commit()
+
+    login_as(REVIEWER_SUB)
+    page = client.get("/reviews").text
+
+    assert "A rover that maps caves." in page
+    assert "Proposal by Mia Member" in page
+    assert "waiting 3 days" in page
+
+
+def test_only_reviewers_get_the_reviews_link(client: TestClient, login_as, submitted_project) -> None:
+    link = '<a class="site-nav__link" href="/reviews"'
+    project = submitted_project(login_as(MEMBER_SUB))
+    assert link not in client.get("/").text
+
+    login_as(REVIEWER_SUB)
+    assert link in client.get("/").text
+    assert link in client.get("/gallery").text  # a page that never loads the user remembers it
+    assert '<a class="back-link" href="/reviews">' in client.get(f"/projects/{project.id}").text

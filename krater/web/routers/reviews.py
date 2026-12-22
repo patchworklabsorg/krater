@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from krater.db import get_session
 from krater.models import Project, ProjectStatus
-from krater.services import definition_files, residency
+from krater.services import definition_files, people, residency
 from krater.services import projects as project_service
 from krater.services.actor import Actor
 from krater.weave import WeaveClient, get_weave_client
@@ -49,7 +50,14 @@ def review_queue(
             approved_residents=[project for project in approved if project.id in kept_ids and project.id not in by_id],
             residency_unavailable=unavailable,
         )
+    context["leads"] = people.names(weave_client, {revision.project.submitter for revision in context["queue"]})
+    context["waiting_text"] = _waiting_text
     return templates.TemplateResponse(request, "reviews/queue.html", context)
+
+
+def _waiting_text(submitted_at: datetime) -> str:
+    days = (datetime.now(UTC) - submitted_at).days
+    return "waiting since today" if days < 1 else f"waiting {days} day{'' if days == 1 else 's'}"
 
 
 __all__ = ["router"]
