@@ -1,5 +1,5 @@
-"""Admin review of container images: /admin/images, inspecting an image, the inspection page, and the digest on a
-job's page."""
+"""Admin review of container images: /admin/images and its imports, inspecting an image, the inspection page, and the
+digest on a job's page."""
 
 from __future__ import annotations
 
@@ -9,7 +9,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
-from krater.models import ComputeInstance, ComputeInstanceState, ComputeJobState, ImageInspection
+from krater.models import (
+    AuditEvent,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJobState,
+    ImageImport,
+    ImageInspection,
+)
+from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import FakeRegistry, HistoryStep, ImageDetails, get_registry
 from krater.services import compute_jobs
 from krater.services.compute_jobs import JobSpec
@@ -160,3 +168,98 @@ def test_the_job_page_shows_the_digest_and_admins_can_inspect_it(client: TestCli
     admin_page = client.get(f"/projects/{job.project_id}/compute/{job.id}").text
     assert "Inspect this image" in admin_page
     assert f'value="{PINNED}"' in admin_page
+
+
+# -- Imports -------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def failed_import(job, db_session, monkeypatch) -> ImageImport:
+    monkeypatch.setattr(get_settings(), "compute_image_imports", True)
+    row = ImageImport(
+        project_id=job.project_id,
+        source_digest=DIGEST,
+        source_image=IMAGE,
+        state=IMPORT_FAILED,
+        needs_sif=True,
+        attempts=5,
+        error="<script>alert(1)</script> manifest unknown",
+        created_at=datetime(2026, 12, 21, 9, 30, tzinfo=UTC),
+        finished_at=datetime(2026, 12, 21, 11, 45, tzinfo=UTC),
+    )
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+def _retry(client, row, *, csrf=None):
+    csrf = csrf or get_csrf_token(client.get("/admin/images").text)
+    return client.post(f"/admin/images/imports/{row.id}/retry", data={"csrf_token": csrf}, follow_redirects=False)
+
+
+def test_the_images_page_shows_a_failed_import_with_its_error_as_text(client, login_as, failed_import) -> None:
+    login_as(ADMIN_SUB)
+
+    page = client.get("/admin/images").text
+
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; manifest unknown" in page
+    assert "<script>alert(1)" not in page
+    assert DIGEST in page
+    assert "2026-12-21 09:30 UTC" in page and "2026-12-21 11:45 UTC" in page
+    assert f"/admin/images/imports/{failed_import.id}/retry" in page
+
+
+def test_a_ready_import_shows_its_sif_and_no_link_to_it(client, login_as, failed_import, db_session) -> None:
+    key, sha256 = "images/p/d/s.sif", "5" * 64
+    failed_import.state, failed_import.error = IMPORT_READY, None
+    failed_import.sif_key, failed_import.sif_sha256, failed_import.sif_bytes = key, sha256, 3 << 30
+    db_session.flush()
+    login_as(ADMIN_SUB)
+
+    page = client.get("/admin/images").text
+
+    assert sha256 in page and "3.0 GB" in page
+    assert key not in page
+    assert "Try again" not in page
+
+
+def test_the_imports_filter(client, login_as, failed_import) -> None:
+    login_as(ADMIN_SUB)
+    card = f'id="import-{failed_import.id}"'
+    assert card in client.get("/admin/images?state=failed").text
+    assert card not in client.get("/admin/images?state=ready").text
+    assert card in client.get("/admin/images?state=nonsense").text
+
+
+def test_a_double_click_on_try_again_resets_the_import_once(client, login_as, failed_import, db_session) -> None:
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(client.get("/admin/images").text)
+
+    first = _retry(client, failed_import, csrf=csrf)
+    assert first.status_code == 303 and first.headers["location"] == "/admin/images#imports"
+    assert "try this import again" in client.get("/admin/images").text
+    assert _retry(client, failed_import, csrf=csrf).status_code == 303
+    assert "already being tried again" in client.get("/admin/images").text
+
+    db_session.refresh(failed_import)
+    assert (failed_import.state, failed_import.attempts) == (IMPORT_PENDING, 0)
+    assert db_session.query(AuditEvent).filter_by(action="image_import_retried").count() == 1
+
+
+@pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
+def test_only_admins_can_try_an_import_again(client, login_as, failed_import, db_session, sub) -> None:
+    login_as(sub)
+    csrf = get_csrf_token(client.get("/").text)
+    assert _retry(client, failed_import, csrf=csrf).status_code == 403
+    db_session.refresh(failed_import)
+    assert failed_import.state == IMPORT_FAILED
+
+
+def test_try_again_asks_weave_and_needs_the_csrf_token(client, login_as, failed_import, db_session, weave_stub) -> None:
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(client.get("/admin/images").text)
+    assert _retry(client, failed_import, csrf="wrong").status_code == 403
+    weave_stub.set_active(ADMIN_SUB, False)
+    assert _retry(client, failed_import, csrf=csrf).status_code == 403
+    db_session.refresh(failed_import)
+    assert failed_import.state == IMPORT_FAILED

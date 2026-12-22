@@ -532,7 +532,8 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             if built is not None and built.state == IMPORT_FAILED:
                 _report_failure(
                     "image_import",
-                    f"Import {built.id} for project {built.project_id} failed. Its error is in `image_imports`.",
+                    f"Import {built.id} for project {built.project_id} failed. Its error is on "
+                    f"{settings.base_url.rstrip('/')}/admin/images?state={IMPORT_FAILED}#imports",
                 )
     except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
         logger.error("krater.image_import: %s", exc)

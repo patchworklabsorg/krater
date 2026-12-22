@@ -50,6 +50,8 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     next_try_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # The last try found the storage too full (`krater.compute.image_room`). It waits, and an admin alert is open.
     no_room: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # When an admin's "Try again" started, until it ends: the worker then builds this with no job waiting for it.
+    retried_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
