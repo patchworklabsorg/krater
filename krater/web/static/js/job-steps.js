@@ -1,0 +1,213 @@
+/*
+ * The new-job form one step at a time: what to run, the machine, the price, then a summary to check before it is
+ * queued. Progressive enhancement only: the server gets the same fields as from the whole form, which is what shows
+ * without this, or after "Show the whole form" (remembered in this browser). A form that comes back with errors opens
+ * at the first of them, and one that arrives filled in (run again, the starter job, an estimate) at the summary.
+ */
+(function () {
+  "use strict";
+
+  var WHOLE = "krater-whole-job-form";
+
+  function remembered(value) {
+    try {
+      if (value === undefined) return window.localStorage.getItem(WHOLE) === "1";
+      if (value) window.localStorage.setItem(WHOLE, "1");
+      else window.localStorage.removeItem(WHOLE);
+    } catch (err) {
+      // Storage blocked: the choice holds for this page.
+    }
+    return Boolean(value);
+  }
+
+  function make(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  function button(className, text, action) {
+    var el = make("button", className, text);
+    el.type = "button";
+    el.addEventListener("click", action);
+    return el;
+  }
+
+  // Shown by the form's own choices, whichever step is open: a box's command or the other order's price isn't.
+  function applies(el) {
+    var hidden = el.closest("[data-kind][hidden], [data-machine][hidden], [data-order][hidden]");
+    return !hidden && !el.disabled;
+  }
+
+  function start(form) {
+    var names = [];
+    form.querySelectorAll("[data-step]").forEach(function (part) {
+      if (names.indexOf(part.dataset.step) < 0) names.push(part.dataset.step);
+    });
+    var last = names.length - 1;
+    var current = 0;
+    var whole = remembered();
+    var bar = make("ol", "steps");
+    var tabs = names.map(function (name, index) {
+      var item = make("li");
+      var tab = button("steps__step", name, function () { go(index); });
+      item.appendChild(tab);
+      bar.appendChild(item);
+      return tab;
+    });
+    var toggle = button("link-button steps__toggle", "", function () {
+      whole = remembered(!whole);
+      show();
+    });
+    var row = make("div", "action-row");
+    var back = button("button", "Back", function () { go(current - 1); });
+    var next = button("button button--primary", "Next", function () { go(current + 1); });
+    row.appendChild(back);
+    row.appendChild(next);
+    form.insertBefore(bar, form.firstChild);
+    form.appendChild(row);
+    form.appendChild(toggle);
+
+    function value(name) {
+      var el = form.elements[name];
+      return el && el.value ? el.value.trim() : "";
+    }
+
+    function checked(name) {
+      return Array.prototype.filter.call(form.querySelectorAll('[name="' + name + '"]'), function (el) {
+        return el.checked && applies(el);
+      }).map(function (el) { return el.value; });
+    }
+
+    // The name of what a list has chosen ("" for its first, empty choice, or when the form doesn't offer the list).
+    function chosen(name) {
+      var el = form.elements[name];
+      return el && el.value && applies(el) ? el.options[el.selectedIndex].text.trim() : "";
+    }
+
+    // Where it runs, when the form asks.
+    function provider() {
+      var all = form.querySelectorAll('input[type="radio"][name="provider"]');
+      var el = Array.prototype.filter.call(all, function (each) { return each.checked; })[0];
+      return all.length > 1 && el ? el.closest("label").textContent.trim().replace(/\s+/g, " ") : "";
+    }
+
+    function minutes(name) {
+      var count = Number(value(name));
+      if (!count) return value(name);
+      return count % 60 ? count + " min" : count / 60 + " h";
+    }
+
+    function summary() {
+      var list = form.querySelector('[data-role="job-summary"]');
+      var box = value("kind") === "box";
+      var cpu = value("machine") === "cpu";
+      var gpus = checked("gpu").join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
+      var smoke = checked("smoke").length;
+      var facts = [
+        [box ? "Box" : "Job", value("name")],
+        // A definition file or a SIF runs instead of the image.
+        ["Image", chosen("definition") || chosen("sif") ? "" : value("image")],
+        ["Definition file", chosen("definition")],
+        ["SIF", chosen("sif")],
+        ["Runs", box ? "" : value("command")],
+        ["Where", provider()],
+        ["Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
+          ", " + value("disk_gb") + " GB disk"],
+        ["Pays", (value("order") === "range"
+          ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
+          : "at most $" + (value("limit") || "?")) + " per hour, " +
+          (checked("interruptible").length ? "interruptible" : "on demand")],
+        ["Stops", smoke && !box ? "as a smoke test, after a few minutes" : "after " + minutes("max_runtime_minutes") +
+          " of running" + (value("max_spend") ? ", or once it has cost $" + value("max_spend") : "")],
+        ["Inputs", value("inputs").split(/\s*\n\s*/).join(", ")]
+      ];
+      list.textContent = "";
+      facts.forEach(function (fact) {
+        if (!fact[1]) return;
+        list.appendChild(make("dt", "", fact[0]));
+        list.appendChild(make("dd", "", fact[1]));
+      });
+      list.hidden = false;
+    }
+
+    // What a step still needs before the next one. Only the blanks: the server checks what the values mean.
+    function missing(index) {
+      var found = null;
+      form.querySelectorAll(".field-error[data-blank]").forEach(function (el) { el.remove(); });
+      form.querySelectorAll('[data-step="' + names[index] + '"] [data-needed]').forEach(function (el) {
+        if (!applies(el)) return;
+        var blank = el.dataset.needsOne
+          ? !el.dataset.needsOne.split(" ").some(function (name) {
+              var field = form.querySelector('[name="' + name + '"]');
+              return field.type === "checkbox" ? checked(name).length : value(name);
+            })
+          : !el.value.trim();
+        if (!blank) return;
+        var note = make("p", "field-error", el.dataset.needed);
+        note.setAttribute("data-blank", "");
+        note.setAttribute("role", "alert");
+        (el.closest(".field") || el).appendChild(note);
+        found = found || (el.dataset.needsOne ? el.querySelector("input") : el);
+      });
+      return found;
+    }
+
+    function go(index) {
+      for (var step = current; step < index; step += 1) {
+        var blank = missing(step);
+        if (blank) {
+          current = step;
+          show();
+          blank.focus();
+          return;
+        }
+      }
+      current = index;
+      show();
+      tabs[index].focus({ preventScroll: true });
+      if (bar.getBoundingClientRect().top < 0) bar.scrollIntoView({ block: "center" });
+    }
+
+    function show() {
+      form.querySelectorAll("[data-step]").forEach(function (part) {
+        part.classList.toggle("form-step--off", !whole && part.dataset.step !== names[current]);
+      });
+      tabs.forEach(function (tab, index) {
+        if (index === current) tab.setAttribute("aria-current", "step");
+        else tab.removeAttribute("aria-current");
+      });
+      bar.hidden = whole;
+      row.hidden = whole || current === last;
+      back.hidden = current === 0;
+      toggle.textContent = whole ? "Show one step at a time" : "Show the whole form";
+      if (whole) form.querySelector('[data-role="job-summary"]').hidden = true;
+      else if (current === last) summary();
+    }
+
+    // Enter in a field goes on to the next step; it would press "Queue it", which isn't on screen yet.
+    form.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" || whole || current === last || event.target.tagName !== "INPUT") return;
+      event.preventDefault();
+      go(current + 1);
+    });
+    form.addEventListener("change", function () { if (!whole && current === last) summary(); });
+    // Filled in: its "missing" note goes at once. The GPU one stands apart from the memory field that answers it too.
+    form.addEventListener("input", function (event) {
+      var field = event.target.name === "min_vram" ? form.querySelector("[data-needs-one]") : event.target.closest(".field");
+      if (field) field.querySelectorAll(".field-error[data-blank]").forEach(function (el) { el.remove(); });
+    });
+
+    var wrong = Array.prototype.filter.call(form.querySelectorAll(".field-error"), function (el) {
+      return el.textContent.trim();
+    })[0];
+    if (wrong) current = Math.max(0, names.indexOf(wrong.closest("[data-step]").dataset.step));
+    else if (form.dataset.start === "last") current = last;
+    show();
+  }
+
+  // At once, not on DOMContentLoaded: forms.js scrolls to the first error, once only its step shows.
+  var form = document.querySelector("form[data-steps]");
+  if (form) start(form);
+})();
