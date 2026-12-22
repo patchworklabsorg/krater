@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from krater.config import get_settings
+from krater.models import ProjectStatus, RevisionKind
 from krater.slack import get_slack_client
 from krater.stash.access import NEEDS_ACCESS, NOT_CHECKED, READABLE, Access
 from krater.weave import StubWeaveClient
@@ -274,3 +275,47 @@ def test_looking_changes_nothing(client: TestClient, login_as, create_project, d
     db_session.refresh(project)
     db_session.refresh(draft)
     assert (draft.criteria_read_at, project.status, project.updated_at) == before
+
+
+@pytest.mark.parametrize(
+    ("kind", "says", "never_says"),
+    [
+        (RevisionKind.PROPOSAL, "you can still edit it while it's in review", "send another amendment"),
+        # An amendment can't be edited in review, and a rejection opens no new draft.
+        (RevisionKind.AMENDMENT, "your project stays approved and you can send another amendment", "in review, and if"),
+    ],
+)
+def test_the_banner_and_the_submit_box_say_a_submit_isnt_final(
+    client: TestClient, login_as, create_project, db_session: Session, kind, says: str, never_says: str
+) -> None:
+    project = create_project(login_as(MEMBER_SUB))
+    if kind is RevisionKind.AMENDMENT:
+        project.current_revision.kind = kind
+        project.status = ProjectStatus.APPROVED
+    db_session.commit()
+
+    for path in (f"/projects/{project.id}", f"/projects/{project.id}/edit"):
+        page = " ".join(html.unescape(client.get(path).text).split())
+        assert "Submitting isn't final" in page, path
+        assert says in page, path
+        assert never_says not in page, path
+
+
+def test_a_new_proposal_says_a_submit_isnt_final(client: TestClient, login_as) -> None:
+    login_as(MEMBER_SUB)
+
+    assert "Submitting isn't final, so it doesn't need to be perfect" in html.unescape(client.get("/projects/new").text)
+
+
+def test_a_completion_draft_says_it_can_be_submitted_again(
+    client: TestClient, login_as, create_project, db_session: Session
+) -> None:
+    project = create_project(login_as(MEMBER_SUB))
+    project.current_revision.kind = RevisionKind.COMPLETION
+    project.status = ProjectStatus.APPROVED
+    db_session.commit()
+
+    page = html.unescape(client.get(f"/projects/{project.id}").text)
+
+    assert "you can edit the write-up and submit it again" in page
+    assert "still edit it while it's in review" not in page

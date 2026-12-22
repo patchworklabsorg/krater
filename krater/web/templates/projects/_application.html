@@ -274,6 +274,7 @@
       Your application goes to reviewers only once you submit it. Until then it's a draft, and
       <strong>Save draft</strong> keeps it for later.
     </p>
+    <p class="field-hint">{{ submit_not_final(project.current_revision.kind if project else none) }}</p>
     {% if checklist %}{{ checks.submit_checklist(checklist, project) }}{% endif %}
     <div class="field">
       <label class="choice">

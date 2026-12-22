@@ -91,6 +91,7 @@
         {% set n = submit_checklist.blockers | length %} {{ n }} thing{{ "s" if n != 1 }} to do first: see
         <strong>Before you can submit</strong> below.
       {%- endif %}</p>
+    <p>{{ submit_not_final(project.current_revision.kind) }}</p>
     <div class="action-row">
       <a class="button button--primary" href="#your-actions">Submit it</a>
       {% if can_edit_draft %}<a class="button" href="/projects/{{ project.id }}/edit">Edit draft</a>{% endif %}
