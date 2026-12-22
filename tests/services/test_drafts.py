@@ -201,7 +201,33 @@ def test_someone_weave_no_longer_lists_cant_submit(db_session, admin: Actor, lea
     assert row.members[0].name == lead.user.weave_sub
 
 
-def test_a_down_weave_is_asked_once_and_the_list_still_shows(db_session, admin: Actor, lead: Actor, builder) -> None:
+def test_one_member_weave_cant_answer_about_doesnt_hide_the_others(
+    db_session, admin: Actor, lead: Actor, builder: Actor, weave, monkeypatch
+) -> None:
+    lookup, asked = weave.get_user, []
+
+    def get_user(sub: str, *, fresh: bool = False):
+        asked.append(sub)
+        if sub == lead.user.weave_sub:
+            raise WeaveUnavailableError("a malformed record")
+        return lookup(sub, fresh=fresh)
+
+    monkeypatch.setattr(weave, "get_user", get_user)
+    for days in (30, 20, 10):  # more of the failing member's than a down Weave gets
+        draft_project(db_session, lead).current_revision.edited_at = NOW - timedelta(days=days)
+    draft_project(db_session, lead).current_revision.edited_at = NOW - timedelta(days=5)
+    draft_project(db_session, builder).current_revision.edited_at = NOW
+    db_session.flush()
+
+    rows, weave_up = drafts.overview(db_session, admin, weave)
+
+    assert not weave_up
+    assert [row.state for row in rows] == [drafts.UNKNOWN] * 4 + [drafts.READY]
+    assert rows[-1].members[0].name == "Bea Builder"
+    assert asked == [lead.user.weave_sub, builder.user.weave_sub]
+
+
+def test_a_down_weave_is_asked_three_times_and_the_list_still_shows(db_session, admin: Actor, make_actor) -> None:
     asked = []
 
     class Down:
@@ -209,14 +235,15 @@ def test_a_down_weave_is_asked_once_and_the_list_still_shows(db_session, admin: 
             asked.append(sub)
             raise WeaveUnavailableError("down")
 
-    draft_project(db_session, lead)
-    draft_project(db_session, builder, summary="")
+    for n in range(5):
+        member = make_actor(groups=frozenset({GROUP_MEMBER}))
+        draft_project(db_session, member, **({"summary": ""} if n == 0 else {}))
 
     rows, weave_up = drafts.overview(db_session, admin, Down())
 
     assert not weave_up
-    assert len(asked) == 1
-    assert sorted(row.state for row in rows) == [drafts.BLOCKED, drafts.UNKNOWN]
+    assert len(asked) == drafts.WEAVE_FAILURES == 3
+    assert sorted(row.state for row in rows) == [drafts.BLOCKED] + [drafts.UNKNOWN] * 4
     assert all(member.name == member.user.weave_sub for row in rows for member in row.members)
 
 

@@ -365,8 +365,8 @@ saved (`project_revisions.edited_at`), how many answers are missing, the reposit
 would stop their submit. The checks are the submit's own (`krater.services.submit_checks`), and a draft counts as
 blocked only when nobody on the team could submit it. Completion write-ups aren't listed.
 
-The page stores nothing about members: names, Slack membership and demographics come from Weave each time, and after
-one failed lookup it stops asking and says so. It never asks Slack or Stash, however many drafts there are: a
+The page stores nothing about members: names, Slack membership and demographics come from Weave each time. A failed
+lookup leaves that member "not checked", and the page says so; after 3 in a row it stops asking. It never asks Slack or Stash, however many drafts there are: a
 repository shows the last clear answer Krater got when the team looked at its draft, with its date, or "not checked".
 
 ## Proposal & review workflow

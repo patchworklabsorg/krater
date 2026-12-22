@@ -9,9 +9,10 @@ no demographics answers, a repository Krater can't read. `overview` lists them a
 - **The checks** are the submit's own, through `krater.services.submit_checks`, made for each team member: Slack and
   demographics are the submitter's, so one member who passes both can submit for the team.
 - **It only reads.** Names and the members' answers come from Weave each time and are never stored.
-- **What it asks.** Weave, through the directory's short cache, once per member, and not again after the first failure:
-  a down Weave costs one timeout, not one per draft. It never asks Slack or Stash: Slack membership is Weave's answer
-  or "not checked", and the repository is the last answer kept (`repo_access.last_known`) or "not checked".
+- **What it asks.** Weave, through the directory's short cache, once per member. A lookup that fails leaves only that
+  member "not checked"; after `WEAVE_FAILURES` in a row Weave counts as down and isn't asked again. It never asks
+  Slack or Stash: Slack membership is Weave's answer or "not checked", and the repository is the last answer kept
+  (`repo_access.last_known`) or "not checked".
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ from krater.weave import WeaveClient, WeaveUnavailableError, WeaveUser
 
 #: The checklist items that are a member's own; the others are the draft's.
 MEMBER_ITEMS = ("slack", "demographics")
+
+#: Failed directory lookups in a row after which Weave counts as down: one member it can't answer about doesn't hide the
+#: others, and a down Weave costs a few timeouts, not one per member.
+WEAVE_FAILURES = 3
 
 BLOCKED = "blocked"
 READY = "ready"
@@ -137,22 +142,26 @@ def member_checklist(
 
 
 def overview(session: Session, actor: Actor, weave_client: WeaveClient) -> tuple[list[WaitingDraft], bool]:
-    """Every waiting draft with its blockers, longest untouched first, and whether Weave answered. Admins only."""
+    """Every waiting draft with its blockers, longest untouched first, and whether Weave answered about everyone.
+    Admins only."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin may see every team's drafts.")
     records: dict[str, WeaveUser | None] = {}
-    weave_up = True
+    failed: set[str] = set()
+    in_a_row = 0
     rows = []
     for project, draft in waiting(session):
         known = repo_access.last_known(project, draft)
         members = []
         for user in team_users(session, project):
             sub = user.weave_sub
-            if weave_up and sub not in records:
+            if sub not in records and sub not in failed and in_a_row < WEAVE_FAILURES:
                 try:
                     records[sub] = weave_client.get_user(sub)
+                    in_a_row = 0
                 except WeaveUnavailableError:
-                    weave_up = False
+                    failed.add(sub)
+                    in_a_row += 1
             if sub not in records:
                 members.append(MemberState(user, sub))
                 continue
@@ -173,13 +182,14 @@ def overview(session: Session, actor: Actor, weave_client: WeaveClient) -> tuple
                 members=members,
             )
         )
-    return rows, weave_up
+    return rows, not failed
 
 
 __all__ = [
     "BLOCKED",
     "READY",
     "UNKNOWN",
+    "WEAVE_FAILURES",
     "MemberState",
     "WaitingDraft",
     "last_edited",
