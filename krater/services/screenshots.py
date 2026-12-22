@@ -43,7 +43,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision, ProjectStatus, RevisionKind
+from krater.models import PastProject, Project, ProjectRevision, ProjectStatus, RevisionKind
 from krater.services import teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -70,8 +70,9 @@ MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _IMAGE_FILE = rf"{_UUID}\.(?:png|jpg|webp)"
 #: Where Krater serves an inline image: `/projects/<project_id>/images/<name>`, `<name>` being the last part of
-#: its key. Matched whole (`fullmatch`), so no query, fragment, `..` or other site gets through.
-HOSTED_IMAGE_PATH = re.compile(rf"/projects/{_UUID}/images/{_IMAGE_FILE}")
+#: its key, or `/gallery/<id>/images/<name>` for a project from before Krater (`krater.services.past_projects`).
+#: Matched whole (`fullmatch`), so no query, fragment, `..` or other site gets through.
+HOSTED_IMAGE_PATH = re.compile(rf"/(?:projects|gallery)/{_UUID}/images/{_IMAGE_FILE}")
 
 #: How many leading bytes `confirm_screenshot` reads to check a file's magic-byte signature. 16 is more
 #: than any of the three signatures below need (WebP's is the longest, at 12: `RIFF` + a 4-byte size
@@ -119,16 +120,49 @@ def _require_completion_draft(actor: Actor, project: Project) -> ProjectRevision
     return draft
 
 
+def issue_upload(store: ObjectStore, prefix: str, content_type: str) -> ScreenshotUpload:
+    """A presigned upload to a new key under `prefix`. `ValidationFailed` if `content_type` isn't an image we take."""
+    if content_type not in ALLOWED_CONTENT_TYPES:
+        raise ValidationFailed({"screenshot": "Only PNG, JPEG or WebP images are allowed."})
+    key = f"{prefix}{uuid.uuid4()}.{ALLOWED_CONTENT_TYPES[content_type]}"
+    return ScreenshotUpload(
+        key=key, post=store.presign_upload(key, content_type=content_type, max_bytes=MAX_SCREENSHOT_BYTES)
+    )
+
+
+def issued_under(prefix: str, key: str) -> bool:
+    """Whether `key` is one `issue_upload` could have made for `prefix`."""
+    return re.fullmatch(rf"{re.escape(prefix)}{_IMAGE_FILE}", key) is not None
+
+
+def check_upload(store: ObjectStore, key: str) -> None:
+    """`ValidationFailed` unless an allowed image really is at `key` (module docstring, step 3). A bad one is
+    best-effort deleted, so it doesn't linger."""
+    meta = store.head(key)
+    invalid = meta is None or meta.content_type not in ALLOWED_CONTENT_TYPES or meta.size_bytes > MAX_SCREENSHOT_BYTES
+    if not invalid:
+        prefix = store.read_prefix(key, SIGNATURE_CHECK_BYTES) or b""
+        invalid = not _matches_signature(meta.content_type, prefix)
+    if not invalid:
+        return
+    # Best-effort: the object is orphaned but harmless, and never gets linked either way.
+    with contextlib.suppress(StorageError):
+        store.delete(key)
+    if meta is None:
+        raise ValidationFailed({"screenshot": "Upload not found. Try again."})
+    raise ValidationFailed({"screenshot": "That upload isn't a valid PNG, JPEG or WebP under 5 MB."})
+
+
 def _key_prefix(project: Project, draft: ProjectRevision) -> str:
     return f"projects/{project.id}/{draft.id}/"
 
 
-def _require_role(role: str) -> None:
+def require_role(role: str) -> None:
     if role not in IMAGE_ROLES:
         raise ValidationFailed({"screenshot": "Unknown kind of image."})
 
 
-def _inline_limit_error() -> ValidationFailed:
+def inline_limit_error() -> ValidationFailed:
     return ValidationFailed({"screenshot": f"At most {MAX_INLINE_IMAGES} images can go in the write-up."})
 
 
@@ -142,7 +176,7 @@ def image_path(project_id: uuid.UUID, key: str) -> str:
     return f"/projects/{project_id}/images/{image_name(key)}"
 
 
-def find_image_key(revision: ProjectRevision | None, name: str) -> str | None:
+def find_image_key(revision: ProjectRevision | PastProject | None, name: str) -> str | None:
     """The key of `revision`'s inline image called `name`, or `None` if it has none by that name."""
     if revision is None:
         return None
@@ -166,17 +200,10 @@ def presign_screenshot(
     server-generated (`projects/<project_id>/<revision_id>/<uuid>.<ext>`), never taken from the caller.
     """
     draft = _require_completion_draft(actor, project)
-    _require_role(role)
-
-    if content_type not in ALLOWED_CONTENT_TYPES:
-        raise ValidationFailed({"screenshot": "Only PNG, JPEG or WebP images are allowed."})
+    require_role(role)
     if role == INLINE and len(draft.image_keys) >= MAX_INLINE_IMAGES:
-        raise _inline_limit_error()
-
-    extension = ALLOWED_CONTENT_TYPES[content_type]
-    key = f"{_key_prefix(project, draft)}{uuid.uuid4()}.{extension}"
-    post = store.presign_upload(key, content_type=content_type, max_bytes=MAX_SCREENSHOT_BYTES)
-    return ScreenshotUpload(key=key, post=post)
+        raise inline_limit_error()
+    return issue_upload(store, _key_prefix(project, draft), content_type)
 
 
 def confirm_screenshot(
@@ -199,28 +226,15 @@ def confirm_screenshot(
     including no object at all). A rejected object is best-effort deleted from storage so it doesn't linger.
     """
     draft = _require_completion_draft(actor, project)
-    _require_role(role)
+    require_role(role)
 
-    if not re.fullmatch(rf"{re.escape(_key_prefix(project, draft))}{_IMAGE_FILE}", key):
+    if not issued_under(_key_prefix(project, draft), key):
         raise NotAllowed("That upload doesn't belong to this project's draft.")
     if key in draft.screenshot_keys or key in draft.image_keys:
         return draft  # already confirmed; idempotent
     if role == INLINE and len(draft.image_keys) >= MAX_INLINE_IMAGES:
-        raise _inline_limit_error()
-
-    meta = store.head(key)
-    invalid = meta is None or meta.content_type not in ALLOWED_CONTENT_TYPES or meta.size_bytes > MAX_SCREENSHOT_BYTES
-    if not invalid:
-        prefix = store.read_prefix(key, SIGNATURE_CHECK_BYTES) or b""
-        invalid = not _matches_signature(meta.content_type, prefix)
-
-    if invalid:
-        # Best-effort: the object is orphaned but harmless, and never gets linked to the draft either way.
-        with contextlib.suppress(StorageError):
-            store.delete(key)
-        if meta is None:
-            raise ValidationFailed({"screenshot": "Upload not found. Try again."})
-        raise ValidationFailed({"screenshot": "That upload isn't a valid PNG, JPEG or WebP under 5 MB."})
+        raise inline_limit_error()
+    check_upload(store, key)
 
     if role == INLINE:
         draft.image_keys = [*draft.image_keys, key]
@@ -278,10 +292,15 @@ __all__ = [
     "PRIMARY",
     "SIGNATURE_CHECK_BYTES",
     "ScreenshotUpload",
+    "check_upload",
     "confirm_screenshot",
     "find_image_key",
     "image_name",
     "image_path",
+    "inline_limit_error",
+    "issue_upload",
+    "issued_under",
     "presign_screenshot",
     "remove_screenshot",
+    "require_role",
 ]

@@ -28,6 +28,8 @@ from krater.config import get_settings
 from krater.models import (
     AuditEvent,
     FundingHold,
+    PastProject,
+    PastProjectInvite,
     Project,
     ProjectRevision,
     ProjectStatus,
@@ -1233,6 +1235,64 @@ def sync_project_updates(session: Session, slack_client: SlackClient, *, now: da
             failures.append(exc)
     if failures:
         raise failures[0]
+
+
+def past_project_message(
+    session: Session,
+    slack_client: SlackClient,
+    weave_client: WeaveClient,
+    *,
+    kind: str,
+    target_id: uuid.UUID,
+    admin_channel_id: str | None,
+) -> None:
+    """Slack's side of a project from before Krater (`krater.services.past_projects`). `submitted` goes to the admins'
+    alerts channel; `invited` (`target_id` is the invitation), `sent_back` and `published` go to the member. A member
+    without a Slack id is skipped, and so is anything that changed since: their page says where it stands."""
+    base = get_settings().base_url.rstrip("/")
+    if kind == "invited":
+        invite = session.get(PastProjectInvite, target_id)
+        if invite is None:
+            return
+        sub = invite.weave_sub
+        text = (
+            ":frame_with_picture: You're invited to add a project you finished before Krater to Project Ganymede's "
+            f"public gallery. <{base}/past-projects|Add it here>. An admin reads it before it goes public."
+        )
+    else:
+        past = session.get(PastProject, target_id)
+        if past is None:
+            return
+        sub = past.created_by.weave_sub
+        title = _escape_mrkdwn(past.title)
+        page = f"{base}/past-projects/{past.id}"
+        if kind == "submitted" and past.submitted_at is not None:
+            if admin_channel_id:
+                text = f":frame_with_picture: *<{page}|{title}>*, a project from before Krater, waits to be published."
+                slack_client.post_message(admin_channel_id, blocks=_text_block(text), text=text)
+            return
+        if kind == "published" and past.published_at is not None:
+            text = f":tada: *<{base}/gallery/{past.id}|{title}>* is in Project Ganymede's public gallery."
+        elif kind == "sent_back" and past.review_note:
+            note = _escape_mrkdwn(past.review_note[:1000])
+            text = f":memo: An admin asked for a change to *<{page}|{title}>* before it goes in the gallery:\n{note}"
+        else:
+            return
+    # From Weave first: someone invited may never have signed in to Krater.
+    try:
+        record = weave_client.get_user(sub)
+    except WeaveUnavailableError:
+        record = None
+    slack_id = record.slack_id if record is not None else None
+    if not slack_id:
+        member = session.scalar(sa.select(User).where(User.weave_sub == sub))
+        slack_id = slack_id_for(session, slack_client, member) if member is not None else None
+    if slack_id:
+        slack_client.post_message(slack_id, blocks=_text_block(text), text=text)
+
+
+def _text_block(text: str) -> list[dict]:
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
 def reconcile(

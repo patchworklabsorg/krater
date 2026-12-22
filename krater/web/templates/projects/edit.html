@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "projects/_application.html" as application with context %}
+{% import "_images.html" as images %}
 
 {% block title %}{{ "Edit application" if in_review else "Edit draft" }}{% endblock %}
 
@@ -72,45 +73,7 @@
         </p>
         {% if errors.write_up %}<p class="field-error">{{ errors.write_up }}</p>{% endif %}
 
-        {% set inline = inline_images|default([]) %}
-        {% set max_inline = max_inline_images|default(20) %}
-        <div
-          class="image-widget image-widget--inline"
-          data-image-widget="inline"
-          data-presign-url="/projects/{{ project.id }}/screenshots/presign"
-          data-confirm-url="/projects/{{ project.id }}/screenshots/confirm"
-          data-delete-url="/projects/{{ project.id }}/screenshots/"
-          data-csrf-token="{{ csrf_token() }}"
-          data-max-bytes="{{ max_screenshot_bytes|default(5242880) }}"
-          data-max-count="{{ max_inline }}"
-          data-textarea="write_up"
-        >
-          <p class="image-widget__label" id="inline-images-label">Images in the write-up</p>
-          <ul class="image-list" data-role="list" aria-labelledby="inline-images-label">
-            {% for image in inline %}
-              <li class="image-list__item" data-key="{{ image.key }}" data-path="{{ image.path }}">
-                <img class="image-list__thumb" src="{{ image.url }}" alt="" loading="lazy">
-                <code class="image-list__snippet">![Describe the image]({{ image.path }})</code>
-                <span class="image-list__actions">
-                  <button type="button" class="button button--small" data-role="insert" hidden>Insert</button>
-                  <button type="submit" class="button button--small button--danger" form="remove-image-{{ loop.index }}">Remove</button>
-                </span>
-              </li>
-            {% endfor %}
-          </ul>
-          <noscript>
-            <p class="field-hint">Uploading images needs JavaScript. Without it, copy an image's Markdown above into the text.</p>
-          </noscript>
-          <div data-role="controls" hidden>
-            <label class="button button--small" for="inline-image-input">Upload images</label>
-            <input type="file" id="inline-image-input" class="visually-hidden" accept="image/png,image/jpeg,image/webp" multiple data-role="file-input">
-            <p class="field-hint">
-              PNG, JPEG or WebP, up to 5 MB each, {{ max_inline }} at most. Each goes in where the cursor is.
-              Krater hosts them, and they go public with the write-up.
-            </p>
-          </div>
-          <p class="field-hint" data-role="status" role="status"></p>
-        </div>
+        {{ images.inline_widget("/projects/" ~ project.id ~ "/screenshots", csrf_token(), inline_images|default([]), max_inline_images|default(20)) }}
       </div>
     {% else %}
       {{ application.application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only, kind=draft.kind.value, team=team, base_cents=base_cents) }}
@@ -168,47 +131,11 @@
   </form>
 
   {% if draft.kind.value == "completion" %}
-    {# The inline images' Remove buttons sit inside the form above and point here (form=...): a form can't hold a form. #}
-    {% for image in inline_images|default([]) %}
-      <form id="remove-image-{{ loop.index }}" method="post" action="/projects/{{ project.id }}/screenshots/{{ image.key }}/delete" hidden>
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      </form>
-    {% endfor %}
+    {{ images.inline_remove_forms("/projects/" ~ project.id ~ "/screenshots", csrf_token(), inline_images|default([])) }}
   {% endif %}
 
   {% if draft.kind.value == "completion" %}
-    <div class="field edit-section">
-      <label for="primary-image-input">Primary image</label>
-      <p class="field-hint">
-        The one picture the gallery shows on its list and at the top of the project's page. It's saved as soon as
-        it uploads, and a new one replaces it.
-      </p>
-      <div
-        class="image-widget"
-        data-image-widget="primary"
-        data-presign-url="/projects/{{ project.id }}/screenshots/presign"
-        data-confirm-url="/projects/{{ project.id }}/screenshots/confirm"
-        data-delete-url="/projects/{{ project.id }}/screenshots/"
-        data-csrf-token="{{ csrf_token() }}"
-        data-max-bytes="{{ max_screenshot_bytes|default(5242880) }}"
-      >
-        <div class="primary-image" data-role="current"{% if not primary_image %} hidden{% endif %}>
-          <img class="primary-image__img" src="{{ primary_image.url if primary_image else '' }}" alt="{{ project.title or 'Project' }}" data-role="thumb">
-          <form method="post" action="/projects/{{ project.id }}/screenshots/{{ primary_image.key if primary_image else '' }}/delete" data-role="remove-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="button button--small button--danger">Remove</button>
-          </form>
-        </div>
-        <noscript>
-          <p class="field-hint">Uploading an image needs JavaScript. You can still remove the one above.</p>
-        </noscript>
-        <div data-role="controls" hidden>
-          <input type="file" id="primary-image-input" accept="image/png,image/jpeg,image/webp" data-role="file-input">
-          <p class="field-hint">PNG, JPEG or WebP, up to 5 MB. Wide images (about 16:9) look best.</p>
-        </div>
-        <p class="field-hint" data-role="status" role="status"></p>
-      </div>
-    </div>
+    {{ images.primary_widget("/projects/" ~ project.id ~ "/screenshots", csrf_token(), primary_image, project.title) }}
   {% endif %}
 
   {% if can_discard %}

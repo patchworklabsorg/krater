@@ -558,8 +558,27 @@ The team is named as Weave names them, except members under 18: an admin setting
 full name, their first name only (the default), or no name ("and 1 more team member"). A member whose age Weave
 doesn't say counts as under 18 here.
 
+**Projects from before Krater.** People finished Project Ganymede projects before Krater existed. The gallery lists
+them after Krater's own, on the same pages, with the month they finished in place of a compute spend. They have no
+proposal, budget or compute here, so they are `PastProject` rows, not projects (`krater.services.past_projects`).
+
+- Admins add them on `/admin/gallery`, or invite the people who built them, by Patchwork ID. Adding one is by
+  invitation only: an invited member writes theirs on `/past-projects` and submits it, and an admin publishes it or
+  sends it back with a note. Withdrawing an invitation stops new ones and submissions; what they added stays.
+- Until it's published only admins and whoever added it can see an entry or its images; to anyone else it's a 404.
+  Its owner can't change it while it waits for an admin (they can take it back) or once it's public.
+- To be submitted or published it needs a one-sentence summary, a write-up and at least one person credited.
+- People with a Patchwork account are credited by Patchwork ID and named as the gallery names any team, with the same
+  setting for members under 18. People without one are credited by a typed name, the one place Krater stores a name
+  (`docs/weave-integration.md` "Member data"); whoever writes it confirms they agreed to it, and it may not hold an
+  email address.
+- Every invitation, submission, decision, edit of a public entry and deletion is in the audit log. Slack tells the
+  admins' alerts channel about a submission, and the member about an invitation or a decision.
+
 **Image storage:** S3-compatible object storage, as a placeholder until a provider is chosen (see Open questions).
-Uploads use presigned URLs, and only objects from approved completion revisions are served publicly.
+Uploads use presigned URLs, and only objects from approved completion revisions and published past projects are
+served publicly.
+
 
 ## Budget handling
 

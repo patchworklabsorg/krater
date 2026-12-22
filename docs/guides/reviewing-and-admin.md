@@ -189,14 +189,14 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | **All projects** | Search by title or the lead's Patchwork ID, filter by status; ceiling, spend and remaining for each |
 | **Recent activity** | The latest audit events. **All activity** (`/admin/activity`) has the full log, and per project the budget ledger |
 | **Approval policy** | The policy in force |
-| **Public gallery** | How the gallery names members under 18: full name, first name only (the default), or not named |
+| **Public gallery** | How the gallery names members under 18: full name, first name only (the default), or not named. How many projects from before Krater wait for you |
 | **Delivery to Quilt** | Whether budget and submission events have reached Quilt, Patchwork's finance system, with retry and dismiss for any it refused |
 
 Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
 stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
 to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box),
-**Images** (`/admin/images`), the funder page (a button at the top of `/admin`) and **Compute settings**
-(`/admin/compute`).
+**Images** (`/admin/images`), **Past projects** (below), the funder page (a button at the top of `/admin`) and
+**Compute settings** (`/admin/compute`).
 
 **Images** lists every image members used, except definition files and uploaded SIFs, and can inspect
 one. Above that list are the **Imports**: the Apptainer files that Krater builds from job images, each with its state, its error and the jobs that
@@ -204,7 +204,21 @@ wait for it. You can show one state only. **Try again** builds a failed import a
 only while imports are on and the project can run jobs. Jobs that failed with the import stay failed, so their team must
 submit them again.
 
+### Projects from before Krater
+
+**Past projects** (`/admin/gallery`) puts projects people finished before Krater in the public gallery.
+
+- **Add one yourself** when nobody who built it will: start with its name, then write it up, credit people and add
+  pictures. **Preview** shows it as the public will see it, and **Save and publish** puts it in the gallery.
+- **Invite a past participant** by Patchwork ID to write their own. Only people you invite can. The alerts channel says
+  when they submit one: open it, change what you like, then **Save and publish**, or **Send it back** with a note.
+- **Who built it**: use Patchwork IDs for people with an account, so the gallery follows its rule for members under
+  18. Type a name only for someone without one, and only once they agreed to be named (with a parent's or guardian's
+  agreement for anyone under 18).
+- Saving a published entry changes the gallery at once. **Take it out of the gallery** makes it a draft again.
+
 ## Admin overrides
+
 
 Each project's page has an **Admin** card. Every action needs a reason, writes an audit event, and is posted in the
 project's Slack channel so reviewers see it.

@@ -967,6 +967,7 @@ form {
 .field input[type="url"],
 .field input[type="search"],
 .field input[type="date"],
+.field input[type="month"],
 .field input[type="number"],
 .field select,
 .field textarea,

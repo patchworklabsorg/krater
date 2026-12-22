@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% import "past_projects/_parts.html" as parts %}
+{% import "_images.html" as images %}
+
+{% block title %}{{ past.title }}{% endblock %}
+
+{% block content %}
+{% set url = "/past-projects/" ~ past.id %}
+<div class="page-head">
+  <div>
+    {% if is_admin %}
+      <a class="back-link" href="/admin/gallery">&larr; Projects from before Krater</a>
+    {% else %}
+      <a class="back-link" href="/past-projects">&larr; Your projects from before Krater</a>
+    {% endif %}
+    <h1>{{ past.title }} {{ parts.state_badge(state) }}</h1>
+    <p class="page-subtitle">
+      {% if state == "published" %}
+        <a href="/gallery/{{ past.id }}">See it in the gallery</a>.
+        {{ "What you save here shows there at once." if may_edit else "Ask an admin if something in it should change." }}
+      {% elif state == "submitted" %}
+        {{ "Read it, change what you like, then publish it or send it back." if is_admin else "An admin reads it next. It goes in the public gallery once they publish it." }}
+      {% else %}
+        {{ "Only you and other admins see it until you publish it." if is_admin else "Only you and the admins see it until it's in the public gallery." }}
+      {% endif %}
+    </p>
+  </div>
+</div>
+
+{% if state == "changes_requested" and past.review_note %}
+  <div class="notice notice--warn" role="status">
+    <p><strong>An admin asked for a change:</strong></p>
+    <p>{{ past.review_note | nl2br }}</p>
+  </div>
+{% endif %}
+
+{% if not may_edit %}
+  <section class="card">
+    <h2>{{ "What you submitted" if state == "submitted" else "Your entry" }}</h2>
+    <p>{{ past.summary }}</p>
+    <div class="action-row">
+      <a class="button" href="{{ url }}/preview">See how it will look</a>
+      {% if state == "submitted" and is_owner %}
+        <form method="post" action="{{ url }}/take-back">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="button">Take it back to change it</button>
+        </form>
+      {% endif %}
+    </div>
+  </section>
+{% else %}
+<section class="card form-card">
+  {% if errors.version %}
+    <p class="flash flash--error" role="alert">{{ errors.version }}</p>
+  {% elif errors %}
+    <p class="flash flash--error" role="alert">Not saved yet: fix what's marked below, then try again.</p>
+  {% endif %}
+  <form method="post" action="{{ url }}" class="form" novalidate data-keep-typing{% if unsaved %} data-unsaved{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="draft_version" value="{{ version }}">
+
+    <div class="field">
+      <label for="title">Project name</label>
+      <input type="text" id="title" name="title" value="{{ values.title }}" maxlength="255">
+      {% if errors.title %}<p class="field-error">{{ errors.title }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="summary">In one sentence</label>
+      <input type="text" id="summary" name="summary" value="{{ values.summary }}" maxlength="{{ summary_max }}">
+      <p class="field-hint">What it is. The gallery's list shows this under the name.</p>
+      {% if errors.summary %}<p class="field-error">{{ errors.summary }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="finished_on">Finished (optional)</label>
+      <input type="month" id="finished_on" name="finished_on" value="{{ values.finished_on }}" placeholder="2026-05">
+      <p class="field-hint">The year and month, like 2026-05.</p>
+      {% if errors.finished_on %}<p class="field-error">{{ errors.finished_on }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="write_up">Write-up</label>
+      <textarea id="write_up" name="write_up" rows="14">{{ values.write_up }}</textarea>
+      <p class="field-hint">
+        What was built and how it went. Write it in Markdown: <code>**bold**</code>, <code>#</code> headings, lists,
+        <code>[links](https://...)</code>, code blocks and tables. Images show only if you upload them below.
+      </p>
+      {% if errors.write_up %}<p class="field-error">{{ errors.write_up }}</p>{% endif %}
+      {{ images.inline_widget(url ~ "/images", csrf_token(), inline_images, max_inline_images) }}
+    </div>
+
+    <div class="field">
+      <label for="credit_subs">Built by: Patchwork IDs</label>
+      <textarea id="credit_subs" name="credit_subs" rows="3">{{ values.credit_subs }}</textarea>
+      <p class="field-hint">
+        One per line, for everyone with a Patchwork account. The gallery shows their names from Weave, and follows its
+        rule for members under 18.
+      </p>
+      {% if errors.credit_subs %}<p class="field-error">{{ errors.credit_subs }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="credit_names">Built by: people without an account</label>
+      <textarea id="credit_names" name="credit_names" rows="3">{{ values.credit_names }}</textarea>
+      <p class="field-hint">One name per line, exactly as the public should see it. For anyone under 18, a first name only.</p>
+      {% if errors.credit_names %}<p class="field-error">{{ errors.credit_names }}</p>{% endif %}
+      <label class="choice">
+        <input type="checkbox" name="names_confirmed" value="yes" data-confirms="credit_names"{% if values.names_confirmed %} checked{% endif %}>
+        <span>Everyone named here agreed to be named publicly (a parent or guardian too, for anyone under 18).</span>
+      </label>
+      {% if errors.names_confirmed %}<p class="field-error">{{ errors.names_confirmed }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="repo_url">Repo link (optional)</label>
+      <input type="url" id="repo_url" name="repo_url" value="{{ values.repo_url }}" placeholder="https://github.com/...">
+      {% if errors.repo_url %}<p class="field-error">{{ errors.repo_url }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="demo_url">Demo link (optional)</label>
+      <input type="url" id="demo_url" name="demo_url" value="{{ values.demo_url }}" placeholder="https://...">
+      {% if errors.demo_url %}<p class="field-error">{{ errors.demo_url }}</p>{% endif %}
+    </div>
+
+    <div class="field">
+      <label for="tags">Tags (optional)</label>
+      <input type="text" id="tags" name="tags" value="{{ values.tags }}" placeholder="robotics, ganymede">
+      <p class="field-hint">Comma-separated.</p>
+      {% if errors.tags %}<p class="field-error">{{ errors.tags }}</p>{% endif %}
+    </div>
+
+    <div class="form-actions">
+      <div class="action-row">
+        <button type="submit" name="form_action" value="save" class="button{% if state == 'published' %} button--primary{% endif %}">{{ "Save" if state in ("published", "submitted") else "Save draft" }}</button>
+        <button type="submit" class="button" formaction="{{ url }}/preview" formtarget="_blank">Preview</button>
+        {% if state != "published" %}
+          {% if is_admin %}
+            <button type="submit" name="form_action" value="publish" class="button button--primary" data-confirm="Publish this in the public gallery?">Save and publish</button>
+          {% elif invited %}
+            <button type="submit" name="form_action" value="submit" class="button button--primary">Save and submit</button>
+          {% endif %}
+        {% endif %}
+      </div>
+      {% if state != "published" and not is_admin and not invited %}
+        <p class="field-hint">Your invitation was withdrawn, so you can't submit this. Ask an admin.</p>
+      {% endif %}
+    </div>
+  </form>
+
+  {{ images.inline_remove_forms(url ~ "/images", csrf_token(), inline_images) }}
+  {{ images.primary_widget(url ~ "/images", csrf_token(), primary_image, past.title) }}
+</section>
+
+{% if state == "submitted" and is_admin and not is_owner %}
+  <section class="card form-card" id="send-back" aria-labelledby="send-back-title">
+    <h2 id="send-back-title">Ask for changes</h2>
+    <form method="post" action="{{ url }}/send-back" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+        <label for="note">What should they change?</label>
+        <textarea id="note" name="note" rows="3" required></textarea>
+        <p class="field-hint">They get this on Slack and on this page.</p>
+      </div>
+      <button type="submit" class="button">Send it back</button>
+    </form>
+  </section>
+{% endif %}
+
+<section class="card form-card" aria-label="Remove it">
+  <div class="action-row">
+    {% if state == "published" and is_admin %}
+      <form method="post" action="{{ url }}/unpublish" data-confirm="Take this out of the public gallery? It becomes a draft again.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="button">Take it out of the gallery</button>
+      </form>
+    {% endif %}
+    <form method="post" action="{{ url }}/delete" data-confirm="Delete this entry and its images for good?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="button button--danger">Delete it for good</button>
+    </form>
+  </div>
+</section>
+<script src="/static/js/screenshot-upload.js" defer></script>
+{% endif %}
+{% endblock %}

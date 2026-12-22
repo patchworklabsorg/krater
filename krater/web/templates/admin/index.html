@@ -15,6 +15,7 @@
     <a class="button" href="/admin/live">Live compute</a>
     <a class="button" href="/admin/images">Images</a>
     <a class="button" href="/admin/archives">Result archive</a>
+    <a class="button" href="/admin/gallery">Past projects</a>
     <a class="button" href="/admin/funders/ospool">Share with OSPool</a>
     <a class="button" href="/admin/compute">Compute settings</a>
   </div>
@@ -215,6 +216,10 @@
 
 <section class="card form-card" id="gallery" aria-labelledby="gallery-heading">
   <h2 id="gallery-heading">Public gallery</h2>
+  <p>
+    <a href="/admin/gallery">Projects from before Krater</a>: add them, or invite the people who built them to.
+    {% if past_waiting %}<span class="badge badge--info">{{ past_waiting }} waiting for you</span>{% endif %}
+  </p>
   <p class="muted">
     The gallery lists who built each completed project, by the names Weave has for them. For anyone under 18, or whose
     age Weave doesn't say, it shows:

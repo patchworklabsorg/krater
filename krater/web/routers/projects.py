@@ -2472,7 +2472,8 @@ def _gallery_preview(
         request,
         "gallery/preview.html",
         {
-            "project": project,
+            "back_url": f"/projects/{project.id}/edit",
+            "published_when": "once its completion is approved",
             "unsaved": unsaved,
             "title": values["title"].strip(),
             "summary": draft.summary,

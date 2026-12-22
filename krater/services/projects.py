@@ -146,7 +146,7 @@ def _lock_project(session: Session, project: Project) -> Project:
 MAX_URL_LENGTH = 2048
 
 
-def _clean_url(field: str, value: str | None) -> str | None:
+def clean_url(field: str, value: str | None) -> str | None:
     """Validate a user-supplied link that will be rendered as an `href`, including on the public gallery.
 
     Only absolute http(s) URLs are allowed: anything else (`javascript:`, `data:`, relative paths) would let a
@@ -178,13 +178,13 @@ MAX_LINKS = 10
 
 
 def clean_links(values: list[str]) -> list[str]:
-    """The revision's other links: each one checked like `_clean_url`, blanks and repeats dropped, in order, at most
+    """The revision's other links: each one checked like `clean_url`, blanks and repeats dropped, in order, at most
     `MAX_LINKS`. `ValidationFailed` keyed `links` names the first bad one."""
     private_keys.refuse({"links": values})  # before the message below, which quotes the line it refuses
     links: list[str] = []
     for value in values:
         try:
-            url = _clean_url("links", value)
+            url = clean_url("links", value)
         except ValidationFailed as exc:
             message = exc.errors["links"]
             if message.startswith("Enter a full"):
@@ -203,7 +203,7 @@ def link_errors(**links: str | None) -> dict[str, str]:
     errors: dict[str, str] = {}
     for field, value in links.items():
         try:
-            _clean_url(field, value)
+            clean_url(field, value)
         except ValidationFailed as exc:
             errors.update(exc.errors)
     return errors
@@ -229,7 +229,7 @@ def create_project(
         raise NotAllowed("Only Ganymede members may create a project.")
 
     private_keys.refuse({"title": title, "write_up": write_up})  # `update_draft` checks the rest
-    repo_url = _clean_url("repo_url", repo_url)
+    repo_url = clean_url("repo_url", repo_url)
     project = Project(title=title, submitter_id=actor.user.id, status=ProjectStatus.DRAFT, repo_url=repo_url)
     session.add(project)
     session.flush()
@@ -428,7 +428,7 @@ def apply_answers(
     if title is not None:
         project.title = title
     if repo_url is not None:
-        project.repo_url = _clean_url("repo_url", repo_url)
+        project.repo_url = clean_url("repo_url", repo_url)
     if affiliation is not None and affiliation not in AFFILIATIONS:
         raise ValidationFailed({"affiliation": "Choose one of the answers."})
     for field, value in (
@@ -469,7 +469,7 @@ def apply_answers(
         if value is not ...:
             setattr(revision, field, value)
     if demo_url is not None:
-        revision.demo_url = _clean_url("demo_url", demo_url)
+        revision.demo_url = clean_url("demo_url", demo_url)
     if links is not None:
         revision.links = clean_links(links)
     if screenshot_keys is not None:
