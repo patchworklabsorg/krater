@@ -177,7 +177,8 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | **Delivery to Quilt** | Whether budget and submission events have reached Quilt, Patchwork's finance system, with retry and dismiss for any it refused |
 
 Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
-stop a submit now: missing answers, Slack, demographics, a repository Krater can't read), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
+stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
+to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
 (`/admin/images`, every image members used, and inspecting one), the funder page (a
 button at the top of `/admin`) and **Compute settings** (`/admin/compute`).
 
@@ -296,7 +297,7 @@ failure of the last 24 hours, kept for 14 days. It covers:
 
 - a background task that keeps failing: the compute scheduler, spend reconciliation, cleaning up unfinished uploads,
   recording Vast's prices, releasing held grants, syncing admins' SSH keys to boxes, importing partner-grant usage, delivery
-  to Quilt, archiving in Stash, and Slack tasks;
+  to Quilt, archiving in Stash, Slack tasks, and draft reminders;
 - Quilt's outbox backing up;
 - Stash archive requests backing up;
 - prices not refreshed;

@@ -17,7 +17,8 @@ changes nothing and locks nothing, and the submit still checks everything again.
 - **The repository** is the one item that calls out (Stash, 20 checks a minute): the page never waits on it. It is
   `None` until asked, and the page loads it afterwards (`repository_item`), failing open as the submit does.
 
-`checklist` is the one function: the admin list of drafts (`krater.services.drafts`) uses it too.
+`checklist` is the one function: the admin list of drafts (`krater.services.drafts`) and the
+reminder message (`krater.services.draft_reminders`) use it too.
 """
 
 from __future__ import annotations

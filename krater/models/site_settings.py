@@ -1,5 +1,6 @@
 """Site-wide settings that aren't compute policy: one row (`id = 1`), seeded by its migration. Admins change them
-on `/admin`; `krater.services.site_settings` owns the changes, and every change writes an `AuditEvent`."""
+on `/admin` and `/admin/drafts`; `krater.services.site_settings` owns the changes, and every change writes an
+`AuditEvent`."""
 
 from __future__ import annotations
 
@@ -29,6 +30,14 @@ class SiteSettings(Base):
         default=GalleryMinorNames.FIRST,
         server_default=GalleryMinorNames.FIRST.value,
     )
+    # The weekly message to a team whose draft waits (`krater.services.draft_reminders`). Off until an admin turns it
+    # on.
+    draft_reminders_enabled: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+    # How long nobody saved the draft before its first reminder, and the most reminders one draft gets.
+    draft_reminder_idle_days: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=7, server_default="7")
+    draft_reminder_max: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=3, server_default="3")
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

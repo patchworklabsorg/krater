@@ -31,14 +31,14 @@ def admin(make_actor) -> Actor:
 @pytest.fixture
 def lead(make_actor, weave: StubWeaveClient) -> Actor:
     actor = make_actor(groups=frozenset({GROUP_MEMBER}), display_name="Ada Lead", slack_user_id="U100")
-    say(weave, actor, slack_member=True, demographics_answered=True)
+    say(weave, actor, slack_id="U100", slack_member=True, demographics_answered=True)
     return actor
 
 
 @pytest.fixture
 def builder(make_actor, weave: StubWeaveClient) -> Actor:
     actor = make_actor(groups=frozenset({GROUP_MEMBER}), display_name="Bea Builder", slack_user_id="U101")
-    say(weave, actor, slack_member=True, demographics_answered=True)
+    say(weave, actor, slack_id="U101", slack_member=True, demographics_answered=True)
     return actor
 
 

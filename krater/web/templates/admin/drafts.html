@@ -33,7 +33,7 @@
 
 <p class="muted">
   One team member who passes the Slack and demographics checks can submit for the whole team. This page doesn't ask
-  Slack or GitHub: a repository shows the last answer Krater got, when the team looked at its draft, or
+  Slack or GitHub: a repository shows the last answer Krater got, when the team looked at its draft or a reminder went out, or
   &ldquo;not checked&rdquo;. Submitting checks everything again.
 </p>
 
@@ -47,6 +47,7 @@
           <th scope="col">Submit</th>
           <th scope="col">Application</th>
           <th scope="col">Team</th>
+          <th scope="col">Reminders</th>
         </tr>
       </thead>
       <tbody>
@@ -86,6 +87,13 @@
                 </div>
               {% endfor %}
             </td>
+            <td class="nowrap">
+              {% set reminders = sent.get(row.draft.id) %}
+              {% if reminders %}
+                {{ reminders.count }}, last {{ reminders.last_at.strftime("%Y-%m-%d") }}
+                {% if not reminders.delivered %}<span class="cell-sub">Slack took no message</span>{% endif %}
+              {% else %}None{% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>
@@ -101,4 +109,46 @@
 {% else %}
   <div class="empty-state"><p>No drafts are waiting.</p></div>
 {% endif %}
+
+<section class="card form-card" id="reminders" aria-labelledby="reminders-heading">
+  <div class="card-head">
+    <h2 id="reminders-heading">Weekly reminders</h2>
+    {% if settings.draft_reminders_enabled %}<span class="badge badge--good">On</span>
+    {% else %}<span class="badge badge--info">Off</span>{% endif %}
+  </div>
+  <p class="muted">
+    Krater can send each member of these teams a Slack message about their draft, with what stops their submit. A
+    project gets at most one a week, on weekdays, and they stop when the draft is submitted or withdrawn.
+    {{ due }} draft{{ "s" if due != 1 }} {{ "are" if due != 1 else "is" }} due for one now, sent to at most
+    {{ per_run }} teams an hour.
+  </p>
+  <h3>What they read</h3>
+  <blockquote class="notice">
+    {% for part in preview %}<p>{{ part | nl2br }}</p>{% endfor %}
+  </blockquote>
+  <form method="post" action="/admin/drafts/reminders" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label class="choice">
+        <input type="checkbox" name="enabled" value="yes" {% if settings.draft_reminders_enabled %}checked{% endif %}>
+        <span>Send the reminders</span>
+      </label>
+    </div>
+    <div class="field">
+      <label for="idle-days">Days without a save before the first one</label>
+      <input type="number" id="idle-days" name="idle_days" value="{{ settings.draft_reminder_idle_days }}" min="{{ idle_days_bounds[0] }}" max="{{ idle_days_bounds[-1] }}" required>
+    </div>
+    <div class="field">
+      <label for="reminder-max">Most reminders for one draft</label>
+      <input type="number" id="reminder-max" name="maximum" value="{{ settings.draft_reminder_max }}" min="{{ max_bounds[0] }}" max="{{ max_bounds[-1] }}" required>
+    </div>
+    <div class="field">
+      <label for="reminders-reason">Reason (required)</label>
+      <input type="text" id="reminders-reason" name="reason">
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Save</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

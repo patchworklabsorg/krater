@@ -13,6 +13,7 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 from krater.config import Settings
 from krater.slack.errors import SlackRequestFailedError, SlackUnavailableError
 from krater.slack.live import LiveSlackClient
+from tests.slack.fake_server import DROP, fake_slack_server
 
 
 class _InviteWebClient:
@@ -170,3 +171,46 @@ def test_someone_already_out_of_the_channel_or_slack_is_fine(code: str) -> None:
 def test_a_refused_kick_raises() -> None:
     with pytest.raises(SlackRequestFailedError):
         _client(_KickWebClient(_api_error("restricted_action"))).remove_user("C1", "U1")  # type: ignore[arg-type]
+
+
+# -- A message that must never arrive twice, through the real `slack_sdk` client -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "refused"),
+    [
+        ((200, {"ok": False, "error": "user_not_found"}), "user_not_found", True),
+        ((200, {"ok": False, "error": "token_revoked"}), "token_revoked", True),
+        ((429, {"ok": False, "error": "ratelimited"}), "ratelimited", True),
+        ((429, "slow down"), None, True),
+        ((200, {"ok": False, "error": "internal_error"}), "internal_error", False),
+        ((503, {"ok": False, "error": "service_unavailable"}), "service_unavailable", False),
+        ((503, "<html>Service Unavailable</html>"), None, False),
+        ((200, "<html>Sign in to the network</html>"), None, False),
+    ],
+)
+def test_a_failed_post_says_whether_slack_clearly_refused_it(answer, code: str | None, refused: bool) -> None:
+    with fake_slack_server() as server:
+        server.answer = answer
+
+        with pytest.raises(SlackRequestFailedError) as failed:
+            server.client.post_message_once("U1", blocks=[], text="Hi")
+
+        assert (failed.value.code, failed.value.refused) == (code, refused)
+        assert str(failed.value).startswith(f"chat.postMessage failed: {code or 'Received a response'}")
+        assert server.calls == ["U1"]
+
+
+def test_a_dropped_connection_never_sends_it_again() -> None:
+    with fake_slack_server() as server:
+        server.answer = DROP
+
+        with pytest.raises(SlackUnavailableError):
+            server.client.post_message_once("U1", blocks=[], text="Hi")
+
+        assert server.calls == ["U1"]
+
+
+def test_a_post_that_works_returns_its_ts() -> None:
+    with fake_slack_server() as server:
+        assert server.client.post_message_once("U1", blocks=[], text="Hi") == "1.0"

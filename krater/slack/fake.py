@@ -64,6 +64,9 @@ class FakeSlackClient:
         self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
         return ts
 
+    def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+        return self.post_message(channel_id, blocks=blocks, text=text)
+
     def update_message(self, channel_id: str, ts: str, *, blocks: list[dict], text: str) -> None:
         self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
 
