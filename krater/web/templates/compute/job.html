@@ -171,7 +171,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if not job.is_active %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
