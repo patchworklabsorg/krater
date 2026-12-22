@@ -4,18 +4,20 @@ Every call that's meant to be idempotent (`create_channel`, `invite_users`, `arc
 the Slack error code that means "already in the state we wanted" as success, per `docs/SPEC.md`
 ("Invites and posts must be safe to retry: `already_in_channel` counts as success...").
 
-`SlackApiError` (Slack understood the request but it failed) and the broader `SlackClientError` (a
-network/transport problem, e.g. `SlackRequestError`) are handled separately -- `SlackApiError` is
-itself a `SlackClientError`, so it's always caught first.
+`SlackApiError` (Slack understood the request but it failed) and `_NETWORK_ERRORS` (a network/transport
+problem) are handled separately -- `SlackApiError` is itself a `SlackClientError`, so it's always caught
+first.
 """
 
 from __future__ import annotations
 
 import logging
 from http.client import HTTPException
+from urllib.error import URLError
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError, SlackClientError
+from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
 from slack_sdk.webhook import WebhookClient
 
 from krater.config import Settings
@@ -23,6 +25,9 @@ from krater.slack.errors import SlackChannelMissingError, SlackRequestFailedErro
 from krater.slack.types import SlackUserInfo
 
 logger = logging.getLogger(__name__)
+
+#: No answer from Slack. The SDK passes `urllib`'s own errors on as they are, so its `SlackClientError` isn't enough.
+_NETWORK_ERRORS = (SlackClientError, OSError, HTTPException)
 
 #: `conversations.invite`/`conversations.archive` error codes that mean "already done" -- treated as
 #: success so a retried job (or a channel someone joined manually in between) doesn't fail.
@@ -107,7 +112,7 @@ class LiveSlackClient:
                         # A channel Krater can't see has the name: an archived one, or one its app was removed from.
                         continue
                 raise _request_failed("conversations.create", exc) from exc
-            except SlackClientError as exc:
+            except _NETWORK_ERRORS as exc:
                 raise _unavailable("conversations.create", exc) from exc
             return response["channel"]["id"]
         raise AssertionError("unreachable: the last attempt returns or raises")
@@ -124,7 +129,7 @@ class LiveSlackClient:
                 )
             except SlackApiError as exc:
                 raise _request_failed("conversations.list", exc) from exc
-            except SlackClientError as exc:
+            except _NETWORK_ERRORS as exc:
                 raise _unavailable("conversations.list", exc) from exc
             for channel in response.get("channels", []):
                 if channel.get("name") == name:
@@ -152,7 +157,7 @@ class LiveSlackClient:
             skipped = {user: code for user, code in failures.items() if code not in _ALREADY_IN_CHANNEL_ERRORS}
             if skipped:
                 logger.warning("Slack wouldn't invite %s to channel %s; invited everyone else", skipped, channel_id)
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("conversations.invite", exc) from exc
 
     def remove_user(self, channel_id: str, slack_user_id: str) -> None:
@@ -162,7 +167,7 @@ class LiveSlackClient:
             if _slack_error_code(exc) in _NOT_IN_CHANNEL_ERRORS:
                 return
             raise _request_failed("conversations.kick", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("conversations.kick", exc) from exc
 
     def archive_channel(self, channel_id: str) -> None:
@@ -172,7 +177,7 @@ class LiveSlackClient:
             if _slack_error_code(exc) in _ALREADY_ARCHIVED_ERRORS:
                 return
             raise _request_failed("conversations.archive", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("conversations.archive", exc) from exc
 
     # -- Messages --------------------------------------------------------------------------------------
@@ -182,18 +187,20 @@ class LiveSlackClient:
             response = self._client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
         except SlackApiError as exc:
             raise _request_failed("chat.postMessage", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("chat.postMessage", exc) from exc
         return response["ts"]
 
     def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
-        # `slack_sdk` sends a request again by itself when the connection drops, even if Slack already took it.
-        client = WebClient(token=self._client.token, base_url=self._client.base_url, retry_handlers=[])
+        # By default `slack_sdk` also sends a request again when the connection drops, even if Slack already took it.
+        # `urllib` raises `URLError` only for a request that never went out whole (no DNS, no connection).
+        never_sent = ConnectionErrorRetryHandler(error_types=[URLError])
+        client = WebClient(token=self._client.token, base_url=self._client.base_url, retry_handlers=[never_sent])
         try:
             response = client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
         except SlackApiError as exc:
             raise _request_failed("chat.postMessage", exc) from exc
-        except (SlackClientError, OSError, HTTPException) as exc:  # the SDK passes network errors on as they are
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("chat.postMessage", exc) from exc
         return response["ts"]
 
@@ -202,7 +209,7 @@ class LiveSlackClient:
             self._client.chat_update(channel=channel_id, ts=ts, blocks=blocks, text=text)
         except SlackApiError as exc:
             raise _request_failed("chat.update", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("chat.update", exc) from exc
 
     def open_view(self, trigger_id: str, view: dict) -> None:
@@ -210,13 +217,13 @@ class LiveSlackClient:
             self._client.views_open(trigger_id=trigger_id, view=view)
         except SlackApiError as exc:
             raise _request_failed("views.open", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("views.open", exc) from exc
 
     def post_ephemeral_via_response_url(self, response_url: str, text: str) -> None:
         try:
             response = WebhookClient(response_url).send(text=text, response_type="ephemeral")
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("response_url", exc) from exc
         if response.status_code >= 400:
             raise SlackRequestFailedError(f"response_url post failed: {response.status_code} {response.body}")
@@ -230,7 +237,7 @@ class LiveSlackClient:
             if _slack_error_code(exc) == "user_not_found":
                 return None
             raise _request_failed("users.info", exc) from exc
-        except SlackClientError as exc:
+        except _NETWORK_ERRORS as exc:
             raise _unavailable("users.info", exc) from exc
         user = response["user"]
         return SlackUserInfo(

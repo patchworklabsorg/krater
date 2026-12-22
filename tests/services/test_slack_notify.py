@@ -4,13 +4,14 @@ invites, idempotency, decision updates, admin overrides, archiving and the perio
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.orm import Session
 
 from krater.models import (
     AuditEvent,
+    ComputeSettings,
     FundingHold,
     ProjectRevision,
     ProjectStatus,
@@ -18,9 +19,9 @@ from krater.models import (
     ReviewSource,
     RevisionOutcome,
 )
-from krater.services import grants, projects, slack_notify
+from krater.services import compute_halt, grants, projects, slack_notify
 from krater.services.actor import GROUP_MEMBER, GROUP_REVIEWER, Actor
-from krater.slack.errors import SlackRequestFailedError
+from krater.slack.errors import SlackRequestFailedError, SlackUnavailableError
 from krater.slack.fake import FakeSlackClient
 from krater.weave import StubWeaveClient, WeaveUnavailableError
 from tests.factories import new_project
@@ -1253,3 +1254,90 @@ def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
     slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     assert "Outcome" in str(slack_client.messages[(channel_id, revision.slack_team_message_ts)]["blocks"])
+
+
+class _DropsSlack(FakeSlackClient):
+    """Loses the connection for each message to a channel in `dropped`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dropped: set[str] = set()
+
+    def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+        if channel_id in self.dropped:
+            raise SlackUnavailableError("could not reach Slack for chat.postMessage")
+        return super().post_message(channel_id, blocks=blocks, text=text)
+
+    def to(self, channel_id: str) -> int:
+        return sum(1 for channel, _ts in self.messages if channel == channel_id)
+
+
+@pytest.mark.parametrize("notices", ["budget", "box", "job ended"])
+def test_a_connection_lost_mid_run_doesnt_post_the_earlier_notices_again(
+    db_session: Session, member: Actor, make_actor, weave: StubWeaveClient, notices: str
+) -> None:
+    from krater.services.compute_jobs import AUDIT_BOX_STOPPED, AUDIT_JOB_ENDED
+
+    slack_client = _DropsSlack()
+    action = {"budget": slack_notify.AUDIT_BUDGET_WARNING, "box": AUDIT_BOX_STOPPED, "job ended": AUDIT_JOB_ENDED}
+    compute_halt.current(db_session)  # makes the settings row
+    db_session.get(ComputeSettings, 1).dm_job_endings = slack_notify.DM_ALWAYS
+    channels = []
+    for minutes, name in ((2, "first"), (1, "second")):
+        owner = make_actor(slack_user_id=f"U_{name}")
+        project = new_project(db_session, member, title=name, write_up="w", budget_requested_cents=5000)
+        project.slack_channel_id = slack_client.create_channel(name)
+        channels.append(f"U_{name}" if notices == "job ended" else project.slack_channel_id)
+        payload = {"job_id": "j", "job_name": name, "owner_id": str(owner.user.id), "state": "failed", "reason": "r"}
+        payload |= {"ceiling_cents": 5000, "spend_cents": 4000, "percent": 80.0, "destroy_after_hours": 24}
+        at = datetime.now(UTC) - timedelta(minutes=minutes)
+        db_session.add(AuditEvent(action=action[notices], project_id=project.id, payload=payload, created_at=at))
+    db_session.commit()
+    first, second = channels
+    slack_client.dropped = {second}
+
+    assert len(slack_notify.reconcile(db_session, slack_client, weave)) >= 1
+    assert (slack_client.to(first), slack_client.to(second)) == (1, 0)
+    slack_client.dropped = set()
+    assert slack_notify.reconcile(db_session, slack_client, weave) == []
+
+    assert (slack_client.to(first), slack_client.to(second)) == (1, 1)
+
+
+def test_a_held_grant_dm_that_fails_doesnt_post_the_channels_notice_again(
+    db_session: Session, member: Actor, make_actor, weave: StubWeaveClient
+) -> None:
+    waiting = make_actor(slack_user_id="U_WAITING")
+    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
+    slack_client = _DropsSlack()
+    slack_client.dropped = {"U_WAITING"}
+    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
+    payload = {"amount_cents": 5000, "waiting_on": [waiting.user.weave_sub]}
+    db_session.add(AuditEvent(action=grants.AUDIT_GRANT_HELD, project_id=project.id, payload=payload))
+    db_session.commit()
+
+    assert slack_notify.reconcile(db_session, slack_client, weave) == []
+    assert slack_notify.reconcile(db_session, slack_client, weave) == []
+
+    assert slack_client.to(project.slack_channel_id) == 1
+
+
+def test_what_is_worse_twice_than_missing_is_sent_once(
+    db_session: Session, member: Actor, weave: StubWeaveClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review message is sent again after a dropped connection, since nobody can review without it. The team's
+    notice and the feed line are not."""
+    slack_client = FakeSlackClient()
+    sent_once = []
+
+    def once(channel_id, *, blocks, text):
+        sent_once.append(channel_id)
+        return FakeSlackClient.post_message(slack_client, channel_id, blocks=blocks, text=text)
+
+    monkeypatch.setattr(slack_client, "post_message_once", once)
+    revision = _submitted_minutes_ago(db_session, member, 30)
+
+    slack_notify.notify_revision_submitted(db_session, slack_client, weave, revision=revision, feed_channel_id="C_FEED")
+
+    assert sent_once == [revision.project.slack_channel_id, "C_FEED"]
+    assert len(slack_client.messages) == 3
