@@ -2128,7 +2128,8 @@ def test_inputs_already_uploaded_arent_read_again(http, fake, tmp_path) -> None:
     _login(http, [])
     data = tmp_path / "data"
     data.mkdir()
-    (data / "old.pem").write_text(_private_key())
+    # Bytes: on Windows, text mode writes \r\n, and the size would no longer match the uploaded file's.
+    (data / "old.pem").write_bytes(_private_key().encode())
     (data / "z.csv").write_bytes(b"1,2\n")
     fake.inputs = {"data/old.pem": len(_private_key())}
 

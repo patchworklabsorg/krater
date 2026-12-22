@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -152,6 +153,7 @@ def test_only_a_worker_with_both_egress_settings_builds(monkeypatch, run_next, e
     assert report.called is not builds
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 def test_a_guarded_worker_proves_it_before_a_build(monkeypatch, run_next, tmp_path: Path) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", True)
     monkeypatch.setattr(get_settings(), "compute_image_egress_proxy", PROXY)
@@ -195,6 +197,7 @@ def test_a_worker_that_stops_during_a_copy_starts_no_build(run_next) -> None:
     run_next.assert_not_called()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 def test_a_run_that_finds_the_work_folder_in_use_does_nothing(monkeypatch, run_next, tmp_path: Path) -> None:
     # The running build's worker looked dead, so its job's lock was freed.
     monkeypatch.setattr(get_settings(), "compute_image_work_dir", str(tmp_path))
@@ -235,6 +238,7 @@ def test_the_import_worker_runs_until_told_to_stop_and_queues_nothing() -> None:
     assert beat.await_count > 1 and not worker.broke and jobs == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 @pytest.mark.parametrize("broke", [False, True])
 def test_the_import_worker_clears_its_folder_at_start_and_exits_with_an_error_if_it_broke(
     monkeypatch, tmp_path: Path, broke: bool

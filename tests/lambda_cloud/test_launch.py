@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from decimal import Decimal
@@ -89,6 +90,7 @@ def test_the_script_is_valid_sh() -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the script is a Linux machine's, with Linux paths")
 def test_a_private_image_is_pulled_with_a_login_that_isnt_kept(tmp_path) -> None:
     """Runs the pull part of the script with a stand-in `docker` that records its arguments and standard input."""
     login = ImageLogin("krater.example.org", "abc", "kpull_secret")

@@ -45,6 +45,12 @@ ADMIN_SUB = "PWLADMINONE"
 NO_ROLE_SUB = "PWLNOROLE"
 
 
+def pytest_make_parametrize_id(config, val, argname: str) -> str | None:
+    """A short name for a test of a long text: pytest puts the name in an environment variable, and Windows takes only
+    32,767 characters there."""
+    return f"{argname}-of-{len(val)}" if isinstance(val, str | bytes) and len(val) > 1000 else None
+
+
 @pytest.fixture(scope="session")
 def engine() -> Generator[Engine, None, None]:
     """The test database's engine, migrated to `head` once for the whole test session."""

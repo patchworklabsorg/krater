@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
 import socket
 import ssl
 import threading
@@ -856,6 +857,7 @@ def test_a_layer_comes_through_the_egress_proxy(any_certificate, certificate, tm
     assert asked == [("93.184.216.34", 443)]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="on Windows, shutting a socket down doesn't wake its reader")
 def test_a_layer_through_the_egress_proxy_ends_at_its_deadline_too(any_certificate, certificate, tmp_path) -> None:
     # No bytes after the headers: only the timer that shuts the connection down can end it this soon.
     began = time.monotonic()

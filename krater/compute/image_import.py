@@ -19,7 +19,6 @@ tool; tests use `FakeBuilder`. Only the worker runs this. For a provider that pu
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import logging
 import os
@@ -413,6 +412,10 @@ def require_private(store: ObjectStore) -> None:
 def work_folder(work_dir: str) -> Iterator[None]:
     """Hold the work folder for a whole run, and start it with nothing left from builds that were cut off. The system
     frees the lock when the process ends, however it ends."""
+    # Imported here: `fcntl` is Unix-only, and the portal imports this module too. A build runs only on Linux, but the
+    # portal and its tests must start on a Windows machine.
+    import fcntl
+
     with open(os.path.join(work_dir, WORK_LOCK), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

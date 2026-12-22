@@ -202,7 +202,8 @@ def test_a_private_address_or_a_bad_port_is_never_connected_to() -> None:
     assert probed == []
 
 
-def test_the_probe_tells_open_from_refused() -> None:
+def test_the_probe_tells_open_from_refused(monkeypatch) -> None:
+    monkeypatch.setattr(ssh_reach, "CONNECT_TIMEOUT_SECONDS", 10)  # Windows takes 2 seconds to say refused
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen()
