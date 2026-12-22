@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
@@ -16,8 +17,10 @@ from krater.models import (
     ComputeJobState,
     DefinitionBuild,
     DefinitionFile,
+    ImageCopy,
     ImageImport,
     ImageInspection,
+    ImageScan,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import FakeRegistry, HistoryStep, ImageDetails, get_registry
@@ -288,3 +291,123 @@ def test_try_again_asks_weave_and_needs_the_csrf_token(client, login_as, failed_
     assert _retry(client, failed_import, csrf=csrf).status_code == 403
     db_session.refresh(failed_import)
     assert failed_import.state == IMPORT_FAILED
+
+
+# -- Scans ---------------------------------------------------------------------------------------------------------
+
+FOUND = {"id": "CVE-2026-1", "severity": "CRITICAL", "package": "<b>torch</b>", "installed": "1.0", "fixed": "2.0"}
+
+
+@pytest.fixture
+def scan(job, db_session, monkeypatch) -> ImageScan:
+    """A blocked scan of `job`'s image."""
+    monkeypatch.setattr(get_settings(), "compute_image_scans", True)
+    at = datetime(2026, 12, 22, 9, 30, tzinfo=UTC)
+    job.image_copy = ImageCopy(
+        project_id=job.project_id, source_digest=DIGEST, source_image=IMAGE, state=IMPORT_FAILED, created_at=at
+    )
+    row = ImageScan(
+        project_id=job.project_id, digest=DIGEST, created_at=at, scanned_at=at, scanner="Trivy 0.77.0",
+        secrets=[{"type": "jwt-token", "title": "JWT token", "path": "/<script>x"}],
+        vulnerabilities=[FOUND], blocked="vulnerability",
+    )  # fmt: skip
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+def _allow(client, row, *, csrf=None, reason="No part of it runs."):
+    csrf = csrf or get_csrf_token(client.get("/admin/images").text)
+    data = {"csrf_token": csrf, "seen": row.scanned_at.isoformat(), "reason": reason}
+    return client.post(f"/admin/images/scans/{row.id}/allow", data=data, follow_redirects=False)
+
+
+def test_the_pages_show_what_a_scan_found_as_text(client, login_as, job, scan, monkeypatch) -> None:
+    job_page = f"/projects/{job.project_id}/compute/{job.id}"
+    login_as(ADMIN_SUB)
+    for page in (client.get("/admin/images").text, client.get(job_page).text):
+        assert "JWT token: <code" in page and "/&lt;script&gt;x" in page
+        assert "&lt;b&gt;torch&lt;/b&gt;" in page and "CVE-2026-1, critical" in page
+        assert "<b>torch" not in page and "<script>x" not in page
+    login_as(MEMBER_SUB)
+    page = client.get(job_page).text
+    assert "Image scan" in page and "/allow" not in page
+    monkeypatch.setattr(get_settings(), "compute_image_scans", False)
+    assert "Image scan" not in client.get(job_page).text
+
+
+def test_with_scans_off_there_is_no_section_and_no_query(client, login_as, scan, db_session, monkeypatch) -> None:
+    login_as(ADMIN_SUB)
+    assert 'id="scans"' in client.get("/admin/images").text
+    csrf = get_csrf_token(client.get("/admin/images").text)
+    monkeypatch.setattr(get_settings(), "compute_image_scans", False)
+    asked = []
+    listen = (db_session.get_bind(), "before_cursor_execute", lambda *args: asked.append(args[2]))
+    sa.event.listen(*listen)
+    page = client.get("/admin/images").text
+    sa.event.remove(*listen)
+    assert 'id="scans"' not in page and "IMAGE_SCANS" not in page
+    assert asked and not any("image_scans" in each for each in asked)
+    assert _allow(client, scan, csrf=csrf).status_code == 404
+
+
+def test_the_button_says_how_much_it_allows(client, login_as, scan, db_session) -> None:
+    scan.vulnerabilities = [FOUND | {"id": f"CVE-{n}"} for n in range(120)]
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/images").text
+    assert "Allow all 120 vulnerabilities that stop jobs" in page and page.count("CVE-119,") == 1
+
+
+def test_the_scans_have_pages(client, login_as, scan, db_session, monkeypatch) -> None:
+    monkeypatch.setattr("krater.services.image_scans.PAGE_SIZE", 1)
+    db_session.add(ImageScan(project_id=scan.project_id, digest="sha256:other", created_at=scan.created_at))
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    first, second = client.get("/admin/images").text, client.get("/admin/images?scans=2").text
+    assert f"scan-{scan.id}" in first and 'href="/admin/images?scans=2#scans"' in first
+    assert f"scan-{scan.id}" not in second and "sha256:other" in second
+    assert "/admin/images?scans=3#scans" not in second
+    assert client.get("/admin/images?scans=-1").status_code == 200
+
+
+def test_an_admin_allows_an_image_with_a_reason(client, login_as, scan, db_session) -> None:
+    login_as(ADMIN_SUB)
+    assert _allow(client, scan, reason=" ").status_code == 303
+    assert "Say why jobs may run" in client.get("/admin/images").text
+    response = _allow(client, scan)
+    assert response.headers["location"] == f"/admin/images?scans=1#scan-{scan.id}"
+    db_session.refresh(scan)
+    assert scan.blocked is None and scan.allowed == ["CVE-2026-1 <b>torch</b>"]
+    page = client.get("/admin/images").text
+    assert "No part of it runs." in page and f"/admin/images/scans/{scan.id}/allow" not in page
+    assert db_session.query(AuditEvent).filter_by(action="image_vulnerabilities_allowed").count() == 1
+
+
+def test_a_private_key_has_no_button_and_no_way_round(client, login_as, scan, db_session) -> None:
+    scan.blocked = "private_key"
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    assert f"/admin/images/scans/{scan.id}/allow" not in client.get("/admin/images").text
+    _allow(client, scan)
+    db_session.refresh(scan)
+    assert scan.blocked == "private_key"
+
+
+@pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
+def test_only_admins_allow_an_image(client, login_as, scan, db_session, sub) -> None:
+    login_as(sub)
+    csrf = get_csrf_token(client.get("/").text)
+    assert _allow(client, scan, csrf=csrf).status_code == 404
+    db_session.refresh(scan)
+    assert scan.blocked == "vulnerability"
+
+
+def test_allowing_asks_weave_and_needs_the_csrf_token(client, login_as, scan, db_session, weave_stub) -> None:
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(client.get("/admin/images").text)
+    assert _allow(client, scan, csrf="wrong").status_code == 403
+    weave_stub.set_active(ADMIN_SUB, False)
+    assert _allow(client, scan, csrf=csrf).status_code == 403
+    db_session.refresh(scan)
+    assert scan.blocked == "vulnerability"

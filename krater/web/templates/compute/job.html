@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_image_scan.html" as scan_view %}
 
 {% block title %}{{ job.name }}{% endblock %}
 
@@ -83,6 +84,22 @@
     </dd>
   </dl>
 </section>
+
+{% if image_scan %}
+<section class="card" id="image-scan" aria-labelledby="image-scan-head">
+  <div class="card-head">
+    <h2 id="image-scan-head">Image scan</h2>
+    {% set found = image_scan.secrets or image_scan.vulnerabilities %}
+    <span class="badge badge--{{ 'bad' if image_scan.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_scan.blocked else "Warnings" if found else "Nothing found" }}</span>
+  </div>
+  <p class="muted">
+    {{ image_scan.scanned_at.strftime("%Y-%m-%d %H:%M UTC") }}, with {{ image_scan.scanner }}.
+    {% if image_scan.allowed %}An admin allowed vulnerabilities of this image.{% endif %}
+    {% if found and not image_scan.blocked %}None of this stops a job.{% endif %}
+  </p>
+  {{ scan_view.findings(image_findings) }}
+</section>
+{% endif %}
 
 {% if costs.split_known and (job.spend_cents or costs.charged) %}
 <section class="card" id="costs" aria-labelledby="costs-head">

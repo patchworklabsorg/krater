@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute import image_scan
 from krater.compute import metrics as compute_metrics
 from krater.config import get_settings
 from krater.db import get_session
@@ -789,6 +790,9 @@ def job_page(
             log = compute_files.log_tail(store, actor, job=job)
         except StorageError:
             files_error = True
+    scan, image = None, image_scan.image_of(job)
+    if get_settings().compute_image_scans and image is not None:
+        scan = image_scan.find(db_session, image)
     return templates.TemplateResponse(
         request,
         "compute/job.html",
@@ -796,6 +800,8 @@ def job_page(
             "project": project,
             "job": job,
             "events": events,
+            "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
+            "image_findings": image_scan.for_page(scan) if scan is not None else None,
             "instance": instance,
             "box": box,
             "transfer_charged_cents": -(-sum(charged) // compute_jobs.MICROUSD_PER_CENT) if charged else None,

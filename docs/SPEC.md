@@ -795,7 +795,9 @@ That check is for display only: every `/admin` page still checks Weave fresh. Re
 - `/admin/live` lists the jobs and boxes queued or holding a machine on every project, each linked to its job page.
 
 **Container images.** `/admin/images` lists every image members have named, with the digest each machine got, and
-inspects one from its registry: its config and build history (`docs/compute/images.md`).
+inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found,
+and an admin who isn't on the team can allow an image whose vulnerabilities block it, with a reason. A private key blocks
+an image for everyone (`docs/compute/images.md`).
 
 **Admin SSH access to boxes.** Every Krater admin's SSH keys are on every box, next to the owner's, with nothing to
 request (Adam, 2026-11-08). Who is an admin comes from Weave: the worker copies Weave's admin list every five minutes,

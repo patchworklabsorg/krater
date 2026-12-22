@@ -74,6 +74,8 @@ RESCAN_PAUSE = timedelta(hours=1)
 FAILED_RETRY = timedelta(days=1)
 #: How many findings a job's reason names.
 NAMED = 3
+#: How many findings a page lists: of those that stop jobs, and of the others.
+LISTED_BLOCKING, LISTED_OTHERS = 500, 50
 #: Packages with nothing but the kernel's headers. Nothing runs them, and the machine has a kernel of its own.
 KERNEL_HEADERS = re.compile(r"linux-libc-dev(-.*)?|linux(-\w+)*-headers(-.*)?|kernel(-\w+)*-(headers|devel)(-.*)?")
 
@@ -166,9 +168,28 @@ def refusal(scan: ImageScan) -> str | None:
         ]
         return (
             f"The image has packages with known high or critical vulnerabilities that an update fixes: {_named(said)}. "
-            "Update them and push the image again."
+            "Update them and push the image again, or ask an admin to allow this one."
         )
     return None
+
+
+def for_page(scan: ImageScan) -> dict:
+    """What a page shows of `scan`: what stops jobs first, and how much it leaves out."""
+    stopping, others = fixable(scan), [each for each in scan.vulnerabilities if not blocks(each)]
+    allowed = [each for each in scan.vulnerabilities if blocks(each) and vulnerability_key(each) in scan.allowed]
+    rows = [(each, "yes") for each in stopping[:LISTED_BLOCKING]]
+    rows += ([(each, "allowed") for each in allowed] + [(each, "no") for each in others])[:LISTED_OTHERS]
+    secrets = [each for each in scan.secrets if not blocks(each)]
+    return {
+        "private_keys": keys(scan)[:LISTED_BLOCKING],
+        "secrets": secrets[:LISTED_OTHERS],
+        "more_secrets": len(keys(scan)[LISTED_BLOCKING:]) + len(secrets[LISTED_OTHERS:]),
+        "rows": rows,
+        "stopping": len(stopping),
+        "more_rows": len(scan.vulnerabilities) - len(rows),
+        "more_stopping": len(stopping[LISTED_BLOCKING:]),
+        "left_out": scan.left_out,
+    }
 
 
 def _named(items: list[str]) -> str:

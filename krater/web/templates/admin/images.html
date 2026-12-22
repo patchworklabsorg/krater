@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_image_scan.html" as scan_view %}
 
 {% block title %}Images{% endblock %}
 
@@ -98,6 +99,59 @@
     {% endif %}
   </div>
 </section>
+
+{% if scans_on %}
+<section aria-labelledby="scans">
+  <div class="section-head">
+    <h2 id="scans">Scans</h2>
+    <p>
+      What Krater found in the images it stores for jobs, blocked ones first. No job starts on a blocked image.
+    </p>
+  </div>
+  {% if scans %}
+    <div class="stack">
+      {% for scan, project, can_allow, found in scans %}
+        <section class="card" id="scan-{{ scan.id }}">
+          <div class="card-head">
+            <h3><code class="break">{{ scan.digest }}</code></h3>
+            {% if scan.blocked %}<span class="badge badge--bad">Blocked</span>
+            {% elif scan.scanned_at %}<span class="badge badge--good">Jobs may run</span>
+            {% else %}<span class="badge badge--info">Not scanned yet</span>{% endif %}
+          </div>
+          <dl class="details">
+            <dt>Project</dt><dd><a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a></dd>
+            {% if scan.scanned_at %}<dt>Scanned</dt><dd>{{ scan.scanned_at.strftime("%Y-%m-%d %H:%M UTC") }}, with {{ scan.scanner }}</dd>{% endif %}
+            {% if scan.attempts %}<dt>Failed tries since</dt><dd>{{ scan.attempts }}</dd>{% endif %}
+            {% if scan.error %}<dt>Last error</dt><dd>{{ scan.error }}</dd>{% endif %}
+            {% if scan.allowed_at %}<dt>Allowed</dt><dd>{{ scan.allowed_at.strftime("%Y-%m-%d %H:%M UTC") }}: {{ scan.allowed_reason }}</dd>{% endif %}
+          </dl>
+          {{ scan_view.findings(found) }}
+          {% if can_allow %}
+            <form method="post" action="/admin/images/scans/{{ scan.id }}/allow?scans={{ scans_page }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="seen" value="{{ scan.scanned_at.isoformat() }}">
+              <div class="field">
+                <label for="reason-{{ scan.id }}">Why jobs may run on it all the same (required)</label>
+                <textarea id="reason-{{ scan.id }}" name="reason" rows="2" required></textarea>
+              </div>
+              <div class="form-actions"><button type="submit" class="button">Allow {{ "all " ~ found.stopping ~ " vulnerabilities that stop jobs" if found.stopping > 1 else "the vulnerability that stops jobs" }}</button></div>
+            </form>
+          {% endif %}
+        </section>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state"><p>{{ "There are no more scans." if scans_page > 1 else "Krater hasn't scanned an image yet." }}</p></div>
+  {% endif %}
+  {% if scans_page > 1 or more_scans %}
+    <nav class="pager" aria-label="Pages of scans">
+      {% if scans_page > 1 %}<a href="/admin/images?scans={{ scans_page - 1 }}#scans">&larr; Previous</a>{% endif %}
+      <span class="muted">Page {{ scans_page }}</span>
+      {% if more_scans %}<a href="/admin/images?scans={{ scans_page + 1 }}#scans">Next &rarr;</a>{% endif %}
+    </nav>
+  {% endif %}
+</section>
+{% endif %}
 
 <section aria-labelledby="images-used">
   <div class="section-head"><h2 id="images-used">Images members use</h2></div>

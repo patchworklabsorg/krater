@@ -826,7 +826,7 @@ def test_the_rescan_finds_what_the_database_learned_later(db_session, submit, wo
     assert scan.vulnerabilities == [FIXABLE] and scan.blocked_later_at == worker.now
 
     said = ops_alerts._images_blocked(db_session, worker.settings, worker.now)
-    assert said.startswith("1 image(s)") and "`image_scans`" in said and "torch" not in said
+    assert said.startswith("1 image(s)") and "/admin/images#scans" in said and "torch" not in said
     assert ops_alerts._images_blocked(db_session, Settings(), worker.now) is None
     worker.now += timedelta(minutes=1)
     worker.schedule(fake)

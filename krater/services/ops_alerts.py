@@ -473,7 +473,7 @@ def _images_blocked(session: Session, settings: Settings, now: datetime) -> str 
         return None
     return (
         f"{blocked} image(s) that jobs ran, or could run, before. Running jobs go on, and new ones fail. What was "
-        "found is in `image_scans`."
+        f"found, and allowing it: {settings.base_url.rstrip('/')}/admin/images#scans"
     )
 
 

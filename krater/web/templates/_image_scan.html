@@ -1,0 +1,33 @@
+{# What a scan found (`image_scan.for_page`). The paths and names come from the image: plain ASCII, and escaped here like all text. #}
+{% macro findings(found) %}
+  {% if found.private_keys or found.secrets %}
+    <h3>Secrets</h3>
+    <ul>
+      {% for each in found.private_keys %}<li>{{ each.title }}, stops jobs: <code class="break">{{ each.path }}</code></li>{% endfor %}
+      {% for each in found.secrets %}<li>{{ each.title }}: <code class="break">{{ each.path }}</code></li>{% endfor %}
+      {% if found.more_secrets %}<li>and {{ found.more_secrets }} more</li>{% endif %}
+    </ul>
+    <p class="muted">Krater never shows or stores the secret itself. Take each one that is yours out of the image, replace it with a new one, and give it to jobs as a project secret.</p>
+  {% endif %}
+  {% if found.rows %}
+    <h3>Known high and critical vulnerabilities</h3>
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Fixed in</th><th scope="col">Vulnerability</th><th scope="col">Stops jobs</th></tr></thead>
+        <tbody>
+          {% for each, stops in found.rows %}
+            <tr>
+              <td><code class="break">{{ each.package }}</code></td>
+              <td><code class="break">{{ each.installed }}</code></td>
+              <td>{% if each.fixed %}<code class="break">{{ each.fixed }}</code>{% else %}<span class="muted">no fix yet</span>{% endif %}</td>
+              <td>{{ each.id }}, {{ each.severity | lower }}</td>
+              <td>{{ stops }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted">{{ found.stopping }} stop jobs.{% if found.more_rows %} {{ found.more_rows }} more aren't listed here{% if found.more_stopping %}, and {{ found.more_stopping }} of those stop jobs{% endif %}.{% endif %}</p>
+  {% endif %}
+  {% if found.left_out %}<p class="muted">The scan found {{ found.left_out }} more that stop nothing. Krater doesn't keep them.</p>{% endif %}
+{% endmacro %}

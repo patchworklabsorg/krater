@@ -111,12 +111,25 @@ it compacts a volume.
 ## "Job images wait for room in the storage"
 
 Images stop before the store is full, so running jobs still save their work, but jobs whose image isn't stored yet
-wait. The sizes are in `image_imports.error` and `image_copies.error`.
+wait. The sizes are in `image_imports.error` and `image_copies.error`. With image scans on, it can also be a stored image
+that the import worker's disk has no room to scan: "Last error" under **Scans** on `/admin/images`. Then free space on
+that disk (`KRATER_COMPUTE_IMAGE_WORK_DIR`).
 
 1. If they say Krater doesn't know the store's size, set `KRATER_COMPUTE_STORE_CAPACITY_GB` (or
    `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`, with an S3 service for images).
 2. Otherwise free or add space as above, or give images a store of their own
    ([images.md](../compute/images.md#room-for-images)). Krater looks again every 15 minutes, and the alert clears.
+
+## "Stored job images have new findings that block jobs"
+
+A scan found a fixable vulnerability, or a private key, in an image that jobs ran, or could run, before. Running jobs go on, and
+new ones on that image fail.
+
+1. Open **Scans** on `/admin/images`. The blocked images come first.
+2. Ask the team to update the packages and push the image again. If jobs must run on it meanwhile, an admin who isn't on
+   the team can allow the image there, with a reason.
+3. For a private key there is no override: tell the team to replace that key at once
+   ([images.md](../compute/images.md#scanning)).
 
 ## "Machines can't get their images from Krater"
 

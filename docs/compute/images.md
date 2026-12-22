@@ -359,7 +359,7 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 | A private key, in any layer, or in the image's settings and build steps | Blocks. Nobody can allow it: the machine's host would read it |
 | A private key in a folder of tests, examples, documentation or installed packages (`is_sample`) | Warns. Many base images have such keys. Only the folder counts: `/root/.ssh/deploy-test.pem` blocks |
 | Another secret (a token, a password) | Warns |
-| A high or critical vulnerability that an update fixes | Blocks |
+| A high or critical vulnerability that an update fixes | Blocks, until an admin allows it |
 | The same in a package with only the kernel's headers (`linux-libc-dev`, `KERNEL_HEADERS`) | Warns. Nothing runs them, and the machine has a kernel of its own |
 | A high or critical vulnerability with no fix | Warns |
 
@@ -372,11 +372,16 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   uploaded SIF will use the same function (#147).
 - **The result** is one `ImageScan` for each project and digest, and later jobs on the digest use it. One rule keeps
   copies and SIFs apart: a private copy starts no job, and is not made, on a result from a SIF alone, since its machine
-  gets the deleted files too (`layers_at`). It holds the kind
-  and the path of each secret, never the secret, with the scanner's version and the date of its database.
+  gets the deleted files too (`layers_at`). The result holds the kind and the path of each secret, never the secret,
+  with the scanner's version and the date of its database. The job's page shows it to everyone who can see the job, and
+  `/admin/images` shows all of them, with those that stop jobs first. With scans off, neither shows any.
 - **A blocked image** fails its import after one try, and its jobs, with a message that names the paths or packages. No
   admin is alerted.
 - **A scan that doesn't finish is a failed try**, never a clean scan. The import tries again as after any error.
+- **An override** is on `/admin/images`: an admin who isn't on the project's team gives a reason, and it writes an
+  `AuditEvent` (`image_vulnerabilities_allowed`). It covers the vulnerabilities of that scan, and the button says how many
+  that is. One that a later scan finds
+  blocks the image again. The team then submits the job again.
 - **Images stored before scans were turned on**, and new SIFs from definition files, get their first scan from the same
   worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
   hour. When the fifth try has failed, jobs on the image fail and the alert "Scanning a stored job image failed" opens
@@ -387,10 +392,11 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   and 1 GB, but no more on top than an import may use. Without it, or when others fill the disk during the scan, no try is
   used. The job's page says why it waits, the alert "Job images wait for room in the storage" says that the image isn't
   scanned, and Krater tries again after 15 minutes. The others get their scans meanwhile.
-- **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, first the one whose last try is
-  the oldest, at most one image an hour, and only when no import waits. If a scan blocks an image that jobs ran or could run, or finds a private key in a
-  blocked one, the alert "Stored job images have new findings that block jobs" opens for 7 days. A job that has a machine goes on.
-  One that is queued, or that loses its machine, fails. So 168 images are the most that get a scan every week.
+- **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, first the one whose
+  last try is the oldest, at most one image an hour, and only when no import waits. If a scan blocks an image that jobs
+  ran or could run, or finds a private key in a blocked one, the alert "Stored job images have new findings that block
+  jobs" opens for 7 days, or until an admin allows the image. A job that has a machine goes on. One that is queued, or
+  that loses its machine, fails. So 168 images are the most that get a scan every week.
 - **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay.
 
 **How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March
@@ -531,6 +537,9 @@ digest, the state, the tries, the error, the SIF's size and sha256, the times, a
 (`image_import_retried`). The worker then builds it with no job waiting for it (`image_imports.retried_at`, until the
 import is ready or fails again). The button is there only while the project can run jobs and imports are on. The jobs
 that failed with the import stay failed. The page has no download: a SIF can hold a project's private data.
+
+The scans are there too ([Scanning](#scanning)), blocked images first, with a form to allow an image that its
+vulnerabilities block.
 
 Members' images are public only: Krater has no logins for their registries, so a private image can't be inspected,
 copied, or pulled by a machine.

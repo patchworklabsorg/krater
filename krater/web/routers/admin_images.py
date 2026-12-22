@@ -14,14 +14,15 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
+from krater.compute import image_scan
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance, ComputeJob, ImageInspection, Project, User
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import ImageDetails, Registry, RegistryError, get_registry, parse_reference
-from krater.services import image_imports, people
+from krater.services import image_imports, image_scans, people
 from krater.services.actor import Actor
-from krater.services.errors import InvalidState, NotFound
+from krater.services.errors import InvalidState, NotFound, ValidationFailed
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, require_admin
@@ -66,8 +67,11 @@ def images_page(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
     state: str = "",
+    scans: int = 1,
 ):
     chosen = state if state in IMPORT_FILTERS else None
+    scans_page, scans_on = min(max(scans, 1), 10**6), get_settings().compute_image_scans
+    listed, more_scans = image_scans.list_scans(db_session, actor, page=scans_page) if scans_on else ([], False)
     images = db_session.execute(
         sa.select(
             ComputeJob.image,
@@ -119,6 +123,10 @@ def images_page(
             "import_filters": IMPORT_FILTERS,
             "import_state": chosen,
             "imports_on": get_settings().compute_image_imports,
+            "scans_on": scans_on,
+            "scans": [(scan, project, can, image_scan.for_page(scan)) for scan, project, can in listed],
+            "scans_page": scans_page,
+            "more_scans": more_scans,
         },
     )
 
@@ -161,6 +169,30 @@ def retry_import(
         db_session.commit()
         flash(request, "Krater will try this import again within a few minutes.", "success")
     return RedirectResponse("/admin/images#imports", status_code=303)
+
+
+@router.post("/admin/images/scans/{scan_id}/allow", dependencies=[Depends(verify_csrf_token)])
+def allow_scan(
+    request: Request,
+    scan_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    seen: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+    scans: int = 1,
+):
+    if not actor.is_admin or not get_settings().compute_image_scans:
+        raise NotFound("Not found.")
+    try:
+        image_scans.allow(db_session, actor, scan_id, seen=seen, reason=reason, now=datetime.now(UTC))
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        errors = exc.errors if isinstance(exc, ValidationFailed) else {}
+        flash(request, errors.get("reason", exc.message), "error")
+    else:
+        db_session.commit()
+        flash(request, "Jobs may run on this image. The team can submit a job that failed again.", "success")
+    return RedirectResponse(f"/admin/images?scans={scans}#scan-{scan_id}", status_code=303)
 
 
 @router.get("/admin/images/inspections/{inspection_id}")

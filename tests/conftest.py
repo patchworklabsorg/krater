@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import event, select  # noqa: E402
+from sqlalchemy import event, select, text  # noqa: E402
 from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -67,6 +67,8 @@ def db_session(engine: Engine) -> Generator[Session, None, None]:
     """
     connection = engine.connect()
     outer_transaction = connection.begin()
+    # As in the compose file, whatever the test server has: a page prints a time as it is read, and says "UTC".
+    connection.execute(text("SET LOCAL TIME ZONE 'UTC'"))
     session = Session(bind=connection)
 
     nested = connection.begin_nested()
