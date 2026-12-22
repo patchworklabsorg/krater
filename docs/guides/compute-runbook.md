@@ -132,7 +132,7 @@ Each alert says what failed and why: the error's root cause and what it usually 
 
 | The failure says | What it means |
 | --- | --- |
-| "The DNS lookup failed" (`gaierror`, "Temporary failure in name resolution") | The server's DNS servers didn't answer, or its own internet connection is down |
+| "The DNS lookup failed" (`gaierror`, "Temporary failure in name resolution") | The server's DNS servers didn't answer, or its own internet connection is down. Krater asks three times in about half a minute before a request to Vast or Lambda fails for this |
 | "Nothing answered while connecting" (`ConnectTimeout`), "no route" | The network between the server and Vast is down, often the server's own |
 | "The host refused the connection" | Vast's address answered but refused: likely Vast |
 | "took too long to answer" (`ReadTimeout`), "Vast answered 5xx" | Vast is slow or erroring |

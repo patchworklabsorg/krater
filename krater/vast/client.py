@@ -30,6 +30,7 @@ from typing import Any
 
 import httpx
 
+from krater.net_retry import LookupRetry
 from krater.vast.errors import (
     VastRateLimitedError,
     VastRedirectError,
@@ -79,6 +80,7 @@ class VastClient:
         # A separate client so nothing configured on the API client (headers, auth) can reach the log host.
         self._logs_http = logs_http_client if logs_http_client is not None else httpx.Client(timeout=timeout_seconds)
         self._sleep = sleep
+        self._retry = LookupRetry("Vast", sleep=lambda seconds: self._sleep(seconds))
         #: The latest search quota Vast reported; `None` until the first search answers.
         self.search_quota: SearchQuota | None = None
 
@@ -268,13 +270,15 @@ class VastClient:
             # Vast would answer 308 and do nothing; refuse before sending.
             raise ValueError(f"Vast paths must end with a slash: {path}")
         try:
-            response = self._http.request(
-                method,
-                f"{self._base_url}{path}",
-                json=json,
-                params=params,
-                headers={"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"},
-                follow_redirects=False,
+            response = self._retry(
+                lambda: self._http.request(
+                    method,
+                    f"{self._base_url}{path}",
+                    json=json,
+                    params=params,
+                    headers={"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"},
+                    follow_redirects=False,
+                )
             )
         except httpx.TimeoutException as exc:
             raise VastUnavailableError(f"Vast timed out on {method} {path}") from exc
