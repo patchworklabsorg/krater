@@ -34,6 +34,8 @@ from krater import net_errors
 from krater.config import Settings
 from krater.models import (
     AuditEvent,
+    ComputeInstance,
+    ComputeInstanceState,
     ComputeJob,
     ComputeJobState,
     ComputeSettings,
@@ -103,6 +105,18 @@ class FailureRule:
     window: timedelta
 
 
+#: How long a destroy may go unconfirmed, and a rented machine unseen, before admins are told.
+DESTROY_ALERT = timedelta(minutes=10)
+UNWATCHED_ALERT = timedelta(minutes=10)
+MACHINES_SHOWN = 5
+#: Rented, and not confirmed gone.
+WATCHED_STATES = (
+    ComputeInstanceState.PROVISIONING,
+    ComputeInstanceState.RUNNING,
+    ComputeInstanceState.PAUSED,
+    ComputeInstanceState.STOPPED,
+)
+
 #: The tasks whose failures the worker reports, by key.
 FAILURE_RULES = {
     "compute_schedule": FailureRule("The compute scheduler keeps failing", 5, timedelta(minutes=15)),
@@ -143,6 +157,8 @@ CONDITION_TITLES = {
     "jobs_waiting": "Background jobs are stuck waiting",
     "compute_halted": "Krater Compute is stopped",
     "unknown_charges": "Vast charged for machines Krater never rented",
+    "destroy_stuck": "A machine Krater ended is still there",
+    "machines_unwatched": "Krater can't see some of its machines",
     "low_credit": "The Vast account's credit is low",
     "credit_out": "The Vast account is out of credit",
     "store_full": "Krater's storage is nearly full",
@@ -293,6 +309,48 @@ def _compute_halted(session: Session) -> str | None:
     if row.halt_reason is not None:
         return f"{row.halt_reason[:1].upper()}{row.halt_reason[1:]}. See /admin/compute/overview."
     return None
+
+
+def _machine_names(rows: list[ComputeInstance]) -> str:
+    shown = ", ".join(f"{row.provider_instance_id} ({_account_name(row.provider)})" for row in rows[:MACHINES_SHOWN])
+    more = len(rows) - MACHINES_SHOWN
+    return shown + (f" and {more} more" if more > 0 else "")
+
+
+def _destroy_stuck(session: Session, now: datetime) -> str | None:
+    """Machines Krater has been trying to destroy for over `DESTROY_ALERT`: each one bills until it's really gone."""
+    rows = session.scalars(
+        sa.select(ComputeInstance)
+        .where(
+            ComputeInstance.state.in_(WATCHED_STATES),
+            ComputeInstance.destroy_requested_at <= now - DESTROY_ALERT,
+        )
+        .order_by(ComputeInstance.destroy_requested_at)
+    ).all()
+    if not rows:
+        return None
+    return (
+        f"Still there, and billing, since {rows[0].destroy_requested_at:%Y-%m-%d %H:%M} UTC: {_machine_names(rows)}. "
+        "Krater tries again every minute. If it lasts, destroy it on the provider's own site."
+    )
+
+
+def _machines_unwatched(session: Session, now: datetime) -> str | None:
+    """Rented machines no scheduler pass has seen for over `UNWATCHED_ALERT`: they bill, and nothing ends them at
+    their runtime or spend cap (no usable account key, a provider that doesn't answer, or no passes at all)."""
+    seen = sa.func.coalesce(ComputeInstance.last_seen_at, ComputeInstance.created_at)
+    rows = session.scalars(
+        sa.select(ComputeInstance)
+        .where(ComputeInstance.state.in_(WATCHED_STATES), seen <= now - UNWATCHED_ALERT)
+        .order_by(seen)
+    ).all()
+    if not rows:
+        return None
+    since = rows[0].last_seen_at or rows[0].created_at
+    return (
+        f"Not seen since {since:%Y-%m-%d %H:%M} UTC: {_machine_names(rows)}. They may still be billing, and Krater "
+        "can't end them at their limits. Check the worker's log, the account's key and the provider's status page."
+    )
 
 
 def _unknown_charges(session: Session, now: datetime) -> str | None:
@@ -521,6 +579,8 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "jobs_waiting", _jobs_waiting(session, settings, now), now=now)
     _set_condition(session, "compute_halted", _compute_halted(session), now=now)
     _set_condition(session, "unknown_charges", _unknown_charges(session, now), now=now)
+    _set_condition(session, "destroy_stuck", _destroy_stuck(session, now), now=now)
+    _set_condition(session, "machines_unwatched", _machines_unwatched(session, now), now=now)
     _set_condition(session, "low_credit", _low_credit(session), now=now)
     _set_condition(session, "credit_out", _credit_out(session), now=now)
     _set_condition(session, "store_full", _store_full(session, settings), now=now)

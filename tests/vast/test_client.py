@@ -70,7 +70,7 @@ def test_a_used_up_quota_raises_its_own_error_with_the_reset(client: VastClient,
 
 
 def test_a_plain_429_is_still_a_rate_limit(client: VastClient, fake: FakeVast) -> None:
-    fake.fail_next(429)
+    fake.fail_next(429, times=3)
 
     with pytest.raises(VastRateLimitedError) as raised:
         client.search_offers(OfferQuery(gpu_names=("RTX 3060",)))
@@ -248,13 +248,212 @@ def test_a_wrong_key_is_refused(fake: FakeVast) -> None:
 
 
 def test_rate_limits_and_server_errors_are_retryable(client: VastClient, fake: FakeVast) -> None:
-    fake.fail_next(429)
+    fake.fail_next(429, times=3)
     with pytest.raises(VastRateLimitedError):
         client.list_instances()
-    fake.fail_next(502)
+    fake.fail_next(502, times=3)
     with pytest.raises(VastUnavailableError):
         client.list_instances()
     assert client.list_instances() == []
+
+
+def _answering(*answers, waits: list[float] | None = None, clock: list[float] | None = None):
+    """A client given `answers` in turn (a response, or an exception to raise), the last one for good, and the list
+    of requests it made."""
+    asked: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        answer = answers[min(len(asked), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = VastClient(
+        "k",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=(waits if waits is not None else []).append,
+        monotonic=lambda: (clock or [0.0])[0],
+    )
+    return client, asked
+
+
+OK = httpx.Response(200, json={"success": True})
+NO_INSTANCES = httpx.Response(200, json={"instances": []})
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("slow"),
+        httpx.RemoteProtocolError("closed"),
+        httpx.ConnectError("no route"),
+        httpx.Response(502, text="bad gateway"),
+        httpx.Response(408, text="timeout"),
+        httpx.Response(200, text="<html>Down for maintenance</html>"),
+    ],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.list_instances(),
+        lambda c: c.stop_instance("5"),
+        lambda c: c.start_instance("5"),
+        lambda c: c.destroy_instance("5"),
+        lambda c: c.change_bid("5", Decimal("0.05")),
+    ],
+)
+def test_a_call_that_is_safe_to_repeat_is_repeated(call, failure) -> None:
+    waits: list[float] = []
+    client, asked = _answering(
+        failure, failure, httpx.Response(200, json={"success": True, "instances": []}), waits=waits
+    )
+
+    call(client)
+
+    assert len(asked) == 3 and waits == [1.0, 3.0]
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("closed"), httpx.Response(502, text="x")]
+)
+def test_a_create_that_may_have_reached_vast_is_never_sent_again(failure) -> None:
+    client, asked = _answering(failure)
+
+    with pytest.raises(VastUnavailableError) as raised:
+        client.create_instance("7", CreateInstance(image="x", disk_gb=8, label="l"))
+
+    assert len(asked) == 1 and not raised.value.not_done
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError("no route"), httpx.Response(429, json={"detail": "slow down"})])
+def test_a_create_that_never_reached_vast_is_sent_again(failure) -> None:
+    client, asked = _answering(failure, httpx.Response(200, json={"success": True, "new_contract": 91}))
+
+    assert client.create_instance("7", CreateInstance(image="x", disk_gb=8, label="l")) == "91"
+    assert len(asked) == 2
+
+
+def test_a_slow_failure_isnt_tried_over_and_over() -> None:
+    """A pass holds the job's row while it asks, and the member's cancel waits for it."""
+    clock, asked = [0.0], []
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        clock[0] += 30.0
+        raise httpx.ConnectTimeout("nothing")
+
+    client = VastClient(
+        "k",
+        http_client=httpx.Client(transport=httpx.MockTransport(slow)),
+        sleep=lambda seconds: None,
+        monotonic=lambda: clock[0],
+    )
+
+    with pytest.raises(VastUnavailableError) as raised:
+        client.create_instance("7", CreateInstance(image="x", disk_gb=8, label="l"))
+
+    assert len(asked) == 1 and raised.value.not_done
+
+
+def test_a_create_answered_without_an_id_may_have_happened() -> None:
+    client, _ = _answering(OK)
+
+    with pytest.raises(VastRequestFailedError) as raised:
+        client.create_instance("7", CreateInstance(image="x", disk_gb=8, label="l"))
+
+    assert raised.value.may_have_happened
+
+
+def test_a_refusal_is_not_asked_again() -> None:
+    client, asked = _answering(httpx.Response(400, json={"success": False, "error": "invalid_args", "msg": "no"}))
+
+    with pytest.raises(VastRequestFailedError):
+        client.stop_instance("5")
+
+    assert len(asked) == 1
+
+
+def test_retry_after_is_waited_out_unless_its_long() -> None:
+    waits: list[float] = []
+    client, asked = _answering(httpx.Response(429, headers={"retry-after": "7"}, json={}), NO_INSTANCES, waits=waits)
+    assert client.list_instances() == [] and waits == [7.0]
+
+    client, asked = _answering(httpx.Response(429, headers={"retry-after": "600"}, json={}), NO_INSTANCES)
+    with pytest.raises(VastRateLimitedError) as raised:
+        client.list_instances()
+    assert len(asked) == 1 and raised.value.retry_after == 600
+
+
+def test_while_vast_is_down_each_call_gets_one_try() -> None:
+    clock = [0.0]
+    client, asked = _answering(httpx.ConnectTimeout("no answer"), clock=clock)
+
+    for tries in (3, 4, 5):
+        with pytest.raises(VastUnavailableError):
+            client.list_instances()
+        assert len(asked) == tries
+
+    clock[0] = 61.0
+    with pytest.raises(VastUnavailableError):
+        client.list_instances()
+    assert len(asked) == 8
+
+
+@pytest.mark.parametrize("body", [{"success": True}, {"instances": None}, {"instances": {"id": 5}}])
+def test_a_list_answer_without_a_list_is_an_error_not_an_empty_account(body) -> None:
+    client, _ = _answering(httpx.Response(200, json=body))
+    with pytest.raises(VastUnavailableError):
+        client.list_instances()
+
+
+def test_an_instance_is_gone_only_when_vast_says_so() -> None:
+    assert _answering(httpx.Response(200, json={"instances": None}))[0].show_instance("5") is None
+    gone = httpx.Response(404, json={"success": False, "error": "no_such_instance", "msg": "x"})
+    assert _answering(gone)[0].show_instance("5") is None
+
+    for body in ({"success": True}, {"instances": []}, {"instances": {"label": "no id"}}):
+        with pytest.raises(VastUnavailableError):
+            _answering(httpx.Response(200, json=body))[0].show_instance("5")
+    with pytest.raises(VastRequestFailedError):
+        _answering(httpx.Response(404, json={"error": "not_found"}))[0].show_instance("5")
+
+
+def test_an_instance_that_cant_be_read_makes_the_list_unusable() -> None:
+    """Left out, a lost create would look like one that made nothing, and Krater would rent again."""
+    good = {"id": 5, "label": "krater-job-1", "dph_total": "n/a", "ports": []}
+    for bad in ({"id": "?", "label": "krater-job-2"}, "odd"):
+        client, _ = _answering(httpx.Response(200, json={"instances": [good, bad]}))
+        with pytest.raises(VastUnavailableError, match="couldn't be read"):
+            client.list_instances(label_prefix="krater-")
+
+
+def test_someone_elses_unreadable_instance_doesnt_matter() -> None:
+    rows = [{"id": "?", "label": "by hand"}, {"id": 5, "label": "krater-job-1", "dph_total": "n/a", "ports": []}]
+    client, _ = _answering(httpx.Response(200, json={"instances": rows}))
+
+    (instance,) = client.list_instances(label_prefix="krater-")
+
+    assert instance.id == "5" and instance.dph_total is None and instance.ports == {}
+
+
+def test_pages_that_never_end_are_an_error() -> None:
+    client, asked = _answering(httpx.Response(200, json={"instances": [], "next_token": "again"}))
+    with pytest.raises(VastUnavailableError, match="never end"):
+        client.list_instances()
+    assert len(asked) == 2
+
+
+def test_an_offer_without_its_prices_is_left_out_not_free() -> None:
+    good = {"id": 1, "dph_base": 0.1, "min_bid": 0.05, "storage_cost": 0.1, "inet_up_cost": 0.0, "inet_down_cost": 0.0}
+    query = OfferQuery(rental_type="bid", num_gpus=1, disk_gb=8)
+    bad = {key: value for key, value in good.items() if key != "dph_base"} | {"id": 2}
+    client, _ = _answering(httpx.Response(200, json={"offers": [bad, good]}))
+    assert [offer.id for offer in client.search_offers(query)] == ["1"]
+
+    client, _ = _answering(httpx.Response(200, json={"offers": [bad]}))
+    with pytest.raises(VastUnavailableError, match="none of the 1 offers"):
+        client.search_offers(query)
 
 
 def test_a_network_error_is_unavailable() -> None:
@@ -342,6 +541,12 @@ def test_get_vast_client_picks_up_a_new_key_without_a_restart(tmp_path, monkeypa
     key_file.write_text("rotated-key", encoding="utf-8")
     second = vast_package.get_vast_client()
     assert second is not None and second is not first
+
+    # A file that's gone for a moment (being replaced) must not leave the running machines unwatched.
+    key_file.unlink()
+    with patch.object(vast_package.logger, "error") as log_error:
+        assert vast_package.get_vast_client() is second
+    assert log_error.called
 
 
 @pytest.mark.parametrize("bad", ["", "12a", "../1", "1/2", "-1", " 1", "１２", "1" * 20, "i-0abc"])

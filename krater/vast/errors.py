@@ -30,11 +30,21 @@ class VastError(ProviderError):
 
 
 class VastUnavailableError(VastError, ProviderUnavailableError):
-    """Vast couldn't be reached, timed out, answered 5xx, or rate-limited us (429). Safe to retry later."""
+    """Vast couldn't be reached, timed out, answered 5xx, or rate-limited us (429). Safe to retry later.
+    `not_done`: the request certainly did nothing (it was never sent, or was turned away unread), so even a create can
+    be sent again."""
+
+    def __init__(self, message: str, *, not_done: bool = False) -> None:
+        super().__init__(message)
+        self.not_done = not_done
 
 
 class VastRateLimitedError(VastUnavailableError, ProviderRateLimitedError):
-    """Vast answered 429. Back off before the next call."""
+    """Vast answered 429. Back off before the next call, for `retry_after` seconds when Vast said so."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None, not_done: bool = False) -> None:
+        super().__init__(message, not_done=not_done)
+        self.retry_after = retry_after
 
 
 class VastSearchQuotaError(VastRateLimitedError, ProviderSearchQuotaError):

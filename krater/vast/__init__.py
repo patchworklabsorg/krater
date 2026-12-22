@@ -105,6 +105,10 @@ def get_vast_client() -> VastClient | None:
             _cached = ("fake", client)
         return _cached[1]
     api_key = _read_api_key(settings)
+    if not api_key and _cached is not None and _cached[0] != "fake":
+        # Seconds of a file being replaced, or a disk error: without a client the running machines go unwatched.
+        logger.error("krater.vast: the Vast API key can't be read; going on with the one read before")
+        return _cached[1]
     if not api_key:
         logger.error("krater.vast: KRATER_VAST_MODE=live but no Vast API key is readable; nothing will be rented")
         _cached = None

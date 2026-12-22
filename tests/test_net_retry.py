@@ -79,16 +79,21 @@ def test_lambda_is_asked_again_after_a_lookup_with_no_answer() -> None:
     [NO_SUCH_NAME, ConnectionRefusedError("refused"), httpx.ReadTimeout("slow"), httpx.ConnectTimeout("slow")],
 )
 def test_any_other_failure_is_sent_only_once(error: Exception) -> None:
-    # A request that may have reached the provider must not be sent again: it could rent a second machine.
-    for make, unavailable, ask in (
-        (_vast, VastUnavailableError, lambda c: c.list_instances(label_prefix="krater-")),
-        (_lambda, LambdaUnavailableError, lambda c: c.instance_types()),
-    ):
-        sleeps: list[float] = []
-        transport = Flaky(error, body={})
-        with pytest.raises(unavailable):
-            ask(make(transport, sleeps))
-        assert (transport.calls, sleeps) == (1, [])
+    # A request that may have reached the provider must not be sent again: it could rent a second machine. (Vast's
+    # client also repeats the calls that are safe to repeat: tests/vast/test_client.py.)
+    sleeps: list[float] = []
+    transport = Flaky(error, body={})
+    with pytest.raises(LambdaUnavailableError):
+        _lambda(transport, sleeps).instance_types()
+    assert (transport.calls, sleeps) == (1, [])
+
+
+def test_a_lookup_that_keeps_failing_is_not_tried_again_on_top() -> None:
+    sleeps: list[float] = []
+    transport = Flaky(*[NO_ANSWER] * 9, body={"instances": []})
+    with pytest.raises(VastUnavailableError):
+        _vast(transport, sleeps).list_instances()
+    assert transport.calls == 3 and sleeps == list(WAITS)
 
 
 def test_after_giving_up_it_asks_once_until_the_pause_ends() -> None:
