@@ -84,6 +84,10 @@ class ImportStopped(Exception):
     """The worker is stopping, so the build did too."""
 
 
+class DiskShort(ImportFailed):
+    """The worker's disk is nearly full, whoever filled it."""
+
+
 class NotReady(Exception):
     """This worker can't build anything now, whatever the image. The message is safe for an alert."""
 
@@ -507,6 +511,7 @@ class ApptainerBuilder:
                 os.killpg(tool.pid, signal.SIGKILL)
             tool.wait()
         if tool.returncode != 0 and hidden_as:
+            self._check_disk(free_before)  # a full disk may be why
             raise ImportFailed(f"{name} failed with exit code {tool.returncode}.")
         if tool.returncode != 0:
             said = (err or out).strip()[-ERROR_CHARS:]
@@ -522,14 +527,14 @@ class ApptainerBuilder:
         too, so give imports a disk or volume of their own."""
         free, files, room = self._free()
         if free < self.min_free_bytes:
-            raise ImportFailed(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
+            raise DiskShort(f"The import worker's disk has only {free / 1e9:.1f} GB free.")
         if self.max_bytes is not None and before[0] - free > self.max_bytes:
             raise ImportFailed(f"The image needs more than the {self.max_bytes / 1e9:.0f} GB an import may use.")
         # btrfs says 0. ZFS and XFS work the number out from the free space, so there a few large files look like many.
         if not room or room != before[2]:
             return
         if files < self.min_free_files:
-            raise ImportFailed(f"The import worker's disk has room for only {files} more files.")
+            raise DiskShort(f"The import worker's disk has room for only {files} more files.")
         if self.max_files is not None and before[1] - files > self.max_files:
             raise ImportFailed(f"The image has more than the {self.max_files} files an import may write.")
 

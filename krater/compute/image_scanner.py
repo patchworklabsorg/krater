@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import struct
 import tarfile
 import tempfile
@@ -26,7 +27,9 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from krater.compute.image_import import ApptainerBuilder, ImportFailed, NotReady
+from krater.compute.image_import import ApptainerBuilder, DiskShort, ImportFailed, NotReady
+from krater.compute.image_room import NoRoom, TooBig
+from krater.registry import MAX_CONFIG_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +48,17 @@ DB_MAX_AGE = timedelta(days=7)
 #: It has 1.9 GB. A small one would find nothing, and every image would look clean.
 DB_MIN_BYTES = 500 * 10**6
 MAX_REPORT_BYTES = 16 << 20
+#: Of the findings that never block: a report keeps every private key and every vulnerability with a fix.
 MAX_FINDINGS = 5000
 MAX_TEXT = 200
 PRIVATE_KEY = "private-key"
+#: Folders of tests, examples, documentation and installed packages, whose keys nearly always are samples: many base
+#: images have some. Only the folders count, so `/root/.ssh/deploy-test.pem` is no sample.
+SAMPLE_PATH = re.compile(
+    r"/(?:tests?|testing|testdata|test[-_]data|fixtures?|examples?|samples?|docs?|documentation|vendor|node_modules"
+    r"|site-packages|dist-packages|lib(?:64)?/python[\d.]+)/|^/usr/(?:share|lib|lib64|include|local/go)/|^/opt/conda/pkgs/",
+    re.IGNORECASE,
+)
 #: The file that holds the text of the image's config in the layer that Krater adds, and what a member reads instead.
 CONFIG_FILE = "krater-image-config.txt"
 CONFIG_NAME = "the image's settings (ENV, LABEL or a build step)"
@@ -71,8 +82,15 @@ def _key_rule(name: str, title: str, keyword: str, regex: str) -> dict:
     return rule | {"keywords": [keyword], "regex": regex}
 
 
-#: Trivy's own rule for private keys knows no key with headers (an encrypted PEM, a PGP key) and no PuTTY key.
+#: Trivy looks for no secret of any kind in some paths (`/test`, `.git`, `*.bin`), and a member's key can be there. So
+#: none of its exceptions; `_read_report` leaves out what isn't a key in a `SAMPLE_PATH`. Trivy's own rule for private
+#: keys knows no key with headers (an encrypted PEM, a PGP key) and no PuTTY key.
 _RULES = {
+    "skip-patterns": [],
+    "disable-allow-rules": [
+        *("dist-info", "tests", "examples", "vendor", "usr-dirs", "locale-dir", "markdown", "node.js", "golang"),
+        *("python", "rubygems", "wordpress", "anaconda-log"),
+    ],
     "rules": [
         _key_rule(
             "headers",
@@ -81,7 +99,7 @@ _RULES = {
             rf"-----BEGIN[ A-Z0-9]{{0,40}}PRIVATE KEY(?: BLOCK)?-----{_BREAK}(?:{_HEADER}){{1,6}}{_BASE64}",
         ),
         _key_rule("putty", "PuTTY Private Key", "Private-Lines", rf"Private-Lines: ?[0-9]{{1,4}}{_BREAK}{_BASE64}"),
-    ]
+    ],
 }
 
 _MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -101,6 +119,8 @@ class Findings:
     vulnerabilities: list[dict]
     #: The scanner's version and the date of its database.
     scanner: str
+    #: How many more there were, none of which blocks (`MAX_FINDINGS`).
+    left_out: int = 0
 
 
 class Scanner(Protocol):
@@ -113,7 +133,7 @@ class Scanner(Protocol):
         ...
 
     def scan_sif(self, path: str) -> Findings:
-        """Scan the file system of the SIF at `path`: all that a machine running it can see."""
+        """Scan the file system of the SIF at `path`: all that a machine running it can see. The file is used up."""
         ...
 
 
@@ -129,7 +149,9 @@ def lay_out(folder: str, manifest: dict) -> None:
     - It scans two layers with the same diff id once. So each layer gets an id by its place.
 
     What the config says (ENV, labels, build steps) goes in one more layer, as a text file."""
-    with open(blob_path(folder, manifest["config"]["digest"]), encoding="utf-8", errors="replace") as file:
+    path = blob_path(folder, manifest["config"]["digest"])
+    require_config_size(os.path.getsize(path))
+    with open(path, encoding="utf-8", errors="replace") as file:
         try:
             said = "\n".join(_texts(json.load(file)))
         except (ValueError, RecursionError):
@@ -155,6 +177,12 @@ def lay_out(folder: str, manifest: dict) -> None:
     for name, value in (("index.json", index), ("oci-layout", {"imageLayoutVersion": "1.0.0"})):
         with open(os.path.join(folder, name), "w") as file:
             json.dump(value, file)
+
+
+def require_config_size(size: int) -> None:
+    """Parsed, a config takes about 30 times its size of the worker's memory."""
+    if size > MAX_CONFIG_BYTES:
+        raise TooBig(f"Its config has {size / 1e6:.0f} MB, and an image's config may have {MAX_CONFIG_BYTES >> 20} MB.")
 
 
 def _texts(value: object, name: str = "") -> list[str]:
@@ -185,6 +213,10 @@ _SIF_DESCRIPTOR = struct.Struct("<i?IIIqqqqqqq128s384s")
 _SIF_PARTITION = 0x4004
 _SQUASHFS, _PRIMARY = 1, 2
 _MAX_DESCRIPTORS = 1000
+#: All that `sqfs2tar` may say. A tar holds no sockets, which hold nothing either. It leaves out any other file it can't
+#: pack with a warning too, and such a scan would have missed something.
+_SOCKETS_SKIPPED = re.compile(r"(?:WARNING: ([^\n]*): cannot pack socket\nSkipping \1\n)*")
+_MAX_SKIPPED = 1 << 20
 
 
 def sif_partition(path: str) -> tuple[int, int]:
@@ -261,7 +293,7 @@ class TrivyScanner:
                 os.makedirs(os.path.join(self.folder, "db"), exist_ok=True)
                 for name in ("trivy.db", "metadata.json"):
                     os.replace(os.path.join(scratch, "db", name), os.path.join(self.folder, "db", name))
-        except (ImportFailed, OSError) as exc:
+        except (ImportFailed, NoRoom, OSError) as exc:
             # The message is Krater's own, with nothing of what Trivy printed.
             logger.warning("krater.image_scanner: no vulnerability database from %s: %s", repository, exc)
             return False
@@ -270,7 +302,9 @@ class TrivyScanner:
     def scan_layers(self, folder: str, manifest: dict) -> Findings:
         lay_out(folder, manifest)
         with tempfile.TemporaryDirectory(prefix="krater-scan-", dir=self.tool.work_dir) as scratch:
-            paths = {name: os.path.join(scratch, name) for name in ("report", "report.tpl", "rules")}
+            paths = {name: os.path.join(scratch, name) for name in ("report", "report.tpl")}
+            # Trivy skips each file of the image whose path ends this one, so an image must not know its name.
+            paths["rules"] = os.path.join(scratch, secrets.token_hex(16))
             for name, text in (("report.tpl", _TEMPLATE), ("rules", json.dumps(_RULES))):
                 with open(paths[name], "w") as file:
                     file.write(text)
@@ -289,21 +323,18 @@ class TrivyScanner:
         return findings
 
     def scan_sif(self, path: str) -> Findings:
-        at, size = sif_partition(path)
+        _keep_only(path, *sif_partition(path))
         with tempfile.TemporaryDirectory(prefix="krater-scan-", dir=self.tool.work_dir) as scratch:
             layer = _add(scratch, b"", _LAYER)  # its file is written over below; nothing checks this digest
-            packed, squashfs = blob_path(scratch, layer["digest"]), os.path.join(scratch, "squashfs")
-            with open(path, "rb") as source, open(squashfs, "wb") as file:
-                source.seek(at)
-                _copy(source, file, size)
+            packed, skipped = blob_path(scratch, layer["digest"]), os.path.join(scratch, "skipped")
             # A tar stream, never files: an image can hold devices, links to anywhere and files that nobody may read.
-            script = 'sqfs2tar "$1" | gzip -1 > "$2"'
-            command = ["bash", "-o", "pipefail", "-c", script, "bash", squashfs, packed]
-            try:
-                self.tool.run(command, self.tool.env(scratch), hidden_as="Reading the SIF")
-            except ImportFailed as exc:
-                raise ScanFailed(str(exc)) from None
-            os.unlink(squashfs)
+            script = 'sqfs2tar "$1" 2> "$3" | gzip -1 > "$2"'
+            command = ["bash", "-o", "pipefail", "-c", script, "bash", path, packed, skipped]
+            self._tool(command, self.tool.env(scratch), "Reading the SIF")
+            with open(skipped, errors="replace") as file:
+                if not _SOCKETS_SKIPPED.fullmatch(file.read(_MAX_SKIPPED)):
+                    raise ScanFailed("The SIF has files that can't be read, so Krater can't scan all of it.")
+            os.unlink(path)
             layer["size"] = os.path.getsize(packed)
             return self.scan_layers(scratch, {"config": _add(scratch, b"{}", _CONFIG), "layers": [layer]})
 
@@ -312,23 +343,34 @@ class TrivyScanner:
         first = 'echo 1000 > /proc/self/oom_score_adj; exec "$@"'
         always = ["--cache-dir", cache, "--quiet", "--disable-telemetry", "--skip-version-check"]
         env = env | {"GOMEMLIMIT": MEMORY_TARGET, "TMPDIR": home}
+        self._tool(["sh", "-c", first, "sh", "trivy", *arguments, *always], env, "The image scanner")
+
+    def _tool(self, command: list[str], env: dict[str, str], name: str) -> None:
         try:
-            self.tool.run(["sh", "-c", first, "sh", "trivy", *arguments, *always], env, hidden_as="The image scanner")
+            self.tool.run(command, env, hidden_as=name)
+        except DiskShort as exc:
+            raise NoRoom(str(exc)) from None
         except ImportFailed as exc:
             raise ScanFailed(str(exc)) from None
 
 
-def _copy(source: io.BufferedReader, file: io.BufferedWriter, size: int) -> None:
-    while size > 0 and (chunk := source.read(min(size, 1 << 20))):
-        file.write(chunk)
-        size -= len(chunk)
+def _keep_only(path: str, at: int, size: int) -> None:
+    """Make the file its bytes from `at` on, in place: a second copy of a big SIF may not fit on the disk."""
+    done = 0
+    with open(path, "r+b") as file:
+        while done < size:
+            file.seek(at + done)
+            chunk = file.read(min(size - done, 1 << 20))
+            file.seek(done)
+            done += file.write(chunk)
+        file.truncate(size)
 
 
 def _database(folder: str) -> dict | None:
     """What the database in `folder` says about itself, or `None` for none that Trivy can use."""
     try:
         with open(os.path.join(folder, "db", "metadata.json")) as file:
-            said = json.load(file)
+            said = json.loads(file.read(1 << 16))
         if said["Version"] != 2:
             return None
         return {
@@ -343,24 +385,36 @@ def _database(folder: str) -> dict | None:
 def _read_report(path: str) -> Findings:
     if not os.path.exists(path) or os.path.getsize(path) > MAX_REPORT_BYTES:
         raise ScanFailed("The image scanner wrote no report, or one that is too long.")
-    secrets, vulnerabilities = {}, {}
+    keys, others, fixable, unfixable = {}, {}, {}, {}
     try:
         with open(path, encoding="utf-8") as file:
             for each in map(json.loads, filter(str.strip, file)):
                 if "secret" in each:
-                    kind = PRIVATE_KEY if each["secret"].startswith(PRIVATE_KEY) else each["secret"]
-                    where = plain(each["path"])
+                    is_key = each["secret"].startswith(PRIVATE_KEY)
+                    if not is_key and SAMPLE_PATH.search(each["path"]):
+                        continue
+                    kind, where = PRIVATE_KEY if is_key else each["secret"], plain(each["path"])
                     where = CONFIG_NAME if where.lstrip("/") == CONFIG_FILE else where
-                    secrets[(kind, where)] = {"type": kind, "title": plain(each["title"]), "path": where}
+                    found = {"type": kind, "title": plain(each["title"]), "path": where}
+                    (keys if is_key else others)[(kind, where)] = found
                 else:
                     found = {key: plain(value) for key, value in each.items()}
-                    vulnerabilities[(found["id"], found["package"])] = found
+                    # One package can be there twice, and only one of them have a fix.
+                    key = (found["id"], found["package"], found["installed"])
+                    (fixable if found["fixed"] else unfixable)[key] = found
     except (ValueError, KeyError, AttributeError, TypeError):
         raise ScanFailed("Krater can't read the image scanner's report.") from None
-    if len(secrets) > MAX_FINDINGS or len(vulnerabilities) > MAX_FINDINGS:
-        raise ScanFailed(f"The image scanner found more than {MAX_FINDINGS} things of one kind.")
-    order = sorted(vulnerabilities.values(), key=lambda each: (not each["fixed"], each["severity"], each["id"]))
-    return Findings(sorted(secrets.values(), key=lambda each: (each["type"] != PRIVATE_KEY, each["path"])), order, "")
+    others = sorted(others.values(), key=lambda each: each["path"])
+    worst = [
+        sorted(each.values(), key=lambda each: (each["severity"], each["id"], each["package"], each["installed"]))
+        for each in (fixable, {key: found for key, found in unfixable.items() if key not in fixable})
+    ]
+    return Findings(
+        [*sorted(keys.values(), key=lambda each: each["path"]), *others[:MAX_FINDINGS]],
+        [*worst[0], *worst[1][:MAX_FINDINGS]],
+        "",
+        left_out=len(others[MAX_FINDINGS:]) + len(worst[1][MAX_FINDINGS:]),
+    )
 
 
 def plain(text: str) -> str:

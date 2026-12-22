@@ -58,6 +58,12 @@ with open(value("--output"), "w") as file:
     file.writelines(json.dumps(each) + "\\n" for each in said)
 """
 
+#: The "squashfs" is a tar already. The file `said` holds what it says.
+_SQFS2TAR = """#!/bin/sh
+[ -e "$(dirname "$0")/said" ] && cat "$(dirname "$0")/said" >&2
+cat "$1"
+"""
+
 
 class Tools:
     """Puts the scripts on the PATH. `work` is the import worker's work folder."""
@@ -66,7 +72,7 @@ class Tools:
         self.bin, self.work = tmp_path / "bin", tmp_path / "work"
         for folder in (self.bin, self.work):
             folder.mkdir()
-        for name, text in (("trivy", _TRIVY.format(python=sys.executable)), ("sqfs2tar", '#!/bin/sh\ncat "$1"\n')):
+        for name, text in (("trivy", _TRIVY.format(python=sys.executable)), ("sqfs2tar", _SQFS2TAR)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
         monkeypatch.setenv("PATH", f"{self.bin}:{os.environ['PATH']}")

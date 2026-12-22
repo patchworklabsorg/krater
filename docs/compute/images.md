@@ -360,21 +360,32 @@ vulnerabilities (issue #143). No job's image is scanned yet; `krater.compute.che
 
 - Everything in an image is hostile. Krater unpacks nothing of it on the disk: Trivy reads the compressed
   layers, and a SIF's file system becomes a tar stream (`sqfs2tar`). A SIF with more than one partition, or another file
-  system than squashfs, is refused: a scan would miss what an overlay partition holds.
+  system than squashfs, is refused: a scan would miss what an overlay partition holds. The same for a file that
+  `sqfs2tar` leaves out, unless it is a socket, which holds nothing.
+- An image's config may have 8 MB, as when Krater inspects it: parsed, it takes about 30 times that of the worker's
+  memory. A bigger one ends the scan for good.
 - Trivy runs with no settings, no secrets and no proxy, so it reaches nothing. It gets 45 minutes, and the disk limits of
-  an import. It is the first to be killed when the container runs out of memory, and that is a failed try.
+  an import. It is the first to be killed when the container runs out of memory, and that is a failed try. A disk
+  that is nearly full is not: the image waits for room.
 - Trivy trusts an image's config: it skips the secret scan of layers that look like a base image's. So Krater gives it a
   config of its own, and the text of the real one as a file in one more layer.
+- Trivy looks for no secrets in many paths, such as `/test`, `.git` and `*.bin`. Krater turns these exceptions off, and
+  gives Trivy's settings file a random name, since Trivy skips a file of the image with the same name. A private key is
+  always reported. Another secret is left out if it is in a folder of tests, examples, documentation or installed
+  packages (`SAMPLE_PATH`).
 - Trivy writes only the kind, path, package and versions (`_TEMPLATE`). What it prints is never kept, since it can quote
   the image. A path from an image is shortened and written in plain ASCII.
 - **The vulnerability database** comes from `ghcr.io/aquasecurity/trivy-db` (the file itself from
   `pkg-containers.githubusercontent.com`), or from `mirror.gcr.io`, through the egress proxy, once a day. It stays in the
   work folder (`krater-trivy`). One that is too small, from the future, or older than the one Krater has is not used.
-  Without a new one the old one serves until it is 7 days old. Then nothing is scanned. The database has no signature that Krater checks: it trusts HTTPS and the registry.
+  Without a new one the old one serves until it is 7 days old. Then nothing is scanned. The
+  database has no signature that Krater checks: it trusts HTTPS and the registry.
+- A report of any length keeps every private key and every vulnerability with a fix. Of the other findings it keeps 5,000
+  of each kind.
 
-**What it doesn't find.** Packages inside JAR files: that needs a second database of over 1 GB. Secrets in paths that Trivy
-leaves out, because they are nearly always examples: tests, `vendor`, `/usr/share`, `/usr/lib`, Markdown files and the
-standard libraries of Python and Go. Secrets in binary files. Anything a job downloads when it runs.
+**What it doesn't find.** Packages inside JAR files: that needs a second database of over 1 GB. Secrets inside an archive
+(`.tar.gz`, `.zip`) or another binary file: any file with a control character in its first 300 bytes. A key in another
+form than PEM, PGP or PuTTY text, such as DER or a Java key store. Anything a job downloads when it runs.
 
 **Measured** on 2026-12-22, in the import worker's container on an arm64 Mac, with 2 GB of memory and 1 CPU:
 

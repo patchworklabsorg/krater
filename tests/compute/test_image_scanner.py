@@ -12,6 +12,7 @@ import pytest
 
 from krater.compute import image_scanner
 from krater.compute.image_import import ApptainerBuilder, NotReady
+from krater.compute.image_room import NoRoom, TooBig
 from krater.compute.image_scanner import CONFIG_NAME, PRIVATE_KEY, ScanFailed, TrivyScanner, blob_path, sif_partition
 from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, layer, manifest_of, sif, tar
 from tests.compute.test_scheduler import NOW
@@ -85,6 +86,32 @@ def test_the_template_never_asks_for_the_match() -> None:
     assert not fields & {"Match", "Code", "Lines", "Content"}
 
 
+def test_trivy_gets_no_exceptions_and_a_name_that_no_image_can_know(scanner, tools, tmp_path) -> None:
+    for _ in range(2):
+        _scan(scanner, tmp_path, [layer(a=b"x")])
+    names = [os.path.basename(each["args"][each["args"].index("--secret-config") + 1]) for each in tools.scans()]
+    assert len(set(names)) == 2 and all(re.fullmatch("[0-9a-f]{32}", name) for name in names)
+    assert image_scanner._RULES["skip-patterns"] == []
+    assert {"tests", "examples", "vendor", "usr-dirs", "markdown"} <= set(image_scanner._RULES["disable-allow-rules"])
+
+
+def test_a_config_that_is_too_big_is_never_parsed(scanner, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(image_scanner, "MAX_CONFIG_BYTES", 100)
+    monkeypatch.setattr(image_scanner, "_texts", lambda *_: pytest.fail("parsed"))
+    with pytest.raises(TooBig, match="config"):
+        _scan(scanner, tmp_path, [layer(a=b"x")], {"config": {"Env": ["A=" + "b" * 100]}})
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_disk_that_is_short_is_no_failed_scan(scanner, tools, tmp_path, monkeypatch, when) -> None:
+    tools.break_scans()
+    scanner.tool.min_free_bytes = 10
+    free = [(5, 9, 9)] if when == "before" else [(50, 9, 9), (50, 9, 9), (5, 9, 9)]
+    monkeypatch.setattr(ApptainerBuilder, "_free", lambda _: free.pop(0) if len(free) > 1 else free[0])
+    with pytest.raises(NoRoom, match="GB free"):
+        _scan(scanner, tmp_path, [layer(a=b"x")])
+
+
 def test_a_scanner_that_fails_says_nothing_of_the_image(scanner, tools, tmp_path) -> None:
     tools.break_scans()
     with pytest.raises(ScanFailed) as failed:
@@ -135,13 +162,66 @@ def test_a_report_krater_cant_read_is_a_failed_scan(tmp_path, text) -> None:
 def test_a_missing_or_endless_report_is_a_failed_scan(tmp_path, monkeypatch) -> None:
     with pytest.raises(ScanFailed):
         image_scanner._read_report(str(tmp_path / "none"))
-    lines = "".join(json.dumps(FIXABLE | {"id": f"CVE-{n}"}) + "\n" for n in range(3))
-    monkeypatch.setattr(image_scanner, "MAX_FINDINGS", 2)
-    with pytest.raises(ScanFailed, match="more than 2"):
-        _report(tmp_path, lines)
     monkeypatch.setattr(image_scanner, "MAX_REPORT_BYTES", 10)
     with pytest.raises(ScanFailed, match="too long"):
-        _report(tmp_path, lines)
+        _report(tmp_path, json.dumps(FIXABLE))
+
+
+def test_a_long_report_loses_only_what_never_blocks(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(image_scanner, "MAX_FINDINGS", 2)
+    key = {"secret": "private-key", "title": "Key"}
+    lines = [FIXABLE | {"id": f"CVE-{n}"} for n in range(4)] + [UNFIXABLE | {"id": f"CVE-9{n}"} for n in range(5)]
+    lines += [key | {"path": f"/k{n}"} for n in range(3)]
+    lines += [{"secret": "jwt-token", "title": "Token", "path": f"/t{n}"} for n in range(3)]
+    found = _report(tmp_path, "\n".join(map(json.dumps, lines)))
+    assert [bool(each["fixed"]) for each in found.vulnerabilities] == [True] * 4 + [False] * 2
+    assert [each["type"] for each in found.secrets] == [PRIVATE_KEY] * 3 + ["jwt-token"] * 2
+    assert found.left_out == 3 + 1
+
+
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_package_with_a_fix_and_one_without_are_both_kept(tmp_path, turn) -> None:
+    """Two versions of one package, and the same version twice: whatever comes last, the one with a fix stays."""
+    old, new = FIXABLE | {"installed": "1.0"}, FIXABLE | {"installed": "5.0", "fixed": ""}
+    same = FIXABLE | {"installed": "1.0", "fixed": ""}
+    found = _report(tmp_path, "\n".join(map(json.dumps, [old, new, same][::turn]))).vulnerabilities
+    assert found == [old, new]
+
+
+def test_a_key_in_a_sample_folder_is_reported_and_another_secret_isnt(tmp_path) -> None:
+    paths = ["/app/tests/x", "/app/x"]
+    lines = [{"secret": kind, "title": "T", "path": path} for kind in ("private-key", "jwt-token") for path in paths]
+    found = _report(tmp_path, "\n".join(map(json.dumps, lines))).secrets
+    assert [(each["type"], each["path"]) for each in found] == [
+        (PRIVATE_KEY, "/app/tests/x"),
+        (PRIVATE_KEY, "/app/x"),
+        ("jwt-token", "/app/x"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "sample"),
+    [
+        ("/app/tests/id_rsa", True),
+        ("/usr/lib/python3/dist-packages/twisted/test/server.pem", True),
+        ("/opt/conda/lib/python3.12/test/certdata/keycert.pem", True),
+        ("/usr/local/go/src/crypto/tls/x.go", True),
+        ("/usr/share/doc/openssl/key.pem", True),
+        ("/app/node_modules/agent/key.pem", True),
+        ("/root/.ssh/deploy-test.pem", False),
+        ("/root/.ssh/id_rsa", False),
+        ("/home/me/key", False),
+        ("/etc/ssh/ssh_host_rsa_key", False),
+        ("/app/test.pem", False),
+        ("/app/example_key", False),
+        ("/app/latest/id_rsa", False),
+        ("/tests", False),
+        ("/app/.git/key", False),
+        ("/usr/src/app/key", False),
+    ],
+)
+def test_which_paths_are_samples(path, sample) -> None:
+    assert bool(image_scanner.SAMPLE_PATH.search(path)) is sample
 
 
 def test_the_extra_rules_find_encrypted_and_putty_keys_and_no_text_about_them() -> None:
@@ -164,6 +244,36 @@ def test_a_sifs_file_system_is_scanned(scanner, tools, tmp_path) -> None:
     assert [each["path"] for each in found.secrets] == ["/app/id_key"]
     assert found.vulnerabilities == [FIXABLE]
     assert os.listdir(tools.work) == [image_scanner.DB_FOLDER]
+
+
+def test_a_sif_is_read_without_a_second_copy(tmp_path) -> None:
+    path = tmp_path / "image.sif"
+    body = os.urandom(3 * (1 << 20) + 17)
+    path.write_bytes(sif(body) + b"what follows")
+    before = path.stat().st_ino
+    image_scanner._keep_only(str(path), *sif_partition(str(path)))
+    assert path.read_bytes() == body and path.stat().st_ino == before
+
+
+@pytest.mark.parametrize(
+    ("said", "whole"),
+    [
+        ("WARNING: run/s: cannot pack socket\nSkipping run/s\n" * 2, True),
+        ("Found a file named 'a/b', skipping.\n", False),
+        ("WARNING: x: unknown type\nSkipping x\n", False),
+        ("Skipping x\n", False),
+        ("WARNING: a: cannot pack socket\nSkipping a\nFound a file named '..', skipping.\n", False),
+    ],
+)
+def test_a_sif_that_was_read_only_in_part_is_no_clean_scan(scanner, tools, tmp_path, said, whole) -> None:
+    (tools.bin / "said").write_text(said)
+    path = tmp_path / "image.sif"
+    path.write_bytes(sif(tar(a=b"x")))
+    if whole:
+        assert scanner.scan_sif(str(path)).secrets == []
+    else:
+        with pytest.raises(ScanFailed, match="can't scan all of it"):
+            scanner.scan_sif(str(path))
 
 
 @pytest.mark.parametrize(
