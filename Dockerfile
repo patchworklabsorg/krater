@@ -5,7 +5,7 @@
 # pins an architecture.
 # Krater Compute's runner: a static linux/amd64 binary the portal serves to rented machines (krater/compute/launch.py).
 # Always amd64, whatever this image is built for: it runs on Vast's x86-64 hosts, not here.
-FROM --platform=$BUILDPLATFORM golang:1.23 AS runner
+FROM --platform=$BUILDPLATFORM golang:1.25 AS runner
 WORKDIR /src
 COPY runner/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/krater-runner-linux-amd64 .

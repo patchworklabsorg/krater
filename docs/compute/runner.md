@@ -58,6 +58,16 @@ starts the command with `apptainer exec` and a fixed set of flags members can't 
 private, link-local and metadata addresses blocked; the runner work sets the exact flags and network rule. The OSPool
 differs (the runner is the HTCondor job's executable): check [ospool.md](ospool.md) first.
 
+## Files a job can tamper with
+
+On a rented machine the runner and the command share one container, so a link in the checkpoint folder can only name
+the job's own files. On a provider that runs SIF files the runner is outside the sandbox, and the job can write to the
+folder the runner syncs. There every file call goes through a `jailTree` (`runner/tree.go`): it holds the job's folder
+open and reaches each file relative to it (Go's `os.Root`), so a link, a `..` path or a swap while the runner looks
+never leads outside. It opens regular files only (no link at all), and never waits on a FIFO. It looks at no more than
+200,000 files and folders, 48 MB of names, 64 folders deep and names of 1,024 bytes; what is past that isn't saved, and
+the job's log says so.
+
 ## When the job is done
 
 `/start` carries `lifecycle: {"on_exit": "wait" | "exit"}`, from the provider's `ends_on_exit`:
@@ -463,5 +473,5 @@ checkpoints, outputs, logs or the project's inputs. The organization's Vast key 
 ## Tests
 
 ```bash
-docker run --rm -v "$PWD/runner:/src" -w /src golang:1.23 go test -race ./...
+docker run --rm -v "$PWD/runner:/src" -w /src golang:1.25 go test -race ./...
 ```
