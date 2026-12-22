@@ -274,7 +274,7 @@ and the Slack channels are archived a week later.
 | --- | --- |
 | Your project's private channel | Your team and every reviewer. A notice when you submit, then the decision; discussion with reviewers, budget held and released, budget warnings, box notices, data transfer warnings and admin overrides |
 | The Ganymede feed | One line for each new proposal. No decisions |
-| Direct messages from the Krater app | When your approved budget is waiting on your own verification |
+| Direct messages from the Krater app | When your approved budget is waiting on your own verification, and, if the admins turned it on, a weekly reminder of a draft you haven't submitted, a few times at most |
 
 Reviewers also have a reviewers-only channel for each project, where they decide; nobody on your team is ever in it.
 New reviewers are invited to open project channels automatically. If you leave or are removed from a team, you're

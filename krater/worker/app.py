@@ -37,6 +37,7 @@ from krater.registry import get_registry, registry_behind_proxy, scheduler_regis
 from krater.services import (
     box_access,
     compute_watch,
+    draft_reminders,
     grants,
     live_prices,
     network_watch,
@@ -51,6 +52,7 @@ from krater.services import (
 from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
+from krater.stash.access import AccessChecker
 from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store
 from krater.weave import WeaveUnavailableError, get_weave_client
 
@@ -929,6 +931,34 @@ def slack_reconcile(timestamp: int) -> None:
         logger.exception("krater.slack_reconcile task failed")
         _report_failure("slack", f"slack_reconcile: {_failure(exc)}")
     finally:
+        session.close()
+
+
+DRAFT_REMINDERS_LOCK = "draft_reminders"
+
+
+# Late morning to early afternoon in US time zones, on weekdays. A few runs, so a backlog goes out in small batches.
+@app.periodic(cron="0 15-17 * * 1-5")
+@app.task(name="draft_reminders", lock=DRAFT_REMINDERS_LOCK, queueing_lock=DRAFT_REMINDERS_LOCK)
+def draft_reminders_send(timestamp: int) -> None:
+    """Message the teams whose draft waits (`krater.services.draft_reminders`). A no-op until an admin turns the
+    reminders on."""
+    now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
+    weave_client = get_weave_client()
+    checker = AccessChecker(get_settings(), weave_client)
+    session = get_sessionmaker()()
+    try:
+        result = draft_reminders.run(session, weave_client, get_slack_client(), checker.result, now=now)
+        if result.reminded:
+            logger.info("krater draft_reminders: %d projects, %d messages", result.reminded, result.messages)
+        if result.problems:
+            _report_failure("slack", f"draft_reminders: {'; '.join(result.problems)}")
+    except Exception as exc:
+        logger.exception("krater.draft_reminders failed")
+        session.rollback()
+        _report_failure("slack", f"draft_reminders: {_failure(exc)}")
+    finally:
+        checker.close()
         session.close()
 
 

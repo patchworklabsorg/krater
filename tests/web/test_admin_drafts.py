@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from krater.services import drafts
+from krater.models import DraftReminder
+from krater.services import drafts, site_settings
 from krater.stash.access import NEEDS_ACCESS, Access
 from krater.web.routers import projects as projects_router
 from krater.web.routers.projects import get_stash_access
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.web.test_projects_slack_membership import GUEST_SUB
 
 REPO = "https://github.com/someone/rover"
@@ -100,3 +103,70 @@ def test_the_list_has_pages(client: TestClient, login_as, create_project, monkey
     assert "Page 2 of 2, 2 drafts" in page
     assert 'href="/admin/drafts?page=1"' in page
     assert "page=3" not in page
+
+
+# -- The weekly reminders' settings ----------------------------------------------------------------------------------
+
+
+def _save(client: TestClient, page: str, **changes):
+    data = {"csrf_token": get_csrf_token(page), "enabled": "yes", "idle_days": "7", "maximum": "3", "reason": "Go."}
+    return client.post("/admin/drafts/reminders", data={**data, **changes}, follow_redirects=False)
+
+
+def test_an_admin_reads_the_text_then_turns_the_reminders_on(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/drafts").text
+    assert "Off</span>" in page
+    assert "is saved in Krater as a draft." in page
+
+    response = _save(client, page, idle_days="10")
+
+    assert response.headers["location"] == "/admin/drafts#reminders"
+    settings = site_settings.current(db_session)
+    assert (settings.draft_reminders_enabled, settings.draft_reminder_idle_days) == (True, 10)
+    assert "Reminder settings saved." in client.get("/admin/drafts").text
+
+
+def test_an_unticked_box_turns_them_off(client: TestClient, login_as, db_session: Session) -> None:
+    site_settings.current(db_session).draft_reminders_enabled = True
+    db_session.commit()
+    login_as(ADMIN_SUB)
+
+    _save(client, client.get("/admin/drafts").text, enabled="")
+
+    assert site_settings.current(db_session).draft_reminders_enabled is False
+
+
+def test_settings_need_a_reason(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(ADMIN_SUB)
+
+    _save(client, client.get("/admin/drafts").text, reason="")
+
+    assert "A reason is required." in client.get("/admin/drafts").text
+    assert site_settings.current(db_session).draft_reminders_enabled is False
+
+
+@pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
+def test_only_an_admin_changes_the_settings(client: TestClient, login_as, db_session: Session, sub: str) -> None:
+    login_as(sub)
+
+    assert _save(client, client.get("/projects/new").text).status_code == 403
+    assert site_settings.current(db_session).draft_reminders_enabled is False
+
+
+def test_the_list_shows_the_reminders_so_far(client: TestClient, login_as, create_project, db_session: Session) -> None:
+    project = create_project(login_as(MEMBER_SUB))
+    for number, delivered in ((1, 1), (2, 0)):
+        db_session.add(
+            DraftReminder(
+                project_id=project.id,
+                revision_id=project.current_revision_id,
+                number=number,
+                delivered=delivered,
+                created_at=datetime(2026, 12, number, tzinfo=UTC),
+            )
+        )
+    db_session.commit()
+    login_as(ADMIN_SUB)
+
+    assert "2, last 2026-12-02" in _text(client)

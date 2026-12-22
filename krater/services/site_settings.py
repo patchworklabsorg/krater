@@ -20,6 +20,11 @@ GALLERY_MINOR_NAMES_LABELS = {
 }
 
 
+#: The bounds of the draft reminders' two numbers.
+DRAFT_REMINDER_IDLE_DAYS = range(1, 91)
+DRAFT_REMINDER_MAX = range(1, 11)
+
+
 def current(session: Session) -> SiteSettings:
     row = session.get(SiteSettings, SITE_ID)
     if row is None:
@@ -51,5 +56,42 @@ def set_gallery_minor_names(session: Session, actor: Actor, *, value: str, reaso
         reason=reason.strip(),
     )
     row.gallery_minor_names = choice
+    row.updated_by_id = actor.user.id
+    session.flush()
+
+
+def set_draft_reminders(
+    session: Session, actor: Actor, *, enabled: bool, idle_days: str, maximum: str, reason: str
+) -> None:
+    """Turn the weekly draft reminders (`krater.services.draft_reminders`) on or off, and set after how many days
+    without a save they start and the most one draft gets. Admin only; `reason` required."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may change site settings.")
+    errors: dict[str, str] = {}
+    new: dict[str, bool | int] = {"draft_reminders_enabled": enabled}
+    for field, value, bounds, label in (
+        ("draft_reminder_idle_days", idle_days, DRAFT_REMINDER_IDLE_DAYS, "The days without a save"),
+        ("draft_reminder_max", maximum, DRAFT_REMINDER_MAX, "The most reminders"),
+    ):
+        try:
+            number = int(value)
+        except ValueError:
+            number = -1
+        if number in bounds:
+            new[field] = number
+        else:
+            errors[field] = f"{label} must be a whole number from {bounds[0]} to {bounds[-1]}."
+    if not (reason and reason.strip()):
+        errors["reason"] = "A reason is required."
+    if errors:
+        raise ValidationFailed(errors)
+    row = current(session)
+    changed = {field: {"old": getattr(row, field), "new": value} for field, value in new.items()}
+    changed = {field: change for field, change in changed.items() if change["old"] != change["new"]}
+    if not changed:
+        return
+    audit.record(session, actor, AUDIT_UPDATE, payload={"changed": changed}, reason=reason.strip())
+    for field, change in changed.items():
+        setattr(row, field, change["new"])
     row.updated_by_id = actor.user.id
     session.flush()

@@ -177,7 +177,8 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | **Delivery to Quilt** | Whether budget and submission events have reached Quilt, Patchwork's finance system, with retry and dismiss for any it refused |
 
 Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
-stop a submit now: missing answers, Slack, demographics, a repository Krater can't read), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
+stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
+to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
 (`/admin/images`, every image members used, and inspecting one), the funder page (a
 button at the top of `/admin`) and **Compute settings** (`/admin/compute`).
 

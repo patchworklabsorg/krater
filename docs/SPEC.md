@@ -366,8 +366,27 @@ would stop their submit. The checks are the submit's own (`krater.services.submi
 blocked only when nobody on the team could submit it. Completion write-ups aren't listed.
 
 The page stores nothing about members: names, Slack membership and demographics come from Weave each time. A failed
-lookup leaves that member "not checked", and the page says so; after 3 in a row it stops asking. A page shows 25 drafts and asks Weave about at most 100 members. It never asks Slack or Stash, however many drafts there are: a
-repository shows the last clear answer Krater got when the team looked at its draft, with its date, or "not checked".
+lookup leaves that member "not checked", and the page says so; after 3 in a row it stops asking. A page shows 25
+drafts and asks Weave about at most 100 members. It never asks Slack or Stash, however many drafts there are: a
+repository shows the last clear answer Krater got, when the team looked at its draft or a reminder went out, with its
+date, or "not checked".
+
+### Draft reminders
+
+The worker can message each member of a team whose draft waits (the drafts of the list above), from Krater's Slack app,
+once a week (`krater.services.draft_reminders`, issue #126). It is **off** until an admin turns it on at
+`/admin/drafts`, which shows the text, how many drafts are due, and each draft's reminders so far.
+
+- **When:** nobody saved the draft for 7 days, no reminder about the project in the last 7 days, and fewer than 3 about
+  this draft. Admins set the first and the last number (`site_settings`), with a reason in the audit log. A draft a
+  rejection opens counts anew. The worker sends on weekdays, 15:00 to 17:00 UTC, to at most 10 teams an hour.
+- **What:** the project's title and a link to the edit page, that saving doesn't send it, that a submit isn't final, and
+  what would stop that member's submit now (the submit's own checks; the worker does ask Slack and Stash), or that
+  Krater knows of nothing. It says how many reminders there are at most.
+- **Never twice:** each reminder is committed to `draft_reminders` before its first message, with the project locked and
+  the draft checked again, so a submit or a withdrawal stops it. A crash after that loses messages and never repeats
+  one, and a message Slack refused isn't tried again. A member with no Slack account, or no longer active in Weave, is
+  skipped; a team with nobody to message uses up no reminder.
 
 ## Proposal & review workflow
 
