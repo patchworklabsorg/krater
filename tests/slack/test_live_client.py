@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.error import URLError
+from urllib.request import urlopen
 
 import pytest
 from slack_sdk.errors import SlackApiError, SlackRequestError
@@ -245,3 +247,47 @@ def test_a_dropped_connection_never_sends_it_again() -> None:
 def test_a_post_that_works_returns_its_ts() -> None:
     with fake_slack_server() as server:
         assert server.client.post_message_once("U1", blocks=[], text="Hi") == "1.0"
+
+
+@pytest.mark.parametrize(
+    ("method", "call"),
+    [
+        ("conversations.create", lambda server: server.client.create_channel("rover")),
+        ("conversations.list", lambda server: server.client._find_channel_by_name("rover")),
+        ("conversations.invite", lambda server: server.client.invite_users("C1", ["U1"])),
+        ("conversations.kick", lambda server: server.client.remove_user("C1", "U1")),
+        ("conversations.archive", lambda server: server.client.archive_channel("C1")),
+        ("chat.postMessage", lambda server: server.client.post_message("C1", blocks=[], text="Hi")),
+        ("chat.postMessage", lambda server: server.client.post_message_once("C1", blocks=[], text="Hi")),
+        ("chat.update", lambda server: server.client.update_message("C1", "1.0", blocks=[], text="Hi")),
+        ("views.open", lambda server: server.client.open_view("trigger", {})),
+        ("click", lambda server: server.client.post_ephemeral_via_response_url(f"{server.url}click", "Hi")),
+        ("users.info", lambda server: server.client.get_user_info("U1")),
+    ],
+)
+def test_a_dropped_connection_is_unavailable_for_every_method(method: str, call) -> None:
+    """The SDK raises `urllib`'s own errors, which no caller catches."""
+    with fake_slack_server() as server:
+        server.answer = DROP
+
+        with pytest.raises(SlackUnavailableError):
+            call(server)
+
+        assert set(server.methods) == {method}
+
+
+def test_a_post_that_never_left_is_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name lookup that fails for a moment: Slack can't have the message, so another try can't double it."""
+    tries = []
+
+    def fails_once(*args, **kwargs):
+        tries.append(1)
+        if len(tries) == 1:
+            raise URLError("[Errno -3] Temporary failure in name resolution")
+        return urlopen(*args, **kwargs)
+
+    monkeypatch.setattr("slack_sdk.web.base_client.urlopen", fails_once)
+    with fake_slack_server() as server:
+        assert server.client.post_message_once("U1", blocks=[], text="Hi") == "1.0"
+
+        assert (len(tries), server.calls) == (2, ["U1"])

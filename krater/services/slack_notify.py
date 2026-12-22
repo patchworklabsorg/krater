@@ -65,7 +65,7 @@ from krater.services.compute_jobs import (
 from krater.services.grants import AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED
 from krater.services.slack_membership import slack_id_for
 from krater.slack.client import SlackClient
-from krater.slack.errors import SlackChannelMissingError, SlackError, SlackRequestFailedError
+from krater.slack.errors import SlackChannelMissingError, SlackError, SlackRequestFailedError, SlackUnavailableError
 from krater.weave import links as weave_links
 from krater.weave.client import WeaveClient
 from krater.weave.errors import WeaveUnavailableError
@@ -431,7 +431,10 @@ def notify_revision_submitted(
 
     notice_blocks, notice_text = _team_notice(project, revision)
     try:
-        revision.slack_team_message_ts = slack_client.post_message(channel_id, blocks=notice_blocks, text=notice_text)
+        # Once: only the last copy would turn into the outcome, and the other would ask for a review forever.
+        revision.slack_team_message_ts = slack_client.post_message_once(
+            channel_id, blocks=notice_blocks, text=notice_text
+        )
         session.flush()
     except SlackError:
         # As for the feed line below: raising would roll back the review message's ts, and a retry would post it
@@ -446,7 +449,7 @@ def notify_revision_submitted(
         reminder = result_archive.REMINDER
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": reminder}}]
         try:
-            slack_client.post_message(channel_id, blocks=blocks, text=reminder)
+            slack_client.post_message_once(channel_id, blocks=blocks, text=reminder)
         except SlackError:
             logger.exception("krater.slack final run reminder for project %s failed; not retried", project.id)
 
@@ -454,7 +457,7 @@ def notify_revision_submitted(
         feed_block_text = f"New Ganymede proposal: *{_escape_mrkdwn(project.title)}*"
         feed_fallback_text = f"New Ganymede proposal: {project.title}"
         try:
-            slack_client.post_message(
+            slack_client.post_message_once(
                 feed_channel_id,
                 blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": feed_block_text}}],
                 text=feed_fallback_text,
@@ -825,8 +828,9 @@ def _held_grant_dm(project: Project) -> tuple[list[dict], str]:
 
 
 def _dm_waiting_members(session: Session, slack_client: SlackClient, event: AuditEvent, project: Project) -> None:
-    """DM each team member a held grant waits on (`waiting_on`, Patchwork IDs). A member without a Slack id, or one
-    Slack refuses, is skipped and logged: the channel post and the project page still say it."""
+    """DM each team member a held grant waits on (`waiting_on`, Patchwork IDs), once. A member without a Slack id, or
+    one whose message fails, is skipped and logged: the channel post and the project page still say it. Raising would
+    undo the record of that channel post, and the next run would post it again."""
     subs = (event.payload or {}).get("waiting_on") or []
     if not subs:
         return
@@ -836,8 +840,8 @@ def _dm_waiting_members(session: Session, slack_client: SlackClient, event: Audi
         if not slack_id:
             continue
         try:
-            slack_client.post_message(slack_id, blocks=blocks, text=text)
-        except SlackRequestFailedError:
+            slack_client.post_message_once(slack_id, blocks=blocks, text=text)
+        except SlackError:
             logger.exception("krater.slack held-grant DM to %s for project %s failed; continuing", user.id, project.id)
 
 
@@ -881,6 +885,9 @@ def sync_budget_notifications(session: Session, slack_client: SlackClient) -> No
             # One channel Slack refuses (archived by hand, bot kicked) mustn't hold up every other notice.
             logger.exception("krater.slack budget notice %s for project %s failed; continuing", event.id, project.id)
             continue
+        except SlackUnavailableError:
+            session.commit()  # what was posted before this stays recorded, or the next run would post it again
+            raise
         if event.action == AUDIT_GRANT_HELD:
             # After the channel post, so a retried event doesn't DM twice.
             _dm_waiting_members(session, slack_client, event, project)
@@ -1011,10 +1018,14 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
     """Post every not-yet-posted box notice (stopped by Krater, destroyed soon, destroyed) and data transfer warning
     to its project's channel, mentioning the box's or job's owner, once each (`SlackNotification`)."""
     already_posted = sa.select(SlackNotification.audit_event_id)
-    stmt = sa.select(AuditEvent).where(
-        AuditEvent.action.in_(BOX_NOTICES),
-        AuditEvent.project_id.is_not(None),
-        AuditEvent.id.not_in(already_posted),
+    stmt = (
+        sa.select(AuditEvent)
+        .where(
+            AuditEvent.action.in_(BOX_NOTICES),
+            AuditEvent.project_id.is_not(None),
+            AuditEvent.id.not_in(already_posted),
+        )
+        .order_by(AuditEvent.created_at, AuditEvent.id)
     )
     for event in list(session.scalars(stmt)):
         project = session.get(Project, event.project_id)
@@ -1032,6 +1043,9 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
             # One channel Slack refuses (removed, bot kicked) mustn't hold up every other notice: retried next tick.
             logger.exception("krater.slack box notice %s for project %s failed; continuing", event.id, project.id)
             continue
+        except SlackUnavailableError:
+            session.commit()  # what was posted before this stays recorded, or the next run would post it again
+            raise
         session.add(SlackNotification(audit_event_id=event.id))
         session.flush()
 
@@ -1044,11 +1058,15 @@ def sync_job_ending_messages(session: Session, slack_client: SlackClient, *, now
     if setting == DM_NEVER:
         return
     now = now or datetime.now(UTC)
-    stmt = sa.select(AuditEvent).where(
-        AuditEvent.action == AUDIT_JOB_ENDED,
-        AuditEvent.project_id.is_not(None),
-        AuditEvent.created_at >= now - DIRECT_MESSAGE_WINDOW,
-        AuditEvent.id.not_in(sa.select(SlackDirectMessage.audit_event_id)),
+    stmt = (
+        sa.select(AuditEvent)
+        .where(
+            AuditEvent.action == AUDIT_JOB_ENDED,
+            AuditEvent.project_id.is_not(None),
+            AuditEvent.created_at >= now - DIRECT_MESSAGE_WINDOW,
+            AuditEvent.id.not_in(sa.select(SlackDirectMessage.audit_event_id)),
+        )
+        .order_by(AuditEvent.created_at, AuditEvent.id)
     )
     for event in list(session.scalars(stmt)):
         payload = event.payload or {}
@@ -1064,6 +1082,9 @@ def sync_job_ending_messages(session: Session, slack_client: SlackClient, *, now
                 # Retried until the window closes, without holding up anything else.
                 logger.warning("krater.slack job-ended message %s to its submitter failed; retrying", event.id)
                 continue
+            except SlackUnavailableError:
+                session.commit()  # what was posted before this stays recorded, or the next run would post it again
+                raise
         session.add(SlackDirectMessage(audit_event_id=event.id))
         session.flush()
 

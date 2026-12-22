@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 
 from slack_sdk import WebClient
 
@@ -20,10 +21,12 @@ DROP = "drop"
 
 class FakeSlackServer:
     """`answer` is what every call gets: `DROP`, or a status and a body (a dict is sent as JSON). `answers` overrides it
-    for one channel. `calls` holds the channel of each request that arrived."""
+    for one channel. `calls` holds the channel of each request that arrived, and `methods` what it asked for."""
 
     def __init__(self) -> None:
-        self.calls: list[str] = []
+        self.calls: list[str | None] = []
+        self.methods: list[str] = []
+        self.url: str
         self.answer: str | tuple[int, dict | str] = (200, {"ok": True, "ts": "1.0"})
         self.answers: dict[str, str | tuple[int, dict | str]] = {}
         self.client: LiveSlackClient
@@ -37,9 +40,17 @@ def fake_slack_server() -> Iterator[FakeSlackServer]:
         def log_message(self, *args: object) -> None:
             pass
 
+        def do_GET(self) -> None:
+            self.do_POST()
+
         def do_POST(self) -> None:
-            channel = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["channel"]
+            # Slack's client sends JSON for some methods, and a form or a query string for the others.
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            is_form = "json" not in (self.headers.get("Content-Type") or "")
+            sent = {key: values[0] for key, values in parse_qs(body).items()} if is_form else json.loads(body)
+            channel = sent.get("channel")
             fake.calls.append(channel)
+            fake.methods.append(urlsplit(self.path).path.rsplit("/", 1)[-1])
             answer = fake.answers.get(channel, fake.answer)
             if answer == DROP:
                 self.connection.shutdown(socket.SHUT_RDWR)
@@ -54,7 +65,8 @@ def fake_slack_server() -> Iterator[FakeSlackServer]:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
-    web_client = WebClient(token="xoxb-test", base_url=f"http://127.0.0.1:{server.server_port}/api/")
+    fake.url = f"http://127.0.0.1:{server.server_port}/api/"
+    web_client = WebClient(token="xoxb-test", base_url=fake.url)
     fake.client = LiveSlackClient(Settings(slack_bot_token="xoxb-test"), web_client=web_client)
     try:
         yield fake

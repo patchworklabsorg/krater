@@ -43,11 +43,13 @@ class SlackClient(Protocol):
 
         `text` is the plain-text fallback Slack shows in notifications/unfurls; `blocks` is the actual
         rendered content.
+
+        Sent again when the connection drops, so it can arrive twice: for a message people would miss.
         """
         ...
 
     def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
-        """`post_message` for a message that must never arrive twice: one request, never sent again. After a
+        """`post_message` for a message that must never arrive twice: sent again only if it never left. After a
         `SlackUnavailableError`, or a `SlackRequestFailedError` that isn't `refused`, it may or may not have arrived."""
         ...
 
