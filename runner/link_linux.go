@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,18 +44,8 @@ const (
 	openText               = "krater-relay open 1" // the relay doesn't refuse all networks that the hello named
 )
 
-var jobRange = netip.MustParsePrefix("198.18.0.0/15")
-
 // errNoRelay: nothing is wrong with this machine or the job, but a job started now would have no internet.
 var errNoRelay = errors.New("the relay doesn't answer, so this machine can't run jobs now")
-
-func wireguardKey(text string) (string, error) {
-	text = strings.TrimSpace(text)
-	if key, err := base64.StdEncoding.DecodeString(text); err != nil || len(key) != 32 {
-		return "", errors.New("not a WireGuard key")
-	}
-	return text, nil
-}
 
 // relayPlace is a RelaySpec that was checked, with its key locked: two jobs with one key would take each other's
 // packets.

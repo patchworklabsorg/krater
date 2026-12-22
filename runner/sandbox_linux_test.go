@@ -23,7 +23,7 @@ import (
 // what the runner starts on the host and binds as the guard.
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && slices.Contains([]string{"sif-job", "net-stage", "guard", "command", "keeper", "sandbox-check", "hog", "escape-sleep"}, os.Args[1]) {
+	if len(os.Args) > 1 && slices.Contains([]string{"sif-job", "net-stage", "guard", "command", "keeper", "sandbox-check", "hog", "escape-sleep", "agent"}, os.Args[1]) {
 		os.Exit(hostCommand(os.Args[1], os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "test-service" { // a service that starts, and starts one process in a new cgroup
@@ -83,7 +83,7 @@ func newHostJob(t *testing.T, f *fakeKrater) *hostJob {
 			t.Fatal(err)
 		}
 	}
-	folder, err := os.MkdirTemp(os.Getenv("KRATER_TEST_DIR"), "job-")
+	folder, err := os.MkdirTemp(os.Getenv("KRATER_TEST_DIR"), "test-")
 	if err != nil {
 		t.Fatal(err)
 	}

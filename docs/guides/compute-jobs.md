@@ -198,8 +198,10 @@ Rules for the file:
 - `%setup`, `%pre`, `%arguments` and `{{ ... }}` aren't allowed, nor lines of more than 1,000 characters.
 - **No secrets.** Reviewers read the text. Use [project secrets](#secrets).
 - **No model in the image.** It makes every start slower. Download it when the job runs, into `$KRATER_SHARED_DIR`
-  (`/krater-shared`) on machines that have shared storage. The next job then finds it there. Files there can go away
-  between jobs, so always check, and keep results in `$KRATER_OUTPUT_DIR`.
+  (`/krater-shared`) on machines that have shared storage. The next job on that machine can then find it
+  there. **That folder is a cache.** Krater may empty it at any time between your project's jobs, for example when it is
+  full, and a file that is only there is lost. So always check for the file, keep results in `$KRATER_OUTPUT_DIR`, and
+  save progress in `$KRATER_CHECKPOINT_DIR`.
 - The image is read-only when the job runs. `%runscript` and `%startscript` aren't run: your command is.
 - `%environment` runs before Krater sets the job's own variables, such as `$KRATER_OUTPUT_DIR`. Use those in your
   command.

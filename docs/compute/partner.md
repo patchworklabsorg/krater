@@ -158,9 +158,8 @@ compute and grant reports can say what it was worth.
 ## The agent
 
 An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds with its site's token in
-`Authorization: Bearer`. Nothing connects into the partner's network. The machine agent itself waits for the
-host-side runner of #132: it stages the job, runs the runner on the host and the job under `apptainer exec` with the
-fixed sandbox flags.
+`Authorization: Bearer`. Nothing connects into the partner's network. This section is the contract between Krater and
+an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
 inbound:
@@ -264,6 +263,87 @@ its budget. A machine that stops polling is still lost after 5 minutes, and the 
   reason names the last one. An attempt that the agent never reported doesn't count, and an attempt that ran starts the
   count again.
 
+## The machine agent
+
+`krater-runner agent` is the service on a partner's machine (`runner/agent.go`). It is the same program as the runner,
+and the same for every partner: only the configuration differs. For each job it gets the image, then the runner that
+Krater serves now, makes a job folder and a cgroup, and starts `krater-runner sif-job` there
+([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+
+**The sandbox comes first.** The agent runs the escape test ([runner.md](runner.md#the-escape-test)) when it starts,
+with the settings that a job gets. Until the test passes, the machine is not available to Krater. After a job whose
+sandbox failed its check, the test must pass again. No setting skips it. After a failure the next test is an hour later,
+or when the service starts again.
+
+**When it stops jobs.** In each case a job gets 3.5 minutes to save, and then its processes are ended:
+
+- Krater asks for it, or the time in `stop_by` comes. The agent keeps the last `stop_by`, so this also works when
+  Krater can't be reached;
+- someone makes the file `/var/lib/krater-agent/pause`. The machine takes no jobs until the file is gone;
+- `pause_when_in_use` is on and a person is logged in at the machine's own screen. Remote sessions don't count;
+- the service stops. The agent then tells Krater, so the jobs move at once.
+
+**Each job starts once.** The agent writes down each id before it starts the job and never starts that id again. When the
+agent starts again after a crash or a reboot, it ends what is left of the old jobs and reports them as `interrupted`. A
+job stays in the reports until all its processes are gone.
+
+**Without the relay.** When the relay doesn't answer, a machine without jobs is not available. A machine with jobs
+reports no free disk, so it gets no new ones, and those that run go on. Only a passed escape test ends this. The agent
+tries one each minute, with a GPU that is free and that GPU's place at the relay. While every GPU has a job, it waits.
+
+**When the agent is too old.** Krater stores and shows `agent_version`, and compares it with nothing. If Krater's
+runner can't read what this agent writes for it, the runner ends before anything starts (exit code 125). The agent
+gives that job back with "the machine's agent and Krater's runner don't fit together" and says so in the journal. The
+machine then gets no new jobs, in the same way as without the relay. This ends when Krater has another runner (the agent
+looks every 10 minutes) or when the agent starts again, normally after an update.
+
+**Disk.** `disk_free_gb` is what a new job can have for sure: the free disk and the images that no job needs, less
+`reserve_disk_gb`, what the jobs here may still write, `shared_gb` for each of their projects and one more, and room for
+the new job's image (30 GB, or half when less than 60 GB is left), which Krater doesn't count. Before a job starts, the
+agent removes images that no job needs until all of that is free.
+
+**Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `krater_url` | | Krater's https address (`KRATER_COMPUTE_RUNNER_URL`) |
+| `site_networks` | | networks of the site that jobs must not reach, and that the machine has no route to: first the public address that the internet sees. The field must be there; `[]` says that there are none. The relay must refuse the public ones, and those that the machine has routes to, else the machine takes no job ([relay.md](relay.md)). Private networks are blocked in any case |
+| `relay` | | `endpoint` (host:port) and `public_key` of the relay, and `addresses`: this machine's places there, one for each GPU. From the relay's operator ([relay.md](relay.md)) |
+| `echo_url` | | an https address that answers with the caller's address. The escape test uses it to see that the internet doesn't see the site's address |
+| `resolvers` | 1.1.1.1, 8.8.8.8 | name servers for jobs |
+| `gpus` | all | UUIDs of the GPUs that Krater may use (`nvidia-smi -L`) |
+| `reserve_memory_gb`, `reserve_cpus`, `reserve_disk_gb` | 8, 1, 20 | left for the machine itself. Jobs share the rest by their number of GPUs |
+| `processes_per_gpu` | 4096 | the most processes of a job, for each of its GPUs |
+| `image_cache_gb` | 100 | images kept between jobs. Those that were not used for the longest time go first |
+| `pause_when_in_use` | false | see above |
+| `shared_gb` | 0 | how much each project may keep on the machine between its jobs, see below. 0: nothing |
+| `shared_keep_days` | 14 | after so many days without a job, a project's files go |
+
+No field makes the sandbox weaker. The site's token is in a file of its own that only root can read. systemd gives it to
+the service, and it is never in an argument, the environment or the log.
+
+**GPUs.** The GPUs of one model are one machine for Krater. A host with two models reports two machines, and the free
+disk is split between them. The agent keeps the order of the GPUs in `machines.json`, because Krater names a GPU by its
+position. If a GPU stops answering, the machine is not available until it is back. A driver that hangs counts the same,
+and polls and stops go on without it.
+
+### Shared files
+
+With `shared_gb`, each project has a folder on the machine that outlives its jobs, at `/krater-shared` in the sandbox. A
+job sees the folder of its own project only. The limit holds for all jobs of the project together. When the folder is full
+or can't be counted, the runner gives the jobs back. The agent measures the folder after each job. If it is over the
+limit, the agent empties it when no job of the project has it. Until then, the project's next job on this machine waits
+as `starting`, with its GPUs. It is not given back, because Krater would count that as an attempt that didn't start. A
+folder that no job used for `shared_keep_days` days is removed too, and the log says so. That also goes for old folders
+after `shared_gb` was set to 0.
+
+**It is a cache.** Krater may empty it at any time when no job of the project uses it, and a file that is only there is
+then lost. A job keeps its results in `$KRATER_OUTPUT_DIR` and its progress in `$KRATER_CHECKPOINT_DIR`.
+
+The folders are in `/var/lib/krater-agent/shared`. A folder that several machines share over a network isn't supported,
+because a job could read there which server it is from. All of the agent's files are in `/var/lib/krater-agent`: to use
+another disk, mount it there.
+
 ## Usage
 
 `krater.services.partner_usage` reads partner compute's use from Krater's own rental records (`compute_instances` of
@@ -283,7 +363,7 @@ the rental accrued at its stored rate.
 
 ## Turning it on
 
-Not ready yet: the machine agent and the host-side runner don't exist. Do these in order, on staging first.
+No partner machine has run this yet, and no real GPU has been tested in the sandbox. Do these in order, on staging first.
 
 | Step | Who |
 | --- | --- |
@@ -294,7 +374,7 @@ Not ready yet: the machine agent and the host-side runner don't exist. Do these 
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
 | 6. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
 | 7. Agree the windows, then set up each machine as root, once | the site's admin, or Jasper with their approval |
-| 8. Test on one machine, from inside a job: the internet works; the partner's network, private, link-local and metadata addresses don't | Jasper, with the site's admin |
+| 8. Start the agent on one machine, and see in its journal that the escape test passes. Test CUDA with a small job | Jasper, with the site's admin |
 | 9. Start the agents, and check `/admin/compute/partner` | Jasper |
 | 10. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
 | 11. Allow `partner` for the real project. It must be approved, and its team verified | a Krater admin (Jasper or Adam) |

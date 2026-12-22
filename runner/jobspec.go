@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/base64"
+	"errors"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -63,6 +66,17 @@ type RelaySpec struct {
 	PublicKey string `json:"public_key"` // the relay's
 	KeyFile   string `json:"key_file"`   // this place's own, made on this machine
 	Address   string `json:"address"`    // this place's own, inside the tunnel
+}
+
+// jobRange has the relay and its places: a range for benchmarks, which no real network and no tailnet uses.
+var jobRange = netip.MustParsePrefix("198.18.0.0/15")
+
+func wireguardKey(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if key, err := base64.StdEncoding.DecodeString(text); err != nil || len(key) != 32 {
+		return "", errors.New("not a WireGuard key")
+	}
+	return text, nil
 }
 
 // Apptainer takes binds as source:destination:options lists.
