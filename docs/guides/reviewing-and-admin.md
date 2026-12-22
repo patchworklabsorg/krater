@@ -110,7 +110,7 @@ on the machine that builds it, and the result runs in the team's jobs. Ask yours
 
 Approve or refuse with a reason that the team sees. You can't decide on your own project's file. An approval covers
 that text only. **Revoke** takes it back: queued jobs fail, and the page lists jobs that still run so that an admin can
-cancel them.
+cancel them. Such a job fails if it loses its machine.
 
 ### Rules
 
@@ -286,10 +286,12 @@ For an approved [definition file](compute-jobs.md#definition-files) of an approv
 
 1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
    the spend approved first. It must have no cloud role, no private network and no other use.
-2. Press **Start a build** on the version's page. Krater refuses it while the project uses all of its storage quota. An admin on the project's team can't. Krater shows a command and a ticket, once.
+2. Press **Start a build** on the version's page. An admin on the project's team can't, and nobody can while the project
+   uses all of its storage quota. Krater shows a command and a ticket, once.
 3. Connect with `ssh -a`, so that your SSH agent stays at home. Start `tmux`, so that a lost connection doesn't
-   end the build. Paste the command. Paste the ticket when the script asks, never at a line that starts with
-   `[build]`: that is the file's own output.
+   end the build. Paste the command. Paste the ticket when the script asks. It then uploads a test part, and stops
+   before the build if Krater's storage doesn't take it. Never paste the ticket at a line that starts with `[build]`:
+   that is the file's own output.
 4. When the build ends, it asks for the ticket again and uploads the file. Paste it only if the prompt starts with the
    word that the script printed before the build. Within minutes the page shows the file's
    sha256, or what is wrong with it.

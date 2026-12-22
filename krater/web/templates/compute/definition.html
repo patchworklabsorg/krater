@@ -42,7 +42,8 @@
 {% if definition.state == "revoked" and jobs %}
 <section class="card" id="jobs">
   <h2>Jobs that still use this version</h2>
-  <p>Revoking stopped builds and new starts. A queued job fails by itself; a job with a machine goes on until you cancel it.</p>
+  <p>Revoking stopped builds and new starts. A queued job fails by itself. A job with a machine goes on until you cancel it, but only on
+    that machine: if it loses the machine, it fails.</p>
   <ul class="problem-list">
     {% for job in jobs %}
       <li>
@@ -114,7 +115,8 @@
         </tbody>
       </table>
     </div>
-    <p class="muted">A new job runs the newest ready build, and keeps it on every machine it moves to.</p>
+    <p class="muted">A new job runs the newest ready build, and keeps it on every machine it moves to. Krater deletes an older
+      build's file when no job runs it any more.</p>
   {% else %}
     <p class="muted">Not built yet. An admin starts the build.</p>
   {% endif %}

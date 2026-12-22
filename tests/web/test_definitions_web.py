@@ -338,6 +338,7 @@ def test_revoking_shows_the_jobs_with_the_cancel_action(
     assert _post(client, _url(definition), f"{_url(definition)}/revoke", reason="bad base").status_code == 303
     page = client.get(_url(definition)).text
     assert cancel in page and "bad base" in page
+    assert "if it loses the machine, it fails" in page
     assert _post(client, _url(definition), cancel).status_code == 303
     assert cancel not in client.get(_url(definition)).text
 
