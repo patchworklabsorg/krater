@@ -34,9 +34,18 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+async def _raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+# A plain `def`, so it runs in the threadpool: opening the reject modal calls Slack, and deferring a job writes to the
+# database, neither of which may hold up the other requests on the event loop.
 @router.post("/slack/interactions", include_in_schema=False)
-async def slack_interactions(request: Request, settings: Annotated[Settings, Depends(get_settings)]) -> Response:
-    raw_body = await request.body()
+def slack_interactions(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    raw_body: Annotated[bytes, Depends(_raw_body)],
+) -> Response:
     if not verify_slack_signature(
         signing_secret=settings.slack_signing_secret,
         timestamp=request.headers.get("X-Slack-Request-Timestamp"),

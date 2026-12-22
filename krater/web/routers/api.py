@@ -515,16 +515,15 @@ def _int(body: dict, field: str, default: int | None) -> int | None:
 
 
 @router.post("/projects/{project_id}/jobs", status_code=201)
-async def submit(
+def submit(
     project_id: uuid.UUID,
-    request: Request,
     actor: Me,
     db_session: Db,
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     registry: Annotated[Registry, Depends(get_registry)],
+    body: ApiBody,
 ):
     project = _project(db_session, actor, project_id)
-    body = await _body(request)
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
@@ -565,18 +564,17 @@ async def submit(
 
 
 @router.post("/projects/{project_id}/jobs/estimate")
-async def estimate(
+def estimate(
     project_id: uuid.UUID,
-    request: Request,
     actor: Me,
     db_session: Db,
     registry: Annotated[Registry, Depends(get_registry)],
+    body: ApiBody,
 ):
     """What a job with this body may cost, and what its shape cost in the last day. Queues nothing."""
     project = _project(db_session, actor, project_id)
     if not _is_team(actor, project):
         return _error(403, "Only the project's team can run jobs on its budget.")
-    body = await _body(request)
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
@@ -904,11 +902,10 @@ def list_updates(
 
 
 @router.post("/projects/{project_id}/updates", status_code=201)
-async def post_update(project_id: uuid.UUID, request: Request, actor: Me, db_session: Db):
+def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     """Post a progress update (`krater update`). A top-up request is made on the web: it submits an amendment, which
     asks for the Submission Criteria box and the same checks as a submission."""
     project = _project(db_session, actor, project_id)
-    body = await _body(request)
     if body is None or not isinstance(body.get("body"), str):
         return _error(400, 'Send a JSON object with the update as "body".')
     try:
@@ -937,11 +934,10 @@ _ACTIONS = {
 
 
 @router.post("/jobs/{job_id}/limits")
-async def job_limits(job_id: uuid.UUID, request: Request, actor: Me, db_session: Db):
+def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     """Change an unfinished job's `max_runtime_minutes` and `max_spend_cents` (null removes the cap); a field left
     out stays as it is."""
     job = _job(db_session, actor, job_id)
-    body = await _body(request)
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
@@ -1139,13 +1135,9 @@ def list_secrets(project_id: uuid.UUID, actor: Me, db_session: Db):
 
 
 @router.put("/projects/{project_id}/secrets/{name}")
-async def set_secret(project_id: uuid.UUID, name: str, request: Request, actor: Me, db_session: Db):
+def set_secret(project_id: uuid.UUID, name: str, body: ApiBody, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
-    try:
-        body = await request.json()
-    except ValueError:
-        return _error(400, 'Send {"value": "..."}.')
-    value = body.get("value") if isinstance(body, dict) else None
+    value = body.get("value") if body is not None else None
     if not isinstance(value, str):
         return _error(400, 'Send {"value": "..."}.')
     try:

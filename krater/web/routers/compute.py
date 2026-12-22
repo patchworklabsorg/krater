@@ -72,6 +72,7 @@ from krater.web.charts import PricePoint, metric_chart_svg, price_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
+from krater.web.forms import PostedForm
 from krater.web.routers import sifs
 from krater.web.templates import templates
 
@@ -516,17 +517,17 @@ def _posted_from(job: ComputeJob) -> dict:
 
 
 @router.post("/projects/{project_id}/compute", dependencies=[Depends(verify_csrf_token)])
-async def submit_job(
+def submit_job(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     registry: Annotated[Registry, Depends(get_registry)],
+    form: PostedForm,
 ):
     _require_compute()
     project = _project(db_session, actor, project_id)
-    form = await request.form()
     posted = {key: str(value) for key, value in form.items() if key != "csrf_token"}
     posted["gpu"] = [str(g) for g in form.getlist("gpu")]
     try:
@@ -1085,18 +1086,18 @@ _ACTIONS = {
 
 
 @router.post("/projects/{project_id}/compute/{job_id}/limits", dependencies=[Depends(verify_csrf_token)])
-async def job_limits(
+def job_limits(
     request: Request,
     project_id: uuid.UUID,
     job_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
+    form: PostedForm,
 ):
     """The job page's "Change limits": its max runtime and spend cap (blank: no cap)."""
     _require_compute()
     project = _project(db_session, actor, project_id)
     job = _job(db_session, project, job_id)
-    form = await request.form()
     try:
         raw_runtime = str(form.get("max_runtime_minutes", "")).strip()
         try:

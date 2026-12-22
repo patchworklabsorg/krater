@@ -49,6 +49,7 @@ from krater.services.errors import InvalidState, NotAllowed, NotFound, Validatio
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash
+from krater.web.forms import PostedForm
 from krater.web.templates import templates
 
 router = APIRouter()
@@ -224,12 +225,12 @@ def compute_settings_page(
 
 
 @router.post("/admin/compute", dependencies=[Depends(verify_csrf_token)])
-async def update_compute_settings(
+def update_compute_settings(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
-    form = await request.form()
     reason = str(form.get("reason", ""))
     values, posted, errors = _parse_form(form, allow_blank=False)
     if not errors:
@@ -246,12 +247,12 @@ async def update_compute_settings(
 
 
 @router.post("/admin/compute/limits", dependencies=[Depends(verify_csrf_token)])
-async def update_org_limits(
+def update_org_limits(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
-    form = await request.form()
     reason = str(form.get("reason", ""))
     values, posted, errors = _parse_form(form, allow_blank=False, fields=compute_settings.ORG_FIELDS)
     if not errors:
@@ -270,12 +271,12 @@ async def update_org_limits(
 
 
 @router.post("/admin/compute/stop", dependencies=[Depends(verify_csrf_token)])
-async def stop_all_compute(
+def stop_all_compute(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
-    form = await request.form()
     reason = str(form.get("reason", ""))
     mode = str(form.get("mode", compute_halt.STOP_REGULAR))
     try:
@@ -300,12 +301,12 @@ async def stop_all_compute(
 
 
 @router.post("/admin/compute/start", dependencies=[Depends(verify_csrf_token)])
-async def start_all_compute(
+def start_all_compute(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
-    form = await request.form()
     reason = str(form.get("reason", ""))
     try:
         compute_halt.resume(db_session, actor, reason=reason, now=datetime.now(UTC))
@@ -541,14 +542,14 @@ def project_compute_settings_page(
 
 
 @router.post("/admin/compute/projects/{project_id}", dependencies=[Depends(verify_csrf_token)])
-async def update_project_compute_settings(
+def update_project_compute_settings(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
     project = _get_project(db_session, project_id)
-    form = await request.form()
     reason = str(form.get("reason", ""))
     values, posted, errors = _parse_form(form, allow_blank=True)
     if not errors:
@@ -565,15 +566,15 @@ async def update_project_compute_settings(
 
 
 @router.post("/admin/compute/projects/{project_id}/providers", dependencies=[Depends(verify_csrf_token)])
-async def update_project_providers(
+def update_project_providers(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
     """Which providers the project's jobs may run on (`provider_settings.set_allowed`)."""
     project = _get_project(db_session, project_id)
-    form = await request.form()
     names = None if form.get("mode", "all") == "all" else [str(name) for name in form.getlist("provider")]
     try:
         provider_settings.set_allowed(db_session, actor, project, names, reason=str(form.get("reason", "")))
@@ -621,16 +622,16 @@ def _provider_or_404(name: str) -> providers.ProviderInfo:
 
 
 @router.post("/admin/compute/providers/{name}", dependencies=[Depends(verify_csrf_token)])
-async def update_provider_settings(
+def update_provider_settings(
     name: str,
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
     """A provider's price multiplier, its own transfer cap and, for a provider that bills nothing, its limit on one
     project's jobs at once (`krater.services.provider_settings`)."""
     info = _provider_or_404(name)
-    form = await request.form()
     posted = {
         "provider": name,
         "price_multiplier": str(form.get("price_multiplier", "")),
@@ -672,14 +673,14 @@ async def update_provider_settings(
 
 
 @router.post("/admin/compute/providers/{name}/stop", dependencies=[Depends(verify_csrf_token)])
-async def stop_provider(
+def stop_provider(
     name: str,
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
     info = _provider_or_404(name)
-    form = await request.form()
     reason = str(form.get("reason", ""))
     mode = str(form.get("mode", compute_halt.STOP_REGULAR))
     try:
@@ -696,14 +697,14 @@ async def stop_provider(
 
 
 @router.post("/admin/compute/providers/{name}/start", dependencies=[Depends(verify_csrf_token)])
-async def start_provider(
+def start_provider(
     name: str,
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
 ):
     info = _provider_or_404(name)
-    form = await request.form()
     reason = str(form.get("reason", ""))
     try:
         provider_settings.resume(db_session, actor, name, reason=reason, now=datetime.now(UTC))
