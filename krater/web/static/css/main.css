@@ -2466,6 +2466,80 @@ h1 .badge {
   font-weight: 650;
 }
 
+/* The same form one step at a time (static/js/job-steps.js). */
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  list-style: none;
+}
+
+.steps__step {
+  min-height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.steps__step::before {
+  counter-increment: step;
+  content: counter(step) ". ";
+}
+
+.steps__step:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.steps__step[aria-current] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-weight: 650;
+}
+
+.steps__toggle {
+  justify-self: start;
+  font-size: var(--text-sm);
+}
+
+.form-step {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.form-step--off {
+  display: none;
+}
+
+.job-summary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.job-summary dt {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.job-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));

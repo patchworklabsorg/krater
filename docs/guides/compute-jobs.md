@@ -450,6 +450,8 @@ Two ways to find that out cheaply:
 ## Submitting a job on the web
 
 On your project's page, open **Compute**, then **New job or box**. The page shows current prices beside the form.
+The form takes you through what to run, the machine and the price, then sums it up before you queue it. To see every
+field at once, choose **Show the whole form**; Krater remembers that.
 
 **Try the starter job** (a link at the top of the form) fills the form in with the [starter job](first-job.md): a
 small PyTorch training run of about 20 minutes on a cheap GPU, as a smoke test first. Krater puts its script in the

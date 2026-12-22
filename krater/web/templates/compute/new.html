@@ -48,14 +48,14 @@
 <section class="card form-card">
   {% if errors.form %}<p class="flash flash--error" role="alert">Not queued: {{ errors.form }}</p>
   {% elif errors %}<p class="flash flash--error" role="alert">Not queued yet: fix what's marked below.</p>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
+  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-steps{% if posted.name %} data-start="last"{% endif %} data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-    <fieldset class="form-fieldset">
+    <fieldset class="form-fieldset" data-step="What to run">
       <legend>What to run</legend>
       <div class="field">
         <label for="job-name">Name</label>
-        <input type="text" id="job-name" name="name" maxlength="200" value="{{ posted.name or '' }}">
+        <input type="text" id="job-name" data-needed="Give it a name." name="name" maxlength="200" value="{{ posted.name or '' }}">
         {% if errors.name %}<p class="field-error">{{ errors.name }}</p>{% endif %}
       </div>
       <div class="field">
@@ -141,13 +141,13 @@
       {% endif %}
       <div class="field" data-kind="job">
         <label for="job-command">Command (jobs)</label>
-        <textarea id="job-command" name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
+        <textarea id="job-command" data-needed="Enter the command to run." name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
         <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
         {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
       </div>
     </fieldset>
 
-    <fieldset class="form-fieldset">
+    <fieldset class="form-fieldset" data-step="Machine">
       <legend>Machine</legend>
       {% set cpu_job = posted.machine == "cpu" %}
       {% if provider_choices %}
@@ -175,7 +175,7 @@
           <p class="field-hint">CPU-only machines run on {{ cpu_titles | join(" or ") }}. A CPU-only job gives its cores, and the GPU fields aren't used.</p>
         </div>
       {% endif %}
-      <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
+      <div class="field" data-needs-one="gpu min_vram" data-needed="Choose GPU models, or a minimum amount of GPU memory below."{% if cpu_titles %} data-machine="gpu"{% endif %}>
         <span class="field-label">GPU models</span>
         <div class="choice-list">
           {% for name in gpus %}
@@ -215,7 +215,7 @@
       </div>
     </fieldset>
 
-    <fieldset class="form-fieldset">
+    <fieldset class="form-fieldset" data-step="Machine">
       <legend>Data and checkpoints</legend>
       {# Open whenever it holds something: a value that's folded away would be a surprise on the bill. #}
       <details class="estimator__more"{% if posted.data_in_gb or posted.data_out_gb or posted.checkpoint_upload_minutes or posted.inputs or errors.data_in_gb or errors.data_out_gb or errors.checkpoint_upload_minutes or errors.inputs %} open{% endif %}>
@@ -255,7 +255,7 @@
       </details>
     </fieldset>
 
-    <fieldset class="form-fieldset">
+    <fieldset class="form-fieldset" data-step="Price">
       <legend>Price</legend>
       {% set limit_order = posted.order == "limit" or not posted %}
       <div class="field">
@@ -269,19 +269,19 @@
       </div>
       <div class="field" data-order="limit">
         <label for="job-limit">Limit (USD per hour)</label>
-        <input type="text" inputmode="decimal" id="job-limit" name="limit" placeholder="0.12" value="{{ posted.limit or '' }}">
+        <input type="text" inputmode="decimal" id="job-limit" data-needed="Enter the most you'll pay per hour." name="limit" placeholder="0.12" value="{{ posted.limit or '' }}">
         <p class="field-hint">Interruptible machines pay their bid: Krater bids just enough to win, up to your limit.</p>
         {% if errors.limit %}<p class="field-error">{{ errors.limit }}</p>{% endif %}
       </div>
       <div class="form-grid" data-order="range">
         <div class="field">
           <label for="job-target">Start at or under (USD per hour)</label>
-          <input type="text" inputmode="decimal" id="job-target" name="target" placeholder="0.12" value="{{ posted.target or '' }}">
+          <input type="text" inputmode="decimal" id="job-target" data-needed="Enter a target price." name="target" placeholder="0.12" value="{{ posted.target or '' }}">
           {% if errors.target %}<p class="field-error">{{ errors.target }}</p>{% endif %}
         </div>
         <div class="field">
           <label for="job-max">Never pay more than (USD per hour)</label>
-          <input type="text" inputmode="decimal" id="job-max" name="max" placeholder="0.25" value="{{ posted.max or '' }}">
+          <input type="text" inputmode="decimal" id="job-max" data-needed="Enter a max price." name="max" placeholder="0.25" value="{{ posted.max or '' }}">
           {% if errors.max %}<p class="field-error">{{ errors.max }}</p>{% endif %}
         </div>
       </div>
@@ -320,6 +320,8 @@
       </div>
     </fieldset>
 
+    <div class="form-step" data-step="Check and queue">
+    <dl class="job-summary" data-role="job-summary" hidden></dl>
     {% if transfer_warning %}
       <div class="notice notice--warn" role="alert" id="transfer-warning">
         <p><strong>Check the data transfer cost.</strong> {{ transfer_warning }}</p>
@@ -358,6 +360,7 @@
       <button type="submit" class="button button--primary">Queue it</button>
       <button type="submit" class="button" name="action" value="estimate">Estimate the cost</button>
       <p class="muted">It starts when an offer at or under your price appears.</p>
+    </div>
     </div>
   </form>
 </section>
@@ -423,4 +426,5 @@
 {% block scripts %}
 <script src="/static/js/compute-form.js"></script>
 {% if sifs_on %}<script src="/static/js/sif-upload.js" defer></script>{% endif %}
+<script src="/static/js/job-steps.js"></script>
 {% endblock %}

@@ -1045,3 +1045,12 @@ def test_the_starter_job_says_so_when_storage_is_down(client: TestClient, login_
 
     assert response.status_code == 503
     assert "file storage didn&#39;t answer" in response.text
+
+
+def test_the_form_opens_at_its_summary_once_its_filled_in(client: TestClient, login_as, project) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    for step in ("What to run", "Machine", "Price", "Check and queue"):
+        assert f'data-step="{step}"' in page
+    assert 'data-start="last"' not in page
+    assert 'data-start="last"' in client.get(f"/projects/{project.id}/compute/new?starter=1").text
