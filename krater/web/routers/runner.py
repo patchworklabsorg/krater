@@ -156,6 +156,7 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
             code,
             now=_now(),
             smoke_stopped=body.get("smoke_stopped") is True,
+            setup_error=body["setup_error"] if isinstance(body.get("setup_error"), str) else None,
         )
     except NotAllowed as exc:
         db_session.rollback()

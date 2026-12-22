@@ -47,6 +47,10 @@ type fakeKrater struct {
 	ckptAtSync string
 	// Storage answers 503 to this many PUTs before working, to stand in for a transient storage outage.
 	storageFails int
+	// Storage answers 503 to this many GETs before working.
+	storageGetFails int
+	// The setup errors the runner reported with its exit.
+	setupErrors []string
 	// The job asked for project inputs; inputsGone: Krater refuses the list, as when they were deleted.
 	inputs     bool
 	inputsGone bool
@@ -193,6 +197,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
+		if why, ok := body["setup_error"].(string); ok {
+			f.setupErrors = append(f.setupErrors, why)
+		}
 		f.writeJSON(w, map[string]any{"state": "done"})
 	case strings.HasSuffix(path, "/list"):
 		area := strings.Split(path, "/")[4]
@@ -304,6 +311,11 @@ func (f *fakeKrater) storage(w http.ResponseWriter, r *http.Request, key string)
 	}
 	switch r.Method {
 	case http.MethodGet:
+		if f.storageGetFails > 0 {
+			f.storageGetFails--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if key == f.unreadable {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -988,7 +1000,11 @@ func TestAJobWhoseInputsCantBeCopiedFailsWithoutRunning(t *testing.T) {
 	if fmt.Sprint(f.exitCodes) != fmt.Sprint([]int{SetupFailed}) {
 		t.Errorf("exit codes reported: %v", f.exitCodes)
 	}
+	if len(f.setupErrors) != 1 || !strings.Contains(f.setupErrors[0], "The job's inputs data/ are no longer stored.") {
+		t.Errorf("Krater was told %q", f.setupErrors)
+	}
 	if _, statErr := os.Stat(marker); statErr == nil {
+
 		t.Errorf("the command ran without its inputs")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -407,19 +408,19 @@ func (s *Syncer) localPath(name string) (string, error) {
 	return filepath.Join(s.Dir, clean), nil
 }
 
-func (s *Syncer) download(ctx context.Context, url, local string) error {
+func (s *Syncer) download(ctx context.Context, from, local string) error {
 	if err := s.files().MkdirAll(filepath.Dir(local)); err != nil {
 		return err
 	}
 	reqCtx, p, stop := watchStall(ctx)
 	defer stop()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, from, nil)
 	if err != nil {
 		return err
 	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {
-		return stallError(reqCtx, err)
+		return transferError(reqCtx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -433,7 +434,7 @@ func (s *Syncer) download(ctx context.Context, url, local string) error {
 	if _, err := io.Copy(out, progressReader{resp.Body, p, transfers.counter(s.Area, false)}); err != nil {
 		out.Close()
 		_ = s.files().Remove(tmp)
-		return stallError(reqCtx, err)
+		return transferError(reqCtx, err)
 	}
 	if err := out.Close(); err != nil {
 		return err
@@ -542,10 +543,16 @@ func watchStall(ctx context.Context) (context.Context, *progress, func()) {
 	}
 }
 
-// stallError says that a transfer was abandoned for making no progress, in place of the bare "context canceled".
-func stallError(ctx context.Context, err error) error {
+// transferError is a failed transfer's error for the log and for Krater. It says that a transfer was abandoned for
+// making no progress, in place of the bare "context canceled", and leaves out the URL that Go's HTTP errors quote: a
+// presigned one works for whoever reads it.
+func transferError(ctx context.Context, err error) error {
 	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
 		return fmt.Errorf("no progress for %s: %w", stallTimeout, errStalled)
+	}
+	var withURL *url.Error
+	if errors.As(err, &withURL) {
+		return fmt.Errorf("storage didn't answer: %w", withURL.Err)
 	}
 	return err
 }
@@ -593,7 +600,7 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {
-		return "", 0, stallError(reqCtx, err)
+		return "", 0, transferError(reqCtx, err)
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

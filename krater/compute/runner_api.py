@@ -319,6 +319,8 @@ MAX_SAVE_SECONDS = 6 * 3600
 SAVE_FAILURES_TO_NOTIFY = 3
 #: How much of the runner's reason for a failed save Krater keeps.
 SAVE_ERROR_MAX = 500
+#: How much of a runner's reason for not starting a job is kept.
+SETUP_ERROR_MAX = 500
 AUDIT_BOX_SAVE_FAILING = "compute_box_save_failing"
 
 
@@ -396,11 +398,18 @@ def workspace_save_failed(
 
 
 def report_exit(
-    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, smoke_stopped: bool = False
+    session: Session,
+    instance: ComputeInstance,
+    exit_code: int,
+    *,
+    now: datetime,
+    smoke_stopped: bool = False,
+    setup_error: str | None = None,
 ) -> ComputeJob:
     """The member's command exited. Idempotent: only the first report counts. The scheduler destroys the machine.
     `smoke_stopped`: the runner stopped a smoke test's command at the test's end, so `exit_code` is its answer to
-    being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so."""
+    being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
+    `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine."""
     job = instance.job
     if job.state in ACTIVE_JOB_STATES:
         stopped = smoke_stopped and bool(job.smoke_minutes)
@@ -413,6 +422,10 @@ def report_exit(
             job.state = ComputeJobState.SUCCEEDED if exit_code == 0 else ComputeJobState.FAILED
             if exit_code != 0:
                 job.state_reason = f"The command exited with code {exit_code}."
+                if setup_error:
+                    why = " ".join(setup_error.replace("\x00", "").split())[:SETUP_ERROR_MAX].rstrip(".")
+                    kept = " Its checkpoints are kept: see its files." if instance.attempt > 1 else ""
+                    job.state_reason = f"It never started: {why}.{kept}"
                 if job.smoke_minutes:
                     job.state_reason = f"Smoke test failed: {job.state_reason[0].lower()}{job.state_reason[1:]}"
             elif job.smoke_minutes:

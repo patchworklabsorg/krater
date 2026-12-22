@@ -94,6 +94,10 @@ func (e *ErrDenied) Error() string { return "krater refused the runner: " + e.Me
 // errUnknownEndpoint means Krater answered 404 to the path: it is older than the endpoint (a release rolled back).
 var errUnknownEndpoint = errors.New("krater doesn't know this endpoint")
 
+// errRejected means Krater answered that the request itself is wrong (a 400 or 422): the same one would be refused
+// again.
+var errRejected = errors.New("krater refused the request")
+
 func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	var payload io.Reader = http.NoBody
 	if body != nil {
@@ -131,6 +135,13 @@ func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	}
 	if resp.StatusCode == http.StatusNotFound && fromKrater {
 		return fmt.Errorf("%w: %s", errUnknownEndpoint, path)
+	}
+	if isJSON && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+		why, _ := answer["error"].(string)
+		if why == "" {
+			why = truncate(string(data), 300)
+		}
+		return fmt.Errorf("%w (%d to %s): %s", errRejected, resp.StatusCode, path, why)
 	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("krater answered %d to %s: %s", resp.StatusCode, path, truncate(string(data), 300))
@@ -200,6 +211,11 @@ func (a *API) Exit(ctx context.Context, code int) error {
 // its answer to the stop, and Krater counts the test as passed.
 func (a *API) ExitSmokeStopped(ctx context.Context, code int) error {
 	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "smoke_stopped": true}, nil)
+}
+
+// ExitSetupFailed reports that the job couldn't start on this machine, with why, for its team to read.
+func (a *API) ExitSetupFailed(ctx context.Context, why string) error {
+	return a.post(ctx, "/exit", map[string]any{"exit_code": SetupFailed, "setup_error": truncate(why, 500)}, nil)
 }
 
 // List returns the stored files of an area ("checkpoints" or "outputs").

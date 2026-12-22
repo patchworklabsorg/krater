@@ -1115,6 +1115,93 @@ def test_a_vanished_machine_requeues_the_job(db_session, member, project, client
     assert _instance(db_session, job).attempt == 2
 
 
+def test_one_broken_machine_doesnt_stop_the_watch_of_the_others(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    """The watch is what ends machines at their runtime and spend caps, so nothing about one may skip the rest."""
+    first, first_row = _running_job(db_session, member, project, client, fake)
+    second = _submit(db_session, member, project, name="second", now=NOW + timedelta(minutes=6))
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+    second_row = _instance(db_session, second)
+    fake.set_status(second_row.provider_instance_id, "running")
+    watch, broken = scheduler.Scheduler._watch_one, first_row.id
+
+    def one_breaks(self, row, seen):
+        if row.id == broken:
+            raise ValueError("something nobody expected")
+        return watch(self, row, seen)
+
+    monkeypatch.setattr(scheduler.Scheduler, "_watch_one", one_breaks)
+    result = _pass(db_session, client, NOW + timedelta(minutes=7))
+
+    db_session.refresh(second)
+    assert second.state is ComputeJobState.RUNNING
+    assert result.errors == 1
+    assert "something nobody expected" in result.problems[0] and str(first.id) in result.problems[0]
+
+
+def test_a_refused_search_doesnt_hold_up_the_jobs_behind_it(db_session, member, project, fake) -> None:  # noqa: F811
+    refused = _submit(db_session, member, project, name="refused", gpu_names=("RTX 4090",), max_microusd=5_000_000)
+    behind = _submit(db_session, member, project, name="behind", now=NOW + timedelta(seconds=1))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if b"RTX 4090" in request.content or "4090" in str(request.url):
+            return httpx.Response(400, json={"success": False, "error": "invalid_args", "msg": "bad query"})
+        return fake.handle(request)
+
+    client = fake.client()
+    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = _pass(db_session, client)
+
+    db_session.refresh(refused)
+    db_session.refresh(behind)
+    assert refused.state is ComputeJobState.QUEUED and "refused Krater's request" in refused.state_reason
+    assert behind.state is ComputeJobState.STARTING
+    assert result.errors == 1
+
+
+@pytest.mark.parametrize("answer", [401, 503])
+def test_a_provider_that_answers_nobody_is_asked_once_a_pass(db_session, member, project, fake, answer) -> None:  # noqa: F811
+    for n, gpu in enumerate(("RTX 4090", "RTX 3060")):
+        _submit(db_session, member, project, name=gpu, gpu_names=(gpu,), max_microusd=5_000_000, now=NOW + timedelta(n))
+    searches = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/bundles/" in request.url.path or "/search/" in request.url.path:
+            searches.append(request)
+            return httpx.Response(answer, json={"success": False, "error": "no", "msg": "no"})
+        return fake.handle(request)
+
+    client = fake.client()
+    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = _pass(db_session, client, NOW + timedelta(days=2))
+
+    assert result.errors == 1 and len(searches) >= 1
+    assert len({r.content for r in searches}) == 1
+
+
+def test_a_cancel_isnt_undone_when_the_machine_vanishes(db_session, member, project, client, fake, monkeypatch) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    fake.instances.pop(row.provider_instance_id)
+    show = client.show_instance
+
+    def cancelled_meanwhile(instance_id):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return show(instance_id)
+
+    monkeypatch.setattr(client, "show_instance", cancelled_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert fake.instances == {}
+
+
 def test_a_withdrawn_project_stops_its_running_machines(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake)
     project.status = ProjectStatus.WITHDRAWN
