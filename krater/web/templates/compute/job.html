@@ -4,12 +4,18 @@
 {% block title %}{{ job.name }}{% endblock %}
 
 {% block content %}
+{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
-    <h1>{{ job.name }} <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span></h1>
+    <h1>{{ job.name }} <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span></h1>
     {% if job.state_reason %}<p class="page-subtitle">{{ job.state_reason }}</p>{% endif %}
   </div>
+  {% if has_actions %}
+    <div class="page-actions only-one-column">
+      <a class="button" href="#actions">Go to actions</a>
+    </div>
+  {% endif %}
 </div>
 
 <div class="layout-split">
@@ -166,7 +172,7 @@
         while it runs{% if log.truncated %}; the end of {{ log.size_bytes | filesize }}{% endif %}.
       {% endif %}
     </p>
-    <pre class="log">{{ log.text }}</pre>
+    <pre class="log" data-scroll-end tabindex="0" role="region" aria-label="Output">{{ log.text }}</pre>
   {% elif job.kind.value == "box" %}
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
@@ -417,8 +423,8 @@
     </section>
   {% endif %}
 
-  {% if can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
-    <section class="card">
+  {% if has_actions %}
+    <section class="card" id="actions">
       <h2>Actions</h2>
       <div class="action-row">
         {% if can_rerun %}
@@ -461,18 +467,20 @@
         {% endif %}
       </div>
       {% if can_cancel and not job.smoke_minutes %}
-        <details class="limits">
+        <details class="estimator__more">
           <summary>Change limits</summary>
-          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/limits" class="stack">
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/limits" class="form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label>Stop after (minutes of running)
-              <input type="number" name="max_runtime_minutes" min="1" max="10080" value="{{ job.max_runtime_minutes }}">
-            </label>
-            <label>Stop once it has cost ($, blank for no cap)
-              <input type="text" inputmode="decimal" name="max_spend"
+            <div class="field">
+              <label for="limit-runtime">Stop after (minutes of running)</label>
+              <input type="number" id="limit-runtime" name="max_runtime_minutes" min="1" max="10080" value="{{ job.max_runtime_minutes }}">
+            </div>
+            <div class="field">
+              <label for="limit-spend">Stop once it has cost ($, blank for no cap)</label>
+              <input type="text" inputmode="decimal" id="limit-spend" name="max_spend"
                      value="{{ '%.2f' | format(job.max_spend_cents / 100) if job.max_spend_cents else '' }}">
-            </label>
-            <p class="muted">A longer runtime holds more of the project's budget while it runs. A box stopped at its
+            </div>
+            <p class="field-hint">A longer runtime holds more of the project's budget while it runs. A box stopped at its
               spend cap can be resumed once the cap is above what it has cost.</p>
             <button type="submit" class="button">Save limits</button>
           </form>

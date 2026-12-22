@@ -177,6 +177,7 @@ def test_the_job_page_changes_its_limits(client: TestClient, login_as, project, 
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/{queued['id']}")
     assert "Change limits" in page.text
+    assert 'href="#actions"' in page.text and 'id="actions"' in page.text
 
     response = client.post(
         f"/projects/{project.id}/compute/{queued['id']}/limits",

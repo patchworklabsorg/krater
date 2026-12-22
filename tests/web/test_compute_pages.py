@@ -674,6 +674,7 @@ def test_the_job_page_shows_the_output_and_the_files(client: TestClient, login_a
     page = client.get(f"/projects/{project.id}/compute/{job.id}").text
 
     assert "epoch 1 loss 0.42" in page
+    assert '<pre class="log" data-scroll-end tabindex="0"' in page  # a long log opens at its end
     assert "&lt;b&gt;not markup&lt;/b&gt;" in page
     assert f"/projects/{project.id}/compute/{job.id}/files/outputs/eval/score.txt" in page
     assert f"krater download {job.id}" in page

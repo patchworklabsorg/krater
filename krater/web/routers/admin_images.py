@@ -125,6 +125,7 @@ def images_page(
             "imports_on": get_settings().compute_image_imports,
             "scans_on": scans_on,
             "scans": [(scan, project, can, image_scan.for_page(scan)) for scan, project, can in listed],
+            "scan_names": image_scans.names(db_session, [scan for scan, _, _ in listed]),
             "scans_page": scans_page,
             "more_scans": more_scans,
         },

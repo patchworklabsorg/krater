@@ -89,10 +89,10 @@
             {% set machine = line.machine %}
             <tr>
               <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
-              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--pending">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
+              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--warn">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
               <td class="num">{{ line.jobs }}</td>
-              <td>{% if machine.available %}Yes{% else %}<span class="badge badge--pending">Partner using it</span>{% endif %}</td>
-              <td>{{ machine.last_seen_at | when }}{% if (now - machine.last_seen_at).total_seconds() > 300 %}<div class="muted">silent</div>{% endif %}</td>
+              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+              <td>{{ machine.last_seen_at | when }}</td>
             </tr>
           {% endfor %}
         </tbody>

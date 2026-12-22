@@ -27,7 +27,7 @@
         </tbody>
       </table>
     </div>
-    <p class="muted">{{ found.stopping }} stop jobs.{% if found.more_rows %} {{ found.more_rows }} more aren't listed here{% if found.more_stopping %}, and {{ found.more_stopping }} of those stop jobs{% endif %}.{% endif %}</p>
+    <p class="muted">{{ found.stopping }} stop{{ "s" if found.stopping == 1 }} jobs.{% if found.more_rows %} {{ found.more_rows }} more aren't listed here{% if found.more_stopping %}, and {{ found.more_stopping }} of those stop{{ "s" if found.more_stopping == 1 }} jobs{% endif %}.{% endif %}</p>
   {% endif %}
   {% if found.left_out %}<p class="muted">The scan found {{ found.left_out }} more that stop nothing. Krater doesn't keep them.</p>{% endif %}
 {% endmacro %}

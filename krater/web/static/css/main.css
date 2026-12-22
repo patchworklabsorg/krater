@@ -171,6 +171,14 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  accent-color: var(--accent);
+}
+
+/* The header stays on top, except on a phone: a link into the page must not end behind it. */
+@media (min-width: 40.01rem) {
+  html {
+    scroll-padding-top: 5rem;
+  }
 }
 
 body {
@@ -615,12 +623,14 @@ img {
   margin-bottom: var(--space-3);
 }
 
+/* The whole row, so it never sits beside the heading; the padding keeps its lines readable. */
 .section-head p {
   flex-basis: 100%;
+  max-width: none;
   margin: 0;
+  padding-right: max(0px, calc(100% - 60rem));
   color: var(--text-muted);
   font-size: var(--text-sm);
-  max-width: 60rem;
 }
 
 /* Main column plus a side column for actions (the project page). */
@@ -654,7 +664,8 @@ img {
 }
 
 @media (min-width: 64rem) {
-  .only-one-column {
+  .only-one-column,
+  .button.only-one-column {
     display: none;
   }
 }
@@ -757,7 +768,7 @@ img {
 .stats {
   display: grid;
   gap: var(--space-3);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   margin: 0;
 }
 
@@ -1127,6 +1138,10 @@ form {
   border-color: var(--bad);
 }
 
+.field textarea.mono {
+  font-family: var(--font-mono);
+}
+
 .field textarea {
   resize: vertical;
   min-height: 5rem;
@@ -1327,9 +1342,19 @@ form {
   color: var(--info);
 }
 
+.badge--warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .badge--bad {
   background: var(--bad-soft);
   color: var(--bad);
+}
+
+/* On a notice of its own colour a badge would disappear. */
+.residency-line .badge {
+  background: var(--surface);
 }
 
 .badge--draft {
@@ -1394,6 +1419,10 @@ h1 .badge {
   margin: 0 0 var(--space-3);
 }
 
+.tag-list.page-subtitle {
+  margin-top: var(--space-2);
+}
+
 .tag {
   padding: 0 0.55rem;
   border: 1px solid var(--border-strong);
@@ -1442,6 +1471,7 @@ h1 .badge {
 
 .project-list__main {
   display: grid;
+  flex: 1 1 10rem;
   min-width: 0;
 }
 
@@ -1711,7 +1741,6 @@ h1 .badge {
 .prose .task-list-item-checkbox {
   margin: 0 0.45em 0 0;
   vertical-align: -0.1em;
-  accent-color: var(--accent);
 }
 
 .prose .footnote-ref a {
@@ -1917,7 +1946,13 @@ h1 .badge {
   position: relative;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  background: var(--surface);
+  /* A shade at each edge that has more to scroll to: the covers move with the table and hide it at the end. */
+  background:
+    linear-gradient(to right, var(--surface) 40%, transparent) left / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 40%, transparent) right / 2.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--border-strong), transparent) left / 0.875rem 100% no-repeat scroll,
+    linear-gradient(to left, var(--border-strong), transparent) right / 0.875rem 100% no-repeat scroll,
+    var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
@@ -1926,6 +1961,10 @@ h1 .badge {
 .card .table-scroll {
   box-shadow: none;
   border-radius: var(--radius);
+}
+
+.table-scroll + p {
+  margin-top: var(--space-3);
 }
 
 .table {
@@ -1992,11 +2031,21 @@ h1 .badge {
   margin-top: 0.15rem;
   color: var(--text-muted);
   font-size: var(--text-xs);
+  font-weight: 400;
 }
 
-.table td code {
+.table td.cell-title .muted {
+  font-weight: 400;
+}
+
+.table td code:not(.break) {
   overflow-wrap: normal;
   white-space: nowrap;
+}
+
+/* Wide enough that a wrapped digest stays a few lines, not a column of letters. */
+.table td:has(code.break) {
+  min-width: 9rem;
 }
 
 /* A note row under a pricing row; keep the two visually together. */
@@ -2020,6 +2069,11 @@ h1 .badge {
 
 .filter-bar .field {
   min-width: min(100%, 12rem);
+}
+
+.filter-bar :is(select, input:not([type="checkbox"], [type="radio"])),
+.filter-bar .button {
+  min-height: 2.75rem;
 }
 
 /* Long unbroken values (digests, env lines, build steps) wrap instead of widening the page. */
@@ -2100,13 +2154,15 @@ h1 .badge {
 /* Label and value pairs. */
 .details {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--space-1) var(--space-4);
   font-size: var(--text-sm);
 }
 
 .details dt {
+  min-width: 0;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .details dd {
@@ -2219,6 +2275,25 @@ h1 .badge {
 
 /* ── Small screens ── */
 
+/* An admin has every link: keep them and the account menu on one row. */
+@media (min-width: 40.01rem) and (max-width: 60rem) {
+  .site-header__inner {
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .site-nav {
+    gap: 0;
+  }
+
+  .site-nav__link {
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .site-account__name {
+    max-width: 8rem;
+  }
+}
+
 @media (max-width: 40rem) {
   .content {
     padding-top: var(--space-5);
@@ -2239,6 +2314,11 @@ h1 .badge {
   .site-nav {
     order: 3;
     width: 100%;
+    gap: 0;
+  }
+
+  .site-nav__link {
+    padding: var(--space-1) 0.5rem;
   }
 
   .site-account__name {
@@ -2269,9 +2349,30 @@ h1 .badge {
     font-size: var(--text-base);
   }
 
-  .page-actions,
-  .page-actions .button {
+  .page-actions {
     width: 100%;
+  }
+
+  .page-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .filter-bar .field {
+    flex: 1 1 100%;
+  }
+
+  .table td.cell-title {
+    min-width: 9rem;
+  }
+
+  /* The label above its value: side by side, a long digest gets a few letters a line. */
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .details dd + dt {
+    margin-top: var(--space-2);
   }
 }
 
@@ -2334,6 +2435,17 @@ h1 .badge {
   /* Every character in its stored order: right-to-left letters would move the signs around them. */
   direction: ltr;
   unicode-bidi: bidi-override;
+}
+/* A line the check points at. It keeps its band and its text: only its edge changes. */
+.code-lines li.hinted {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.code-lines li[id] {
+  scroll-margin-top: 1rem;
+}
+.code-lines li:target {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .code-lines li.right-to-left {
   box-shadow: inset 3px 0 0 var(--bad);
@@ -2704,6 +2816,7 @@ fieldset.choice-list legend {
 }
 
 .estimator__more summary {
+  padding-block: var(--space-1);
   cursor: pointer;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -2830,10 +2943,6 @@ fieldset.choice-list legend {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
-}
-
-.help-guide :is(h2, h3, h4) {
-  scroll-margin-top: 5rem;
 }
 
 /* The project page's "Next:" line: what the team does now, for the project's status. */

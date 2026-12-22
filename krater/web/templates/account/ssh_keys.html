@@ -33,7 +33,7 @@
           {% for key in keys %}
             <tr>
               <td class="cell-title">{{ key.name }}<span class="cell-sub"><code>{{ key.key_type }}</code></span></td>
-              <td><code>{{ key.fingerprint }}</code></td>
+              <td><code class="break">{{ key.fingerprint }}</code></td>
               <td class="nowrap">{{ key.created_at | day }}</td>
               <td class="num">
                 <form method="post" action="/account/ssh-keys/{{ key.id }}/delete">

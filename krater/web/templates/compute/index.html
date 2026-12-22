@@ -32,7 +32,7 @@
           <tr>
             <th scope="col">Name</th>
             <th scope="col">State</th>
-            <th scope="col" class="num">Price</th>
+            <th scope="col" class="num">Target / max price</th>
             <th scope="col" class="num">Spent</th>
           </tr>
         </thead>
@@ -44,7 +44,7 @@
                 <span class="cell-sub">{{ "Box" if job.kind.value == "box" else "Job" }}</span>
               </td>
               <td>
-                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value }}</span>
+                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
                 {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
               </td>
               <td class="num">
