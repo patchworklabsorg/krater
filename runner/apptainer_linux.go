@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -64,12 +63,6 @@ always use nv = no
 always use rocm = no
 `
 
-// GPUDevice is one of the job's GPUs: the driver's own name for it and its device file's number.
-type GPUDevice struct {
-	UUID  string `json:"uuid"`
-	Minor int    `json:"minor"`
-}
-
 // apptainerBox starts a job's command with Apptainer, from a SIF file, as a normal user (docs/compute/runner.md "The
 // sandbox").
 type apptainerBox struct {
@@ -110,8 +103,6 @@ func (b *apptainerBox) Path(host string) string {
 	}
 	return jobFolder
 }
-
-var plainPath = regexp.MustCompile(`^/[A-Za-z0-9._/+-]+$`)
 
 var errAborted = errors.New("the job was stopped before its command ran")
 

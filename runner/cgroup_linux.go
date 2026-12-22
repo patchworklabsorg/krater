@@ -23,18 +23,6 @@ import (
 
 const cgroupMount = "/sys/fs/cgroup"
 
-// Limits of one job.
-type Limits struct {
-	MemoryBytes int64   `json:"memory_bytes"`
-	CPUs        float64 `json:"cpus"`
-	Processes   int64   `json:"processes"`
-	DiskBytes   int64   `json:"disk_bytes"`
-	// What the project's shared folder may hold, for all its jobs on this machine together.
-	SharedBytes int64 `json:"shared_bytes"`
-	// Free space and files that must stay on the job folder's disk, whoever uses them up.
-	DiskReserve int64 `json:"disk_reserve_bytes"`
-}
-
 const minFreeFiles = 50_000
 
 type cgroup string
