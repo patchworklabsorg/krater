@@ -92,7 +92,9 @@ jobs:
           printf '%s\n' KRATER_DATABASE_URL=postgresql+psycopg://krater:krater@db:5432/krater \
             KRATER_S3_MODE=live KRATER_S3_ENDPOINT_URL=http://storage:8333 \
             KRATER_S3_PUBLIC_ENDPOINT_URL=http://storage:8333 KRATER_S3_ACCESS_KEY_ID=krater \
-            KRATER_S3_SECRET_ACCESS_KEY=krater-dev-secret KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB=2 > ci.env
+            KRATER_S3_SECRET_ACCESS_KEY=krater-dev-secret KRATER_COMPUTE_IMAGE_WORK_MIN_FREE_GB=2 \
+            KRATER_COMPUTE_PIN_IMAGE_DIGEST=true KRATER_COMPUTE_IMAGE_IMPORTS=true \
+            KRATER_COMPUTE_IMAGE_SCANS=true > ci.env
           docker compose up -d --build import-worker
       - name: Check it
         run: docker compose exec -T import-worker python -m krater.compute.check_imports

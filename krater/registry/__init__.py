@@ -263,6 +263,11 @@ class PulledImage:
     manifests: list[PulledManifest]
     blobs: list[Blob]
 
+    @property
+    def platform(self) -> PulledManifest:
+        """The linux/amd64 manifest."""
+        return (self.manifests[1:] or self.manifests)[0]
+
 
 def _system_resolve(host: str) -> list[str]:
     try:
@@ -610,10 +615,10 @@ class LiveRegistry:
         digest, manifest, media_type = self._manifest(ref, ref.reference, deadline)
         platform_digest = None
         if media_type in _INDEX_TYPES or "manifests" in manifest:
-            entries = [(_platform(each), each) for each in manifest.get("manifests") or [] if isinstance(each, dict)]
-            wanted = next((each for platform, each in entries if platform == PLATFORM), None)
+            wanted = platform_entry(manifest)
             if wanted is None:
-                found = sorted("/".join(platform) for platform, _ in entries if platform and platform[0] != "unknown")
+                platforms = [_platform(each) for each in manifest.get("manifests") or [] if isinstance(each, dict)]
+                found = sorted("/".join(platform) for platform in platforms if platform and platform[0] != "unknown")
                 raise WrongPlatform(
                     f"This image is built only for {', '.join(found) or 'other platforms'}, and Vast's machines are "
                     "linux/amd64. Build it with docker buildx build --platform linux/amd64, then push it again."
@@ -726,6 +731,12 @@ def _object(body: bytes, what: str) -> dict:
     if not isinstance(value, dict):
         raise RegistryError(f"The registry's {what} isn't a JSON object.")
     return value
+
+
+def platform_entry(index: dict) -> dict | None:
+    """The entry of an image index that Krater's machines run: the first linux/amd64 one."""
+    entries = [each for each in index.get("manifests") or [] if isinstance(each, dict)]
+    return next((each for each in entries if _platform(each) == PLATFORM), None)
 
 
 def _platform(entry: dict) -> tuple[str, str] | None:

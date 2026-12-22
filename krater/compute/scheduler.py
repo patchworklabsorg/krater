@@ -48,6 +48,7 @@ from krater import net_errors, providers
 from krater.compute import (
     image_copy,
     image_import,
+    image_scan,
     launch,
     market,
     offers,
@@ -2310,7 +2311,11 @@ class Scheduler:
         """Before any search: a job whose SIF Krater is still building waits, and one whose build failed fails, since
         its provider's machines run nothing else. The same for a job that runs Patchwork's copy (`_copy_ready`)."""
         if row.state == IMPORT_FAILED or not self.settings.compute_image_imports:
-            if row.state == IMPORT_FAILED and row.no_room:
+            scan = image_scan.find(self.session, row) if self.settings.compute_image_scans else None
+            blocked = image_scan.refusal(scan) if scan is not None else None
+            if row.state == IMPORT_FAILED and blocked is not None:
+                reason = blocked
+            elif row.state == IMPORT_FAILED and row.no_room:
                 reason = f"The image is too big for Krater. {row.error}"
             elif row.state == IMPORT_FAILED and row.error == image_copy.NOT_PULLED:
                 reason = (
@@ -2382,6 +2387,8 @@ class Scheduler:
             return False
         has_sif = job.image_import is not None or job.definition_build is not None
         if not has_sif and self.settings.compute_image_imports and not self._copy_ready(job):
+            return False
+        if self._scan_refused(job):
             return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
@@ -2543,6 +2550,33 @@ class Scheduler:
         reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
         _finish(job, ComputeJobState.FAILED, reason, now=self.now)
         _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+        return True
+
+    def _scan_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
+        """Whether the scan of `job`'s image (`krater.compute.image_scan`) lets it start on no machine: a job on a
+        blocked image fails, and one whose image isn't scanned yet waits. Asked for every new machine, so a job that
+        lost its machine doesn't get another once a later scan blocked its image. `lock` as in `_definition_refused`."""
+        image = image_scan.image_of(job)
+        if not self.settings.compute_image_scans or image is None:
+            return False
+        if lock:
+            self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        scan = image_scan.find(self.session, image, lock=lock)
+        reason, kind = image_scan.refusal(scan) if scan is not None else None, "image_blocked"
+        if reason is None and image_scan.done_at(scan, image) is not None:
+            return False
+        if reason is None and scan is not None and scan.gave_up:
+            reason, kind = "Krater couldn't scan its image. An admin has been told.", "image_scan_failed"
+        if reason is None:
+            if scan is not None and scan.no_room:
+                waits_for = "Krater's import worker has no disk room to scan its image. An admin has been told."
+            else:
+                waits_for = "Krater is scanning its image for secrets and known vulnerabilities."
+            job.state_reason = f"Waiting: {waits_for}"
+            job.held_since = job.held_since or self.now  # its max wait is for offers
+            return True
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, kind, reason, now=self.now)
         return True
 
     @property
@@ -2793,6 +2827,8 @@ class Scheduler:
             return False
         if self._definition_refused(job, lock=True):
             return False  # revoked while this pass searched
+        if self._scan_refused(job, lock=True):
+            return False
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
         token, token_hash = runner_api.new_token()

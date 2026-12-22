@@ -99,16 +99,18 @@ def run_next(
     prepare: Callable[[], None] = lambda: None,
     should_stop: Callable[[], bool] = lambda: False,
     room: Room | None = None,
+    scan: Callable[[ImageCopy, bytes], None] | None = None,
 ) -> ImageCopy | None:
     """Make the oldest pending copy, if any (`image_import.run_one`). When `should_stop`, the copy waits for the next
-    worker, which goes on from the layers that are stored."""
+    worker, which goes on from the layers that are stored. `scan` looks at the stored layers of a manifest before the
+    copy is ready (`krater.compute.image_scan.ImageScans.copy`)."""
     room = room or room_for(settings)
     delete_leftovers(session, store)
     return image_import.run_one(
         session,
         ImageCopy,
         ComputeJob.image_copy_id,
-        lambda row: _copy(session, row, store, registry, settings, room, should_stop),
+        lambda row: _copy(session, row, store, registry, settings, room, should_stop, scan),
         clock=clock,
         prepare=prepare,
     )
@@ -122,6 +124,7 @@ def _copy(
     settings: Settings,
     room: Room,
     should_stop: Callable[[], bool],
+    scan: Callable[[ImageCopy, bytes], None] | None,
 ) -> dict[str, object]:
     def going() -> None:
         if should_stop():
@@ -149,6 +152,8 @@ def _copy(
             image_import.require_private(store)  # again: the copy may take hours
             image_import.require_room(session, room, blob.size)
             store.upload_file(blob_key(row.project_id, blob.digest), path)
+    if scan is not None:
+        scan(row, image.platform.body)
     # Held until the copy is committed as ready, so `delete_leftovers` can't take a part of it in between.
     _lock_blobs(session, row.project_id)
     for manifest in image.manifests:

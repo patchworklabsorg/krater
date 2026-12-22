@@ -82,6 +82,9 @@ Krater must know the size of its storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`, or
 for a service of its own). Without it, or when the storage is too full, no build starts. A SIF that doesn't fit gets 422
 at `upload`.
 
+**Scans.** With `KRATER_COMPUTE_IMAGE_SCANS` on, a job waits until its SIF was scanned for private keys and known
+vulnerabilities, and fails if that blocks it ([images.md](images.md#scanning)).
+
 **A lost SIF.** Before it rents a machine, Krater checks that the job's SIF is still in the storage. Krater can't build it
 again by itself, so the job fails and says that an admin must build the version again.
 

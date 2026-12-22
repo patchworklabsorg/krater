@@ -3,8 +3,8 @@
     docker compose exec import-worker python -m krater.compute.check_imports
 
 It has no way out but the egress proxy, the proxy refuses inside addresses, the database and the storage answer through
-their two ports, the bucket is private, `apptainer` builds a small image from each of three registries, and `trivy`
-gets its database and finds a private key. It leaves nothing behind. Exits 1 if anything is wrong.
+their two ports, the bucket is private, `apptainer` builds a small image from each of three registries, and with image
+scans on `trivy` gets its database and finds a private key. It leaves nothing behind. Exits 1 if anything is wrong.
 """
 
 from __future__ import annotations
@@ -115,8 +115,9 @@ def main() -> int:
         ("the bucket for images is private", bucket_is_private),
         ("the bucket for images stores a file", stores_a_file),
         *((f"builds {image}", lambda i=image: builds(i)) for image in IMAGES),
-        ("the scanner gets its database, finds a private key and reads a SIF", scans),
     ]
+    if get_settings().compute_image_scans:
+        checks.append(("the scanner gets its database, finds a private key and reads a SIF", scans))
     failed = 0
     for name, check in checks:
         try:

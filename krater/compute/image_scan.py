@@ -1,0 +1,446 @@
+"""What an image's scan means for the jobs on it (docs/compute/images.md, "Scanning"), with
+`KRATER_COMPUTE_IMAGE_SCANS` on. `krater.compute.image_scanner` does the looking.
+
+An `ImageScan` belongs to one digest in one project, and every job on that digest uses it. No job starts on an image
+with no finished scan, or with a finding that blocks (`blocks`) and that no admin allowed (`refusal`, asked by the
+scheduler). A private copy needs a scan of every layer, since its machine gets them all (`done_at`). Images get their
+scan in one of two ways:
+
+- `ImageScans.source` and `.copy`, while Krater imports an image, before anything of it is ready. Each sees every
+  layer, so a key that a later layer deletes is found. A blocked image fails its import (`Blocked`).
+- `ImageScans.next`, for what is stored already: SIFs built from definition files, images from before the setting was
+  on, and each image again after `RESCAN_AFTER`, since new vulnerabilities become known. That never touches a running
+  job.
+
+Only the import worker scans, in the `image_import` task. No row is locked and no transaction is open during a scan.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from krater.compute import image_copy
+from krater.compute.image_import import (
+    MAX_ATTEMPTS,
+    NO_ROOM_RETRY,
+    RETRY_AFTER,
+    TOOL_TIMEOUT_SECONDS,
+    Blocked,
+    ImportStopped,
+    require_disk,
+    require_size,
+)
+from krater.compute.image_room import NoRoom, TooBig
+from krater.compute.image_scanner import (
+    PRIVATE_KEY,
+    Findings,
+    ScanFailed,
+    Scanner,
+    blob_path,
+    require_config_size,
+    scratch_bytes,
+)
+from krater.config import Settings
+from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport, ImageScan, Project
+from krater.models.compute_job import FINISHED_JOB_STATES
+from krater.models.definition_file import BUILD_READY
+from krater.models.image_import import IMPORT_READY
+from krater.models.image_scan import BLOCKED_PRIVATE_KEY, BLOCKED_VULNERABILITY
+from krater.registry import MAX_MANIFEST_BYTES, Blob, Registry, parse_reference, platform_entry
+from krater.services.launch_rules import LAUNCHABLE_STATUSES
+from krater.storage import ObjectStore
+
+logger = logging.getLogger(__name__)
+
+RESCAN_AFTER = timedelta(days=7)
+#: At most one image is scanned again in this time, and only when nothing waits to be imported.
+RESCAN_PAUSE = timedelta(hours=1)
+#: After its last try, a stored image that can't be scanned is tried again this often.
+FAILED_RETRY = timedelta(days=1)
+#: How many findings a job's reason names.
+NAMED = 3
+#: Packages with nothing but the kernel's headers. Nothing runs them, and the machine has a kernel of its own.
+KERNEL_HEADERS = re.compile(r"linux-libc-dev(-.*)?|linux(-\w+)*-headers(-.*)?|kernel(-\w+)*-(headers|devel)(-.*)?")
+
+type Image = ImageCopy | ImageImport | DefinitionBuild
+
+
+def digest_of(image: Image) -> str:
+    return f"sha256:{image.sif_sha256}" if isinstance(image, DefinitionBuild) else image.source_digest
+
+
+def _project_id(image: Image) -> uuid.UUID:
+    return image.definition.project_id if isinstance(image, DefinitionBuild) else image.project_id
+
+
+def image_of(job: ComputeJob) -> Image | None:
+    return job.definition_build or job.image_import or job.image_copy
+
+
+def find(session: Session, image: Image, *, lock: bool = False) -> ImageScan | None:
+    """`image`'s scan, read afresh. `lock` holds off a rescan's result until the caller commits."""
+    found = sa.select(ImageScan).where(ImageScan.project_id == _project_id(image), ImageScan.digest == digest_of(image))
+    if lock:
+        found = found.with_for_update(read=True)
+    return session.scalar(found.execution_options(populate_existing=True))
+
+
+def done_at(scan: ImageScan | None, image: Image) -> datetime | None:
+    """When the last scan that says enough about `image` finished: for a copy, one that saw every layer."""
+    if scan is None:
+        return None
+    return scan.layers_at if isinstance(image, ImageCopy) else scan.scanned_at
+
+
+def blocks(found: dict) -> bool:
+    """Whether a finding stops every job on its image. All others only warn. This is the one place that decides."""
+    if "path" in found:  # a secret
+        return found["type"] == PRIVATE_KEY  # not a `SAMPLE_KEY`
+    return bool(found["fixed"]) and not KERNEL_HEADERS.fullmatch(found["package"])
+
+
+def keys(scan: ImageScan) -> list[dict]:
+    """The private keys that block."""
+    return [each for each in scan.secrets if blocks(each)]
+
+
+def fixable(scan: ImageScan) -> list[dict]:
+    """The vulnerabilities that block and that no admin allowed."""
+    return [each for each in scan.vulnerabilities if blocks(each) and vulnerability_key(each) not in scan.allowed]
+
+
+def vulnerability_key(found: dict) -> str:
+    return f"{found['id']} {found['package']}"
+
+
+def judge(scan: ImageScan) -> None:
+    if keys(scan):
+        scan.blocked = BLOCKED_PRIVATE_KEY
+    else:
+        scan.blocked = BLOCKED_VULNERABILITY if fixable(scan) else None
+
+
+def try_again(session: Session, image: Image) -> None:
+    """For a new job on `image`: forget the tries of a scan that never finished, as `image_import.request_row` does.
+    Nothing is written for an image that has its scan."""
+    scan = find(session, image)
+    if scan is None or not scan.gave_up or done_at(scan, image) is not None:
+        return
+    session.refresh(scan, with_for_update=True)
+    if scan.gave_up:
+        scan.gave_up, scan.attempts, scan.next_try_at = False, 0, None
+
+
+def refusal(scan: ImageScan) -> str | None:
+    """Why no job may start on the image, for its team; `None` if one may."""
+    if scan.blocked == BLOCKED_PRIVATE_KEY:
+        paths = [each["path"] for each in keys(scan)]
+        return (
+            f"The image holds {'a private key' if len(paths) == 1 else 'private keys'}: {_named(paths)}. A later build "
+            "step that deletes the file isn't enough, since the layer before it still has it: build the image without "
+            "the key. Make a new key, and give it to the job as a project secret (krater secrets set)."
+        )
+    if scan.blocked == BLOCKED_VULNERABILITY:
+        # One line for each package, since one update often fixes many.
+        packages: dict[str, dict] = {}
+        for each in fixable(scan):
+            packages.setdefault(each["package"], each)
+        said = [
+            f"{each['package']} {each['installed']} (fixed in {each['fixed']}, {each['id']})"
+            for each in packages.values()
+        ]
+        return (
+            f"The image has packages with known high or critical vulnerabilities that an update fixes: {_named(said)}. "
+            "Update them and push the image again."
+        )
+    return None
+
+
+def _named(items: list[str]) -> str:
+    more = f", and {len(items) - NAMED} more" if len(items) > NAMED else ""
+    return ", ".join(items[:NAMED]) + more
+
+
+@dataclass
+class ImageScans:
+    """The import worker's scans, in one run of its task."""
+
+    session: Session
+    scanner: Scanner
+    store: ObjectStore
+    registry: Registry
+    settings: Settings
+    clock: Callable[[], datetime]
+    should_stop: Callable[[], bool] = lambda: False
+
+    # -- While an image is imported --------------------------------------------------------------------------------
+
+    def source(self, row: ImageImport) -> str:
+        """Before a SIF is built: scan the layers of its Docker image, which the SIF won't have. Returns the exact image
+        to build from: a tool that picks from the index itself could pick another amd64 image than the scanned one."""
+        ref = parse_reference(row.source_image)
+        image = self.registry.pull_manifests(ref.pinned(row.source_digest))
+        pinned = ref.pinned(image.platform.digest)
+        require_size(sum(blob.size for blob in image.blobs), self.settings)
+        deadline = time.monotonic() + TOOL_TIMEOUT_SECONDS
+
+        def fetch(blob: Blob, path: str) -> None:
+            self.registry.download_blob(pinned, blob, path, deadline=deadline, going=self._going)
+
+        self._require_clean(row, lambda: self._layers(json.loads(image.platform.body), fetch))
+        return pinned
+
+    def copy(self, row: ImageCopy, manifest: bytes) -> None:
+        """Once a copy's layers are stored, and before it is ready."""
+        self._require_clean(row, lambda: self._layers(json.loads(manifest), self._stored_blob(row)))
+
+    def _require_clean(self, image: Image, scan: Callable[[], Findings]) -> None:
+        """Raise `Blocked` unless jobs may run on `image`. A result that isn't old, and that saw every layer, is used
+        again."""
+        known = find(self.session, image)
+        self.session.commit()
+        if known is None or known.layers_at is None or self.clock() - known.layers_at >= RESCAN_AFTER:
+            known = self._record(image, scan())
+        why = refusal(known)
+        if why is not None:
+            raise Blocked(why)
+
+    def blocks(self, row: ImageCopy | ImageImport) -> bool:
+        scan = find(self.session, row)
+        return scan is not None and scan.blocked is not None
+
+    # -- What is stored already ------------------------------------------------------------------------------------
+
+    def next(self, *, idle: bool, prepare: Callable[[], None] = lambda: None) -> ImageScan | None:
+        """Scan one stored image, if one needs it: the first that a job waits for, or, when the worker is `idle`, the
+        one whose last scan is the oldest. Returns its row, with `gave_up` once its last try failed."""
+        image = _next(self.session, idle=idle, now=self.clock())
+        self.session.commit()
+        if image is None:
+            return None
+        prepare()
+        scan = _row(self.session, image, now=self.clock())
+        scan.tried_at = self.clock()
+        if scan.gave_up:  # the daily try: it is the last one again, so new jobs wait for it
+            scan.gave_up, scan.attempts = False, MAX_ATTEMPTS - 1
+        if scan.attempts >= MAX_ATTEMPTS:
+            scan.error = "The scan stopped before it finished, every time it was tried."
+            self._give_up(scan)
+            return scan
+        # Now, so that a try that never finishes (no memory left) counts, and has its wait. Only a try that ended gives
+        # up: jobs still wait while the last one runs.
+        scan.attempts += 1
+        scan.next_try_at = scan.tried_at + RETRY_AFTER[min(scan.attempts, len(RETRY_AFTER)) - 1]
+        self.session.commit()
+        try:
+            findings = self._stored(image)
+        except (ImportStopped, NoRoom) as exc:  # not the image's fault
+            scan.attempts -= 1
+            scan.next_try_at = self.clock() + NO_ROOM_RETRY
+            if isinstance(exc, NoRoom):
+                logger.warning("krater.image_scan: no room for %s", scan.id)
+                scan.no_room, scan.error = True, str(exc)
+            self.session.commit()
+            return None
+        except Exception as exc:
+            logger.warning("krater.image_scan: %s, try %d failed (%s)", scan.id, scan.attempts, type(exc).__name__)
+            self.session.rollback()
+            scan.no_room = False
+            scan.error = str(exc) if isinstance(exc, ScanFailed | TooBig) else type(exc).__name__
+            if isinstance(exc, TooBig) or scan.attempts >= MAX_ATTEMPTS:
+                self._give_up(scan)
+            self.session.commit()
+            return scan
+        return self._record(image, findings, every_layer=not isinstance(image, ImageImport))
+
+    def _give_up(self, scan: ImageScan) -> None:
+        scan.gave_up, scan.no_room, scan.next_try_at = True, False, self.clock() + FAILED_RETRY
+        self.session.commit()
+
+    def is_news(self, scan: ImageScan) -> bool:
+        """Whether an admin must hear of `scan`: it gave up, and not for what they were told last time."""
+        if not scan.gave_up or scan.reported == scan.error:
+            return False
+        scan.reported = scan.error
+        self.session.commit()
+        return True
+
+    def _stored(self, image: Image) -> Findings:
+        if isinstance(image, ImageCopy):
+            manifest = self._manifest(image, image.source_digest)
+            entry = platform_entry(manifest)
+            if entry is not None:
+                manifest = self._manifest(image, entry["digest"])
+            return self._layers(manifest, self._stored_blob(image))
+        with self._folder(image.sif_bytes) as folder:
+            path = os.path.join(folder, "image.sif")
+            self._download(image.sif_key, path)
+            return self.scanner.scan_sif(path)
+
+    def _manifest(self, copy: ImageCopy, digest: str) -> dict:
+        body = self.store.read_prefix(image_copy.blob_key(copy.project_id, digest), MAX_MANIFEST_BYTES)
+        return json.loads(body or b"{}")
+
+    # -- Both ------------------------------------------------------------------------------------------------------
+
+    def _layers(self, manifest: dict, fetch: Callable[[Blob, str], None]) -> Findings:
+        """Scan the image of `manifest`. All its layers are on the worker's disk at once, compressed."""
+        if not isinstance(manifest.get("config"), dict) or not isinstance(manifest.get("layers"), list):
+            raise ScanFailed("The image's manifest has no layers that Krater can scan.")
+        require_config_size(manifest["config"]["size"])
+        blobs = {Blob(each["digest"], each["size"]) for each in [manifest["config"], *manifest["layers"]]}
+        with self._folder(sum(blob.size for blob in blobs)) as folder:
+            os.makedirs(os.path.dirname(blob_path(folder, "")))
+            for blob in blobs:
+                fetch(blob, blob_path(folder, blob.digest))
+            return self.scanner.scan_layers(folder, manifest)
+
+    def _record(self, image: Image, findings: Findings, *, every_layer: bool = True) -> ImageScan:
+        """Store a finished scan. One that didn't see every layer adds to the secrets that an earlier one found."""
+        scan = _row(self.session, image, now=self.clock())
+        was, could_run = scan.blocked, scan.scanned_at is not None or _used(self.session, image)
+        kept = [] if every_layer else [each for each in scan.secrets if each not in findings.secrets]
+        scan.secrets, scan.vulnerabilities = [*findings.secrets, *kept], findings.vulnerabilities
+        scan.scanned_at, scan.scanner, scan.left_out = self.clock(), findings.scanner, findings.left_out
+        if every_layer:
+            scan.layers_at = scan.scanned_at
+        scan.attempts, scan.next_try_at, scan.gave_up, scan.no_room = 0, None, False, False
+        scan.error = scan.reported = None
+        judge(scan)
+        if could_run and scan.blocked != was and (was is None or scan.blocked == BLOCKED_PRIVATE_KEY):
+            scan.blocked_later_at = scan.scanned_at
+        logger.info("krater.image_scan: %s scanned, blocked: %s", scan.id, scan.blocked)
+        self.session.commit()
+        return scan
+
+    @contextlib.contextmanager
+    def _folder(self, size: int) -> Iterator[str]:
+        """A folder for an image of `size` bytes and what its scan needs. A disk that fills up meanwhile is `NoRoom`
+        too."""
+        most = self.settings.compute_image_work_max_gb * 10**9
+        require_disk(size + min(scratch_bytes(size), most), self.settings)
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="krater-scan-", dir=self.settings.compute_image_work_dir or None
+            ) as folder:
+                yield folder
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            raise NoRoom("The disk of the worker that imports images filled up during a scan.") from None
+
+    def _stored_blob(self, copy: ImageCopy) -> Callable[[Blob, str], None]:
+        return lambda blob, path: self._download(image_copy.blob_key(copy.project_id, blob.digest), path)
+
+    def _download(self, key: str, path: str) -> None:
+        with open(path, "wb") as file:
+            for chunk in self.store.iter_bytes(key):
+                self._going()
+                file.write(chunk)
+
+    def _going(self) -> None:
+        if self.should_stop():
+            raise ImportStopped
+
+
+def _row(session: Session, image: Image, *, now: datetime) -> ImageScan:
+    """`image`'s row, made if there is none, locked."""
+    project_id, digest = _project_id(image), digest_of(image)
+    session.execute(
+        insert(ImageScan)
+        .values(project_id=project_id, digest=digest, created_at=now)
+        .on_conflict_do_nothing(index_elements=["project_id", "digest"])
+    )
+    return session.scalars(
+        sa.select(ImageScan)
+        .where(ImageScan.project_id == project_id, ImageScan.digest == digest)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+
+
+_PROJECT_OF_BUILD = (
+    sa.select(DefinitionFile.project_id).where(DefinitionFile.id == DefinitionBuild.definition_id).scalar_subquery()
+)
+#: The kinds of stored image, with the job's column for each. A copy goes first: it has every layer.
+_MODELS = (
+    (ImageCopy, ComputeJob.image_copy_id, ImageCopy.state == IMPORT_READY, ImageCopy.project_id),
+    (ImageImport, ComputeJob.image_import_id, ImageImport.state == IMPORT_READY, ImageImport.project_id),
+    (DefinitionBuild, ComputeJob.definition_build_id, DefinitionBuild.state == BUILD_READY, _PROJECT_OF_BUILD),
+)
+
+
+def _used(session: Session, image: Image) -> bool:
+    """Whether a job on `image`'s digest ever had a machine, from a copy or a SIF."""
+    digest = digest_of(image)
+    same = sa.or_(
+        ComputeJob.image_copy.has(ImageCopy.source_digest == digest),
+        ComputeJob.image_import.has(ImageImport.source_digest == digest),
+        ComputeJob.definition_build.has(DefinitionBuild.sif_sha256 == digest.removeprefix("sha256:")),
+    )
+    ran = sa.exists().where(ComputeJob.project_id == _project_id(image), ComputeJob.attempts > 0, same)
+    return bool(session.scalar(sa.select(ran)))
+
+
+def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
+    """Of the stored images of projects that can run jobs. A digest is looked at once, by its copy if it has one, and a
+    job on any image of the digest waits for that. But a copy that nobody waits for, and whose scan failed or had no
+    room, holds up no SIF: the job's own image goes then."""
+    unfinished = ComputeJob.state.not_in(FINISHED_JOB_STATES)
+    columns = (ImageScan.scanned_at, ImageScan.layers_at, ImageScan.tried_at, ImageScan.next_try_at)
+    columns += (ImageScan.attempts, ImageScan.no_room)
+    scans = {
+        (scan.project_id, scan.digest): scan
+        for scan in session.execute(sa.select(ImageScan.project_id, ImageScan.digest, *columns))
+    }
+    images: dict[tuple[uuid.UUID, str], Image] = {}
+    waited_for: dict[tuple[uuid.UUID, str], Image] = {}
+    for model, column, ready, project_id in _MODELS:
+        wanted = sa.exists().where(column == model.id, unfinished)
+        for image, waits in session.execute(
+            sa.select(model, wanted)
+            .join(Project, Project.id == project_id)
+            .where(ready, Project.status.in_(LAUNCHABLE_STATUSES))
+            .order_by(model.created_at)
+        ):
+            key = (_project_id(image), digest_of(image))
+            images.setdefault(key, image)
+            if waits:
+                waited_for.setdefault(key, image)
+    # By the last try, not by the last scan: an image that can never be scanned mustn't be first each time.
+    never = datetime.min.replace(tzinfo=UTC)
+    waiting: list[tuple[datetime, Image]] = []
+    due: list[tuple[datetime, Image]] = []
+    for key, image in images.items():
+        scan = scans.get(key)
+        if scan is not None and scan.next_try_at is not None and scan.next_try_at > now:
+            continue
+        last, tried = done_at(scan, image), scan.tried_at if scan is not None else None
+        if key in waited_for and done_at(scan, waited_for[key]) is None:
+            goes = waited_for[key] if scan is not None and (scan.attempts or scan.no_room) else image
+            waiting.append((tried or never, goes))
+        elif last is None or now - last >= RESCAN_AFTER:
+            due.append((tried or last or never, image))
+    if waiting:
+        return min(waiting, key=lambda each: each[0])[1]
+    # A try with no room did next to nothing.
+    tries = [scan.tried_at for scan in scans.values() if scan.tried_at is not None and not scan.no_room]
+    recent = any(now - at < RESCAN_PAUSE for at in tries)
+    if not idle or recent or not due:
+        return None
+    return min(due, key=lambda each: each[0])[1]

@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
     # apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
+    # Scan every image Krater stores for a job, and start no job on one with a private key or a fixable high or critical
+    # vulnerability (krater.compute.image_scan). Needs image imports: without them Krater never holds the image. The
+    # worker that runs the `images` queue needs trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
+    compute_image_scans: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.
@@ -360,6 +364,8 @@ class Settings(BaseSettings):
         # to, so turn pinning on first (docs/compute/images.md, "Before turning pinning on").
         if self.compute_image_imports and not self.compute_pin_image_digest:
             raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
+        if self.compute_image_scans and not self.compute_image_imports:
+            raise ValueError("KRATER_COMPUTE_IMAGE_SCANS needs KRATER_COMPUTE_IMAGE_IMPORTS=true")
         return self
 
     @model_validator(mode="after")
