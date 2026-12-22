@@ -42,8 +42,9 @@ but doesn't move to another. The files stay, count in the quota, and can still b
 
 ## Sending a file
 
-The browser does it on the project's page for uploaded SIFs and on the job form. Over the API, with the project's id in
-`/api/v1/projects/{id}/sifs`:
+The browser does it on the project's page for uploaded SIFs and on the job form, and the command line with
+`krater sifs upload` ([cli.md](cli.md#uploaded-sifs)). Only the command line sends the file's sha256: a browser would have
+to read the whole file into memory. Over the API, with the project's id in `/api/v1/projects/{id}/sifs`:
 
 | Request | What it does |
 | --- | --- |
@@ -60,8 +61,8 @@ wrong field (422) also `fields`. A submit and an estimate take `"sif"`, an id or
 
 **A client that gives up uses `unfinished=true`.** It can't know whether its last `complete` still runs in Krater. Krater
 looks under the project's lock, so it never deletes a file that it has whole. The client then goes on if the state is
-`uploaded` or `ready`, and shows the `error` if it is `failed`. The browser does this. If Krater can't be asked, it keeps
-the upload and names its id.
+`uploaded` or `ready`, and shows the `error` if it is `failed`. The browser and the
+`krater` command do this. If Krater can't be asked, they keep the upload and name its id.
 
 On the job form, a file is chosen from the moment the member picks it, and stays chosen when it is refused. So Krater
 refuses the job, and never runs it in the default image instead.

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -139,6 +140,12 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         metavar="VERSION",
         help="instead of an image: an approved, built version of the project's definition file "
         "(krater definitions list), on a provider that runs Apptainer",
+    )
+    parser.add_argument(
+        "--sif",
+        metavar="NAME",
+        help="instead of an image: a SIF file that the project's team uploaded, by its name or id (krater sifs list), "
+        "on a provider that runs Apptainer",
     )
     parser.add_argument(
         "--code",
@@ -417,6 +424,17 @@ def _parser() -> argparse.ArgumentParser:
     definitions_submit.add_argument("project", help=project_help)
     definitions_submit.add_argument("file", metavar="FILE.def")
     definitions_submit.add_argument("--note", default="", help="a note for the reviewer")
+
+    sif_files = commands.add_parser("sifs", help="SIF files (Apptainer) that a project's team built, for its jobs")
+    sif_commands = sif_files.add_subparsers(dest="sifs_command", required=True)
+    sif_commands.add_parser("list").add_argument("project", help=project_help)
+    sifs_upload = sif_commands.add_parser("upload", help="send a SIF file, and wait until Krater has checked it")
+    sifs_upload.add_argument("project", help=project_help)
+    sifs_upload.add_argument("file", metavar="FILE.sif")
+    sifs_upload.add_argument("--as", dest="as_name", metavar="NAME", help="call it NAME instead of the file's own name")
+    sifs_rm = sif_commands.add_parser("rm", help="delete one that no job uses")
+    sifs_rm.add_argument("project", help=project_help)
+    sifs_rm.add_argument("sif", metavar="NAME", help="its name or id")
 
     inputs = commands.add_parser("inputs", help="a project's inputs: files its jobs can copy in before they start")
     input_commands = inputs.add_subparsers(dest="inputs_command", required=True)
@@ -883,6 +901,9 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         # No image at all: a Krater from before definition files then refuses the job instead of running something else.
         body.pop("image", None)
         body["definition"] = args.definition
+    if getattr(args, "sif", None) is not None:
+        body.pop("image", None)
+        body["sif"] = args.sif
     if args.expires is not None:
         body["max_wait_minutes"], body["on_max_wait"] = args.expires, "cancel"
     if args.on_outbid is not None:
@@ -911,6 +932,8 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
     named in a job file is relative to the file. Raises `code_mod.CodeError`."""
     if args.definition is not None and (args.image or args.code or args.box):
         raise code_mod.CodeError("--definition replaces --image and --code, and is for jobs, not boxes.")
+    if args.sif is not None and (args.image or args.code or args.box or args.definition is not None):
+        raise code_mod.CodeError("--sif replaces --image, --code and --definition, and is for jobs, not boxes.")
     if not args.code:
         return None
     if args.box:
@@ -1021,6 +1044,9 @@ def _run_here(
         return 2
     if args.definition is not None:
         say("krater run uses Docker, which can't run a definition file. Build it here with apptainer build.")
+        return 2
+    if args.sif is not None:
+        say("krater run uses Docker, which can't run a SIF. Run it here with apptainer exec.")
         return 2
     missing = [
         option for option, dest in (("--image", "image"), ("--command", "job_command")) if not getattr(args, dest)
@@ -1235,7 +1261,7 @@ def run(
         missing = [
             option
             for option, dest in (("a project", "project"), ("--name", "name"), ("--image", "image"))
-            if not getattr(args, dest) and not (dest == "image" and args.definition is not None)
+            if not getattr(args, dest) and not (dest == "image" and (args.definition or args.sif))
         ]
         if missing:
             say(f"Give {', '.join(missing)}, here or in a job file (-f).")
@@ -1584,6 +1610,26 @@ def run(
                 for d in data["definitions"]
             ]
             out(data, lambda: _table(rows, say) if data["definitions"] else say("No definition files yet."))
+    elif args.command == "sifs":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/sifs"
+        if args.sifs_command == "upload":
+            data = _upload_sif(
+                krater,
+                http,
+                base,
+                args.file,
+                args.as_name,
+                say=lambda text: None if args.json else say(text),
+                sleep=sleep,
+            )
+            out(data, lambda: say(f"{data['name']} is ready: krater submit ... --sif {data['name']}"))
+        elif args.sifs_command == "rm":
+            found = _find_sif(krater.get(base)["sifs"], args.sif)
+            data = krater.delete(f"{base}/{found['id']}")
+            out(data, lambda: say(f"Deleted {found['name']}."))
+        else:
+            data = krater.get(base)
+            _show_sifs(data, out, say)
     elif args.command == "inputs":
         project_id = resolve.resolve_project(krater, args.project)
         base = f"/projects/{project_id}/inputs"
@@ -1943,6 +1989,126 @@ def _send_input(krater: Krater, http: httpx.Client, base: str, path: str, name: 
                 _put(http, url, handle, n * part, min(part, size - n * part)) for n, url in enumerate(upload["parts"])
             ]
             krater.post(f"{base}/complete", {"name": name, "upload_id": upload["upload_id"], "etags": etags})
+
+
+def _show_sifs(data: dict, out, say: Callable[[str], None]) -> None:
+    def table() -> None:
+        if data["off"]:
+            say(data["off"])
+        if not data["sifs"]:
+            say("No uploaded SIFs.")
+            return
+        rows = [["NAME", "STATE", "SIZE", "UPLOADED", "ID"]]
+        for each in data["sifs"]:
+            state = "checking" if each["state"] == "uploaded" else each["state"]
+            size = _size(each["size_bytes"]) if each["size_bytes"] else ""
+            rows.append([each["name"], state, size, each["created_at"][:16].replace("T", " "), each["id"]])
+        _table(rows, say)
+        for each in data["sifs"]:
+            if each["error"]:
+                say(f"{each['name']}: {each['error']}")
+
+    out(data, table)
+
+
+def _find_sif(sifs: list[dict], ref: str) -> dict:
+    found = [each for each in sifs if ref in (each["id"], each["name"])]
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise ResolveError(f"The project has no uploaded SIF {ref!r}. krater sifs list shows them.")
+    raise ResolveError(f"{len(found)} uploaded SIFs are called {ref!r}. Give an id: krater sifs list shows them.")
+
+
+def _upload_sif(
+    krater: Krater,
+    http: httpx.Client,
+    base: str,
+    path: str,
+    as_name: str | None,
+    *,
+    say: Callable[[str], None],
+    sleep: Callable[[float], None],
+) -> dict:
+    """Send the file in parts, with the sha256 of what was read, and wait until Krater has checked it. Returns the
+    ready upload. One that fails on the way is deleted, so that it doesn't count in the quota, unless Krater has all of
+    it or can't be asked."""
+    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
+        raise ResolveError(f"Couldn't read {path}: it isn't a file that you can read.")
+    with open(path, "rb") as handle:
+        before = os.fstat(handle.fileno())
+        name = as_name or os.path.basename(path)
+        begun = krater.post(base, {"name": name, "size": before.st_size})
+        url, part, digest, etags = f"{base}/{begun['id']}", begun["part_bytes"], hashlib.sha256(), []
+        try:
+            for number, address in enumerate(begun["parts"]):
+                expected = min(part, before.st_size - number * part)
+                content = handle.read(expected)
+                now = os.fstat(handle.fileno())
+                if len(content) != expected or (now.st_size, now.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+                    raise KraterError(f"{path} changed during the upload. Start again when it is complete.", status=2)
+                digest.update(content)
+                etags.append(_put_part(http, address, content, sleep=sleep))
+                say(f"Uploaded {_size(number * part + expected)} of {_size(before.st_size)}")
+            done = {"etags": etags, "sha256": digest.hexdigest()}
+            _patiently(lambda: krater.post(f"{url}/complete", done), sleep=sleep)
+        except BaseException as exc:
+            try:  # Krater itself looks whether it has the whole file: the last call may still run there
+                left = _patiently(lambda: krater.delete(f"{url}?unfinished=true"), sleep=sleep)
+            except (auth.AuthError, KraterError, httpx.HTTPError):
+                print(  # with --json too
+                    f"krater: Krater can't say whether it has the whole file, so it keeps upload {begun['id']}. "
+                    "krater sifs list shows it, and krater sifs rm deletes it.",
+                    file=sys.stderr,
+                )
+                raise exc from None
+            if left["state"] == "deleted" or not isinstance(exc, (KraterError, httpx.HTTPError)):
+                raise
+            if left["state"] == "failed":
+                raise _refused_sif(left) from None
+            # Krater has the whole file, and only its answer got lost.
+    say("Krater is checking the file. You can stop waiting (Ctrl-C): krater sifs list shows the result.")
+    while (data := krater.get(url))["state"] == "uploaded":
+        sleep(5)
+    if data["state"] != "ready":
+        raise _refused_sif(data)
+    return data
+
+
+def _refused_sif(upload: dict) -> KraterError:
+    return KraterError(f"Krater refused {upload['name']}: {upload['error']}", status=422)
+
+
+def _patiently(call: Callable[[], dict], *, sleep: Callable[[float], None], tries: int = 4) -> dict:
+    """`call`, again after an outage: only for one that Krater takes twice."""
+    for left in reversed(range(tries)):
+        try:
+            return call()
+        except KraterError as exc:
+            if exc.status < 500 or not left:
+                raise
+        except httpx.TransportError:
+            if not left:
+                raise
+        sleep(5 * (tries - left))
+    raise AssertionError("unreachable")
+
+
+def _put_part(http: httpx.Client, url: str, content: bytes, *, sleep: Callable[[float], None], tries: int = 4) -> str:
+    """PUT one part to its presigned URL, again after an outage. Returns the ETag storage answers with."""
+    for left in reversed(range(tries)):
+        try:
+            response = http.put(url, content=content, timeout=httpx.Timeout(300, connect=10))
+        except httpx.TransportError as exc:
+            problem, status = f"Krater's storage can't be reached ({type(exc).__name__})", 503
+        else:
+            if response.status_code < 300:
+                return response.headers.get("ETag", "")
+            problem, status = f"Storage refused the upload ({response.status_code})", response.status_code
+        if status < 500 or not left:
+            break
+        sleep(5 * (tries - left))
+    raise KraterError(f"{problem}; try again.", status=status)
 
 
 def _put(http: httpx.Client, url: str, handle, offset: int, length: int) -> str:
