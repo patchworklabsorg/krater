@@ -19,7 +19,15 @@ class SlackUnavailableError(SlackError):
 
 class SlackRequestFailedError(SlackError):
     """Slack was reached and understood the request, but it failed. Carries Slack's own error code/
-    message so callers (and the worker's retry logic) can show or reason about it."""
+    message so callers (and the worker's retry logic) can show or reason about it.
+
+    `code` is that error code, when there is one. `refused` is `True` only when Slack clearly did nothing: not for a
+    5xx or an error like `internal_error`, after which part of the request may still have happened."""
+
+    def __init__(self, *args: object, code: str | None = None, refused: bool = False) -> None:
+        super().__init__(*args)
+        self.code = code
+        self.refused = refused
 
 
 __all__ = ["SlackError", "SlackRequestFailedError", "SlackUnavailableError"]

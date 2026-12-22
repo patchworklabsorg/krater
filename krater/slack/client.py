@@ -46,6 +46,11 @@ class SlackClient(Protocol):
         """
         ...
 
+    def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+        """`post_message` for a message that must never arrive twice: one request, never sent again. After a
+        `SlackUnavailableError`, or a `SlackRequestFailedError` that isn't `refused`, it may or may not have arrived."""
+        ...
+
     def update_message(self, channel_id: str, ts: str, *, blocks: list[dict], text: str) -> None:
         """Replace the content of the message at `ts` in `channel_id`."""
         ...

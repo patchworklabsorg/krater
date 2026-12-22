@@ -12,6 +12,7 @@ itself a `SlackClientError`, so it's always caught first.
 from __future__ import annotations
 
 import logging
+from http.client import HTTPException
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError, SlackClientError
@@ -37,19 +38,27 @@ _SKIPPABLE_INVITE_ERRORS = _ALREADY_IN_CHANNEL_ERRORS | frozenset(
     {"cant_invite", "cant_invite_self", "user_is_restricted", "ura_max_channels", "user_not_found"}
 )
 
+#: Errors after which Slack may still have done (part of) what was asked, by its own documentation.
+_UNCLEAR_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
+
 
 def _slack_error_code(exc: SlackApiError) -> str | None:
     try:
         return exc.response.get("error")
-    except AttributeError:
+    except (AttributeError, ValueError):  # a body that isn't JSON, as a proxy's 503
         return None
 
 
 def _request_failed(method: str, exc: SlackApiError) -> SlackRequestFailedError:
-    return SlackRequestFailedError(f"{method} failed: {_slack_error_code(exc) or exc}")
+    error = _slack_error_code(exc)
+    # For a body that isn't JSON (a proxy's error page), the SDK puts a sentence there.
+    code = error if error is not None and error.isidentifier() else None
+    status = getattr(exc.response, "status_code", 200)
+    refused = status < 500 and (status != 200 or code is not None) and code not in _UNCLEAR_ERRORS
+    return SlackRequestFailedError(f"{method} failed: {error or exc}", code=code, refused=refused)
 
 
-def _unavailable(method: str, exc: SlackClientError) -> SlackUnavailableError:
+def _unavailable(method: str, exc: Exception) -> SlackUnavailableError:
     return SlackUnavailableError(f"could not reach Slack for {method}: {exc}")
 
 
@@ -161,6 +170,17 @@ class LiveSlackClient:
         except SlackApiError as exc:
             raise _request_failed("chat.postMessage", exc) from exc
         except SlackClientError as exc:
+            raise _unavailable("chat.postMessage", exc) from exc
+        return response["ts"]
+
+    def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+        # `slack_sdk` sends a request again by itself when the connection drops, even if Slack already took it.
+        client = WebClient(token=self._client.token, base_url=self._client.base_url, retry_handlers=[])
+        try:
+            response = client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
+        except SlackApiError as exc:
+            raise _request_failed("chat.postMessage", exc) from exc
+        except (SlackClientError, OSError, HTTPException) as exc:  # the SDK passes network errors on as they are
             raise _unavailable("chat.postMessage", exc) from exc
         return response["ts"]
 
