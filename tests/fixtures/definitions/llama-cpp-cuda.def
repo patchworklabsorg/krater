@@ -1,0 +1,59 @@
+# llama.cpp with CUDA 12.8. The model isn't in the image: a job downloads it to /krater-shared when it runs.
+Bootstrap: docker
+From: nvidia/cuda@sha256:520292dbb4f755fd360766059e62956e9379485d9e073bbd2f6e3c20c270ed66
+Stage: build
+# nvidia/cuda:12.8.1-devel-ubuntu24.04
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential ca-certificates cmake git libssl-dev ninja-build
+
+    commit=7b923e60af99239b876f33c192b736623ab573cf # v1.2.0
+    git init -q /opt/llama.cpp
+    cd /opt/llama.cpp
+    git remote add origin https://github.com/ggml-org/llama.cpp
+    git fetch -q --depth 1 origin "$commit"
+    git checkout -q "$commit"
+
+    # GGML_NATIVE=OFF: the build machine has no GPU and another CPU than the machines that run the job.
+    cmake -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/llama \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_CUDA=ON \
+        -DGGML_NATIVE=OFF \
+        -DLLAMA_BUILD_TESTS=OFF
+    cmake --build build --config Release -j "$(nproc)"
+    cmake --install build
+
+Bootstrap: docker
+From: nvidia/cuda@sha256:ebef3c171eeef0298e4eb2e4be843105edf3b8b0ac45e0b43acee358e8046867
+Stage: run
+# nvidia/cuda:12.8.1-runtime-ubuntu24.04
+
+%files from build
+    /opt/llama /opt/llama
+
+%post
+    set -eu
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl libgomp1 libssl3t64 python3
+    rm -rf /var/lib/apt/lists/*
+    chmod -R a+rX /opt/llama
+
+%environment
+    export LC_ALL=C.UTF-8
+    export PATH=/opt/llama/bin:$PATH
+    export MODEL_DIR="${MODEL_DIR:-/krater-shared}"
+    export MODEL_FILE="${MODEL_FILE:-model.gguf}"
+
+%test
+    test -x /opt/llama/bin/llama-server
+
+%labels
+    org.opencontainers.image.title llama.cpp-cuda12.8
+
+%help
+    Set MODEL_DIR and MODEL_FILE to use another model.
