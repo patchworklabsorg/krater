@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ProjectRevision
+from krater.models import Project, ProjectRevision, RevisionKind
 from krater.services import repo_access, slack_membership
 from krater.services.actor import Actor
 from krater.services.projects import application_errors
@@ -44,6 +44,27 @@ UNKNOWN = "unknown"
 #: Stash's answer that refuses a link (`krater.stash.access.NEEDS_ACCESS`).
 _NEEDS_ACCESS = "needs_access"
 _READABLE = "readable"
+
+#: What a team can still do after a submit, by the draft's kind (docs/SPEC.md "Proposal & review workflow"). Some teams
+#: held their draft because they took a submit for their last chance.
+_NOT_FINAL = {
+    RevisionKind.PROPOSAL: (
+        "Submitting isn't final, so it doesn't need to be perfect: you can still edit it while it's in review, and if "
+        "reviewers ask for changes, you can submit it again."
+    ),
+    RevisionKind.AMENDMENT: (
+        "Submitting isn't final: if reviewers turn it down, your project stays approved and you can send another "
+        "amendment."
+    ),
+    RevisionKind.COMPLETION: (
+        "Submitting isn't final: if reviewers ask for changes, you can edit the write-up and submit it again."
+    ),
+}
+
+
+def not_final(kind: RevisionKind | None = None) -> str:
+    """One line that says a submit isn't the last chance. `None` is a proposal that isn't saved yet."""
+    return _NOT_FINAL[kind or RevisionKind.PROPOSAL]
 
 
 @dataclass(frozen=True)
@@ -183,4 +204,4 @@ def checklist(
     return Checklist(tuple(items))
 
 
-__all__ = ["DONE", "TODO", "UNKNOWN", "Checklist", "Item", "checklist", "repository_item"]
+__all__ = ["DONE", "TODO", "UNKNOWN", "Checklist", "Item", "checklist", "not_final", "repository_item"]

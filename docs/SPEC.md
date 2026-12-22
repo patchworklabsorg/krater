@@ -352,6 +352,10 @@ check that can't be made now (Slack down, Stash busy) doesn't count as a blocker
 loads the repository item afterwards (`/projects/<id>/submit-checks/repository`, team only), and asks Stash about a
 link at most once a minute.
 
+The submit box and the *Not submitted yet* banner also say that a submit isn't final, so a team needn't hold a draft
+until it is perfect: a proposal can be edited while it's in review and submitted again after a rejection, a rejected
+completion can be submitted again, and a rejected amendment leaves the project approved, free to send another (#125).
+
 ## Proposal & review workflow
 
 1. **Draft.** The team fills in the application (see "The application"). They can save and come back later.

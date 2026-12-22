@@ -83,9 +83,9 @@ project you lead, are on the team of, or are invited to.
 
 ### Editing an application
 
-A team can't change what it submitted, but you can: **Edit application** on the project page changes the submitted
-answers in place, at any point (in review, approved, waiting on a funder). Use it for a typo, a clearer answer, or what
-a funding partner needs to read.
+A team can change its own proposal while it's in review, and nothing else it submitted. You can change any of it:
+**Edit application** on the project page changes the submitted answers in place, at any point (in review, approved,
+waiting on a funder). Use it for a typo, a clearer answer, or what a funding partner needs to read.
 
 - It edits the revision in review, or else the approved one: what the funder packet and the gallery show.
 - You can change the title, the repo link and the answers. The budget, the estimates and the amount asked for aren't
