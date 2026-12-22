@@ -57,6 +57,12 @@ def _whole(value: Any, high: int = _MAX_BYTES) -> int | None:
     return None if number is None else int(number)
 
 
+def _name(value: Any) -> str:
+    """A GPU's name in plain printable text. Postgres stores no NUL and no half of a surrogate pair: with one of them
+    kept, the batch would fail, and the runner would send it again for good."""
+    return "".join(char for char in value if char.isprintable()).strip()[:80] if isinstance(value, str) else ""
+
+
 def _gpus(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
@@ -69,9 +75,9 @@ def _gpus(raw: Any) -> list[dict[str, Any]]:
         if index is None or vendor not in GPU_VENDORS or (vendor, index) in gpus:
             continue
         gpu: dict[str, Any] = {"vendor": vendor, "index": index}
-        name = entry.get("name")
-        if isinstance(name, str) and name.strip():
-            gpu["name"] = name.strip()[:80]
+        name = _name(entry.get("name"))
+        if name:
+            gpu["name"] = name
         figures = {
             "util": _number(entry.get("util"), 0, 100),
             "util_peak": _number(entry.get("util_peak"), 0, 100),
@@ -352,6 +358,8 @@ CSV_COLUMNS = (
 def _cell(value: Any) -> Any:
     if value is None:
         return ""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return "'" + value  # a spreadsheet would run it as a formula, and the job's own code can choose a GPU's name
     return round(value, 3) if isinstance(value, float) else value
 
 

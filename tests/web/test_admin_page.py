@@ -36,7 +36,7 @@ def test_admin_sees_projects_grouped_by_status_and_the_default_policy_note(
 
     assert response.status_code == 200
     assert "Pending One" in response.text
-    assert "No custom policies configured" in response.text
+    assert "Every stage uses the default" in response.text
 
 
 def test_admin_page_lists_configured_policies(client: TestClient, login_as, db_session) -> None:
@@ -47,7 +47,7 @@ def test_admin_page_lists_configured_policies(client: TestClient, login_as, db_s
     response = client.get("/admin")
 
     assert response.status_code == 200
-    assert "No custom policies configured" not in response.text
+    assert "Every stage uses the default" not in response.text
     assert "Proposal" in response.text
 
 

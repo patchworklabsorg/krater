@@ -154,7 +154,7 @@
     if (((button && button.getAttribute("formtarget")) || form.getAttribute("target") || "_self") !== "_self") return; // a new tab
     if ((form.getAttribute("method") || "get").toLowerCase() === "get") return;
     if (form.hasAttribute("data-keep-typing")) {
-      storage(function (store) { 
+      storage(function (store) {
         store.setItem(keyFor(form), JSON.stringify({ version: versionOf(form), typed: read(form) }));
       });
     }

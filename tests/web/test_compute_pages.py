@@ -644,7 +644,7 @@ def test_without_a_key_the_page_says_secrets_are_off(client: TestClient, login_a
 
     page = client.get(f"/projects/{project.id}/compute")
 
-    assert "Secrets aren't set up on this Krater yet" in page.text
+    assert "Krater can't store secrets right now" in page.text
     assert "Save secret" not in page.text
 
 

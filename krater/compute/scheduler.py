@@ -2183,6 +2183,18 @@ class Scheduler:
             )
         self.session.commit()
 
+    def _why_moved(self, job: ComputeJob) -> str:
+        """Why `job` lost its last machine, as members read it."""
+        last = max(job.instances, key=lambda one: one.attempt, default=None)
+        title = self.provider.title
+        return {
+            MOVED_BY_MEMBER: "Moved, as asked",
+            HALTED: "Its machine was stopped with all compute",
+            ENDED_BY_PROVIDER: f"{title} ended its machine",
+            PRICE_OVER_MAX: "Its machine's price rose over the job's max",
+            FETCH_TOO_SLOW: "The image download took too long",
+        }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
+
     def _requeue_moved(self, job: ComputeJob) -> None:
         # A member may have cancelled the job, or a budget stop ended it, since this pass loaded it: never revive it.
         if not self._still_active(job):
@@ -2190,7 +2202,7 @@ class Scheduler:
         _requeue(
             self.session,
             job,
-            "Moved: paused too long. Waiting for another offer; it resumes from its last checkpoint.",
+            f"{self._why_moved(job)}. Waiting for another offer; it resumes from its last checkpoint.",
             now=self.now,
         )
 
