@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeJob, ComputeWaitSample, ImageSize
-from krater.registry import Registry, RegistryError, parse_reference
+from krater.registry import Registry, RegistryError, RegistryPaused, parse_reference
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +31,18 @@ def image_bytes(
     row = session.get(ImageSize, digest)
     if row is not None and (row.size_bytes is not None or now - row.checked_at < RETRY_FAILED_AFTER):
         return row.size_bytes
-    if row is None:
-        row = ImageSize(digest=digest, checked_at=now)
-        session.add(row)
-    row.checked_at = now
+    size, error = None, None
     try:
-        row.size_bytes = registry.image_size(parse_reference(image).pinned(digest))
-        row.error = None
+        size = registry.image_size(parse_reference(image).pinned(digest))
+    except RegistryPaused:  # nobody asked: the next pass may
+        return None
     except RegistryError as exc:
         logger.warning("krater.compute: no size for %s: %s", image, exc)
-        row.size_bytes = None
-        row.error = str(exc)[:300]
+        error = str(exc)[:300]
+    if row is None:
+        row = ImageSize(digest=digest)
+        session.add(row)
+    row.checked_at, row.size_bytes, row.error = now, size, error
     session.flush()
     return row.size_bytes
 

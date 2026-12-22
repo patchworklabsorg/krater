@@ -53,10 +53,13 @@ PLATFORM = ("linux", "amd64")
 TIMEOUT_SECONDS = 10.0
 #: For one question in all: every request it takes, with their redirects and the token.
 ANSWER_SECONDS = 20.0
-#: A registry that took this long over one question isn't asked again for `SLOW_PAUSE_SECONDS`, so that the scheduler,
-#: which asks on every pass, doesn't wait for it each time.
-SLOW_SECONDS = 8.0
-SLOW_PAUSE_SECONDS = 300.0
+#: For one attempt to connect or to agree on TLS, when a host has many addresses and little time is left for each.
+MIN_CONNECT_SECONDS = 3.0
+#: The scheduler asks on every pass. A registry that cost it `PAUSE_COST_SECONDS` in the last `PAUSE_SECONDS`, counting
+#: only the time over `QUICK_SECONDS` of each question, isn't asked for the next `PAUSE_SECONDS`.
+QUICK_SECONDS = 1.0
+PAUSE_COST_SECONDS = 15.0
+PAUSE_SECONDS = 300.0
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_CONFIG_BYTES = 8 << 20
 MAX_TOKEN_BYTES = 64 << 10
@@ -82,6 +85,10 @@ class WrongPlatform(ImageUnavailable):
     """The image has no linux/amd64 version, so no machine Vast rents could run it."""
 
 
+class RegistryPaused(RegistryError):
+    """Krater didn't ask: the registry was slow a moment ago. It says nothing about the image."""
+
+
 class UnsafeHostError(RegistryError):
     """A request would go to a host Krater must not reach (not HTTPS, or a private, loopback or link-local address)."""
 
@@ -104,6 +111,11 @@ class ImageRef:
     def reference(self) -> str:
         """What to ask the registry for: the digest if there is one, else the tag."""
         return self.digest or self.tag or "latest"
+
+    @property
+    def host_name(self) -> str:
+        """The registry's host, however the reference spells it (its case, a port, a trailing dot)."""
+        return (urlsplit(f"https://{self.api_host}").hostname or "").rstrip(".")
 
     def pinned(self, digest: str) -> str:
         """This image at exactly `digest`, as a machine pulls it: `ubuntu@sha256:...`, `ghcr.io/me/x@sha256:...`."""
@@ -234,7 +246,9 @@ def _in_time(deadline: float) -> None:
 
 
 class LiveRegistry:
-    """The registries on the internet, anonymously. `transport` and `resolve` are for tests."""
+    """The registries on the internet, anonymously. With `pauses`, a registry that costs too much time is left alone
+    for a while (`RegistryPaused`): for the scheduler, where one slow registry holds up every project. A member who
+    waits for a slow registry holds up only themselves. `transport` and `resolve` are for tests."""
 
     def __init__(
         self,
@@ -242,6 +256,7 @@ class LiveRegistry:
         transport: httpx.BaseTransport | None = None,
         resolve: Resolver = _system_resolve,
         timeout: float = TIMEOUT_SECONDS,
+        pauses: bool = False,
     ) -> None:
         self._resolve = resolve
         self._timeout = timeout
@@ -249,8 +264,14 @@ class LiveRegistry:
         limits = httpx.Limits(max_keepalive_connections=0)
         self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False, limits=limits)
         self._tokens: dict[tuple[str, str], str] = {}
-        #: Slow registries, and until when (`time.monotonic`) not to ask them.
-        self._slow: dict[str, float] = {}
+        self._pauses = pauses
+        self._lock = threading.Lock()  # for the three below, whose times are `time.monotonic`
+        #: By host, each question that wasn't quick: when it ended, and its time over `QUICK_SECONDS`.
+        self._slow: dict[str, list[tuple[float, float]]] = {}
+        #: By host, until when not to ask it.
+        self._paused: dict[str, float] = {}
+        #: The last digest found, and its host. The scheduler asks for that image's size next.
+        self._found: tuple[str, str] | None = None
 
     def close(self) -> None:
         self._http.close()
@@ -261,8 +282,7 @@ class LiveRegistry:
         """Answer `question(deadline)` within `ANSWER_SECONDS`. It runs in a thread of its own, so that the
         caller stops waiting then whatever the request is doing (a name lookup, for one, can't be ended)."""
         began = time.monotonic()
-        if self._slow.get(ref.api_host, began) > began:
-            raise RegistryError(f"{ref.registry} was too slow a moment ago; Krater will ask it again in a few minutes.")
+        self._refuse_paused(ref, began)
         deadline = began + ANSWER_SECONDS
         answer: Future[T] = Future()
 
@@ -278,17 +298,37 @@ class LiveRegistry:
         except TimeoutError:
             raise RegistryError("The registry took too long to answer.") from None
         finally:
-            now = time.monotonic()
-            if now - began >= SLOW_SECONDS:
-                slow = {host: until for host, until in self._slow.copy().items() if until > now}
-                self._slow = {**slow, ref.api_host: now + SLOW_PAUSE_SECONDS}
+            self._count_time(ref, began, time.monotonic())
+
+    def _refuse_paused(self, ref: ImageRef, now: float) -> None:
+        with self._lock:
+            follows, self._found = self._found == (ref.host_name, ref.digest), None
+            if self._paused.get(ref.host_name, now) > now and not follows:
+                raise RegistryPaused(f"{ref.registry} was too slow; Krater will ask it again in a few minutes.")
+
+    def _count_time(self, ref: ImageRef, began: float, now: float) -> None:
+        over = now - began - QUICK_SECONDS
+        if not self._pauses or over <= 0:
+            return
+        with self._lock:
+            self._paused = {host: until for host, until in self._paused.items() if until > now}
+            recent = {
+                host: [each for each in slow if each[0] > now - PAUSE_SECONDS] for host, slow in self._slow.items()
+            }
+            self._slow = {host: slow for host, slow in recent.items() if slow}
+            slow = self._slow.setdefault(ref.host_name, [])
+            slow.append((now, over))
+            if sum(each for _, each in slow) >= PAUSE_COST_SECONDS:
+                self._paused[ref.host_name] = now + PAUSE_SECONDS
 
     @contextlib.contextmanager
     def _open(
         self, method: str, url: str, headers: dict[str, str], deadline: float, addresses: int
     ) -> Iterator[httpx.Response]:
-        """One request that ends at `deadline` (`time.monotonic`), when a timer shuts its connection down. Before there
-        is a connection, the host's `addresses` share the time left. The caller checks the time as it reads the body."""
+        """One request that ends at `deadline` (`time.monotonic`), when a timer shuts its connection down. Until the
+        connection is ready (TLS included), only the connect timeout ends it: the host's `addresses` share the time
+        left, each with enough for a normal connection. At worst that takes about a minute, in `_ask`'s thread. The
+        caller checks the time as it reads the body."""
         sockets: list[socket.socket] = []
 
         def end() -> None:
@@ -306,7 +346,8 @@ class LiveRegistry:
         timer.daemon = True
         timer.start()
         share = max(0.0, deadline - time.monotonic()) / addresses
-        timeout = httpx.Timeout(self._timeout, connect=min(self._timeout, share))
+        connect = max(share, min(MIN_CONNECT_SECONDS, 60 / addresses))
+        timeout = httpx.Timeout(self._timeout, connect=min(self._timeout, connect))
         # As stored, never compressed for the way: a size limit then counts what is really read.
         headers = {**headers, "Accept-Encoding": "identity"}
         try:
@@ -339,7 +380,8 @@ class LiveRegistry:
                     continue
                 body = b""
                 if method != "HEAD" and response.status_code == 200:  # only the status of an error is used
-                    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                    encodings = response.headers.get("content-encoding", "").lower().split(",")
+                    if {each.strip() for each in encodings} - {"", "identity"}:
                         raise RegistryError("The registry's answer is in an encoding Krater didn't ask for.")
                     for chunk in response.iter_bytes():
                         _in_time(deadline)
@@ -397,7 +439,7 @@ class LiveRegistry:
             raise ImageUnavailable(f"{ref.registry} refused Krater ({response.status_code}): the image may be private.")
         if response.status_code == 429:
             raise RegistryError(f"{ref.registry} is rate-limiting Krater; try again later.")
-        if response.status_code >= 400:
+        if response.status_code != 200:  # `_send` read no body then
             raise RegistryError(f"{ref.registry} answered {response.status_code}.")
         return response, body
 
@@ -407,7 +449,10 @@ class LiveRegistry:
         ref = parse_reference(image)
         if ref.digest:
             return ref.digest
-        return self._ask(ref, lambda deadline: self._digest(ref, deadline))
+        digest = self._ask(ref, lambda deadline: self._digest(ref, deadline))
+        with self._lock:
+            self._found = (ref.host_name, digest)
+        return digest
 
     def _digest(self, ref: ImageRef, deadline: float) -> str:
         accept, path = ", ".join(MANIFEST_TYPES), f"manifests/{ref.reference}"
@@ -578,14 +623,23 @@ class FakeRegistry:
 
 
 _live: LiveRegistry | None = None
+_scheduler: LiveRegistry | None = None
 
 
 def get_registry() -> Registry:
-    """The registry client the app and worker use (a FastAPI dependency; tests override it)."""
+    """The registry client the portal uses (a FastAPI dependency; tests override it)."""
     global _live
     if _live is None:
         _live = LiveRegistry()
     return _live
+
+
+def scheduler_registry() -> Registry:
+    """The registry client the scheduler uses, which leaves a slow registry alone for a while."""
+    global _scheduler
+    if _scheduler is None:
+        _scheduler = LiveRegistry(pauses=True)
+    return _scheduler
 
 
 __all__ = [
@@ -598,7 +652,9 @@ __all__ = [
     "LiveRegistry",
     "Registry",
     "RegistryError",
+    "RegistryPaused",
     "UnsafeHostError",
     "get_registry",
     "parse_reference",
+    "scheduler_registry",
 ]

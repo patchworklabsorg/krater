@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import sqlalchemy as sa
 
-from krater.compute import offers, reconcile, runner_api, scheduler, spend
+from krater.compute import market, offers, reconcile, runner_api, scheduler, spend
 from krater.models import (
     ComputeEscalation,
     ComputeInstanceState,
@@ -19,7 +19,7 @@ from krater.models import (
     ImageSize,
     ProviderAccount,
 )
-from krater.registry import FakeRegistry, ImageDetails
+from krater.registry import FakeRegistry, ImageDetails, RegistryPaused
 from krater.services import compute_halt, price_history
 from krater.vast import Offer, usd_to_microusd
 from tests.compute.conftest import current_weave
@@ -168,6 +168,19 @@ def test_a_registry_that_cant_say_the_size_leaves_the_pull_out(db_session, membe
     _pass(db_session, client, NOW, registry)
     row = _instance(db_session, job)
     assert row.image_bytes is None and row.est_image_microusd == 0
+
+
+def test_a_paused_registry_leaves_no_failed_size_behind(db_session, member, project, client, fake) -> None:  # noqa: F811
+    registry = _registry(4 * GB)
+
+    def paused(image: str) -> int:
+        raise RegistryPaused("too slow")
+
+    asked, registry.image_size = registry.image_size, paused
+    assert market.image_bytes(db_session, registry, IMAGE, DIGEST, now=NOW) is None
+    assert db_session.get(ImageSize, DIGEST) is None
+    registry.image_size = asked  # the pause is over, less than an hour later
+    assert market.image_bytes(db_session, registry, IMAGE, DIGEST, now=NOW + timedelta(minutes=5)) == 4 * GB
 
 
 def test_a_machine_that_never_appeared_is_not_charged_for_a_pull(db_session, member, project, client, fake) -> None:  # noqa: F811

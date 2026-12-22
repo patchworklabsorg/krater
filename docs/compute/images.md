@@ -96,5 +96,7 @@ the only code that talks to registries:
 - checks the manifest and config against their digests;
 - caps every answer (1 MB for a manifest, 8 MB for a config), and refuses one that is compressed for the way;
 - ends each question (a digest, an image's details or its size) within 20 seconds in all, with every request, redirect
-  and token it needs. A registry that took 8 seconds or more isn't asked again for five minutes, so the scheduler
-  doesn't wait for it on every pass; until then it counts as a registry that can't be asked.
+  and token it needs. The scheduler also adds up what each registry host costs it: the time over one
+  second of each question in the last five minutes. At 15 seconds it doesn't ask that host for five minutes, so it
+  doesn't wait for it on every pass; until then it counts as a registry that can't be asked. One timeout of the whole
+  question does that, one slow answer of 10 seconds doesn't. The portal never pauses a registry.
