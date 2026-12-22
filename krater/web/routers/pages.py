@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -68,6 +68,19 @@ def home(
             "review_queue_count": review_queue_count,
         },
     )
+
+
+@router.get("/robots.txt", response_class=PlainTextResponse)
+def robots() -> str:
+    """Search engines may read the public pages: the gallery, prices and help. The rest needs a sign-in anyway."""
+    private = ("/projects/", "/admin", "/reviews", "/account/", "/api/")
+    return "User-agent: *\n" + "".join(f"Disallow: {path}\n" for path in private)
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+def favicon() -> RedirectResponse:
+    """Browsers and link previews ask for this path whatever the page's `<link rel="icon">` says."""
+    return RedirectResponse("/static/icon.svg", status_code=301)
 
 
 _NEXT_STEPS = {
