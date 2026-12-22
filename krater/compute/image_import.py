@@ -94,6 +94,11 @@ class NotReady(Exception):
     """This worker can't build anything now, whatever the image. The message is safe for an alert."""
 
 
+class Blocked(Exception):
+    """The image's scan found something that stops every job on it (`krater.compute.image_scan`). The message is for
+    its team."""
+
+
 class Builder(Protocol):
     def build_sif(self, source: str, path: str) -> None:
         """Build a SIF at `path` from the image `source` (pinned by digest)."""
@@ -164,12 +169,14 @@ def run_next(
     clock: Callable[[], datetime],
     prepare: Callable[[], None] = lambda: None,
     room: Room | None = None,
+    scan: Callable[[ImageImport], str] | None = None,
 ) -> ImageImport | None:
-    """Build the oldest pending SIF, if any (`run_one`)."""
+    """Build the oldest pending SIF, if any (`run_one`). `scan` looks at its image first, and says which one to build
+    from (`krater.compute.image_scan.ImageScans.source`)."""
     room = room or room_for(settings)
 
     def build(row: ImageImport) -> dict[str, object]:
-        key, sha256, size = _build(session, row, builder, store, registry, settings, room)
+        key, sha256, size = _build(session, row, builder, store, registry, settings, room, scan)
         return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None}
 
     return run_one(
@@ -241,13 +248,13 @@ def run_one[Row: (ImageImport, ImageCopy)](
         row.no_room, row.error, row.next_try_at = True, str(exc), clock() + NO_ROOM_RETRY
         session.commit()
         return row
-    except TooBig as exc:
+    except (TooBig, Blocked) as exc:
         if not _still_ours(session, row, attempt):
             return None
-        # No later try can work. `no_room` on a failed row means this, and the member is told its sizes.
-        logger.warning("krater.image_import: %s %s is too big", model.__tablename__, row.id)
+        # No later try can work. `no_room` on a failed row means that it is too big, and the member is told its sizes.
+        logger.warning("krater.image_import: %s %s ended (%s)", model.__tablename__, row.id, type(exc).__name__)
         _fail(row, clock())
-        row.no_room, row.error = True, str(exc)
+        row.no_room, row.error = isinstance(exc, TooBig), str(exc)
         session.commit()
         return row
     except Exception as exc:
@@ -331,6 +338,7 @@ def _build(
     registry: Registry,
     settings: Settings,
     room: Room,
+    scan: Callable[[ImageImport], str] | None,
 ) -> tuple[str, str, int]:
     """The stored SIF's key, sha256 and size."""
     require_private(store)
@@ -342,6 +350,8 @@ def _build(
     image_bytes = registry.image_size(source)
     require_size(image_bytes, settings)
     require_room(session, room, image_bytes)
+    if scan is not None:
+        source = scan(row)
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:
         path = os.path.join(work, "image.sif")
         builder.build_sif(source, path)

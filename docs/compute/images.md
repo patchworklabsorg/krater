@@ -350,8 +350,36 @@ Proof on 2026-12-21:
 
 ### Scanning
 
-`krater.compute.image_scanner` looks in an image for secrets and for packages with known high or critical
-vulnerabilities (issue #143). No job's image is scanned yet; `krater.compute.check_imports` runs it once.
+With `KRATER_COMPUTE_IMAGE_SCANS=true` (off by default, and only with imports on), Krater scans every image it stores
+for a job, and no job starts on a blocked one, whatever its provider (issue #143). `krater.compute.image_scanner` runs
+the scanner, and `krater.compute.image_scan` decides what a finding means.
+
+| Finding | What it does |
+| --- | --- |
+| A private key, in any layer, or in the image's settings and build steps | Blocks. Nobody can allow it: the machine's host would read it |
+| Another secret (a token, a password) | Warns |
+| A high or critical vulnerability that an update fixes | Blocks |
+| A high or critical vulnerability with no fix | Warns |
+
+- **What is scanned.** The layers of a Docker image, each on its own, so a key that a later layer deletes is found. A SIF
+  has only the last state, so the layers are scanned before the SIF is built, and the SIF is built from exactly the
+  manifest that was scanned. A copy is scanned after its layers are stored and before it is ready. A SIF from a
+  definition file is scanned as it is (`Scanner.scan_sif`): what `%post` made and deleted again is not in it. An
+  uploaded SIF will use the same function (#147).
+- **The result** is one `ImageScan` for each project and digest, and later jobs on the digest use it. It holds the kind
+  and the path of each secret, never the secret, with the scanner's version and the date of its database.
+- **A blocked image** fails its import after one try, and its jobs, with a message that names the paths or packages. No
+  admin is alerted.
+- **A scan that doesn't finish is a failed try**, never a clean scan. The import tries again as after any error.
+- **Images stored before scans were turned on**, and new SIFs from definition files, get their first scan from the same
+  worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
+  hour. After the fifth failed try, jobs on the image fail and the alert "Scanning a stored job image failed" opens.
+  Krater then tries it once a day.
+- **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, at most one image an
+  hour, and only when no import waits. If it blocks an image that jobs could run, the alert "Stored job images have new
+  findings that block jobs" opens for 7 days. A job that has a machine goes on. One
+  that is queued, or that loses its machine, fails. So 168 images are the most that get a scan every week.
+- **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay.
 
 **How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March
 2026. So take a new version only after a few weeks, as a file, never its action, image or install script. Check it first:
@@ -380,8 +408,8 @@ vulnerabilities (issue #143). No job's image is scanned yet; `krater.compute.che
 - **The vulnerability database** comes from `ghcr.io/aquasecurity/trivy-db` (the file itself from
   `pkg-containers.githubusercontent.com`), or from `mirror.gcr.io`, through the egress proxy, once a day. It stays in the
   work folder (`krater-trivy`). One that is too small, from the future, or older than the one Krater has is not used.
-  Without a new one the old one serves until it is 7 days old. Then nothing is scanned. The
-  database has no signature that Krater checks: it trusts HTTPS and the registry.
+  Without a new one the old one serves until it is 7 days old. Then nothing is scanned or imported, no try is used, and
+  the `image_import` alert opens. The database has no signature that Krater checks: it trusts HTTPS and the registry.
 - A report of any length keeps every private key and every vulnerability with a fix. Of the other findings it keeps 5,000
   of each kind.
 
@@ -402,6 +430,11 @@ form than PEM, PGP or PuTTY text, such as DER or a Java key store. Anything a jo
 The container reached its 2 GB with the page cache, which the kernel gives back. The database takes about 10 s and 111 MB
 of memory to fetch, and 2 GB of disk, or 4 GB while a new one replaces it. All layers of an image are on the work disk at
 once during its scan, and an image for a SIF is downloaded twice: for the scan, and by `apptainer`.
+
+**Before turning scans on.** Expect many images to be blocked. On that day the current `ubuntu:24.04`, `node:22-slim`,
+`golang:1.25`, `nvidia/cuda:12.8.1-base-ubuntu24.04` and `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime`, which the job
+form suggests, all had fixable high or critical findings. 1115 of the last one's 1188 are in `linux-libc-dev`, the
+kernel's headers, which nothing runs. Decide first what to do about those.
 
 ### Deleting images
 
@@ -456,7 +489,7 @@ off first:
 
 ### Not built yet (#132 follow-ups)
 
-Scanning each import (and blocking on fixable high or critical findings), signing, uploading a SIF instead of naming an
+Signing, uploading a SIF instead of naming an
 image, archiving SIFs to Stash, Patchwork's base images, and the runner's
 host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 

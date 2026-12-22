@@ -270,3 +270,56 @@ def test_the_import_worker_has_no_way_out_but_the_proxy() -> None:
     on_it = {name for name, service in compose["services"].items() if "imports" in service.get("networks", [])}
     assert on_it == {"import-worker", "egress-proxy"}
     assert compose["services"]["import-worker"]["networks"] == ["imports"]
+
+
+@pytest.fixture
+def scans_on(run_next, monkeypatch):
+    """The task with scans on: yields what it made of `ImageScans`."""
+    monkeypatch.setattr(get_settings(), "compute_image_scans", True)
+    monkeypatch.setattr(get_settings(), "compute_image_work_dir", "")
+    with (
+        patch("krater.worker.app.TrivyScanner") as scanner,
+        patch("krater.worker.app.image_scan.ImageScans") as scans,
+    ):
+        scans.return_value.next.return_value = None
+        scans.return_value.scanner = scanner.return_value
+        yield scans.return_value
+
+
+def test_with_scans_off_the_task_scans_nothing(run_next) -> None:
+    with patch("krater.worker.app.TrivyScanner") as scanner:
+        worker_app.image_import(CONTEXT, 0)
+    scanner.assert_not_called()
+    assert run_next.call_args.kwargs["scan"] is None
+
+
+def test_with_scans_on_each_import_is_scanned_and_then_one_stored_image(scans_on, run_next) -> None:
+    worker_app.image_import(CONTEXT, 0)
+    assert run_next.call_args.kwargs["scan"] is scans_on.source
+    assert worker_app.compute_image_copy.run_next.call_args.kwargs["scan"] is scans_on.copy
+    assert scans_on.next.call_args.kwargs["idle"] is True
+    run_next.call_args.kwargs["prepare"]()
+    scans_on.scanner.prepare.assert_called_once()
+
+    run_next.return_value = SimpleNamespace(state=IMPORT_READY)
+    worker_app.image_import(CONTEXT, 0)
+    assert scans_on.next.call_args.kwargs["idle"] is False
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_a_blocked_image_is_its_teams_to_fix(scans_on, run_next, blocked) -> None:
+    run_next.return_value = SimpleNamespace(state=IMPORT_FAILED, id="i", project_id="p")
+    scans_on.blocks.return_value = blocked
+    with patch("krater.worker.app._report_failure") as report:
+        worker_app.image_import(CONTEXT, 0)
+    assert report.called is not blocked
+
+
+@pytest.mark.parametrize("attempts", [image_import.MAX_ATTEMPTS - 1, image_import.MAX_ATTEMPTS])
+def test_a_stored_image_that_cant_be_scanned_opens_an_alert_after_its_last_try(scans_on, attempts) -> None:
+    scans_on.next.return_value = SimpleNamespace(id="scan-1", project_id="p", attempts=attempts)
+    with patch("krater.worker.app._report_failure") as report:
+        worker_app.image_import(CONTEXT, 0)
+    assert report.called is (attempts == image_import.MAX_ATTEMPTS)
+    if report.called:
+        assert report.call_args.args[0] == "image_scan" and "scan-1" in report.call_args.args[1]

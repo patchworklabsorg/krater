@@ -40,8 +40,10 @@ from krater.models import (
     GpuPrice,
     ImageCopy,
     ImageImport,
+    ImageScan,
     OpsAlert,
     OpsAlertFailure,
+    Project,
     QuiltOutbox,
     QuiltOutboxState,
     ResultArchive,
@@ -51,6 +53,7 @@ from krater.models import (
     WorkerHeartbeat,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
+from krater.services.launch_rules import LAUNCHABLE_STATUSES
 from krater.slack import SlackClient, SlackError
 
 logger = logging.getLogger(__name__)
@@ -72,6 +75,11 @@ JOBS_WAITING_AGE = timedelta(minutes=15)
 #: The longest one `image_import` run can take: a copy and a build of up to 3 hours each
 #: (`krater.compute.image_import`), and their uploads. A longer one has hung, and holds up every project's images.
 IMAGE_IMPORT_LONGEST = timedelta(hours=7)
+#: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
+#: scans.
+IMAGE_SCANS_LONGEST = timedelta(hours=6)
+#: A stored image that a later scan blocked keeps its alert open this long, unless an admin allows it.
+BLOCKED_LATER_WINDOW = timedelta(days=7)
 #: Charges for machines Krater never rented (`krater.compute.reconcile`) keep their alert open this long.
 UNKNOWN_CHARGES_WINDOW = timedelta(hours=24)
 #: The audit action the reconciliation writes for them (`krater.compute.reconcile.AUDIT_UNKNOWN_CHARGES`).
@@ -115,6 +123,8 @@ FAILURE_RULES = {
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
     # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).
     "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
+    # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
+    "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
 }
 #: The conditions `check` watches, by key.
@@ -131,6 +141,7 @@ CONDITION_TITLES = {
     "store_full": "Krater's storage is nearly full",
     "result_archive_waiting": "A completed project's results wait for an admin's decision",
     "images_no_room": "Job images wait for room in the storage",
+    "images_blocked": "Stored job images have new findings that block jobs",
     "image_registry": "Machines can't get their images from Krater",
     "edge_ping_stale": "alastor's ping stopped reaching Krater",
     "network_outage": "This server's network or DNS looks down",
@@ -235,8 +246,9 @@ def _failed_jobs(session: Session, now: datetime) -> str | None:
     return "In the last hour: " + ", ".join(f"{name} ×{count}" for name, count in rows) + ". See the worker's log."
 
 
-def _jobs_waiting(session: Session, now: datetime) -> str | None:
+def _jobs_waiting(session: Session, settings: Settings, now: datetime) -> str | None:
     """The tasks with a job that has been due for over `JOBS_WAITING_AGE` and still hasn't started, oldest first."""
+    longest = IMAGE_IMPORT_LONGEST + (IMAGE_SCANS_LONGEST if settings.compute_image_scans else timedelta())
     rows = session.execute(
         sa.text(
             "SELECT j.task_name, min(greatest(e.at, coalesce(j.scheduled_at, e.at))) AS due "
@@ -251,7 +263,7 @@ def _jobs_waiting(session: Session, now: datetime) -> str | None:
             "GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
-        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - IMAGE_IMPORT_LONGEST},
+        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest},
     ).all()
     if not rows:
         return None
@@ -418,6 +430,28 @@ def _images_no_room(session: Session, settings: Settings) -> str | None:
     )
 
 
+def _images_blocked(session: Session, settings: Settings, now: datetime) -> str | None:
+    """Images that jobs could run, until a later scan found something in them (`krater.compute.image_scan`)."""
+    if not settings.compute_image_scans:
+        return None
+    blocked = session.scalar(
+        sa.select(sa.func.count())
+        .select_from(ImageScan)
+        .join(Project, Project.id == ImageScan.project_id)
+        .where(
+            ImageScan.blocked.is_not(None),
+            ImageScan.blocked_later_at >= now - BLOCKED_LATER_WINDOW,
+            Project.status.in_(LAUNCHABLE_STATUSES),
+        )
+    )
+    if not blocked:
+        return None
+    return (
+        f"{blocked} image(s) that jobs ran before. Running jobs go on, and new ones fail. What was found is in "
+        "`image_scans`."
+    )
+
+
 def _image_registry(session: Session, settings: Settings, now: datetime) -> str | None:
     """Machines that can't get their image from Krater's own registry."""
     from krater.compute import image_copy
@@ -455,7 +489,7 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "stash_backlog", _stash_backlog(session, settings, now), now=now)
     _set_condition(session, "prices_stale", _prices_stale(session, now), now=now)
     _set_condition(session, "failed_jobs", _failed_jobs(session, now), now=now)
-    _set_condition(session, "jobs_waiting", _jobs_waiting(session, now), now=now)
+    _set_condition(session, "jobs_waiting", _jobs_waiting(session, settings, now), now=now)
     _set_condition(session, "compute_halted", _compute_halted(session), now=now)
     _set_condition(session, "unknown_charges", _unknown_charges(session, now), now=now)
     _set_condition(session, "low_credit", _low_credit(session), now=now)
@@ -463,6 +497,7 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "store_full", _store_full(session, settings), now=now)
     _set_condition(session, "result_archive_waiting", _result_archive_waiting(session), now=now)
     _set_condition(session, "images_no_room", _images_no_room(session, settings), now=now)
+    _set_condition(session, "images_blocked", _images_blocked(session, settings, now), now=now)
     _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
     for key, rule in FAILURE_RULES.items():

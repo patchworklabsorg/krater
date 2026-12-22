@@ -129,6 +129,8 @@ Things to know:
 - **The image must be public, or on a registry that lets anyone pull it without a login.** Machines pull it from the
   internet, or, when Patchwork has image imports on, Krater makes a private copy first and machines pull that: the
   first job with an image waits for its copy. Don't bake secrets into it: use [project secrets](#secrets) instead.
+  Krater can scan images: then no job starts on one with a private key in any layer, or with a high or critical
+  vulnerability that an update fixes.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from.
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed

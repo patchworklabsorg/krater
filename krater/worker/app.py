@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup
+from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -25,10 +25,11 @@ from krater.compute import scheduler as compute_scheduler
 from krater.compute import search_quota as compute_search_quota
 from krater.compute import ssh_reach as compute_ssh_reach
 from krater.compute import storage_cleanup as compute_storage
+from krater.compute.image_scanner import TrivyScanner
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import get_sessionmaker
-from krater.models import Project, ProjectRevision
+from krater.models import ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.ospool.accounting import get_accounting_client
@@ -509,9 +510,15 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
         )
         return
 
+    scanner = None
+    if settings.compute_image_scans:
+        scanner = TrivyScanner(compute_image_import.builder_for(settings, should_stop=context.should_abort))
+
     def prepare() -> None:
         if guarded:
             egress_guard.prove(proxy)
+        if scanner is not None:
+            scanner.prepare(datetime.now(UTC))
 
     # The job's lock alone doesn't protect a running build: it is freed when the worker only looks dead.
     work_dir = settings.compute_image_work_dir
@@ -529,6 +536,16 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
                 compute_image_import.abort_unfinished_uploads(store)
             except StorageError as exc:
                 logger.warning("krater.image_import: couldn't abort unfinished uploads (%s)", type(exc).__name__)
+            scans = None
+            if scanner is not None:
+                scans = image_scan.ImageScans(
+                    session, scanner, store, registry, settings, clock, should_stop=context.should_abort
+                )
+
+            def failed(row: ImageCopy | ImageImport | None) -> bool:
+                """Whether an admin must look. A blocked image is its team's to fix."""
+                return row is not None and row.state == IMPORT_FAILED and not (scans and scans.blocks(row))
+
             copied = compute_image_copy.run_next(
                 session,
                 store,
@@ -537,9 +554,10 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
                 clock=clock,
                 prepare=prepare,
                 should_stop=context.should_abort,
+                scan=scans and scans.copy,
             )
             # The alert goes to Slack, so it names the row, never the image or the tool's words.
-            if copied is not None and copied.state == IMPORT_FAILED:
+            if failed(copied):
                 _report_failure(
                     "image_import",
                     f"Copy {copied.id} for project {copied.project_id} failed. Its error is in `image_copies`.",
@@ -554,12 +572,22 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
                 settings,
                 clock=clock,
                 prepare=prepare,
+                scan=scans and scans.source,
             )
-            if built is not None and built.state == IMPORT_FAILED:
+            if failed(built):
                 _report_failure(
                     "image_import",
                     f"Import {built.id} for project {built.project_id} failed. Its error is on "
                     f"{settings.base_url.rstrip('/')}/admin/images?state={IMPORT_FAILED}#imports",
+                )
+            if scans is None or context.should_abort():
+                return
+            scanned = scans.next(idle=copied is None and built is None, prepare=prepare)
+            if scanned is not None and scanned.attempts >= compute_image_import.MAX_ATTEMPTS:
+                _report_failure(
+                    "image_scan",
+                    f"Scan {scanned.id} for project {scanned.project_id} failed {scanned.attempts} times. A job on an "
+                    "image that was never scanned fails too.",
                 )
     except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
         logger.error("krater.image_import: %s", exc)

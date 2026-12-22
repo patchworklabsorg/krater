@@ -1,5 +1,5 @@
 """Looking inside an image for secrets and packages with known vulnerabilities (docs/compute/images.md, "Scanning"):
-the only code that runs Trivy.
+the only code that runs Trivy. What a finding means for a job is `krater.compute.image_scan`'s.
 
 Everything in an image is hostile. Nothing of it is unpacked on the disk: Trivy reads the layers as they are, from an
 OCI layout that `lay_out` writes, and a SIF becomes such a layout with one layer (`TrivyScanner.scan_sif`). Trivy gets a

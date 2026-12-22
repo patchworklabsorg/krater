@@ -131,12 +131,15 @@ always has one. weft's work folder shares a 100 GB disk with the database dumps 
 its own first. A deployment that already has imports on needs new settings before it upgrades:
 [images.md](../compute/images.md#upgrading-with-imports-already-on).
 
+**Image scans** (`KRATER_COMPUTE_IMAGE_SCANS`, the same for the portal and both workers) need imports, 4 GB more of work
+disk and a way through the egress proxy to `ghcr.io` and `mirror.gcr.io`: [images.md](../compute/images.md#scanning).
+
 #### Turning image imports off, or rolling back
 
 An older release's worker takes jobs from `images` without the tool or the proxy, and fails members' jobs. So, in this
 order, before going back to a release without the import worker:
 
-1. Set `KRATER_COMPUTE_IMAGE_IMPORTS=false` for the portal and both workers, and restart them. Jobs that still wait for
+1. Set `KRATER_COMPUTE_IMAGE_IMPORTS=false` (and `KRATER_COMPUTE_IMAGE_SCANS=false`) for the portal and both workers, and restart them. Jobs that still wait for
    an import fail, with a reason their team sees.
 2. Give the main worker every queue again (Compose: unset `KRATER_WORKER_QUEUES`) and restart it.
 3. Stop and remove the import worker and its proxy (Compose: `docker compose --profile imports rm -sf import-worker

@@ -41,6 +41,7 @@ from krater.models.image_copy import ImageCopy
 from krater.models.image_fact import ImageFact
 from krater.models.image_import import ImageImport
 from krater.models.image_inspection import ImageInspection
+from krater.models.image_scan import ImageScan
 from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
@@ -92,6 +93,7 @@ __all__ = [
     "ImageCopy",
     "ImageFact",
     "ImageImport",
+    "ImageScan",
     "ImageInspection",
     "DraftReminder",
     "EdgePing",
