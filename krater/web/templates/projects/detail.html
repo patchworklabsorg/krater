@@ -59,6 +59,10 @@
       {% if definitions_on %}<a class="button" href="/projects/{{ project.id }}/definitions">Definition files</a>{% endif %}
       {% if compute_on %}<a class="button button--primary" href="/projects/{{ project.id }}/compute">Compute</a>{% endif %}
     </div>
+  {% elif can_review %}
+    <div class="page-actions only-one-column">
+      <a class="button" href="#decision">Go to your decision</a>
+    </div>
   {% endif %}
 </div>
 
@@ -175,7 +179,7 @@
 <div class="layout-split">
 <div class="stack">
 <section class="card">
-  {% if summary.policy_explanation %}
+  {% if summary.policy_explanation and not can_review %}
     <p class="policy-note">{{ summary.policy_explanation }}</p>
   {% endif %}
 
@@ -474,6 +478,56 @@
 </section>
 {% endif %}
 
+{% if can_review %}
+{# First in the side column, with what a decision turns on next to the buttons. The rare choices are folded. #}
+<section class="card decision" id="decision">
+  <h2>Your decision</h2>
+  {% set asked = summary.current_revision %}
+  <dl class="decision__facts">
+    {% if asked.budget_requested_cents %}
+      <dt>Asks for</dt>
+      <dd><strong>{{ asked.budget_requested_cents | dollars }}</strong>{% if asked.kind.value == "amendment" %} in total{% endif %}
+        {%- if estimate_mismatch_by_revision.get(asked.id) %} <span class="badge badge--bad">Far from the estimate</span>{% endif %}</dd>
+    {% endif %}
+    {% if summary.policy_explanation %}<dt>Approvals</dt><dd>{{ summary.policy_explanation }}</dd>{% endif %}
+    {% if verification_pending is not none %}
+      <dt>ID checks</dt>
+      <dd>{% if verification_pending %}{{ verification_pending | length }} of the team still to pass{% else %}Everyone has passed{% endif %}</dd>
+    {% endif %}
+    {% if asked.open_source_blocked %}<dt>Open source</dt><dd>Something stops them: read their answer</dd>{% endif %}
+  </dl>
+  <form method="post" action="/projects/{{ project.id }}/review" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="decision" value="approve">
+    {% if can_grant_less or can_hold_funding %}
+      {% if can_grant_less and ospool_grant %}{{ grant_amount_field("review-budget", "review_approve", true) }}{% endif %}
+      <details class="estimator__more"{% if error_form == "review_approve" %} open{% endif %}>
+        <summary>{% if can_grant_less and not ospool_grant %}Grant another amount{% if can_hold_funding %}, or hold{% endif %}{% else %}Hold the funding{% endif %}</summary>
+        <div class="form">
+          {% if can_grant_less and not ospool_grant %}{{ grant_amount_field("review-budget", "review_approve", true) }}{% endif %}
+          {% if can_hold_funding %}{{ funding_hold_field("review-funding-hold", "review_approve") }}{% endif %}
+        </div>
+      </details>
+    {% endif %}
+    <button type="submit" class="button button--primary button--block">Approve</button>
+  </form>
+  <details class="decision__reject"{% if error_form == "review" %} open{% endif %}>
+    <summary class="button button--danger button--block">Reject&hellip;</summary>
+    <form method="post" action="/projects/{{ project.id }}/review" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="decision" value="reject">
+      <div class="field">
+        <label for="review-reason">Why, and what should they change?</label>
+        <textarea id="review-reason" name="reason" rows="4">{{ posted.reason if error_form == "review" else "" }}</textarea>
+        <p class="field-hint">The team reads this, and can send the application again.</p>
+        {% if error_form == "review" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
+      </div>
+      <button type="submit" class="button button--danger">Reject with this reason</button>
+    </form>
+  </details>
+</section>
+{% endif %}
+
 <section class="card" id="team">
   <h2>Team</h2>
   <ul class="team-list">
@@ -609,35 +663,12 @@
 </section>
 {% endif %}
 
-{% if can_review %}
-<section class="card">
-  <h2>Review this proposal</h2>
-  <div class="action-row">
-    <form method="post" action="/projects/{{ project.id }}/review" class="form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="hidden" name="decision" value="approve">
-      {% if can_grant_less %}{{ grant_amount_field("review-budget", "review_approve", true) }}{% endif %}
-      {% if can_hold_funding %}{{ funding_hold_field("review-funding-hold", "review_approve") }}{% endif %}
-      <button type="submit" class="button button--primary">Approve</button>
-    </form>
-  </div>
-  <form method="post" action="/projects/{{ project.id }}/review" class="form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input type="hidden" name="decision" value="reject">
-    <div class="field">
-      <label for="review-reason">Reason for rejecting</label>
-      <textarea id="review-reason" name="reason" rows="3">{{ posted.reason if error_form == "review" else "" }}</textarea>
-      {% if error_form == "review" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-    </div>
-    <button type="submit" class="button button--danger">Reject</button>
-  </form>
-</section>
-{% endif %}
-
 {% if can_edit_notes %}
 <section class="card" id="reviewer-notes">
   <h2>Reviewer notes</h2>
   <p class="muted">Reviewers and admins see these. The team never does.</p>
+  <details class="estimator__more"{% if project.reviewer_notes or project.ospool_notes or error_form == "reviewer_notes" %} open{% endif %}>
+  <summary>Write notes</summary>
   <form method="post" action="/projects/{{ project.id }}/reviewer-notes" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="field">
@@ -656,6 +687,7 @@
     </div>
     <button type="submit" class="button">Save notes</button>
   </form>
+  </details>
 </section>
 {% endif %}
 

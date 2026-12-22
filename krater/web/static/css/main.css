@@ -653,6 +653,54 @@ img {
   display: none;
 }
 
+@media (min-width: 64rem) {
+  .only-one-column {
+    display: none;
+  }
+}
+
+/* A reviewer's approve or reject, with what it turns on. */
+.decision {
+  border-color: var(--accent);
+}
+
+.decision__facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.decision__facts dt {
+  color: var(--text-muted);
+}
+
+.decision__facts dd {
+  margin: 0;
+}
+
+.button--block {
+  width: 100%;
+  justify-content: center;
+}
+
+.decision__reject {
+  margin-top: var(--space-3);
+}
+
+.decision__reject > summary {
+  list-style: none;
+}
+
+.decision__reject > summary::-webkit-details-marker {
+  display: none;
+}
+
+.decision__reject[open] > summary {
+  margin-bottom: var(--space-4);
+}
+
 .narrow {
   max-width: 34rem;
   margin-left: auto;

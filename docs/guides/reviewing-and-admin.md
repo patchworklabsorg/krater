@@ -127,7 +127,8 @@ cancel them. Such a job fails if it loses its machine.
 
 A team may ask for more than you want to fund at first, or less than the work needs. On the web **Approve** form (or
 the admin's **Decide without waiting for reviewers**), change **Amount to grant (USD)** from the requested amount to
-what you want to give, and say why in **Why another amount**. The team sees the amount and your reason.
+what you want to give, and say why in **Why another amount**. On the **Approve** form both are under **Grant another
+amount**. The team sees the amount and your reason.
 
 - It must be above zero. It can be less or more than they asked for.
 - For an amendment, it's the **new total**, and must stay above the project's current budget. To add nothing, reject
@@ -144,7 +145,8 @@ When you grant less, the team asks for the rest later with a top-up or an amendm
 
 ## Funding holds
 
-Approve a project before Patchwork can pay for it with **Fund it now?** on the web approve form:
+Approve a project before Patchwork can pay for it with **Fund it now?** on the web approve form, under **Hold the
+funding** or **Grant another amount, or hold**:
 
 - **Yes:** the budget is added once the team is verified (the usual case);
 - **No, awaiting funding**: the money isn't there yet;
