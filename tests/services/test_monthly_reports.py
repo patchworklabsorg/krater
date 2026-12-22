@@ -252,6 +252,20 @@ def test_weaves_reasons_are_kept_and_not_asked_again(
     assert len(weave.reports) == 1
 
 
+@pytest.mark.parametrize("answer", [ReportReceipt(), ReportReceipt(skipped="no_recipients"), ReportReceipt(queued=2)])
+def test_a_guardians_report_never_shows_whether_one_asked(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover, answer: ReportReceipt
+) -> None:
+    _turn_on(db_session, admin, {"guardian_reports_enabled"})
+    weave.set_minor(lead.user.weave_sub, True)
+    weave.report_answers[("guardian", lead.user.weave_sub)] = answer
+
+    _run(db_session, weave)
+
+    row = db_session.scalars(sa.select(MonthlyReport).where(MonthlyReport.recipient == lead.user.weave_sub)).one()
+    assert (row.state, row.detail) == (MonthlyReportState.SENT, "")
+
+
 def test_a_report_weave_never_takes_is_given_up(db_session: Session, weave, admin: Actor, lead: Actor, rover) -> None:
     _turn_on(db_session, admin, {"member_reports_enabled"})
     weave.report_answers[("member", lead.user.weave_sub)] = WeaveUnavailableError("down")

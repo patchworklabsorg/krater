@@ -380,7 +380,7 @@ On the 1st at 10:00 US Eastern, Krater can email a report about the month before
 2. **Groups that lend compute** need two things from you: open the group, and add the people who get its report. Then,
    once the month is over, tick the projects to name, add a note if you like, and press **Save and preview**. Read it,
    and press **Approve and send**. Nothing goes to a group before that, and nothing can change after it.
-3. **What went out** counts the reports sent, waiting, not wanted (unsubscribed, or no parent asked) and failed.
+3. **What went out** counts the reports sent, waiting, not wanted (unsubscribed) and failed.
 
 A group's report covers only the compute that group lent, in hours and never in dollars. Don't name another group, or a
 member, in your note.

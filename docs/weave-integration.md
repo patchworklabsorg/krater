@@ -363,8 +363,9 @@ text in blocks (`krater.services.report_blocks`), never HTML, and Weave lays the
 `reference`, `subject`, `blocks`, and `sub` (the reader, or for `guardian` the member the report is about); a `partner`
 report has `to` and a `pdf` instead of `sub`.
 
-- `202` with `queued`, `sent` and `skipped`: Weave took it. `skipped` is `opted_out` or `no_recipients`; the second
-  covers every reason a parent gets nothing, so Krater can't tell whether one is on file.
+- `202` with `queued`, `sent` and `skipped`: Weave took it. `skipped` is `opted_out` or `no_recipients`.
+  For a `guardian` report the answer is always `0`, `0` and nothing skipped, so Krater can't tell whether a parent
+  asked for reports, or how many did. Krater marks it `sent`.
 - The same `reference` sends nothing twice, so Krater repeats a request whose answer it never got.
 - `422`: Weave won't send it as written. Krater marks it failed and an admin looks.
 - `503` with `reports_off`: Weave has no reply address yet (its `REPORTS_REPLY_TO`). Like any other failure, the

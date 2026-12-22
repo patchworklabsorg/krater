@@ -3,7 +3,8 @@
 The worker calls `run` every minute, and most calls do nothing. Each report is a `MonthlyReport` row written and
 committed first, then handed to Weave, which emails it. A crash or a retry finds the row and asks Weave again with the
 same reference, and Weave sends one email per reference: nobody gets a report twice. Weave holds the addresses and
-decides who gets one: Krater never learns whether a member has a guardian on file.
+decides who gets one: Krater never learns whether a member's guardian asked for reports, so a guardian's report that
+is `sent` is one Weave took.
 
 Every kind of report is off until an admin turns it on (`site_settings.set_monthly_reports`)."""
 
@@ -221,7 +222,9 @@ def _send_waiting(
             result.problems.append(f"Weave didn't take a report: {exc}")
             return
         else:
-            if receipt.skipped:
+            # Weave answers the same for every guardian's report. Were it ever to say more, Krater keeps none of it:
+            # it would show whether the member's guardian asked for reports.
+            if receipt.skipped and row.kind is not MonthlyReportKind.GUARDIAN:
                 _finish(row, MonthlyReportState.SKIPPED, detail=SKIPPED_TEXT.get(receipt.skipped, receipt.skipped))
             else:
                 _finish(row, MonthlyReportState.SENT)
