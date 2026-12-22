@@ -396,9 +396,83 @@ img {
   font-weight: 600;
 }
 
-.site-account__logout {
-  display: inline-flex;
+/* What belongs to the person, not to their work: opens from their name, and works without scripts. */
+.account-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.account-menu > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  cursor: pointer;
+  list-style: none;
+}
+
+.account-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-menu > summary::after {
+  flex: none;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-top: -0.2rem;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  content: "";
+  transform: rotate(45deg);
+}
+
+.account-menu > summary:hover,
+.account-menu[open] > summary {
+  border-color: var(--border-strong);
+}
+
+.account-menu__items {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 30;
+  display: grid;
+  min-width: 11rem;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
+}
+
+.account-menu__items form {
   margin: 0;
+}
+
+.account-menu__items a,
+.account-menu__items button {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 550;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.account-menu__items a:hover,
+.account-menu__items button:hover,
+.account-menu__items a[aria-current] {
+  background: var(--surface-sunken);
 }
 
 .link-button {

@@ -234,3 +234,13 @@ def test_a_state_that_is_not_ascii_is_a_failed_sign_in_not_a_crash(client: TestC
     response = client.get("/auth/callback", params={"code": "x", "state": "é"}, follow_redirects=False)
 
     assert response.status_code == 400
+
+
+def test_what_belongs_to_the_person_is_in_the_menu_under_their_name(client: TestClient, login_as) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get("/").text
+    menu = page[page.index('<details class="account-menu"') : page.index("</details>")]
+    assert 'href="/account/ssh-keys"' in menu and "Sign out" in menu
+    assert "SSH keys" not in page[page.index('<nav class="site-nav"') : page.index("</nav>")]
+    client.cookies.clear()
+    assert "account-menu" not in client.get("/").text

@@ -40,23 +40,25 @@
           {% if show_reviews %}
             <a class="site-nav__link" href="/reviews"{% if path.startswith("/reviews") %} aria-current="page"{% endif %}>Reviews</a>
           {% endif %}
-          <a class="site-nav__link" href="/gallery"{% if path.startswith("/gallery") %} aria-current="{{ 'page' if path == '/gallery' else 'true' }}"{% endif %}>Gallery</a>
-          <a class="site-nav__link" href="/pricing"{% if path.startswith("/pricing") %} aria-current="{{ 'page' if path == '/pricing' else 'true' }}"{% endif %}>GPU pricing</a>
-          <a class="site-nav__link" href="/help"{% if path.startswith("/help") %} aria-current="{{ 'page' if path == '/help' else 'true' }}"{% endif %}>Help</a>
           {% if show_admin %}
             <a class="site-nav__link" href="/admin"{% if path.startswith("/admin") %} aria-current="{{ 'page' if path == '/admin' else 'true' }}"{% endif %}>Admin</a>
           {% endif %}
-          {% if signed_in_name %}
-            <a class="site-nav__link" href="/account/ssh-keys"{% if path.startswith("/account") %} aria-current="page"{% endif %}>SSH keys</a>
-          {% endif %}
+          <a class="site-nav__link" href="/gallery"{% if path.startswith("/gallery") %} aria-current="{{ 'page' if path == '/gallery' else 'true' }}"{% endif %}>Gallery</a>
+          <a class="site-nav__link" href="/pricing"{% if path.startswith("/pricing") %} aria-current="{{ 'page' if path == '/pricing' else 'true' }}"{% endif %}>GPU pricing</a>
+          <a class="site-nav__link" href="/help"{% if path.startswith("/help") %} aria-current="{{ 'page' if path == '/help' else 'true' }}"{% endif %}>Help</a>
         </nav>
         <div class="site-account">
           {% if signed_in_name %}
-            <span class="site-account__name">{{ signed_in_name }}</span>
-            <form class="site-account__logout" action="/logout" method="post">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="link-button">Sign out</button>
-            </form>
+            <details class="account-menu" data-menu>
+              <summary><span class="site-account__name">{{ signed_in_name }}</span></summary>
+              <div class="account-menu__items">
+                <a href="/account/ssh-keys"{% if path.startswith("/account") %} aria-current="page"{% endif %}>SSH keys</a>
+                <form action="/logout" method="post">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit">Sign out</button>
+                </form>
+              </div>
+            </details>
           {% else %}
             <a class="button button--small button--primary" href="/login">Sign in</a>
           {% endif %}
