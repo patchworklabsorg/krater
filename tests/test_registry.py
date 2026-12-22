@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -21,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from cryptography.x509.oid import NameOID
 
+from krater import registry as registry_module
+from krater.config import get_settings
 from krater.registry import (
     ImageUnavailable,
     LiveRegistry,
@@ -737,3 +740,27 @@ def test_whatever_goes_wrong_is_a_registry_error() -> None:
 
     with pytest.raises(RegistryError, match="OverflowError"):
         _registry(handler).resolve_digest("ghcr.io:99999/me/x:1")
+
+
+def test_the_shared_client_checks_addresses_whatever_the_settings_say(monkeypatch) -> None:
+    # The portal's client: a setting meant for the import worker must not turn its check off.
+    monkeypatch.setattr(get_settings(), "compute_image_egress_guarded", True)
+    monkeypatch.setattr(get_settings(), "compute_image_egress_proxy", "http://egress-proxy:3128")
+    monkeypatch.setattr(registry_module, "_live", None)
+    monkeypatch.setattr(registry_module.socket, "getaddrinfo", lambda *_, **__: [(0, 0, 0, "", ("10.0.0.5", 443))])
+    with pytest.raises(UnsafeHostError):
+        registry_module.get_registry().check_host("registry.example.com/me/x:1")
+
+
+def test_behind_the_egress_proxy_requests_go_through_it() -> None:
+    with patch("krater.registry.httpx.Client") as client:
+        registry_module.registry_behind_proxy.__wrapped__("http://egress-proxy:3128")
+    assert client.call_args.kwargs["proxy"] == "http://egress-proxy:3128"
+
+
+def test_behind_the_egress_proxy_names_are_left_to_it_and_addresses_are_not() -> None:
+    registry = _registry(lambda request: httpx.Response(200), resolve=None)
+    registry.check_host("ghcr.io/me/train:v3")
+    for image in ("169.254.169.254/me/x:1", "localhost/me/x:1", "db.internal/me/x:1"):
+        with pytest.raises(UnsafeHostError):
+            registry.check_host(image)

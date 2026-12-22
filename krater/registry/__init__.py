@@ -21,6 +21,7 @@ supported: Krater has no credentials for them, and neither does the machine.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import ipaddress
 import json
@@ -223,6 +224,8 @@ class Registry(Protocol):
 
 Resolver = Callable[[str], list[str]]
 
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+
 
 def _system_resolve(host: str) -> list[str]:
     try:
@@ -231,10 +234,24 @@ def _system_resolve(host: str) -> list[str]:
         raise RegistryError(f"{host} doesn't resolve: {exc}") from None
 
 
-def _require_public(url: str, resolve: Resolver) -> int:
+def is_public(address: str) -> bool:
+    """Whether an IP address is one Krater may connect to for a member's image. An IPv6 address that stands for an
+    IPv4 one (mapped, NAT64, 6to4) is as public as that one."""
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if ip in _NAT64:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None:
+            return is_public(str(inner))
+    return ip.is_global and not ip.is_multicast
+
+
+def _require_public(url: str, resolve: Resolver | None) -> int:
     """Refuse a URL that isn't HTTPS, has odd parts, or whose host has any address that isn't public. (DNS could still
-    change between this check and the connection; that would need control of the registry's DNS.) Returns how
-    many addresses the host has."""
+    change between this check and the connection; that would need control of the registry's DNS.) With no `resolve`,
+    names are left to the egress proxy, which checks the address it connects to (`krater.egress_proxy`). Returns how
+    many addresses there are to connect to: one, the proxy's, without `resolve`."""
     parts = urlsplit(url)
     if parts.scheme != "https":
         raise UnsafeHostError(f"Krater only talks to registries over HTTPS, not {parts.scheme or 'no scheme'}.")
@@ -242,12 +259,15 @@ def _require_public(url: str, resolve: Resolver) -> int:
         raise UnsafeHostError("That registry address isn't one Krater will use.")
     host = parts.hostname
     try:
-        addresses = [ipaddress.ip_address(host)]
+        ipaddress.ip_address(host)
+        addresses = [host]
     except ValueError:
         if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
             raise UnsafeHostError(f"{host} is a local name.") from None
-        addresses = [ipaddress.ip_address(each) for each in resolve(host)]
-    if not addresses or any(not address.is_global for address in addresses):
+        if resolve is None:
+            return 1
+        addresses = resolve(host)
+    if not addresses or not all(is_public(address) for address in addresses):
         raise UnsafeHostError(f"{host} isn't a public address, so Krater won't connect to it.")
     return len(addresses)
 
@@ -267,13 +287,15 @@ def _in_time(deadline: float) -> None:
 class LiveRegistry:
     """The registries on the internet, anonymously. With `pauses`, a registry that costs too much time is left alone
     for a while (`RegistryPaused`): for the scheduler, where one slow registry holds up every project. A member who
-    waits for a slow registry holds up only themselves. `transport` and `resolve` are for tests."""
+    waits for a slow registry holds up only themselves. `transport` is for tests; `resolve` is None behind
+    the egress proxy (`_require_public`)."""
 
     def __init__(
         self,
         *,
         transport: httpx.BaseTransport | None = None,
-        resolve: Resolver = _system_resolve,
+        resolve: Resolver | None = _system_resolve,
+        proxy: str | None = None,
         timeout: float = TIMEOUT_SECONDS,
         pauses: bool = False,
     ) -> None:
@@ -281,7 +303,9 @@ class LiveRegistry:
         self._timeout = timeout
         # A connection for each request: `_open` can end only one it saw being made.
         limits = httpx.Limits(max_keepalive_connections=0)
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False, limits=limits)
+        self._http = httpx.Client(
+            transport=transport, proxy=proxy, timeout=timeout, follow_redirects=False, limits=limits
+        )
         self._tokens: dict[tuple[str, str], str] = {}
         self._pauses = pauses
         self._lock = threading.Lock()  # for the three below, whose times are `time.monotonic`
@@ -673,7 +697,8 @@ _scheduler: LiveRegistry | None = None
 
 
 def get_registry() -> Registry:
-    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it)."""
+    """The registry client the portal and the image imports use (a FastAPI dependency; tests override it). It always
+    checks a host's addresses itself: only an import leaves that to the egress proxy."""
     global _live
     if _live is None:
         _live = LiveRegistry()
@@ -686,6 +711,13 @@ def scheduler_registry() -> Registry:
     if _scheduler is None:
         _scheduler = LiveRegistry(pauses=True)
     return _scheduler
+
+
+@functools.cache
+def registry_behind_proxy(proxy: str) -> Registry:
+    """For an import whose worker has just proved that it is behind the egress proxy (`krater.compute.egress_guard`):
+    it can't look names up, and the proxy checks the address it connects to."""
+    return LiveRegistry(resolve=None, proxy=proxy)
 
 
 __all__ = [
@@ -701,6 +733,8 @@ __all__ = [
     "RegistryPaused",
     "UnsafeHostError",
     "get_registry",
+    "is_public",
+    "registry_behind_proxy",
     "parse_reference",
     "scheduler_registry",
 ]

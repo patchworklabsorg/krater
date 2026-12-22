@@ -101,13 +101,20 @@ class S3ObjectStore:
     def _anonymous_clients(settings: Settings) -> list[Any]:
         """Clients without a login, for each address the bucket answers on. A proxy at the public one could serve what
         the storage itself refuses. A loopback public address (development) is left out: no one else can reach it, nor
-        can a worker in a container."""
+        can a worker in a container. The import worker reaches the public one through its egress proxy: it has no
+        other way out."""
         endpoints = {settings.s3_endpoint_url}
         if urlsplit(settings.s3_public_endpoint_url).hostname not in ("localhost", "127.0.0.1", "::1"):
             endpoints.add(settings.s3_public_endpoint_url)
         config = BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"})
+        proxied = config.merge(BotoConfig(proxies={"https": settings.compute_image_egress_proxy}))
         return [
-            boto3.client("s3", endpoint_url=url, region_name=settings.s3_region, config=config)
+            boto3.client(
+                "s3",
+                endpoint_url=url,
+                region_name=settings.s3_region,
+                config=proxied if settings.compute_image_egress_proxy and url != settings.s3_endpoint_url else config,
+            )
             for url in sorted(endpoints)
         ]
 

@@ -419,3 +419,12 @@ def test_the_privacy_check_asks_both_addresses_without_a_login() -> None:
     assert all(client.meta.config.signature_version is UNSIGNED for client in asked)
     local = _settings().model_copy(update={"s3_public_endpoint_url": "http://localhost:8333"})
     assert [client.meta.endpoint_url for client in S3ObjectStore(local)._anonymous] == ["http://internal-storage:8333"]
+
+
+def test_behind_the_egress_proxy_only_the_public_address_goes_through_it() -> None:
+    settings = _settings().model_copy(update={"compute_image_egress_proxy": "http://egress-proxy:3128"})
+    proxies = {client.meta.endpoint_url: client.meta.config.proxies for client in S3ObjectStore(settings)._anonymous}
+    assert proxies == {
+        settings.s3_endpoint_url: None,
+        settings.s3_public_endpoint_url: {"https": "http://egress-proxy:3128"},
+    }

@@ -6,6 +6,7 @@ Run with: `uv run procrastinate --app=krater.worker.app.app worker`
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
@@ -14,7 +15,7 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch
+from krater.compute import checkpoint_watch, egress_guard
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
@@ -31,7 +32,7 @@ from krater.models.image_import import IMPORT_FAILED
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
-from krater.registry import get_registry, scheduler_registry
+from krater.registry import get_registry, registry_behind_proxy, scheduler_registry
 from krater.services import (
     box_access,
     compute_watch,
@@ -450,31 +451,59 @@ IMAGE_IMPORT_LOCK = "image_import"
 
 
 @app.periodic(cron="* * * * *")
-@app.task(name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK)
-def image_import(timestamp: int) -> None:
+@app.task(
+    name="image_import", queue="images", lock=IMAGE_IMPORT_LOCK, queueing_lock=IMAGE_IMPORT_LOCK, pass_context=True
+)
+def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
     """Every minute, with `KRATER_COMPUTE_IMAGE_IMPORTS` on: build the next waiting SIF
-    (`krater.compute.image_import`). On its own `images` queue, so a deploy can run it on a build machine with
-    `--queue images` and keep it off the main worker with `--queue default`."""
+    (`krater.compute.image_import`). On its own `images` queue, which the import worker serves (docker-compose.yml), so
+    a long build never holds up the scheduler. In production it runs only there, behind the egress proxy, and each
+    build starts by proving that. A worker that is stopping stops its build, and the import waits for the next one."""
     del timestamp
     settings = get_settings()
     if not settings.compute_image_imports:
         return
+    proxy = settings.compute_image_egress_proxy
+    guarded = settings.compute_image_egress_guarded and bool(proxy)
+    # Half of the two settings is a mistake anywhere; none of them is a developer's machine.
+    if not guarded and (settings.env == "production" or settings.compute_image_egress_guarded or proxy):
+        _report_failure(
+            "image_import",
+            "The `images` queue is served by a worker that isn't set up behind the egress proxy, so it builds nothing. "
+            "Run the import worker, and the main worker with `--queues=default` (docs/compute/images.md, "
+            '"Running the imports").',
+        )
+        return
+
+    def prepare() -> None:
+        if guarded:
+            egress_guard.prove(proxy)
+
+    # The job's lock alone doesn't protect a running build: it is freed when the worker only looks dead.
+    work_dir = settings.compute_image_work_dir
+    folder = compute_image_import.work_folder(work_dir) if work_dir else contextlib.nullcontext()
     session = get_sessionmaker()()
     try:
-        row = compute_image_import.run_next(
-            session,
-            compute_image_import.builder_for(settings),
-            get_compute_store(),
-            get_registry(),
-            settings,
-            clock=lambda: datetime.now(UTC),
-        )
+        with folder:
+            row = compute_image_import.run_next(
+                session,
+                compute_image_import.builder_for(settings, should_stop=context.should_abort),
+                get_compute_store(),
+                registry_behind_proxy(proxy) if guarded else get_registry(),
+                settings,
+                clock=lambda: datetime.now(UTC),
+                prepare=prepare,
+            )
         if row is not None and row.state == IMPORT_FAILED:
             # The alert goes to Slack, so it names the import, never the image or the tool's words.
             _report_failure(
                 "image_import",
                 f"Import {row.id} for project {row.project_id} failed. Its error is in `image_imports`.",
             )
+    except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
+        logger.error("krater.image_import: %s", exc)
+        session.rollback()
+        _report_failure("image_import", f"{exc} It builds nothing until that is fixed (docs/compute/images.md).")
     except Exception as exc:
         # As above: a database error's text quotes the row it was writing.
         logger.error("krater.image_import failed (%s)", type(exc).__name__)
