@@ -1,0 +1,7 @@
+# For Ubuntu 24.04 and later, which let only programs with a profile make a user namespace. /etc/apparmor.d/krater-relay
+abi <abi/4.0>,
+include <tunables/global>
+
+profile krater-relay /usr/local/bin/krater-relay flags=(unconfined) {
+  userns,
+}

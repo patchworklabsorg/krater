@@ -105,6 +105,29 @@ jobs:
       - name: Check it
         run: docker compose exec -T import-worker python -m krater.compute.check_imports
 
+  relay:
+    # The way out for partner compute's jobs (relay/, docs/compute/relay.md), with real traffic between namespaces. On
+    # pull requests only: a deploy waits for every check of a commit on main.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - name: Vet and test
+        working-directory: relay
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+      - name: Prove each rule with traffic
+        working-directory: relay
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy wireguard-tools nftables conntrack iptables
+          go build -o krater-relay .
+          sudo KRATER_DISPOSABLE=1 python3 test_relay.py ./krater-relay
+
   image:
     # The portal's image for weft, built here rather than on weft, whose builds starved the host for minutes
     # (2026-11-12). Pushed for each commit on main as ghcr.io/patchworklabsorg/krater:<full sha>; the infra
