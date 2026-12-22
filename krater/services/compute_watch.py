@@ -36,6 +36,8 @@ from krater.models import (
     ComputeEvent,
     ComputeJob,
     ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
     ImageCopy,
     ImageImport,
     Project,
@@ -206,6 +208,9 @@ def has_compute_files(session: Session, project: Project) -> bool:
 def has_job_images(session: Session, project: Project) -> bool:
     """Whether Krater made, or was asked to make, an image for the project's jobs, so its notices mention them."""
     asked = [sa.exists().where(model.project_id == project.id) for model in (ImageImport, ImageCopy)]
+    asked.append(
+        sa.exists().where(DefinitionBuild.definition_id == DefinitionFile.id, DefinitionFile.project_id == project.id)
+    )
     return session.scalar(sa.select(sa.or_(*asked)))
 
 

@@ -20,6 +20,8 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeSettings,
+    DefinitionBuild,
+    DefinitionFile,
     ImageCopy,
     ImageImport,
     StorageUsage,
@@ -197,19 +199,32 @@ def test_the_finish_notice_gives_the_file_deletion_date_when_the_project_ran_com
     assert "images it built" not in message["text"]
 
 
-@pytest.mark.parametrize("model", [ImageImport, ImageCopy])
+@pytest.mark.parametrize("model", [ImageImport, ImageCopy, DefinitionBuild])
 def test_the_finish_notice_says_the_built_images_go_too(db_session: Session, member: Actor, model) -> None:
     project = _withdrawn(db_session, member)
     _job(db_session, project, member)
-    db_session.add(
-        model(
+    if model is DefinitionBuild:
+        definition = DefinitionFile(
+            project_id=project.id,
+            version=1,
+            content="x",
+            content_sha256="c" * 64,
+            state="approved",
+            submitted_by_id=member.user.id,
+            created_at=NOW,
+        )
+        row = DefinitionBuild(
+            definition=definition, state="failed", expires_at=NOW, started_by_id=member.user.id, created_at=NOW
+        )
+    else:
+        row = model(
             project_id=project.id,
             source_digest="sha256:" + "d" * 64,
             source_image="ghcr.io/a/b:1",
             state=IMPORT_READY,
             created_at=NOW,
         )
-    )
+    db_session.add(row)
     slack_client = FakeSlackClient()
     project.slack_channel_id = slack_client.create_channel("ganymede-rover")
 
