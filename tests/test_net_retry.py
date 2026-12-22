@@ -9,11 +9,18 @@ import pytest
 
 from krater.lambda_cloud.client import LambdaClient
 from krater.lambda_cloud.errors import LambdaUnavailableError
-from krater.net_retry import GIVE_UP_SECONDS, WAITS, LookupRetry
-from krater.vast import VastClient, VastUnavailableError
+from krater.lambda_cloud.types import LaunchRequest
+from krater.net_retry import GIVE_UP_SECONDS, WAITS, LookupRetry, lookup_failed
+from krater.vast import CreateInstance, VastClient, VastUnavailableError
 
 NO_ANSWER = socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
 NO_SUCH_NAME = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+def _no_answer() -> httpx.ConnectError:
+    error = httpx.ConnectError(str(NO_ANSWER))
+    error.__cause__ = NO_ANSWER
+    return error
 
 
 class Flaky(httpx.BaseTransport):
@@ -89,11 +96,11 @@ def test_after_giving_up_it_asks_once_until_the_pause_ends() -> None:
 
     def down() -> None:
         calls.append(1)
-        raise NO_ANSWER
+        raise _no_answer()
 
     def tries() -> int:
         calls.clear()
-        with pytest.raises(socket.gaierror):
+        with pytest.raises(httpx.ConnectError):
             retry(down)
         return len(calls)
 
@@ -107,13 +114,13 @@ def test_after_giving_up_it_asks_once_until_the_pause_ends() -> None:
 def test_a_lookup_that_works_again_ends_the_pause() -> None:
     sleeps: list[float] = []
     retry = LookupRetry("Vast", sleep=sleeps.append, clock=lambda: 0.0)
-    with pytest.raises(socket.gaierror):
-        retry(lambda: (_ for _ in ()).throw(NO_ANSWER))
+    with pytest.raises(httpx.ConnectError):
+        retry(lambda: (_ for _ in ()).throw(_no_answer()))
     sleeps.clear()
 
     assert retry(lambda: "ok") == "ok"
 
-    answers = iter([NO_ANSWER, "ok"])
+    answers = iter([_no_answer(), "ok"])
 
     def flaky() -> str:
         answer = next(answers)
@@ -123,3 +130,70 @@ def test_a_lookup_that_works_again_ends_the_pause() -> None:
 
     assert retry(flaky) == "ok"
     assert sleeps == [WAITS[0]]
+
+
+def _rent_on_vast(transport: httpx.BaseTransport, sleeps: list[float]) -> str:
+    request = CreateInstance(image="ghcr.io/alice/train:v3", disk_gb=32, label="krater-test")
+    return _vast(transport, sleeps).create_instance("1001", request)
+
+
+def _rent_on_lambda(transport: httpx.BaseTransport, sleeps: list[float]) -> str:
+    request = LaunchRequest(label="krater-test-00001-", user_data="#cloud-config\n")
+    return _lambda(transport, sleeps).create_instance("gpu_1x_a10@us-east-1", request)
+
+
+@pytest.mark.parametrize(
+    ("rent", "answer", "unavailable"),
+    [
+        (_rent_on_vast, {"new_contract": 7}, VastUnavailableError),
+        (_rent_on_lambda, {"data": {"instance_ids": ["7"]}}, LambdaUnavailableError),
+    ],
+)
+def test_a_create_is_repeated_only_when_it_was_never_sent(rent, answer: dict, unavailable) -> None:
+    never_sent = Flaky(NO_ANSWER, body=answer)
+    assert rent(never_sent, []) == "7"
+    assert never_sent.calls == 2
+
+    sent = Flaky(httpx.ReadTimeout("slow"), body=answer)
+    try:
+        raise _no_answer()
+    except httpx.ConnectError:  # the create's error now has the DNS error in its chain
+        with pytest.raises(unavailable):
+            rent(sent, [])
+    assert sent.calls == 1
+
+
+def test_lambdas_launch_gap_counts_from_the_launch_that_was_sent() -> None:
+    now = [0.0]
+    sent: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    class Slow(Flaky):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            if self.errors:
+                now[0] += 8  # the resolver's own wait
+            else:
+                sent.append(now[0])
+            return super().handle_request(request)
+
+    transport = Slow(NO_ANSWER, NO_ANSWER, body={"data": {"instance_ids": ["7"]}})
+    http = httpx.Client(transport=transport)
+    client = LambdaClient("key", ssh_key_name="k", http_client=http, sleep=sleep, clock=lambda: now[0])
+    for label in ("krater-test-00001-", "krater-test-00002-"):
+        client.create_instance("gpu_1x_a10@us-east-1", LaunchRequest(label=label, user_data="#cloud-config\n"))
+
+    assert sent == [22.0, 34.0]
+
+
+def test_a_real_clients_failed_lookup_is_recognised(monkeypatch) -> None:
+    # httpcore hides the socket's error with `raise ... from None`: only a real client shows the real chain.
+    def getaddrinfo(*args, **kwargs):
+        raise NO_ANSWER
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    with httpx.Client(trust_env=False) as http, pytest.raises(httpx.ConnectError) as raised:
+        http.get("https://console.vast.example/")
+
+    assert lookup_failed(raised.value)

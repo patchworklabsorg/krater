@@ -12,6 +12,8 @@ import socket
 import time
 from collections.abc import Callable
 
+import httpx
+
 from krater.net_errors import chain
 
 logger = logging.getLogger(__name__)
@@ -25,9 +27,12 @@ GIVE_UP_SECONDS = 60.0
 
 
 def lookup_failed(exc: BaseException) -> bool:
-    """Whether `exc` comes from a DNS lookup that got no answer ("Temporary failure in name resolution"). An answer
-    that the name doesn't exist is not one: asking again gives the same."""
-    return any(isinstance(link, socket.gaierror) and link.errno == socket.EAI_AGAIN for link in chain(exc))
+    """Whether `exc` is a connection never made because the DNS lookup got no answer ("Temporary failure in name
+    resolution"). An answer that the name doesn't exist is not one: asking again gives the same. The type counts too:
+    a request that was sent and failed inside another error's `except` block has that error in its chain."""
+    return isinstance(exc, httpx.ConnectError) and any(
+        isinstance(link, socket.gaierror) and link.errno == socket.EAI_AGAIN for link in chain(exc)
+    )
 
 
 class LookupRetry:
@@ -67,7 +72,8 @@ class LookupRetry:
         return answer
 
     def _paused(self) -> bool:
-        return self._gave_up_at is not None and self._clock() - self._gave_up_at < GIVE_UP_SECONDS
+        gave_up_at = self._gave_up_at  # read once: another thread's success clears it
+        return gave_up_at is not None and self._clock() - gave_up_at < GIVE_UP_SECONDS
 
     def _waits(self) -> tuple[float, ...]:
         return () if self._paused() else WAITS
