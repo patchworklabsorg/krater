@@ -28,7 +28,7 @@ from krater.compute import storage_cleanup as compute_storage
 from krater.compute.image_scanner import TrivyScanner
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
-from krater.db import get_sessionmaker
+from krater.db import CONNECTION_OPTIONS, get_sessionmaker
 from krater.models import ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
@@ -77,7 +77,10 @@ app = procrastinate.App(
     # tasks -- kept small so `create_app()` (and every test that builds one) doesn't reserve a large
     # pool it barely uses.
     connector=procrastinate.PsycopgConnector(
-        conninfo=_psycopg_conninfo(get_settings().database_url), min_size=1, max_size=5
+        conninfo=_psycopg_conninfo(get_settings().database_url),
+        min_size=1,
+        max_size=5,
+        kwargs=dict(CONNECTION_OPTIONS),
     ),
 )
 

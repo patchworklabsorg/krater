@@ -27,6 +27,7 @@ from joserfc.jwk import KeySet
 from joserfc.jwt import JWTClaimsRegistry
 
 from krater.config import Settings
+from krater.http_client import api_client
 from krater.weave.cache import MISSING, TTLCache
 from krater.weave.errors import WeaveAuthError, WeaveUnavailableError
 from krater.weave.roles import RoleMapping
@@ -69,7 +70,7 @@ class LiveWeaveClient:
 
     def __init__(self, settings: Settings, *, http_client: httpx.Client | None = None) -> None:
         self._settings = settings
-        self._http = http_client if http_client is not None else httpx.Client(timeout=10.0)
+        self._http = http_client if http_client is not None else api_client(timeout_seconds=10.0, connect_retries=1)
         self._roles = RoleMapping.from_settings(settings)
         self._discovery_doc: dict | None = None
         self._jwk_set: KeySet | None = None
@@ -121,7 +122,7 @@ class LiveWeaveClient:
         if response.status_code != 200:
             raise WeaveAuthError(f"token exchange failed: {response.status_code} {response.text}")
 
-        id_token = response.json().get("id_token")
+        id_token = self._object(response).get("id_token")
         if not id_token:
             raise WeaveAuthError("token response had no id_token")
 
@@ -145,13 +146,36 @@ class LiveWeaveClient:
             raise WeaveUnavailableError(f"could not reach Weave at {url}") from exc
         if response.status_code != 200:
             raise WeaveUnavailableError(f"Weave returned {response.status_code} for {url}")
-        return response.json()
+        return self._object(response)
+
+    @staticmethod
+    def _object(response: httpx.Response) -> dict:
+        """The JSON object in `response`. Anything else (a proxy's HTML error page) counts as Weave being down."""
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise WeaveUnavailableError(f"Weave's answer at {response.request.url.path} wasn't a JSON object")
+        return body
+
+    def _decode(self, id_token: str) -> jwt.Token:
+        """The token, its signature checked with Weave's keys. A check that fails is made once more with freshly
+        fetched keys: Weave may have changed its signing key since Krater cached them, which would otherwise stop
+        every sign-in until a restart."""
+        for refetched in (False, True):
+            if refetched:
+                self._jwk_set = None
+            try:
+                return jwt.decode(id_token, self._jwks(), algorithms=["RS256"])
+            except (JoseError, ValueError) as exc:
+                if refetched:
+                    raise WeaveAuthError(f"id_token failed signature/decoding checks: {exc}") from exc
+        raise AssertionError("unreachable: the second try returns or raises")
 
     def _verify_id_token(self, id_token: str, *, nonce: str) -> WeaveIdentity:
-        try:
-            token = jwt.decode(id_token, self._jwks(), algorithms=["RS256"])
-        except JoseError as exc:
-            raise WeaveAuthError(f"id_token failed signature/decoding checks: {exc}") from exc
+
+        token = self._decode(id_token)
 
         registry = JWTClaimsRegistry(
             iss={"essential": True, "value": self._settings.weave_issuer},
@@ -357,8 +381,8 @@ class LiveWeaveClient:
                 )
             raise WeaveUnavailableError(f"Weave refused Krater's {scope} token: {response.status_code}")
 
-        body = response.json()
-        token = body.get("access_token") if isinstance(body, dict) else None
+        body = self._object(response)
+        token = body.get("access_token")
         if not isinstance(token, str) or not token:
             raise WeaveUnavailableError("Weave's token response had no access_token")
         expires_in = body.get("expires_in")

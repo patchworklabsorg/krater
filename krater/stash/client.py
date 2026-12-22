@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 
 import httpx
 
+from krater.http_client import api_client
+
 ARCHIVES_PATH = "/api/v1/archives"
 FOLLOWS_PATH = "/api/v1/follows"
 ACCESS_PATH = "/api/v1/access"
@@ -55,7 +57,7 @@ class StashClient:
         self._url = f"{base_url.rstrip('/')}{ARCHIVES_PATH}"
         self._access_url = f"{base_url.rstrip('/')}{ACCESS_PATH}"
         self._follows_url = f"{base_url.rstrip('/')}{FOLLOWS_PATH}"
-        self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
+        self._http = http_client if http_client is not None else api_client(timeout_seconds=timeout_seconds)
 
     def create_archive(self, *, url: str, note: str, reference: dict[str, str], token: str) -> StashResponse:
         """Ask Stash to archive `url`. 201 is a new archive; 200 means the same submission and URL were archived

@@ -21,6 +21,17 @@ NAMING_CONVENTION = {
 }
 
 
+#: libpq options for every connection to Postgres: give up on a host that doesn't answer in 10 s, and notice a
+#: connection that died without a goodbye in about a minute, instead of after the system's two hours.
+CONNECTION_OPTIONS: dict[str, int] = {
+    "connect_timeout": 10,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+
+
 class Base(DeclarativeBase):
     """Declarative base for every Krater ORM model."""
 
@@ -31,7 +42,17 @@ class Base(DeclarativeBase):
 def get_engine() -> Engine:
     """Return the process-wide SQLAlchemy engine, built once from settings and cached."""
     settings = get_settings()
-    return create_engine(settings.database_url, future=True)
+    return create_engine(
+        settings.database_url,
+        future=True,
+        # Up to 20 of the portal's 40 request threads can hold a connection; the rest wait a little.
+        pool_size=10,
+        max_overflow=10,
+        pool_timeout=15,
+        # The database is on another host: a connection its network dropped is replaced, not handed to a request.
+        pool_pre_ping=True,
+        connect_args=CONNECTION_OPTIONS,
+    )
 
 
 @lru_cache
