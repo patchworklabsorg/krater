@@ -1172,6 +1172,23 @@ class Scheduler:
         )
         return set(self.session.scalars(stmt))
 
+    def _failures(self, job: ComputeJob, row: ComputeInstance) -> int:
+        """How many machines, `row` among them, never started `job`'s container or Krater's runner in it
+        (`MAX_HOST_FAILURES`). Where a machine id names no host, `_failed_machines` is empty: then each rental counts,
+        in a row, so a machine whose runner did start (it may fail to start again) isn't one and starts the count
+        anew."""
+        if self.provider.machine_is_host:
+            return len(self._failed_machines(job) | {row.provider_machine_id or row.provider_instance_id or ""})
+        rentals = sa.and_(self._ours(), ComputeInstance.job_id == job.id)
+        started = sa.select(sa.func.max(ComputeInstance.attempt)).where(rentals, ComputeInstance.runner_starts > 0)
+        earlier = sa.select(sa.func.count()).where(
+            rentals,
+            ComputeInstance.destroy_reason.in_([HOST_FAILED, RUNNER_NOT_STARTED]),
+            ComputeInstance.attempt > (self.session.scalar(started) or 0),
+            ComputeInstance.id != row.id,
+        )
+        return self.session.scalar(earlier) + (row.runner_starts == 0)
+
     def _bad_machines(self) -> set[str]:
         """The machines that failed any job in the last BAD_HOST_WINDOW: no job is rented onto them. Without this, each
         job found the same broken hosts for itself, a few minutes apiece. Host failures count only where a machine id
@@ -1252,7 +1269,7 @@ class Scheduler:
     def _give_up_on_host(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The machine was rented but its container never ran: the host's fault (a pull of the same image works
         elsewhere), so try another machine, a few times, rather than fail the job."""
-        failures = len(self._failed_machines(job) | {row.provider_machine_id or row.provider_instance_id or ""})
+        failures = self._failures(job, row)
         _event(
             self.session,
             job,
@@ -1286,7 +1303,7 @@ class Scheduler:
         """The container runs but Krater's runner never reported: try another machine, a few times, like a host that
         couldn't start the container, rather than fail the job on the first one."""
         minutes = policy.runner_start_minutes
-        failures = len(self._failed_machines(job) | {row.provider_machine_id or row.provider_instance_id or ""})
+        failures = self._failures(job, row)
         _event(
             self.session,
             job,

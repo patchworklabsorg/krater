@@ -44,7 +44,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
      (`HOST_START_GRACE`) → the host's fault (on staging a V100 host couldn't give the container its GPU, a CDI
      error): the machine is destroyed and the job requeued, never onto that machine again. After 3 such machines
      (`MAX_HOST_FAILURES`) the job fails: by then the image is the likelier cause. A bid machine outbid before its
-     container started counts as one too;
+     container started counts as one too. Where a machine id names no host (`machine_is_host` false, as on Lambda),
+     each rental in a row counts, and one whose runner started begins the count anew;
    - rented with a refusal (Vast answered the create `success: false` but made the instance) and stopped → dropped
      on the pass that finds it, without waiting out the grace or counting towards `MAX_HOST_FAILURES`: the job is
      requeued in its place (seen on staging, 2026-11-12, at several bid levels; cause unknown, not the image). A
@@ -55,8 +56,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    - running, but Krater's runner hasn't reported within the runner start deadline (`runner_start_minutes`, default
      10) → the machine is destroyed and the job requeued onto another (`RUNNER_NOT_STARTED`; on staging, 2026-11-12, a
      host's download of the runner was cut short and then hung). It counts towards `MAX_HOST_FAILURES` with the host
-     failures above, so after 3 machines the job fails (check that the image has a POSIX shell and curl, wget or
-     Python). Not kept from other jobs: an image without them fails this way anywhere. A box whose runner ran on
+     failures above, by the same rule, so after 3 machines the job fails (check that the image has a POSIX shell and
+     curl, wget or Python). Not kept from other jobs: an image without them fails this way anywhere. A box whose runner ran on
      that machine before is stopped instead, since its disk may hold newer work;
    - stopped by its own runner after `runner_self_stop_minutes` without Krater (see [runner.md](runner.md)) → a
      job's machine is started again (then the pause rules apply), a box becomes `stopped` for its member to resume;
