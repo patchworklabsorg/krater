@@ -189,6 +189,9 @@ class ProviderInfo:
     #: on it runs the SIF Krater builds from its image (docs/compute/images.md, "One image for every provider"). A
     #: `ProviderInfo` flag, not a `Capabilities` one, for the same reason as `cpu_only`.
     runs_sif: bool = False
+    #: It runs jobs only for projects an admin turned it on for: their allowed providers name it
+    #: (`provider_settings.allowed_for`). A project with no list of its own may not use it.
+    opt_in: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -351,5 +354,42 @@ register(
         cpu_only=True,
         funding="credits",
         bills_up_to_terminate=True,
+    )
+)
+
+
+def _partner_client(settings: Settings) -> ComputeProvider | None:
+    # Imported here: `krater.partner` builds on this package's errors.
+    from krater.partner import get_partner_client
+
+    return get_partner_client(settings)
+
+
+#: Partner compute (docs/compute/partner.md): a partner's idle GPU machines, inside the windows its sites file gives.
+#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each GPU-hour is
+#: priced at a notional rate from Krater's price history and counted against the project's budget, never as cash.
+#: Only projects an admin turns it on for may use it, and only with an Apptainer image (#132).
+register(
+    ProviderInfo(
+        name="partner",
+        title="Partner compute",
+        capabilities=Capabilities(
+            on_demand=False,
+            interruptible=True,
+            bids=False,
+            outbid_pauses=False,
+            stop_start=False,
+            ssh=False,
+            self_stop=False,
+            charges=False,
+            search_quota=False,
+        ),
+        self_stop_method=None,
+        client=_partner_client,
+        create_request=lambda launch: launch,
+        ends_on_exit=True,
+        funding="credits",
+        runs_sif=True,
+        opt_in=True,
     )
 )

@@ -287,7 +287,8 @@ def choices(
     session: Session, weave_client: object, project: Project, *, settings: Settings | None = None
 ) -> list[Choice]:
     """Every enabled provider, in the order configured, with what stops `project` using it: the project's allowed
-    list, then the provider's own gates (`ProviderInfo.gates`)."""
+    list (an `opt_in` provider needs the project's own list to name it), then the provider's own gates
+    (`ProviderInfo.gates`)."""
     allowed = allowed_for(session, project)
     found = []
     for info in providers.enabled(settings or get_settings()):
@@ -295,6 +296,8 @@ def choices(
         refused = None
         if allowed is not None and info.name not in allowed:
             refused = f"This project's jobs can't run on {title}. An admin chooses which providers it may use."
+        elif allowed is None and info.opt_in:
+            refused = f"This project's jobs can't run on {title} until an admin turns it on for the project."
         elif info.gates is not None:
             refused = info.gates(session, weave_client, project)
         found.append(Choice(info=info, title=title, refused=refused))

@@ -1,0 +1,134 @@
+"""The partner agent's API, `POST /partner/v1/poll` (`krater.web.routers.partner_agent`)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+import sqlalchemy as sa
+
+from krater.config import get_settings
+from krater.models import PartnerMachine
+from tests.partner.support import CODE, TOKEN, site_entry
+
+BODY = {
+    "machine": "m-1",
+    "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24_576}] * 2,
+    "cuda": "12.4",
+    "disk_free_gb": 380,
+}
+
+
+@pytest.fixture
+def sites_file(tmp_path, monkeypatch):
+    path = tmp_path / "partner-sites.json"
+    path.write_text(json.dumps({"sites": [site_entry()]}))
+    monkeypatch.setattr(get_settings(), "partner_sites_file", str(path))
+    return path
+
+
+def _poll(client, body=BODY, token=TOKEN):
+    return client.post("/partner/v1/poll", json=body, headers={"Authorization": f"Bearer {token}"})
+
+
+def test_an_agent_polls_and_its_machine_is_recorded(client, db_session, sites_file) -> None:
+    response = _poll(client)
+
+    assert response.status_code == 200
+    assert response.json()["jobs"] == [] and response.json()["poll_seconds"] == 30
+    machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
+    assert (machine.site_code, machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb) == (CODE, "RTX 3090", 2, 24_576)
+
+
+def test_a_wrong_or_missing_token_is_refused(client, sites_file) -> None:
+    assert _poll(client, token="not-the-token").status_code == 403
+    assert client.post("/partner/v1/poll", json=BODY).status_code == 403
+
+
+def test_an_ended_sites_token_is_refused(client, sites_file) -> None:
+    sites_file.write_text(json.dumps({"sites": [site_entry(ended=True)]}))
+
+    assert _poll(client).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"machine": "host.example.com/../x"}, "machine"),
+        ({"machine": "m-1\n"}, "machine"),
+        ({"gpus": [{"name": " "}]}, "gpus"),
+        ({"gpus": []}, "gpus"),
+        ({"gpus": [{"name": "RTX 3090"}, {"name": "RTX 4090"}]}, "gpus"),
+        ({"jobs": [{"id": "not-a-uuid", "phase": "running"}]}, "jobs"),
+        ({"jobs": [{"id": "00000000-0000-0000-0000-000000000001", "phase": "dancing"}]}, "jobs"),
+    ],
+)
+def test_a_body_krater_cant_read_is_refused_by_field(client, sites_file, change, field) -> None:
+    response = _poll(client, {**BODY, **change})
+
+    assert response.status_code == 422
+    assert field in response.json()["fields"]
+
+
+def test_a_job_krater_doesnt_know_is_told_to_stop(client, sites_file) -> None:
+    unknown = "00000000-0000-0000-0000-000000000001"
+
+    response = _poll(client, {**BODY, "jobs": [{"id": unknown, "phase": "running"}]})
+
+    assert response.json()["stop"] == [unknown]
+
+
+def test_without_a_sites_file_the_api_is_off(client, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "partner_sites_file", "")
+
+    assert _poll(client).status_code == 403
+
+
+@pytest.mark.parametrize("available", ["false", 0, None])
+def test_available_must_be_true_or_false(client, sites_file, available) -> None:
+    response = _poll(client, {**BODY, "available": available})
+
+    assert response.status_code == 422 and "available" in response.json()["fields"]
+
+
+def test_figures_out_of_range_are_dropped_not_a_server_error(client, db_session, sites_file) -> None:
+    gpus = [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 10**12}]
+
+    assert _poll(client, {**BODY, "gpus": gpus, "disk_free_gb": 10**12}).status_code == 200
+
+    machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
+    assert machine.disk_free_gb is None and machine.gpu_ram_mb is None
+
+
+def test_a_site_may_register_only_so_many_machines(client, sites_file, monkeypatch) -> None:
+    from krater.partner import agent
+
+    monkeypatch.setattr(agent, "MAX_MACHINES", 1)
+    assert _poll(client).status_code == 200
+    assert _poll(client).status_code == 200  # the same machine again
+
+    response = _poll(client, {**BODY, "machine": "m-2"})
+
+    assert response.status_code == 422 and "machine" in response.json()["fields"]
+
+
+def test_text_postgres_cant_store_is_cleaned_not_an_error(client, sites_file, db_session) -> None:
+    gpus = [{"name": "Some \udcffGPU", "memory_mb": 24_576}]
+    jobs = [{"id": str(uuid.uuid4()), "phase": "running", "detail": "\ud800 half a character"}]
+    body = {**BODY, "gpus": gpus, "cuda": "12\udcff.4", "agent_version": "\udcff", "jobs": jobs}
+
+    # As bytes, since httpx can't write such text itself.
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+    assert client.post("/partner/v1/poll", content=json.dumps(body), headers=headers).status_code == 200
+    machine = db_session.scalar(sa.select(PartnerMachine))
+    assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)
+
+
+def test_a_nul_in_the_agents_text_is_dropped_not_a_server_error(client, db_session, sites_file) -> None:
+    gpus = [{"name": "Some\x00 GPU", "memory_mb": 24_576}]
+
+    assert _poll(client, {**BODY, "gpus": gpus, "cuda": "12\x00.4", "agent_version": "\x00"}).status_code == 200
+
+    machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
+    assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)

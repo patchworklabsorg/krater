@@ -212,7 +212,7 @@ def test_a_failing_busy_source_keeps_its_last_answer_and_with_none_is_unknown() 
 
     def busy(code, start, end):
         if state["fail"]:
-            raise RuntimeError("the booking system is down")
+            raise RuntimeError("the calendar is down")
         return [span]
 
     times = BusyTimes(resolve=lambda spec: busy)

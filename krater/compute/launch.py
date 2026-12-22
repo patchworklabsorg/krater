@@ -109,6 +109,8 @@ def launch_for(
         box=box,
         bid_price=bid_price,
         env=env,
+        num_gpus=job.num_gpus,
+        project_id=str(job.project_id),
     )
 
 

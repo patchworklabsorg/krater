@@ -1,6 +1,7 @@
 # Compute providers
 
-Krater Compute rents from one provider today: Vast.ai. This page covers three things:
+Krater Compute rents from Vast.ai, Lambda and partner compute ([partner.md](partner.md)). This page covers three
+things:
 
 - The seam another provider plugs into (`krater/providers/`), and what is still shaped like Vast.
 - How the generic clouds (AWS, GCP) map onto it.
@@ -213,6 +214,19 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   (`krater.compute.image_import`). How the provider gets the SIF onto its machine (a presigned download, OSDF) and
   runs it (the runner on the host, `apptainer exec` with the fixed sandbox flags) is the provider's own launch code:
   not built yet. See [images.md](images.md#one-image-for-every-provider).
+
+### Partner compute (2026-12-21)
+
+The provider `partner` ([partner.md](partner.md)): a partner's idle GPU machines, whose agents poll Krater for work.
+It added these to the seam:
+
+- `Instance.ends_at`: when the provider takes the machine back, if it says ahead. From the box sync deadline before
+  then, the scheduler asks a running job's runner to save its checkpoints, then ends the machine (`ENDED_BY_PROVIDER`)
+  and queues the job again.
+- `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
+- `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
+- The bid margin applies only to a provider with `bids`. Before, an interruptible rental from a provider that sets its
+  own price was counted at that price plus the margin.
 
 ## Generic clouds: AWS and GCP
 

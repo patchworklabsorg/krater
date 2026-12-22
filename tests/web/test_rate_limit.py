@@ -199,3 +199,12 @@ def test_rate_limit_key_is_per_ip_not_global(rate_limited: TestClient, monkeypat
 
     assert exhausted.status_code == 429
     assert fresh.status_code == 302
+
+
+def test_a_sites_machines_behind_one_address_poll_freely_and_leave_the_runners_their_limit(rate_limited) -> None:
+    # Fifteen machines poll twice a minute; here ten minutes of that at once.
+    polls = [rate_limited.post("/partner/v1/poll", json={}).status_code for _ in range(15 * 2 * 10)]
+    # Their jobs' runners, from the same address: a heartbeat a minute each and their uploads.
+    beats = [rate_limited.post("/runner/v1/heartbeat", json={}).status_code for _ in range(15 * 20)]
+
+    assert set(polls) == {403} and 429 not in beats
