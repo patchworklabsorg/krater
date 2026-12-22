@@ -1,10 +1,13 @@
 """Krater Compute's admin pages: `/admin/compute` (the stop switch, the organization-wide limits and the global
-defaults), `/admin/compute/projects/{id}` (one project's overrides) and `/admin/compute/overview` (spend, machines and
-storage by project). Admins only; every change needs a reason and writes an `AuditEvent`
+defaults), `/admin/compute/projects/{id}` (one project's overrides), `/admin/compute/overview` (spend, machines and
+storage by project) and `/admin/compute/partner` (partner compute's machines and use). Admins only; every change
+needs a reason and writes an `AuditEvent`
 (`krater.services.compute_settings`, `krater.services.compute_halt`)."""
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,7 +15,7 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
@@ -38,6 +41,7 @@ from krater.services import (
     compute_settings,
     compute_watch,
     ops_alerts,
+    partner_usage,
     provider_settings,
 )
 from krater.services.actor import Actor
@@ -430,6 +434,51 @@ def compute_overview_page(
             "machines_total": sum(machines.values()),
             "queued_total": sum(queued.values()),
             "now": now,
+        },
+    )
+
+
+@router.get("/admin/compute/partner")
+def partner_compute_page(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    format: Annotated[str, Query()] = "html",
+    by: Annotated[str, Query()] = "",
+):
+    """Partner compute's machines, and its GPU-hours and notional value per month. `?format=csv` is the report for
+    grants: totals per month, with no site codes. `&by=site` splits it by site code, for Patchwork's own use."""
+    periods = partner_usage.by_month(db_session)
+    if format == "csv":
+        out = io.StringIO()
+        writer = csv.writer(out)
+        split = by == "site"
+        writer.writerow(["month", *(["site"] if split else []), "gpu_hours", "notional_value_usd"])
+        for period in periods:
+            for code, usage in period.by_site.items() if split else [(None, period.total)]:
+                dollars, cents = divmod(usage.notional_cents, 100)
+                writer.writerow(
+                    [
+                        period.month.strftime("%Y-%m"),
+                        *([code] if split else []),
+                        usage.gpu_hours,
+                        f"{dollars}.{cents:02d}",
+                    ]
+                )
+        return Response(
+            out.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
+        )
+    now = datetime.now(UTC)
+    return templates.TemplateResponse(
+        request,
+        "admin/compute_partner.html",
+        {
+            "periods": periods,
+            "machines": partner_usage.machines(db_session, now=now),
+            "now": now,
+            "enabled": "partner" in get_settings().compute_provider_names,
         },
     )
 

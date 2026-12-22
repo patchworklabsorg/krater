@@ -61,6 +61,13 @@
   <div class="stat stat--accent"><dt>Ceiling</dt><dd>{{ summary.ceiling_cents | dollars }}</dd></div>
   <div class="stat"><dt>Estimated spend</dt><dd>{{ summary.spend_cents | dollars }}</dd></div>
   <div class="stat{% if summary.remaining_cents < 0 %} stat--bad{% endif %}"><dt>Remaining</dt><dd>{{ summary.remaining_cents | dollars }}</dd></div>
+  {% if partner_usage and partner_usage.used %}
+    <div class="stat">
+      <dt>Partner compute</dt>
+      <dd>{{ partner_usage.gpu_hours }} GPU-hours
+        <span class="stat__note">worth {{ partner_usage.notional_cents | dollars }}, counted in the spend</span></dd>
+    </div>
+  {% endif %}
 </dl>
 
 {% if demographics_error %}
