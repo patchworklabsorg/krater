@@ -20,7 +20,6 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from krater.config import get_settings
 from krater.db import get_session
@@ -85,7 +84,7 @@ from krater.web import application_form, estimator_form
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import current_user, fresh_actor
 from krater.web.flash import flash
-from krater.web.forms import parse_tags
+from krater.web.forms import PostedForm, parse_tags
 from krater.web.money import InvalidDollarAmount, cents_to_input, format_cents, parse_dollars
 from krater.web.routers.gallery import primary_image_url, public_team
 from krater.web.templates import templates
@@ -411,15 +410,15 @@ def new_project_form(
 
 
 @router.post("/projects/new", dependencies=[Depends(verify_csrf_token)])
-async def create_project(
+def create_project(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
     stash_access: StashAccess,
+    form: PostedForm,
 ):
-    form = await request.form()
     fill = _fill_from_action(str(form.get("form_action", "save")))
     submitting, criteria_read = _wants_submit(form)
     posted = application_form.parse(db_session, form, get_settings(), fill=fill)
@@ -456,8 +455,7 @@ async def create_project(
         return _again(422)
     db_session.commit()
     if submitting:
-        # Off the event loop: the call to Stash blocks for up to the access timeout.
-        refusal = await run_in_threadpool(_access_refusal, stash_access, _access_url(project, actor))
+        refusal = _access_refusal(stash_access, _access_url(project, actor))
         return _submit_application(
             request,
             db_session,
@@ -583,7 +581,7 @@ def edit_draft_form(
 
 
 @router.post("/projects/{project_id}/edit", dependencies=[Depends(verify_csrf_token)])
-async def update_draft(
+def update_draft(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
@@ -591,11 +589,11 @@ async def update_draft(
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
     stash_access: StashAccess,
+    form: PostedForm,
 ):
     project, draft = _editable(request, db_session, actor, project_id)
     if draft is None:
         return _redirect_to_project(project.id)
-    form = await request.form()
 
     if draft.kind is RevisionKind.COMPLETION:
         values = {key: str(form.get(key, "")) for key in _COMPLETION_FIELDS}
@@ -664,8 +662,7 @@ async def update_draft(
         return _again(422)
     db_session.commit()
     if submitting:
-        # Off the event loop: the call to Stash blocks for up to the access timeout.
-        refusal = await run_in_threadpool(_access_refusal, stash_access, _access_url(project, actor))
+        refusal = _access_refusal(stash_access, _access_url(project, actor))
         return _submit_application(
             request,
             db_session,
@@ -737,7 +734,7 @@ def edit_in_review_form(
 
 
 @router.post("/projects/{project_id}/edit-in-review", dependencies=[Depends(verify_csrf_token)])
-async def edit_in_review(
+def edit_in_review(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
@@ -745,11 +742,11 @@ async def edit_in_review(
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
     stash_access: StashAccess,
+    form: PostedForm,
 ):
     project, revision = _in_review(request, db_session, actor, project_id)
     if revision is None:
         return _redirect_to_project(project.id)
-    form = await request.form()
     note = str(form.get("note", ""))
     fill = _fill_from_action(str(form.get("form_action", "save")))
     posted = application_form.parse(db_session, form, get_settings(), fill=fill)
@@ -779,10 +776,10 @@ async def edit_in_review(
     if posted.errors:
         return _again(422)
 
-    # A new GitHub repository link must be one Stash can read, as at submit. Asked before the lock, off the loop.
+    # A new GitHub repository link must be one Stash can read, as at submit. Asked before the lock.
     new_repo = (posted.changes.get("repo_url") or "").strip()
     if new_repo and new_repo != (project.repo_url or "") and repo_access.is_github(new_repo):
-        refusal = await run_in_threadpool(_access_refusal, stash_access, new_repo)
+        refusal = _access_refusal(stash_access, new_repo)
         if refusal is not None:
             return _again(422, posted.errors | refusal.errors)
 
@@ -1111,7 +1108,7 @@ def project_detail(
 
 
 @router.get("/projects/{project_id}/submit-checks/repository")
-async def submit_check_repository(
+def submit_check_repository(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
@@ -1125,10 +1122,9 @@ async def submit_check_repository(
         raise NotAllowed("Only the project's team may see this.")
     url = _access_url(project, actor)
     db_session.rollback()  # end the read before a slow call
-    answer = await run_in_threadpool(_checklist_access, stash_access, url) if url is not None else None
+    answer = _checklist_access(stash_access, url) if url is not None else None
     if answer is not None:
-        # In the thread pool: the write may wait for a submit that holds the row, and mustn't hold the event loop.
-        await run_in_threadpool(_remember_access, db_session, project, url, answer)
+        _remember_access(db_session, project, url, answer)
     item = submit_checks.repository_item(project, answer) if answer is not None else None
     return templates.TemplateResponse(request, "projects/_submit_check_item.html", {"item": item})
 
@@ -2082,16 +2078,16 @@ def edit_application_form(
 
 
 @router.post("/projects/{project_id}/application/edit", dependencies=[Depends(verify_csrf_token)])
-async def edit_application(
+def edit_application(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
+    form: PostedForm,
 ):
     project, revision = _application_editable(request, db_session, actor, project_id)
     if revision is None:
         return _redirect_to_project(project.id)
-    form = await request.form()
     values = {field: str(form.get(field, "")) for field in application_edits.FIELDS}
     reason = str(form.get("reason", ""))
     posted = {
@@ -2386,16 +2382,16 @@ def _gallery_preview(
 
 
 @router.post("/projects/{project_id}/gallery-preview", dependencies=[Depends(verify_csrf_token)])
-async def gallery_preview(
+def gallery_preview(
     request: Request,
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     store: Annotated[ObjectStore, Depends(get_object_store)],
+    form: PostedForm,
 ):
     """The completion form's "Preview in the gallery" button, which posts the unsaved fields to a new tab."""
-    form = await request.form()
     values = {key: str(form.get(key, "")) for key in _COMPLETION_FIELDS}
     return _gallery_preview(request, db_session, weave_client, store, actor, project_id, values)
 
