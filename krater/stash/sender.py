@@ -410,9 +410,9 @@ def _refresh(
             stash_events.settle(row, due, now=current, read=True)
             if row.archive_status != before:
                 result.refreshed += 1
-        elif response.status == 404:
+        elif (response.status, response.error) == (404, "not_found"):
             # An admin deleted the archive in Stash. Stop asking; the page says the copy is gone, and nothing
-            # about why the deleted copy had failed.
+            # about why the deleted copy had failed. A 404 without Stash's error is a proxy's or a deploy's.
             row.archive_status = "missing"
             stash_events.settle(row, due, now=current, read=True)
             row.problem_code = row.problem_hint = row.problem_message = None

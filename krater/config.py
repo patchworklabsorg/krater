@@ -308,8 +308,8 @@ class Settings(BaseSettings):
     # invitation), so this leaves room. When it runs out, Krater takes the link unchecked.
     stash_access_timeout_seconds: float = 15.0
     # The most requests that change something (archives and follows), and the most reads, one worker run makes: at
-    # most 60 requests a run, under Stash's limit of 120 a minute per token, with room for a kicked run beside the
-    # periodic one.
+    # most 60 requests a run, under Stash's limit of 120 a minute per token, with room for a kicked run in the same
+    # minute as the periodic one.
     stash_batch_size: int = 30
     # The secret Stash signs its events with (`POST /stash/events`, krater.web.routers.stash_events). Blank turns the
     # endpoint off (404), and Krater learns of changes from its polls alone.

@@ -218,6 +218,19 @@ def test_a_read_that_fails_is_tried_again_later(
     assert (follow.archives_count, follow.refresh_due_at) == (1, None)
 
 
+def test_a_404_that_is_not_stashs_own_does_not_mark_a_good_archive_as_deleted(
+    db_session: Session, run, stash: FakeStash, archive: StashArchive
+) -> None:
+    stash.answers["arc_1"] = (404, {})  # a proxy, while Stash restarts
+    _event(db_session, "archive.finished", archive="arc_1")
+    run()
+    assert (archive.archive_status, archive.refresh_due_at) == ("partial", NOW + stash_events.RETRY_AFTER)
+
+    stash.answers.clear()
+    run(NOW + stash_events.RETRY_AFTER)
+    assert (archive.archive_status, archive.refresh_due_at) == ("missing", None)
+
+
 def test_a_resubmission_during_the_read_keeps_its_new_request(
     db_session: Session, run, stash: FakeStash, project, archive: StashArchive
 ) -> None:

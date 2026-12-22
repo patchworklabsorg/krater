@@ -180,22 +180,22 @@ The backoff is 30 seconds after the first failed attempt, then twice as long eac
 `first_attempted_at`, for the backlog alert.
 
 One run makes at most `KRATER_STASH_BATCH_SIZE` requests and as many status reads: 60 with the default, so a kicked
-run beside the periodic one stays under Stash's limit of 120 requests a minute per token.
+run in the same minute as the periodic one stays under Stash's limit of 120 requests a minute per token.
 
 ### The status refresh
 
 Stash archives in the background: an archive starts `queued`, then `running`, and ends `done`, `partial` (some
 captures failed) or `failed`. After the requests, each run reads back the archives that are not final yet, least
 recently looked at first, and at most `KRATER_STASH_BATCH_SIZE` of them. A row is read again only after a minute
-without a change, so a run never re-reads what it just created, and one slow archive never holds the others. Only one run goes at a time
-(`STASH_RUN_LOCK`), and no lock on a row is held while Stash answers. A `404`
+without a change, so a run never re-reads what it just created, and one slow archive never holds the others. Only
+one run goes at a time (`STASH_RUN_LOCK`), and no lock on a row is held while Stash answers a read. A `404 not_found`
 means an admin deleted the archive in Stash: the row's status becomes `missing`, which is final, and the page says
 "Archive removed". A `429` ends the reads for this run; the next run carries on.
 
 ## Events from Stash
 
-The polls work without anything from Stash, but they are late: up to a minute for an archive, up to an hour for a follow,
-and never for an archive that ran again after it was final. So Stash can also tell Krater at once (Stash's
+The polls work without anything from Stash, but they are late: up to a minute for an archive, up to an hour for a
+follow, and never for an archive that ran again after it was final. So Stash can also tell Krater at once (Stash's
 `docs/api.md`, "Events"): it posts a signed event to `POST /stash/events` on the portal.
 
 An event is a hint. It says which archive or follow changed, and Krater then reads that one back from Stash with the
@@ -207,8 +207,8 @@ no harm, and there is one way state enters Krater.
 2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives` and `stash_follows` rows with those
    ids. If the kick was lost, the run of the next minute does it.
 3. The same run reads the due rows with its other reads, in the same budget. A due archive is read also when its status
-   is final, and a due follow also when it stopped. When Stash answers `200` or `404`, the row is no longer due. After
-   another answer the row is due again in 5 minutes (after a `429`, at the next run).
+   is final, and a due follow also when it stopped. When Stash answers `200` or `404 not_found`, the row is no longer
+   due. After another answer the row is due again in 5 minutes (after a `429`, at the next run).
 
 | Event | What Krater reads back |
 | --- | --- |
