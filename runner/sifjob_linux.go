@@ -37,6 +37,12 @@ func hostCommand(name string, args []string) int {
 		return commandMain()
 	case "keeper":
 		return keeperMain()
+	case "sandbox-check":
+		return sandboxCheck(args)
+	case "hog":
+		return hog(args)
+	case "escape-sleep":
+		return escapeSleep()
 	}
 	logf("no command %q", name)
 	return SetupFailed
