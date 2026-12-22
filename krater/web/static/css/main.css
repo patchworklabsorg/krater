@@ -171,6 +171,7 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  accent-color: var(--accent);
 }
 
 body {
@@ -615,12 +616,14 @@ img {
   margin-bottom: var(--space-3);
 }
 
+/* The whole row, so it never sits beside the heading; the padding keeps its lines readable. */
 .section-head p {
   flex-basis: 100%;
+  max-width: none;
   margin: 0;
+  padding-right: max(0px, calc(100% - 60rem));
   color: var(--text-muted);
   font-size: var(--text-sm);
-  max-width: 60rem;
 }
 
 /* Main column plus a side column for actions (the project page). */
@@ -1127,6 +1130,10 @@ form {
   border-color: var(--bad);
 }
 
+.field textarea.mono {
+  font-family: var(--font-mono);
+}
+
 .field textarea {
   resize: vertical;
   min-height: 5rem;
@@ -1332,6 +1339,11 @@ form {
   color: var(--bad);
 }
 
+/* On a notice of its own colour a badge would disappear. */
+.residency-line .badge {
+  background: var(--surface);
+}
+
 .badge--draft {
   background: var(--accent-soft);
   color: var(--link);
@@ -1392,6 +1404,10 @@ h1 .badge {
   flex-wrap: wrap;
   gap: var(--space-1);
   margin: 0 0 var(--space-3);
+}
+
+.tag-list.page-subtitle {
+  margin-top: var(--space-2);
 }
 
 .tag {
@@ -1711,7 +1727,6 @@ h1 .badge {
 .prose .task-list-item-checkbox {
   margin: 0 0.45em 0 0;
   vertical-align: -0.1em;
-  accent-color: var(--accent);
 }
 
 .prose .footnote-ref a {
@@ -1928,6 +1943,10 @@ h1 .badge {
   border-radius: var(--radius);
 }
 
+.table-scroll + p {
+  margin-top: var(--space-3);
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -1992,6 +2011,11 @@ h1 .badge {
   margin-top: 0.15rem;
   color: var(--text-muted);
   font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.table td.cell-title .muted {
+  font-weight: 400;
 }
 
 .table td code {
@@ -2020,6 +2044,11 @@ h1 .badge {
 
 .filter-bar .field {
   min-width: min(100%, 12rem);
+}
+
+.filter-bar :is(select, input:not([type="checkbox"], [type="radio"])),
+.filter-bar .button {
+  min-height: 2.75rem;
 }
 
 /* Long unbroken values (digests, env lines, build steps) wrap instead of widening the page. */
