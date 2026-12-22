@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.config import get_settings
-from krater.models import AuditEvent, DraftReminder, Project, ReviewDecision, RevisionKind
+from krater.models import AuditEvent, DraftReminder, Project, ProjectMember, ReviewDecision, RevisionKind
 from krater.services import draft_reminders, projects, repo_access, site_settings, submit_checks
 from krater.services.actor import GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -19,6 +19,7 @@ from krater.weave import WeaveUnavailableError
 from tests.factories import approved_project, draft_project
 from tests.services.conftest import add_to_team
 from tests.services.test_drafts import admin, builder, lead, say  # noqa: F401 -- fixtures
+from tests.slack.fake_server import DROP, fake_slack_server
 
 REPO = "https://github.com/someone/rover"
 NOW = datetime(2026, 12, 22, 15, tzinfo=UTC)
@@ -264,7 +265,7 @@ def test_one_refused_member_doesnt_stop_the_others(
     project = idle_draft()
     add_to_team(db_session, project, builder)
     db_session.refresh(project)
-    slack.fails[LEAD] = SlackRequestFailedError("user_not_found")
+    slack.fails[LEAD] = SlackRequestFailedError("user_not_found", code="user_not_found", refused=True)
 
     result = send()
 
@@ -284,6 +285,184 @@ def test_slack_down_stops_the_run_after_one_team(db_session: Session, idle_draft
     assert len(reminders(db_session)) == 1  # the other team's is still due
     slack.fails.clear()
     assert send(NOW + timedelta(hours=1)).reminded == 1
+
+
+@pytest.fixture
+def server():
+    with fake_slack_server() as fake:
+        yield fake
+
+
+@pytest.fixture
+def send_live(db_session: Session, weave, server):
+    """`send` through the real Slack client, to a local server."""
+
+    def _send(now: datetime = NOW) -> draft_reminders.Result:
+        return draft_reminders.run(db_session, weave, server.client, lambda url: Access(NOT_CHECKED), now=now)
+
+    return _send
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (200, "ratelimited"), (429, "ratelimited")],
+)
+def test_an_error_that_would_meet_everyone_stops_the_run_and_uses_up_no_reminder(
+    db_session: Session, idle_draft, server, send_live, status: int, error: str
+) -> None:
+    for days in (30, 20, 10):
+        idle_draft(days)
+    server.answer = (status, {"ok": False, "error": error})
+
+    result = send_live()
+
+    assert server.calls == [LEAD]
+    assert (result.reminded, result.messages) == (0, 0)
+    assert result.problems == [f"Slack refused a message ({error}), so the rest of the reminders wait"]
+    assert reminders(db_session) == []
+    server.answer = (200, {"ok": True, "ts": "1.0"})
+    assert send_live(NOW + timedelta(hours=1)).reminded == 3  # all still due
+
+
+@pytest.mark.parametrize("answer", [(503, "<html>down</html>"), (200, {"ok": False, "error": "internal_error"}), DROP])
+def test_an_unclear_answer_stops_the_run_and_never_sends_again(
+    db_session: Session, idle_draft, server, send_live, answer
+) -> None:
+    first = idle_draft(30)
+    idle_draft(20)
+    server.answer = answer
+
+    result = send_live()
+
+    assert server.calls == [LEAD]
+    assert (result.reminded, result.messages, len(result.problems)) == (1, 0, 1)
+    assert [row.project_id for row in reminders(db_session)] == [first.id]
+    server.answer = (200, {"ok": True, "ts": "1.0"})
+    assert send_live(NOW + timedelta(hours=1)).reminded == 1  # only the other team
+    assert server.calls == [LEAD, LEAD]
+
+
+def test_a_member_slack_refuses_live_doesnt_stop_the_others(
+    db_session: Session,
+    idle_draft,
+    server,
+    send_live,
+    builder: Actor,  # noqa: F811
+) -> None:
+    add_to_team(db_session, idle_draft(), builder)
+    server.answers[LEAD] = (200, {"ok": False, "error": "user_not_found"})
+
+    result = send_live()
+
+    assert server.calls == [LEAD, BUILDER]
+    assert (result.messages, result.problems) == (1, [])
+
+
+def test_a_reminder_somebody_got_counts_when_slack_then_refuses(
+    db_session: Session,
+    idle_draft,
+    server,
+    send_live,
+    builder: Actor,  # noqa: F811
+) -> None:
+    add_to_team(db_session, idle_draft(), builder)
+    server.answers[BUILDER] = (429, {"ok": False, "error": "ratelimited"})
+
+    result = send_live()
+
+    assert (result.reminded, result.messages, len(result.problems)) == (1, 1, 1)
+    assert send_live(NOW + timedelta(hours=1)).messages == 0
+
+
+def _refuse(slack: Slack, *slack_ids: str) -> None:
+    for slack_id in slack_ids:
+        slack.fails[slack_id] = SlackRequestFailedError("no", code="channel_not_found", refused=True)
+
+
+def test_a_team_slack_refuses_entirely_uses_up_nothing_and_holds_up_nobody(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    builder: Actor,  # noqa: F811
+) -> None:
+    idle_draft(30)
+    other = idle_draft(20, actor=builder)
+    _refuse(slack, LEAD)
+
+    result = send(limit=1)
+
+    assert (result.reminded, result.messages, result.problems) == (1, 1, [])
+    assert [row.project_id for row in reminders(db_session)] == [other.id]
+
+
+def test_slack_refusing_every_team_is_a_problem(db_session: Session, idle_draft, send, slack: Slack) -> None:
+    for days in (30, 20, 10):
+        idle_draft(days)
+    _refuse(slack, LEAD)
+
+    assert send().problems == ["Slack refused every member of 3 teams and took no message"]
+    assert reminders(db_session) == []
+
+
+def test_refused_teams_have_a_limit_a_run(idle_draft, send, slack: Slack) -> None:
+    for days in (30, 20, 10):
+        idle_draft(days, repo_url=REPO)
+    _refuse(slack, LEAD)
+    asked = []
+
+    send(repository=lambda url: asked.append(url) or Access(NOT_CHECKED), limit=1)
+
+    assert len(asked) == 2
+
+
+def test_one_member_weave_cant_answer_about_only_holds_up_their_own_teams(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    lead: Actor,  # noqa: F811
+    builder: Actor,  # noqa: F811
+    weave,
+    monkeypatch,
+) -> None:
+    lookup, asked = weave.get_user, []
+
+    def get_user(sub: str, *, fresh: bool = False):
+        asked.append(sub)
+        if sub == lead.user.weave_sub:
+            raise WeaveUnavailableError("a malformed record")
+        return lookup(sub, fresh=fresh)
+
+    monkeypatch.setattr(weave, "get_user", get_user)
+    for days in (50, 40, 30, 20):
+        idle_draft(days)
+    other = idle_draft(10, actor=builder)
+
+    result = send()
+
+    assert slack.to == [BUILDER]
+    assert [row.project_id for row in reminders(db_session)] == [other.id]
+    assert result.problems == ["Weave didn't answer about a member of 4 team(s), so their reminders wait"]
+    assert asked.count(lead.user.weave_sub) == 1
+
+
+def test_weave_down_stops_the_run_after_three_teams(db_session: Session, idle_draft, slack: Slack, make_actor) -> None:
+    asked = []
+
+    class Down:
+        def get_user(self, sub: str, *, fresh: bool = False):
+            asked.append(sub)
+            raise WeaveUnavailableError("down")
+
+    for _ in range(5):
+        idle_draft(actor=make_actor(groups=frozenset({GROUP_MEMBER})))
+
+    result = draft_reminders.run(db_session, Down(), slack, lambda url: Access(NOT_CHECKED), now=NOW)
+
+    assert len(asked) == 3
+    assert "Weave couldn't be reached, so the rest of the draft reminders wait" in result.problems
+    assert reminders(db_session) == []
 
 
 def test_weave_down_records_nothing(db_session: Session, idle_draft, slack: Slack) -> None:
@@ -326,6 +505,129 @@ def test_what_happens_while_krater_checks_stops_the_message(
     assert send(repository=repository).messages == 0
     assert slack.sent == []
     assert reminders(db_session) == []
+
+
+def _leave(db_session: Session, project: Project, actor: Actor) -> None:
+    """`actor` leaves in another session, so this one's `project.members` is out of date."""
+    db_session.execute(
+        sa.delete(ProjectMember)
+        .where(ProjectMember.project_id == project.id, ProjectMember.user_id == actor.user.id)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def test_someone_who_leaves_while_krater_checks_gets_nothing(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    builder: Actor,  # noqa: F811
+) -> None:
+    project = idle_draft(repo_url=REPO)
+    add_to_team(db_session, project, builder)
+    db_session.refresh(project)
+
+    send(repository=lambda url: _leave(db_session, project, builder) or Access(NOT_CHECKED))
+
+    assert slack.to == [LEAD]
+
+
+def test_nobody_left_to_message_means_no_reminder(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    lead: Actor,  # noqa: F811
+    builder: Actor,  # noqa: F811
+    weave,
+) -> None:
+    say(weave, lead, slack_id=None)
+    project = idle_draft(repo_url=REPO)
+    add_to_team(db_session, project, builder)
+    db_session.refresh(project)
+
+    result = send(repository=lambda url: _leave(db_session, project, builder) or Access(NOT_CHECKED))
+
+    assert (slack.to, result.reminded) == ([], 0)
+    assert reminders(db_session) == []
+
+
+@pytest.mark.parametrize("meanwhile", ["submit", "withdraw", "leave"])
+def test_what_happens_between_two_messages_stops_the_next(
+    db_session: Session,
+    idle_draft,
+    weave,
+    lead: Actor,  # noqa: F811
+    builder: Actor,  # noqa: F811
+    meanwhile: str,
+) -> None:
+    project = idle_draft()
+    add_to_team(db_session, project, builder)
+    db_session.refresh(project)
+
+    class Meanwhile(Slack):
+        def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+            ts = super().post_message(channel_id, blocks=blocks, text=text)
+            if meanwhile == "submit":
+                projects.submit(db_session, lead, project=project, criteria_read=True)
+            elif meanwhile == "withdraw":
+                projects.withdraw(db_session, lead, project=project)
+            else:
+                _leave(db_session, project, builder)
+            db_session.commit()
+            return ts
+
+    slack = Meanwhile()
+    result = draft_reminders.run(db_session, weave, slack, lambda url: Access(NOT_CHECKED), now=NOW)
+
+    assert slack.to == [LEAD]
+    assert (result.reminded, result.messages) == (1, 1)
+
+
+def test_it_goes_to_the_account_weave_gives_now(idle_draft, send, slack: Slack, lead: Actor, weave) -> None:  # noqa: F811
+    say(weave, lead, slack_id="UNEW")
+    idle_draft()
+
+    send()
+
+    assert slack.to == ["UNEW"]
+
+
+def test_a_stored_account_weave_no_longer_gives_gets_nothing(
+    db_session: Session,
+    idle_draft,
+    send,
+    slack: Slack,
+    lead: Actor,  # noqa: F811
+    weave,
+) -> None:
+    say(weave, lead, slack_id=None)
+    idle_draft()
+
+    assert send().messages == 0
+    assert lead.user.slack_user_id == LEAD
+    assert reminders(db_session) == []
+
+
+def test_more_drafts_take_no_more_queries_to_find_the_due_ones(db_session: Session, idle_draft) -> None:
+    def queries() -> int:
+        db_session.flush()
+        db_session.expire_all()
+        count = []
+        listen = (db_session.connection(), "before_cursor_execute", lambda *args: count.append(args[2]))
+        sa.event.listen(*listen)
+        try:
+            draft_reminders.due(db_session, now=NOW)
+        finally:
+            sa.event.remove(*listen)
+        return len(count)
+
+    idle_draft()
+    before = queries()
+    for _ in range(4):
+        idle_draft()
+
+    assert queries() == before
 
 
 def test_a_team_with_no_slack_account_uses_up_no_reminder(
