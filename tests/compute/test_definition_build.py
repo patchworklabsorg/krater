@@ -18,6 +18,7 @@ from krater.compute import (
     definition_build,
     image_cleanup,
     image_import,
+    image_room,
     offers,
     runner_api,
     scheduler,
@@ -383,6 +384,30 @@ def test_no_build_starts_or_uploads_without_room(db_session, member, admin, proj
         _begin(db_session, store, second, 100, room=room)  # the first one's parts are in no listing yet
     assert second.upload_id is None
     _begin(db_session, store, second, 99, room=room)
+
+
+def test_no_storage_is_called_while_an_upload_holds_the_lock_for_room(
+    db_session, admin, approved, store, builder, monkeypatch
+) -> None:
+    build, _ = _start(db_session, admin, approved, store, builder)
+    _begin(db_session, store, build, 10)
+    late, require = [], image_room.require
+
+    def locked(*args, **kwargs):
+        require(*args, **kwargs)
+        for call in ("abort_multipart_upload", "create_multipart_upload", "list_prefix"):
+            monkeypatch.setattr(store, call, lambda *a, **k: late.append(a))
+
+    monkeypatch.setattr(image_room, "require", locked)
+    _begin(db_session, store, build, 20)
+    assert late == [] and build.upload_bytes == 20
+
+
+def test_an_upload_without_room_leaves_no_parts_open(db_session, admin, approved, store, builder) -> None:
+    build, _ = _start(db_session, admin, approved, store, builder)
+    with pytest.raises(ValidationFailed):
+        _begin(db_session, store, build, 700, room=_room(store, capacity=1000))
+    assert store.multipart_uploads == {} and build.upload_id is None
 
 
 def test_complete_needs_an_upload_and_every_part(db_session, admin, approved, store, builder) -> None:

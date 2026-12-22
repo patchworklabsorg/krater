@@ -4,17 +4,26 @@ Images share the store with checkpoints and outputs, and one CUDA image can be t
 running job's uploads, so an image may never take the last `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` of it. The use is
 counted from the buckets at that moment, not from the hourly count. When Krater can't tell how big or how full the
 store is, no image goes in.
+
+The files that build machines are uploading are in no listing yet. `require` counts them too, whole.
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
 from krater.config import Settings
+from krater.models import DefinitionBuild
 from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store
 
 GB = 1024**3
+#: The transaction lock of `require`. Two numbers, so it is never `image_copy._lock_blobs`' one.
+_LOCK = (144, 1)
 
 
 class NoRoom(Exception):
@@ -32,8 +41,12 @@ class Room:
     capacity_bytes: int
     reserve_percent: int
 
-    def require(self, more_bytes: int) -> None:
-        """Raise unless `more_bytes` fit. `StorageError` when the buckets can't be counted."""
+    def used(self) -> int:
+        """The bytes in the buckets. `StorageError` when they can't be counted."""
+        return sum(item.size_bytes for store in self.stores for item in store.list_prefix(""))
+
+    def allowed(self, more_bytes: int) -> int:
+        """The bytes that images may fill the store up to. Raises when `more_bytes` can never fit."""
         if self.capacity_bytes <= 0:
             raise NoRoom(
                 "Krater doesn't know how big the storage for images is, so it stores none. Set its size in GB."
@@ -41,12 +54,38 @@ class Room:
         allowed = self.capacity_bytes * (100 - self.reserve_percent) // 100
         if more_bytes > allowed:
             raise TooBig(f"It needs {more_bytes / GB:.1f} GB, and all images together may use {allowed / GB:.1f} GB.")
-        used = sum(item.size_bytes for store in self.stores for item in store.list_prefix(""))
-        if used + more_bytes > allowed:
-            raise NoRoom(
-                f"The image needs {more_bytes / GB:.1f} GB. The storage holds {used / GB:.1f} GB, and takes images "
-                f"only up to {allowed / GB:.1f} GB, to keep room for checkpoints and outputs."
-            )
+        return allowed
+
+
+def require(
+    session: Session, room: Room, more_bytes: int, *, besides: DefinitionBuild | None = None, lock: bool = True
+) -> None:
+    """Raise unless `more_bytes` fit beside what is stored and what build machines are uploading (without the upload of
+    `besides`). `StorageError` when the buckets can't be counted.
+
+    It returns with a lock that lasts until the caller commits, so of two uploads that ask at once the second counts the
+    first. So a caller writes its `upload_bytes` and commits, or only commits, and calls no storage before that. The
+    storage is listed before the lock. An upload that ends during the listing may not be in it, so the uploads are read
+    before it too. `lock` is off for a first look that promises nothing."""
+    allowed = room.allowed(more_bytes)
+    before = _coming(session, besides)
+    used = room.used()
+    if lock:
+        session.execute(sa.select(sa.func.pg_advisory_xact_lock(*_LOCK)))
+    used += sum((before | _coming(session, besides)).values())
+    if used + more_bytes > allowed:
+        raise NoRoom(
+            f"The image needs {more_bytes / GB:.1f} GB. The storage holds {used / GB:.1f} GB with the uploads that go "
+            f"on, and takes images only up to {allowed / GB:.1f} GB, to keep room for checkpoints and outputs."
+        )
+
+
+def _coming(session: Session, besides: DefinitionBuild | None) -> dict[uuid.UUID, int]:
+    """The size of each upload that a build machine began and didn't end, by its build."""
+    found = sa.select(DefinitionBuild.id, DefinitionBuild.upload_bytes).where(DefinitionBuild.upload_id.is_not(None))
+    if besides is not None:
+        found = found.where(DefinitionBuild.id != besides.id)
+    return {row.id: int(row.upload_bytes) for row in session.execute(found)}
 
 
 def room_for(settings: Settings) -> Room:

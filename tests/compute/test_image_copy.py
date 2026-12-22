@@ -19,7 +19,14 @@ from krater.compute import image_copy, image_import, image_room, scheduler
 from krater.compute.pull_login import REFUSED
 from krater.config import Settings, get_settings
 from krater.lambda_cloud.fake import FakeLambda
-from krater.models import ComputeInstance, ComputeInstanceState, ComputeJobState, ImageCopy
+from krater.models import (
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
+    ImageCopy,
+)
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import Blob, FakeRegistry, ImageUnavailable, PulledImage, PulledManifest, RegistryError
@@ -183,20 +190,20 @@ def _room(*sizes: int, capacity: int = 100, reserve: int = 40) -> image_room.Roo
     return image_room.Room(stores, capacity, reserve)
 
 
-def test_images_leave_the_reserve_to_running_jobs() -> None:
-    _room(20, 30).require(10)
+def test_images_leave_the_reserve_to_running_jobs(db_session) -> None:
+    image_room.require(db_session, _room(20, 30), 10)
     with pytest.raises(image_room.NoRoom):
-        _room(20, 30).require(11)
+        image_room.require(db_session, _room(20, 30), 11)
 
 
-def test_no_image_goes_in_when_the_size_is_unknown() -> None:
+def test_no_image_goes_in_when_the_size_is_unknown(db_session) -> None:
     with pytest.raises(image_room.NoRoom):
-        _room(0, capacity=0).require(0)
+        image_room.require(db_session, _room(0, capacity=0), 0)
 
 
-def test_an_image_that_can_never_fit_isnt_waited_for() -> None:
+def test_an_image_that_can_never_fit_isnt_waited_for(db_session) -> None:
     with pytest.raises(image_room.TooBig):
-        _room(0).require(61)
+        image_room.require(db_session, _room(0), 61)
 
 
 def test_the_room_counts_every_bucket_of_the_shared_store_but_not_another_service(monkeypatch) -> None:
@@ -215,6 +222,53 @@ def test_the_room_counts_every_bucket_of_the_shared_store_but_not_another_servic
     assert image_room.room_for(apart) == image_room.Room([stores["images"]], 7 * GB, 0)
 
 
+def _upload_that_goes_on(db_session, project, member, size: int) -> DefinitionBuild:
+    definition = DefinitionFile(
+        project_id=project.id,
+        version=1,
+        content="x",
+        content_sha256="c" * 64,
+        state="approved",
+        submitted_by_id=member.user.id,
+        created_at=NOW,
+    )
+    build = DefinitionBuild(
+        definition=definition,
+        state="waiting",
+        expires_at=NOW,
+        upload_id="u",
+        upload_bytes=size,
+        started_by_id=member.user.id,
+        created_at=NOW,
+    )
+    db_session.add(build)
+    db_session.commit()
+    return build
+
+
+def test_an_upload_that_ends_while_the_store_is_counted_is_not_missed(db_session, project, member) -> None:
+    build = _upload_that_goes_on(db_session, project, member, 41)
+
+    class Ends(FakeObjectStore):
+        def list_prefix(self, prefix):
+            build.upload_id = None
+            db_session.flush()
+            return []
+
+    with pytest.raises(image_room.NoRoom):
+        image_room.require(db_session, image_room.Room([Ends()], 100, 40), 20)
+
+
+def test_only_one_image_at_a_time_asks_for_room(db_session, engine) -> None:
+    image_room.require(db_session, _room(0), 1, lock=False)
+    with engine.connect() as other:
+        free = sa.select(sa.func.pg_try_advisory_xact_lock(*image_room._LOCK))
+        assert other.scalar(free)
+        other.rollback()
+        image_room.require(db_session, _room(0), 1)
+        assert not other.scalar(free)
+
+
 @pytest.mark.parametrize("kind", ["copy", "sif"])
 def test_a_full_store_makes_the_job_wait_and_opens_an_alert(
     db_session, member, project, images, sif_cloud, imports_on, fake, kind
@@ -228,7 +282,8 @@ def test_a_full_store_makes_the_job_wait_and_opens_an_alert(
             return make_copy(db_session, images, store, now=now, room=room)
         return image_import.run_next(db_session, builder, store, images, ON, clock=lambda: now, room=room)
 
-    row = run(NOW, _room(61))
+    upload = _upload_that_goes_on(db_session, project, member, 41)
+    row = run(NOW, _room(20))
 
     assert (row.state, row.no_room, row.attempts) == (IMPORT_PENDING, True, 0)
     assert store.list_prefix("") == [] and builder.builds == []
@@ -240,6 +295,8 @@ def test_a_full_store_makes_the_job_wait_and_opens_an_alert(
     assert ops_alerts._images_no_room(db_session, Settings()) is None  # imports are off: nothing waits for it
     assert run(NOW + timedelta(minutes=1), _room(0)) is None  # not before the wait is over
 
+    upload.upload_id = None
+    db_session.commit()
     row = run(NOW + image_import.NO_ROOM_RETRY, _room(0))
 
     assert (row.state, row.no_room) == (IMPORT_READY, False)

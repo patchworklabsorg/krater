@@ -134,7 +134,7 @@ def _copy(
     # Krater stores a blob only after checking its digest, so one of the right size is the right one.
     needed = [blob for blob in image.blobs if not _stored(store, row.project_id, blob.digest, blob.size)]
     size = sum(blob.size for blob in needed)
-    room.require(size)
+    image_import.require_room(session, room, size)
     if row.no_room:  # it has room now: its job doesn't wait for that any more
         row.no_room = False
         session.commit()
@@ -147,7 +147,7 @@ def _copy(
             path = os.path.join(work, "blob")
             registry.download_blob(source, blob, path, deadline=deadline, going=going)
             image_import.require_private(store)  # again: the copy may take hours
-            room.require(blob.size)
+            image_import.require_room(session, room, blob.size)
             store.upload_file(blob_key(row.project_id, blob.digest), path)
     # Held until the copy is committed as ready, so `delete_leftovers` can't take a part of it in between.
     _lock_blobs(session, row.project_id)

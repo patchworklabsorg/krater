@@ -233,6 +233,8 @@ fails every running job's uploads, so images stop early (`krater.compute.image_r
 - An image goes in only while the store stays under 100% less `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` (40 by default)
   of `KRATER_COMPUTE_STORE_CAPACITY_GB`. Krater counts the buckets at that moment. It checks a SIF before the build
   (from the image's compressed size) and again before the upload, and a copy before its first layer and at each layer.
+  The files that build machines are uploading are in no bucket yet, so Krater counts those whole
+  ([definition-files.md](definition-files.md)). One image at a time asks for room.
 - With no size set, or a store that can't be counted, no image goes in.
 - A job whose image has no room waits ("Krater's storage is too full for its image"), and Krater looks again every 15
   minutes, without counting a failed try. The alert "Job images wait for room in the storage" opens. An image bigger

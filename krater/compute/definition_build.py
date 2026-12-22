@@ -26,7 +26,7 @@ from typing import Protocol
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import definition_text, runner_api, sif
+from krater.compute import definition_text, image_room, runner_api, sif
 from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
 from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.models import DefinitionBuild, DefinitionFile, Project
@@ -144,7 +144,8 @@ def start(
     if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
         raise InvalidState("The bucket for images answers without a login, so Krater won't put an image in it.")
     try:
-        room.require(0)  # the size isn't known yet, but a full storage is, hours before the upload
+        # The size isn't known yet, but a full storage is, hours before the upload.
+        image_room.require(session, room, 0, lock=False)
     except NoRoom as exc:
         raise InvalidState(str(exc)) from None
     lock_project(session, definition.project_id)
@@ -243,7 +244,8 @@ def begin_upload(
 ) -> list[str]:
     """The URL of each part of one upload of `size` bytes to `store`, valid until the ticket ends. Calling it again (a
     connection that broke) ends the earlier upload. A file that is too big, or fits neither the project's quota (with
-    its other `files`) nor the storage's `room` for images, changes nothing.
+    its other `files`) nor the storage's `room` for images, gets none. The caller commits at once: until then no other
+    image can ask for room (`image_room.require`).
 
     Always in parts, also for a small file: a part's URL stops working when the upload is completed, so nobody can
     swap the file after Krater read it. A plain `PUT` URL would still work."""
@@ -262,20 +264,19 @@ def begin_upload(
                 f"{used:,} bytes are used, {images:,} of them by images built from definition files."
             }
         )
-    # Parts that other build machines are uploading are in no listing of the storage, so count those files whole.
-    coming = session.scalar(
-        sa.select(sa.func.coalesce(sa.func.sum(DefinitionBuild.upload_bytes), 0)).where(
-            DefinitionBuild.upload_id.is_not(None), DefinitionBuild.id != build.id
-        )
-    )
-    try:
-        room.require(size + int(coming))
-    except (NoRoom, TooBig) as exc:
-        raise ValidationFailed({"size": str(exc)}) from None
     key = key_for(build)
+    # Every call to the storage comes before `image_room`'s lock, which all projects share.
     if build.upload_id is not None:
         store.abort_multipart_upload(key, upload_id=build.upload_id)
-    build.upload_id, build.upload_bytes = store.create_multipart_upload(key), size
+    upload_id = store.create_multipart_upload(key)
+    try:
+        image_room.require(session, room, size, besides=build)
+    except (NoRoom, TooBig, StorageError) as exc:
+        store.abort_multipart_upload(key, upload_id=upload_id)
+        if isinstance(exc, StorageError):
+            raise
+        raise ValidationFailed({"size": str(exc)}) from None
+    build.upload_id, build.upload_bytes = upload_id, size
     session.flush()
     part = runner_api.PART_BYTES
     return [
