@@ -51,7 +51,9 @@ def store(monkeypatch) -> FakeObjectStore:
     store = FakeObjectStore()
     for module in ("krater.web.routers.definitions", "krater.web.routers.builds", "krater.worker.app"):
         monkeypatch.setattr(f"{module}.get_job_image_store", lambda: store)
-    monkeypatch.setattr("krater.web.routers.builds.get_compute_store", lambda: FakeObjectStore())
+    files = FakeObjectStore()
+    for module in ("definitions", "builds"):
+        monkeypatch.setattr(f"krater.web.routers.{module}.get_compute_store", lambda: files)
     for name in ("get_object_store", "get_compute_store", "get_job_image_store"):
         monkeypatch.setattr(f"krater.compute.image_room.{name}", lambda: store)
     return store
@@ -263,6 +265,19 @@ def test_no_build_starts_when_krater_doesnt_know_how_big_its_storage_is(
     login_as(ADMIN_SUB)
     assert _post(client, _url(definition), f"{_url(definition)}/builds/start").status_code == 303
     assert "know how big the storage for images is" in client.get(_url(definition)).text
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(DefinitionBuild)) == 0
+
+
+def test_no_build_starts_when_the_projects_quota_is_used_up(
+    client: TestClient, login_as, definition, store, monkeypatch, db_session, project
+) -> None:
+    _approve(client, login_as, definition)
+    files = FakeObjectStore()
+    files.put(f"projects/{project.id}/inputs/a", content_type="x", size_bytes=10**15)
+    monkeypatch.setattr("krater.web.routers.definitions.get_compute_store", lambda: files)
+    login_as(ADMIN_SUB)
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/start").status_code == 303
+    assert "uses all of its storage quota" in client.get(_url(definition)).text
     assert db_session.scalar(sa.select(sa.func.count()).select_from(DefinitionBuild)) == 0
 
 

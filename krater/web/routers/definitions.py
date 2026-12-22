@@ -22,7 +22,7 @@ from krater.services import definition_files, teams
 from krater.services import projects as project_service
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
-from krater.storage import StorageError, get_job_image_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
@@ -188,6 +188,7 @@ def start_build(
             definition=definition,
             weave_client=weave_client,
             store=get_job_image_store(),
+            files=get_compute_store(),
             room=room_for(get_settings()),
             builder=definition_build.get_builder(),
             now=datetime.now(UTC),
