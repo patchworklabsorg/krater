@@ -128,7 +128,7 @@ def decide(
 def revoke(session: Session, actor: Actor, *, definition: DefinitionFile, reason: str, now: datetime) -> None:
     """Take an approval back, by any reviewer or admin: stopping something needs no second person. It ends open builds
     and their tickets, and no job starts on the version any more (the scheduler fails queued ones). A job that already
-    runs goes on: `active_jobs` lists them, for an admin to cancel."""
+    runs goes on while it keeps its machine: `active_jobs` lists them, for an admin to cancel."""
     if not (actor.is_reviewer or actor.is_admin):
         raise NotAllowed("Only a reviewer or an admin can revoke an approval.")
     reason = _reason(reason)

@@ -56,8 +56,9 @@ The exact text of one version, not one SIF. When `%post` downloads something tha
 another SIF. So each build is its own row, with its own key, sha256, size, date and admin, and a rebuild never replaces
 an earlier one. A job takes the newest ready build when it is queued, and keeps it for all its attempts.
 
-**Revoking.** Any reviewer or admin can revoke an approval. That ends open builds, and queued jobs fail. A job that has
-a machine goes on: the version's page lists those jobs, each with the usual **Cancel job** button.
+**Revoking.** Any reviewer or admin can revoke an approval. That ends open builds, and queued jobs fail. A job goes on
+only while it keeps its machine. If it loses the machine, it fails, and doesn't move to another. The version's page
+lists those jobs, each with the usual **Cancel job** button.
 
 ## The build ticket
 
@@ -163,5 +164,4 @@ Not measured: the full sample, which compiles for every GPU generation, the size
 
 ## Later
 
-A finished SIF from a team's own computer (#147) needs another check, since there is no text to review. Deleting SIFs
-after a project ends comes with the other stored images ([images.md](images.md)).
+A finished SIF from a team's own computer (#147) needs another check, since there is no text to review.
