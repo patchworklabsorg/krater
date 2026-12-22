@@ -1,11 +1,11 @@
-"""add stash_events, and refresh_due on the archives and follows Krater asked Stash for
+"""add stash_events, and refresh_due_at on the archives and follows Krater asked Stash for
 
 Revision ID: c7d2e9a4f1b8
 Revises: b6e2d9f4a1c7
 Create Date: 2026-12-22 15:00:00.000000
 
-`stash_events` holds the ids of the events Stash sent, so one that arrives twice counts once. `refresh_due` tells the
-worker to read a row back from Stash at its next run. See docs/stash-integration.md "Events from Stash".
+`stash_events` holds the ids of the events Stash sent, so one that arrives twice counts once. `refresh_due_at` tells the
+worker to read a row back from Stash. See docs/stash-integration.md "Events from Stash".
 """
 
 from collections.abc import Sequence
@@ -33,12 +33,12 @@ def upgrade() -> None:
         sa.Column("handled_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_stash_events")),
     )
-    op.add_column("stash_archives", sa.Column("refresh_due", sa.Boolean(), server_default=sa.false(), nullable=False))
-    op.add_column("stash_follows", sa.Column("refresh_due", sa.Boolean(), server_default=sa.false(), nullable=False))
+    op.add_column("stash_archives", sa.Column("refresh_due_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("stash_follows", sa.Column("refresh_due_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_column("stash_follows", "refresh_due")
-    op.drop_column("stash_archives", "refresh_due")
+    op.drop_column("stash_follows", "refresh_due_at")
+    op.drop_column("stash_archives", "refresh_due_at")
     op.drop_table("stash_events")

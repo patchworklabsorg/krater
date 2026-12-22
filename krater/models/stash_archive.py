@@ -71,9 +71,9 @@ class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     problem_code: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     problem_hint: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     problem_message: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
-    # An event from Stash names this archive (`krater.services.stash_events`): read it back at the next run, also when
-    # its status is final, because an archive can run again.
-    refresh_due: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # An event from Stash names this archive (`krater.services.stash_events`): read it back from this time on, also
+    # when its status is final, because an archive can run again. Null: no event waits.
+    refresh_due_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # When the sender first asked Stash, for the backlog alert (`krater.services.ops_alerts`).
     first_attempted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

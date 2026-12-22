@@ -24,7 +24,10 @@ class Settings(BaseSettings):
     """Krater's configuration. All fields read from `KRATER_<FIELD_NAME>` env vars (or a `.env` file)."""
 
     # `populate_by_name`: fields renamed with an alias for their old env name still take their new name in code.
-    model_config = SettingsConfigDict(env_prefix="KRATER_", env_file=".env", extra="ignore", populate_by_name=True)
+    # `hide_input_in_errors`: pydantic otherwise prints the settings it refused, secrets included, to the startup log.
+    model_config = SettingsConfigDict(
+        env_prefix="KRATER_", env_file=".env", extra="ignore", populate_by_name=True, hide_input_in_errors=True
+    )
 
     env: Literal["development", "test", "production"] = "development"
     # Marks a staging deployment on every page (a hazard-stripe frame and a STAGING tab, the same as Weave and

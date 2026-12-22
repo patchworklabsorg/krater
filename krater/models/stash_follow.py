@@ -57,8 +57,9 @@ class StashFollow(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # When Stash last accepted a `renew`, and when the worker last read the follow back.
     requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     refreshed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    # An event from Stash names this follow (`krater.services.stash_events`): read it back at the next run.
-    refresh_due: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # An event from Stash names this follow (`krater.services.stash_events`): read it back from this time on. Null:
+    # no event waits.
+    refresh_due_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Requests for the current `action` that Stash hasn't confirmed: the worker counts one before it asks, so a
     # request on its way counts too. For the backoff. `next_attempt_at` `None` means "send it on the next run".
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")

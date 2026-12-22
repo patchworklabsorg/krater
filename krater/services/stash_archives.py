@@ -255,7 +255,7 @@ def _reset_for_new_request(row: StashArchive, revision: ProjectRevision) -> None
     row.archive_status = None
     row.archive_completed_at = None
     row.problem_code = row.problem_hint = row.problem_message = None
-    row.requested_at = None
+    row.requested_at = row.refresh_due_at = None
     row.attempts = 0
     row.next_attempt_at = None
     row.last_status = None

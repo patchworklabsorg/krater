@@ -187,7 +187,8 @@ run beside the periodic one stays under Stash's limit of 120 requests a minute p
 Stash archives in the background: an archive starts `queued`, then `running`, and ends `done`, `partial` (some
 captures failed) or `failed`. After the requests, each run reads back the archives that are not final yet, least
 recently looked at first, and at most `KRATER_STASH_BATCH_SIZE` of them. A row is read again only after a minute
-without a change, so a run never re-reads what it just created, and one slow archive never holds the others. A `404`
+without a change, so a run never re-reads what it just created, and one slow archive never holds the others. Only one run goes at a time
+(`STASH_RUN_LOCK`), and no lock on a row is held while Stash answers. A `404`
 means an admin deleted the archive in Stash: the row's status becomes `missing`, which is final, and the page says
 "Archive removed". A `429` ends the reads for this run; the next run carries on.
 
@@ -203,11 +204,11 @@ no harm, and there is one way state enters Krater.
 
 1. The portal checks the request (the table below), keeps the event's id, type and the ids it names in `stash_events`,
    answers `204`, and defers `stash_archive_now`. It waits for no archive or follow row and never calls Stash.
-2. The worker's run, before its reads, sets `refresh_due` on the `stash_archives` and `stash_follows` rows with those
+2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives` and `stash_follows` rows with those
    ids. If the kick was lost, the run of the next minute does it.
 3. The same run reads the due rows with its other reads, in the same budget. A due archive is read also when its status
-   is final, and a due follow also when it stopped. `refresh_due` clears when Stash answers `200` or `404`. After
-   another answer it stays, and the next run tries again.
+   is final, and a due follow also when it stopped. When Stash answers `200` or `404`, the row is no longer due. After
+   another answer the row is due again in 5 minutes (after a `429`, at the next run).
 
 | Event | What Krater reads back |
 | --- | --- |

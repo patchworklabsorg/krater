@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ProjectStatus, StashArchive, StashArchiveState, StashEvent, StashFollow, StashFollowAction
-from krater.services import stash_events
+from krater.services import stash_archives, stash_events
 from krater.services.actor import Actor
 from krater.stash import StashClient
 from krater.stash.sender import DeliveryResult, deliver
@@ -123,7 +123,7 @@ def test_a_finished_archive_is_read_again_and_stash_is_believed_not_the_event(
     result = run()
 
     assert stash.read == ["arc_1"]
-    assert (archive.archive_status, archive.problem_code, archive.refresh_due) == ("done", None, False)
+    assert (archive.archive_status, archive.problem_code, archive.refresh_due_at) == ("done", None, None)
     assert (result.refreshed, _waiting(db_session)) == (1, 0)
     run(NOW + timedelta(minutes=5))
     assert stash.read == ["arc_1"]
@@ -146,7 +146,7 @@ def test_an_event_of_a_follows_archive_reads_the_follow(
     run()
 
     assert stash.read == ["fol_1"]
-    assert (follow.archives_count, follow.last_archive_id, follow.refresh_due) == (3, "arc_9", False)
+    assert (follow.archives_count, follow.last_archive_id, follow.refresh_due_at) == (3, "arc_9", None)
 
 
 def test_a_stopped_follow_shows_as_stopped(db_session: Session, run, stash: FakeStash, follow: StashFollow) -> None:
@@ -193,19 +193,47 @@ def test_an_unknown_archive_and_follow_are_a_log_line(
     assert "names nothing Krater knows: archive arc_7, follow fol_7" in caplog.text
 
 
-@pytest.mark.parametrize("status", [429, 500])
-def test_a_read_that_fails_is_tried_at_the_next_run(
-    db_session: Session, run, stash: FakeStash, archive: StashArchive, follow: StashFollow, status: int
+@pytest.mark.parametrize(("status", "wait"), [(429, timedelta(seconds=5)), (500, stash_events.RETRY_AFTER)])
+def test_a_read_that_fails_is_tried_again_later(
+    db_session: Session,
+    run,
+    stash: FakeStash,
+    archive: StashArchive,
+    follow: StashFollow,
+    status: int,
+    wait: timedelta,
 ) -> None:
     stash.answers |= {"arc_1": (status, {"error": "no"}), "fol_1": (status, {"error": "no"})}
     _event(db_session, "archive.finished", archive="arc_1", follow="fol_1")
     run()
-    assert (archive.archive_status, archive.refresh_due, follow.refresh_due) == ("partial", True, True)
+    assert archive.archive_status == "partial"
 
     stash.answers = {"arc_1": (200, {"status": "done"}), "fol_1": (200, {"state": "active", "archives_count": 1})}
-    run(NOW + timedelta(seconds=5))
-    assert (archive.archive_status, archive.refresh_due) == ("done", False)
-    assert (follow.archives_count, follow.refresh_due) == (1, False)
+    stash.read.clear()
+    if status == 500:
+        run(NOW + wait - timedelta(seconds=1))
+        assert stash.read == []
+    run(NOW + wait)
+    assert (archive.archive_status, archive.refresh_due_at) == ("done", None)
+    assert (follow.archives_count, follow.refresh_due_at) == (1, None)
+
+
+def test_a_resubmission_during_the_read_keeps_its_new_request(
+    db_session: Session, run, stash: FakeStash, project, archive: StashArchive
+) -> None:
+    stash.answers["arc_1"] = (200, {"status": "done", "problem": None})
+    _event(db_session, "archive.finished", archive="arc_1")
+
+    def the_team_resubmits() -> None:
+        stash_archives._reset_for_new_request(archive, project.current_revision)
+        db_session.commit()
+
+    stash.during = the_team_resubmits
+
+    run()
+
+    assert (archive.state, archive.archive_id, archive.archive_status) == (StashArchiveState.PENDING, None, None)
+    assert archive.refresh_due_at is None
 
 
 def test_an_event_during_a_follow_read_is_not_lost(
@@ -217,15 +245,15 @@ def test_an_event_during_a_follow_read_is_not_lost(
     def another_run_marks_the_next_event() -> None:
         stash.during = None
         _event(db_session, "follow.stopped", event_id="evt_2", follow="fol_1")
-        stash_events.mark(db_session, now=NOW)
+        stash_events.mark(db_session, now=NOW + timedelta(seconds=1))
 
     stash.during = another_run_marks_the_next_event
     run()
-    assert follow.refresh_due
+    assert (follow.archives_count, follow.refresh_due_at) == (1, NOW + timedelta(seconds=1))
 
     stash.answers["fol_1"] = (200, {"state": "ended", "stop_reason": "ended"})
     run(NOW + timedelta(seconds=5))
-    assert (follow.follow_state, follow.refresh_due) == ("ended", False)
+    assert (follow.follow_state, follow.refresh_due_at) == ("ended", None)
 
 
 def test_a_follow_with_something_to_send_waits_for_that(
@@ -237,7 +265,8 @@ def test_a_follow_with_something_to_send_waits_for_that(
 
     run()
 
-    assert (stash.read, follow.refresh_due) == ([], True)
+    db_session.refresh(follow)
+    assert (stash.read, follow.refresh_due_at) == ([], NOW)
 
 
 def test_old_handled_events_are_dropped_and_waiting_ones_stay(db_session: Session) -> None:
