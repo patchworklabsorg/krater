@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 
-{% block title %}Not saved{% endblock %}
+{% block title %}{{ "Can't open that" if request.method in ('GET', 'HEAD') else "Not saved" }}{% endblock %}
 
 {% block content %}
 <section class="card narrow message-card">
-  <p class="eyebrow">Error 400</p>
-  <h1>Not saved</h1>
-  <p>{{ reason }} Go back, check the form and send it again.</p>
+  <p class="eyebrow">Error {{ status or 400 }}</p>
+  {% set reading = request.method in ('GET', 'HEAD') %}
+  <h1>{{ "Can't open that" if reading else "Not saved" }}</h1>
+  <p>{{ reason }} {{ "Check the address." if reading else "Go back, check the form and send it again." }}</p>
   <div class="action-row"><a class="button button--primary" href="/">Back to Krater</a></div>
 </section>
 {% endblock %}
