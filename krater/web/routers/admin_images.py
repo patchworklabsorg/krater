@@ -1,10 +1,12 @@
 """Admin review of the container images members run: `/admin/images` (every image named by a job, with the digests
-Krater rented machines with) and inspecting one (`krater.registry.inspect`: its config and build history, kept as an
-`ImageInspection`). Admins only. Inspecting asks the image's registry, so it is a POST, checked in Weave."""
+Krater rented machines with), the SIFs Krater built from them (`krater.services.image_imports`), and inspecting one
+(`krater.registry.inspect`: its config and build history, kept as an `ImageInspection`). Admins only. Inspecting asks
+the image's registry, so it is a POST, checked in Weave."""
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -12,12 +14,14 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
+from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance, ComputeJob, ImageInspection, Project, User
+from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import ImageDetails, Registry, RegistryError, get_registry, parse_reference
-from krater.services import people
+from krater.services import image_imports, people
 from krater.services.actor import Actor
-from krater.services.errors import NotFound
+from krater.services.errors import InvalidState, NotFound
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, require_admin
@@ -25,6 +29,9 @@ from krater.web.flash import flash
 from krater.web.templates import templates
 
 router = APIRouter()
+
+#: The imports' filter, failed ones first as in the list.
+IMPORT_FILTERS = {IMPORT_FAILED: "Failed", IMPORT_PENDING: "Being built", IMPORT_READY: "Ready"}
 
 
 def _pinned(image: str, digest: str) -> str | None:
@@ -53,7 +60,9 @@ def images_page(
     request: Request,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(require_admin)],
+    state: str = "",
 ):
+    chosen = state if state in IMPORT_FILTERS else None
     images = db_session.execute(
         sa.select(
             ComputeJob.image,
@@ -98,6 +107,11 @@ def images_page(
                 {"image": image, "jobs": jobs, "projects": projects, "last": last, "digests": digests.get(image, [])}
                 for image, jobs, projects, last in images
             ],
+            "imports": image_imports.list_imports(db_session, actor, state=chosen),
+            "import_counts": image_imports.counts(db_session, actor),
+            "import_filters": IMPORT_FILTERS,
+            "import_state": chosen,
+            "imports_on": get_settings().compute_image_imports,
         },
     )
 
@@ -122,6 +136,24 @@ def inspect_image(
     db_session.add(row)
     db_session.commit()
     return RedirectResponse(f"/admin/images/inspections/{row.id}", status_code=303)
+
+
+@router.post("/admin/images/imports/{import_id}/retry", dependencies=[Depends(verify_csrf_token)])
+def retry_import(
+    request: Request,
+    import_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    try:
+        image_imports.retry(db_session, actor, import_id, now=datetime.now(UTC))
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+    else:
+        db_session.commit()
+        flash(request, "Krater will try this import again within a few minutes.", "success")
+    return RedirectResponse("/admin/images#imports", status_code=303)
 
 
 @router.get("/admin/images/inspections/{inspection_id}")

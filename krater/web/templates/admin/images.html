@@ -38,6 +38,67 @@
   </p>
 </section>
 
+<section aria-labelledby="imports">
+  <div class="section-head">
+    <h2 id="imports">Imports</h2>
+    <p>
+      The Apptainer files (SIFs) Krater builds from job images for providers that run nothing else. Each one belongs to
+      its project and can hold its private data, so it can't be downloaded here.
+      {% if not imports_on %}Imports are off: <code>KRATER_COMPUTE_IMAGE_IMPORTS</code>.{% endif %}
+    </p>
+  </div>
+  <div class="stack">
+    <nav class="page-actions" aria-label="Imports by state">
+      <a class="button button--small{% if not import_state %} button--primary{% endif %}" href="/admin/images#imports"{% if not import_state %} aria-current="page"{% endif %}>All ({{ import_counts.values() | sum }})</a>
+      {% for key, label in import_filters.items() %}
+        <a class="button button--small{% if import_state == key %} button--primary{% endif %}" href="/admin/images?state={{ key }}#imports"{% if import_state == key %} aria-current="page"{% endif %}>{{ label }} ({{ import_counts[key] }})</a>
+      {% endfor %}
+    </nav>
+    {% if imports %}
+      {% for item in imports %}
+        {% set row = item.row %}
+        <section class="card" id="import-{{ row.id }}">
+          <div class="card-head">
+            <h3><code class="break">{{ row.source_image }}</code></h3>
+            <span class="badge badge--{{ {'failed': 'bad', 'pending': 'info', 'ready': 'good'}[row.state] }}">{{ import_filters[row.state] }}</span>
+          </div>
+          <dl class="details">
+            <dt>Project</dt><dd><a href="/projects/{{ item.project.id }}">{{ item.project.title or "Untitled proposal" }}</a></dd>
+            <dt>Import</dt><dd><code class="break">{{ row.id }}</code></dd>
+            <dt>Digest</dt><dd><code class="break">{{ row.source_digest }}</code></dd>
+            <dt>Tries</dt><dd>{{ row.attempts }}{% if row.state == "pending" and row.next_try_at %}, the next after {{ row.next_try_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}</dd>
+            {% if row.error %}<dt>{{ "Error" if row.state == "failed" else "Last error" }}</dt><dd><code class="break">{{ row.error }}</code></dd>{% endif %}
+            {% if row.ready %}
+              <dt>SIF size</dt><dd>{{ row.sif_bytes | filesize }}</dd>
+              <dt>SIF sha256</dt><dd><code class="break">{{ row.sif_sha256 }}</code></dd>
+            {% endif %}
+            <dt>Asked for</dt><dd>{{ row.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</dd>
+            {% if row.finished_at %}<dt>Ended</dt><dd>{{ row.finished_at.strftime("%Y-%m-%d %H:%M UTC") }}</dd>{% endif %}
+            {% if item.waiting %}
+              <dt>Jobs waiting</dt>
+              <dd>{% for job in item.waiting %}<a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+            {% endif %}
+          </dl>
+          {% if row.state == "failed" and item.refusal %}
+            <p class="muted">{{ item.refusal }}</p>
+          {% elif row.state == "failed" %}
+            <p class="muted">Jobs that failed with this import stay failed. Their team can submit them again.</p>
+            <form method="post" action="/admin/images/imports/{{ row.id }}/retry" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="button">Try again</button>
+            </form>
+          {% endif %}
+        </section>
+      {% endfor %}
+      {% if imports | length < (import_counts[import_state] if import_state else import_counts.values() | sum) %}
+        <p class="muted">Only the first {{ imports | length }} are listed.</p>
+      {% endif %}
+    {% else %}
+      <div class="empty-state"><p>{{ "No import is in this state." if import_state else "Krater hasn't imported an image yet." }}</p></div>
+    {% endif %}
+  </div>
+</section>
+
 <section aria-labelledby="images-used">
   <div class="section-head"><h2 id="images-used">Images members use</h2></div>
   {% if images %}

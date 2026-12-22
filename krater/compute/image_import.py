@@ -152,9 +152,17 @@ def run_next(
 
     def build(row: ImageImport) -> dict[str, object]:
         key, sha256, size = _build(row, builder, store, registry, settings, room)
-        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size}
+        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None}
 
-    return run_one(session, ImageImport, ComputeJob.image_import_id, build, clock=clock, prepare=prepare)
+    return run_one(
+        session,
+        ImageImport,
+        ComputeJob.image_import_id,
+        build,
+        also=ImageImport.retried_at.is_not(None),
+        clock=clock,
+        prepare=prepare,
+    )
 
 
 def run_one[Row: (ImageImport, ImageCopy)](
@@ -163,6 +171,7 @@ def run_one[Row: (ImageImport, ImageCopy)](
     job_column: sa.orm.InstrumentedAttribute,
     work: Callable[[Row], dict[str, object]],
     *,
+    also: sa.ColumnElement[bool] | None = None,
     clock: Callable[[], datetime],
     prepare: Callable[[], None] = lambda: None,
 ) -> Row | None:
@@ -171,12 +180,14 @@ def run_one[Row: (ImageImport, ImageCopy)](
     Any error counts as a failed try, so one image can't hold up the rest; a try that never finished (the worker was
     killed) counts too. One that the worker stopped itself (`ImportStopped`) and a full storage (`NoRoom`) don't: the
     row waits. A run that another took over from (its worker looked dead) writes nothing. `prepare` runs before a try,
-    and what it raises leaves the row waiting. `clock` is read again when the try ends. Commits."""
+    and what it raises leaves the row waiting. A row waits for good once no unfinished job needs it, unless it matches
+    `also`. `clock` is read again when the try ends. Commits."""
+    needed = sa.exists().where(job_column == model.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
     row = session.scalars(
         sa.select(model)
         .where(model.state == IMPORT_PENDING, sa.or_(model.next_try_at.is_(None), model.next_try_at <= clock()))
         # Not for jobs that were all cancelled meanwhile: a new job on the image finds the row and wakes it.
-        .where(sa.exists().where(job_column == model.id, ComputeJob.state.not_in(FINISHED_JOB_STATES)))
+        .where(needed if also is None else sa.or_(needed, also))
         .order_by(model.created_at)
         .limit(1)
     ).first()
@@ -275,6 +286,8 @@ def _fail(row: ImageImport | ImageCopy, now: datetime) -> None:
     row.state, row.finished_at = IMPORT_FAILED, now
     if isinstance(row, ImageCopy):
         row.blobs = None  # the layers it did store are still there (`image_copy.delete_leftovers`)
+    else:
+        row.retried_at = None
 
 
 def _still_ours(session: Session, row: ImageImport | ImageCopy, attempt: int) -> bool:

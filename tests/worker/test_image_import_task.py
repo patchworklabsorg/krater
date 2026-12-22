@@ -54,6 +54,7 @@ def test_a_failed_imports_alert_names_the_import_and_not_the_image(monkeypatch) 
         worker_app.image_import(CONTEXT, 0)
     key, message = report.call_args.args
     assert key == "image_import" and "imp-1" in message and "proj-1" in message
+    assert f"{get_settings().base_url}/admin/images?state=failed#imports" in message
     assert "ghcr.io" not in message
 
 

@@ -127,7 +127,8 @@ SIFs, step by step:
 jobs, and did before imports. No one sees the image itself, or a link to it. Only the machine that runs the job gets
 a link, for 5 minutes at a time ([partner.md](partner.md#the-jobs-image)). The admin alert
 goes to a Slack channel, so it names the import and the project, never the image or the tool's error; the worker's log
-does the same. The error is in `image_imports.error`, and the member is told only that the build failed. Events for
+does the same. Its link opens the page with the error, for admins only ([below](#admin-review-adminimages)), and the
+member is told only that the build failed. Events for
 Quilt and Stash carry no image names.
 
 ### Private pulls
@@ -366,8 +367,8 @@ off first:
 ### Not built yet (#132 follow-ups)
 
 Scanning each import (and blocking on fixable high or critical findings), signing, uploading a SIF instead of naming an
-image, archiving SIFs to Stash, deleting a project's images after it ends, Patchwork's base images, an admin page for
-imports, and the runner's host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
+image, archiving SIFs to Stash, deleting a project's images after it ends, Patchwork's base images, and the runner's
+host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 
 ## Admin review (`/admin/images`)
 
@@ -376,6 +377,13 @@ for the linux/amd64 image's config and stores what it said (`ImageInspection`): 
 directory, environment, labels, exposed ports, size, and the build history (each Dockerfile step as the image records
 it). Inspect a digest to see what a job ran; inspecting a tag shows what it points to now. A job's page shows its
 machine's digest, with an Inspect button for admins. Krater replaces the entrypoint with its bootstrap either way.
+
+The same page lists the imports (`krater.services.image_imports`), failed ones first: the project, the source image and
+digest, the state, the tries, the error, the SIF's size and sha256, the times, and the queued jobs that wait for it.
+**Try again** gives a failed import all its tries again, once however often it's clicked, and writes an `AuditEvent`
+(`image_import_retried`). The worker then builds it with no job waiting for it (`image_imports.retried_at`, until the
+import is ready or fails again). The button is there only while the project can run jobs and imports are on. The jobs that failed with
+the import stay failed. The page has no download: a SIF can hold a project's private data.
 
 Members' images are public only: Krater has no logins for their registries, so a private image can't be inspected,
 copied, or pulled by a machine.
