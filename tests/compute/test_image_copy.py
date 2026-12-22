@@ -559,6 +559,7 @@ def test_a_copy_waits_when_its_worker_isnt_guarded(db_session, member, project, 
     assert row.state == IMPORT_PENDING and row.attempts == 0 and not any(call[0] == "blob" for call in images.calls)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 def test_a_layer_that_a_killed_copy_left_on_the_disk_is_deleted(tmp_path) -> None:
     (tmp_path / "krater-copy-old").mkdir()
     with image_import.work_folder(str(tmp_path)):

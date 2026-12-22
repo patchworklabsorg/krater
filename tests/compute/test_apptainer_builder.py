@@ -11,6 +11,8 @@ import pytest
 from krater.compute import image_import
 from krater.compute.image_import import ApptainerBuilder, ImportFailed, ImportStopped, NotReady
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the import worker, its shell tool and its locks are Linux")
+
 PROXY = "http://egress-proxy:3128"
 SOURCE = "ubuntu@sha256:" + "a" * 64
 

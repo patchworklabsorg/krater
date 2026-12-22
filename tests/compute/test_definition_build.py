@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import hashlib
 import io
+import os
 import subprocess
 import urllib.error
 import uuid
@@ -1075,6 +1076,7 @@ def test_a_test_part_gives_way_to_the_real_upload(db_session, admin, approved, s
     assert build.state == BUILD_UPLOADED and store.multipart_uploads == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the script runs on Linux machines")
 def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -> None:
     (tmp_path / "krater.def").write_text("one")
     (tmp_path / "image.sif").write_bytes(SIF)
@@ -1091,6 +1093,7 @@ def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -
     assert calls == ["https://k/build/v1/definition"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the script runs on Linux machines")
 def test_the_script_points_to_the_page_when_the_end_of_an_upload_is_not_sure(monkeypatch, tmp_path) -> None:
     (tmp_path / "krater.def").write_text("one")
     (tmp_path / "image.sif").write_bytes(SIF)

@@ -562,6 +562,7 @@ def _tool(folder, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 def test_apptainer_gets_the_pinned_image_and_none_of_the_workers_secrets(tmp_path, monkeypatch) -> None:
     bin_dir, log = tmp_path / "bin", tmp_path / "log"
     bin_dir.mkdir()
@@ -580,6 +581,7 @@ def test_apptainer_gets_the_pinned_image_and_none_of_the_workers_secrets(tmp_pat
     assert (tmp_path / "out.sif").read_bytes() == b"SIF"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the import worker's locks and tools are Linux")
 def test_a_tool_that_fails_or_is_missing_says_so(tmp_path, monkeypatch) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

@@ -26,7 +26,6 @@ import ipaddress
 import json
 import os
 import platform
-import pwd
 import secrets
 import shutil
 import signal
@@ -161,6 +160,8 @@ def check_network(expected: str) -> None:
 
 def build(definition: str, sif: str) -> None:
     say(f"Building, for at most {BUILD_SECONDS // 3600} hours")
+    import pwd  # Linux only: here, so that Krater and its tests also start on Windows
+
     user = pwd.getpwnam(USER)
     for name in ("cache", "tmp"):
         os.mkdir(f"{WORK}/{name}", 0o700)

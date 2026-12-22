@@ -25,6 +25,8 @@ from krater.compute.image_scanner import (
 from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, layer, manifest_of, sif, tar
 from tests.compute.test_scheduler import NOW
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the scans' tools and disk checks are Linux")
+
 PROXY = "http://egress-proxy:3128"
 
 

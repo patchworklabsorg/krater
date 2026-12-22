@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import os
 from dataclasses import replace
 from datetime import timedelta
 
@@ -29,6 +30,8 @@ from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
 from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_scheduler import NOW, _instance, _runner_starts
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the scans' tools and disk checks are Linux")
 
 HOST = "https://krater.example.org"
 SECRET_FOUND = {"type": "private-key", "title": "Asymmetric Private Key", "path": "/app/id_key"}
