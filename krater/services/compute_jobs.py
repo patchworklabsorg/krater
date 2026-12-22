@@ -709,7 +709,7 @@ def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
                 job_id=job.id,
                 instance_id=row.id,
                 kind="stop_requested",
-                message=row.stop_reason,
+                message=f"Stopping the box: {row.stop_reason}.",
                 payload={"by": str(actor.user.id)},
                 at=now,
             )

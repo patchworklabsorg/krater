@@ -68,7 +68,7 @@
       {% if job.is_limit_order %}
         limit order at {{ job.max_microusd | rate }} (interruptible): starts at or under it, never pays more, and keeps
         its machine when outbid
-      {% else %}
+      {%- else %}
         starts at or under {{ job.target_microusd | rate }}, never above {{ job.max_microusd | rate }}
         ({{ "interruptible" if job.interruptible else "on demand" }}){% if job.on_outbid.value == "hold" %}, keeps its
         machine when outbid{% endif %}
@@ -171,7 +171,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">Nothing yet. The output appears here within a minute of the command starting.</p>
+    <p class="muted">{% if not job.is_active %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -281,9 +281,8 @@
   <h2>Files</h2>
   <p class="muted">
     What the job saved in <code>$KRATER_OUTPUT_DIR</code> (uploaded when the command exits) and
-    <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit)
-, and its output logs. A link works for 15 minutes
-    after you click it. From a terminal: <code>krater download {{ job.id }}</code>.
+    <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
+    and its output logs. A link works for 15 minutes after you click it. From a terminal: <code>krater download {{ job.id }}</code>.
   </p>
   {% if files %}
     <div class="table-scroll">

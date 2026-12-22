@@ -624,6 +624,31 @@ def test_an_active_job_left_without_a_machine_is_requeued(db_session, member, pr
     assert _instance(db_session, job).attempt == 2
 
 
+@pytest.mark.parametrize(
+    ("reason", "said"),
+    [
+        (scheduler.MOVED_BY_MEMBER, "Moved, as asked."),
+        (scheduler.ENDED_BY_PROVIDER, "Vast.ai ended its machine."),
+        (scheduler.HALTED, "Its machine was stopped with all compute."),
+        ("paused for 30 minutes", "Moved: paused too long."),
+    ],
+)
+def test_a_requeued_job_says_why_it_lost_its_machine(
+    db_session, member, project, client, fake, monkeypatch, reason, said
+) -> None:  # noqa: F811
+    """Every one of them used to say "paused too long"."""
+    job, row = _running_job(db_session, member, project, client, fake)
+    if reason.startswith("paused"):
+        job.state = ComputeJobState.PAUSED
+    row.destroy_requested_at, row.destroy_reason = NOW + timedelta(minutes=6), reason
+    db_session.commit()
+    monkeypatch.setattr(scheduler.Scheduler, "start_step", lambda self: None)  # it would write its own reason
+
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+
+    assert job.state is ComputeJobState.QUEUED and job.state_reason.startswith(said)
+
+
 def test_a_paused_job_that_resumes_runs_again(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")

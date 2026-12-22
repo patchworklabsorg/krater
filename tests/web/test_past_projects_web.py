@@ -5,9 +5,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from krater.models import PastProject, User
 from krater.services import past_projects
 from krater.storage import get_object_store
 from krater.weave import StubWeaveClient
@@ -136,6 +138,14 @@ def test_images_upload_show_once_published_and_go_with_the_entry(client, login_a
     assert client.get(path, follow_redirects=False).status_code == 307  # the admin's own preview shows it
     client.cookies.clear()
     assert client.get(path, follow_redirects=False).status_code == 404
+
+    # A member previews the images of the entry they added, and no one else's.
+    login_as(MEMBER_SUB)
+    assert client.get(path, follow_redirects=False).status_code == 404
+    member = db_session.scalar(sa.select(User).where(User.weave_sub == MEMBER_SUB))
+    db_session.execute(sa.update(PastProject).values(created_by_id=member.id))
+    db_session.commit()
+    assert client.get(path, follow_redirects=False).status_code == 307
 
     login_as(ADMIN_SUB)
     _post(client, entry, entry, **write_up, form_action="publish")

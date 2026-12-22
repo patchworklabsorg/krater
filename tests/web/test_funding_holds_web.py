@@ -76,7 +76,7 @@ def test_a_reviewer_can_approve_as_awaiting_funding(client: TestClient, login_as
     project = submitted_project(member)
     login_as(REVIEWER_SUB)
     page = client.get(f"/projects/{project.id}").text
-    assert "approve as awaiting funding" in page
+    assert "No, awaiting funding" in page
 
     response = _post(
         client,

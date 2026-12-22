@@ -151,14 +151,16 @@ def past_project_image(
     user: Annotated[User | None, Depends(current_user)],
 ):
     """An image a past project's write-up shows: a redirect to a short-lived storage URL, for anyone once it's
-    published and for admins before (their preview). Anything else is a 404, as `project_image` answers."""
+    published, and before that for admins and whoever added it (their preview). Anything else is a 404, as
+    `project_image` answers."""
     past = past_projects.find(db_session, past_id)
     key = screenshots.find_image_key(past, name)
     if past is None or key is None:
         raise NotFound("No such image.")
     if past.published_at is None:
         try:
-            allowed = user is not None and user_service.authorize(db_session, weave_client, user, fresh=False).is_admin
+            actor = user_service.authorize(db_session, weave_client, user, fresh=False) if user is not None else None
+            allowed = actor is not None and (actor.is_admin or past.created_by_id == actor.user.id)
         except (NotAMember, WeaveUnavailableError):
             allowed = False
         if not allowed:

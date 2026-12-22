@@ -12,6 +12,7 @@ import time
 import uuid
 from urllib.parse import urlencode
 
+import pytest
 from fastapi.testclient import TestClient
 
 import krater.web.routers.slack_interactions as route_module
@@ -126,3 +127,21 @@ def test_reject_modal_submission_defers_the_reject_with_its_reason(client: TestC
         "reason": "Needs work.",
         "response_url": "https://hooks.slack.example/response/2",
     }
+
+
+def test_a_reject_that_cant_go_through_keeps_the_modal_open_and_says_why(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "slack_signing_secret", SECRET)
+    monkeypatch.setattr(route_module.slack_process_reject, "defer", lambda **kwargs: pytest.fail("deferred"))
+    view = slack_reviews.reject_modal_view(revision_id=str(uuid.uuid4()), response_url="https://hooks.slack.example/r")
+
+    def submit(value: str, **changes) -> dict:
+        state = {"values": {"reason_block": {"reason_input": {"type": "plain_text_input", "value": value}}}}
+        payload = {"type": "view_submission", "user": {"id": "U_REVIEWER"}, "view": view | {"state": state} | changes}
+        response = _post(client, payload)
+        assert response.status_code == 200
+        return response.json()
+
+    blank = submit("   ")
+    assert blank["response_action"] == "errors" and "Say why" in blank["errors"]["reason_block"]
+    lost = submit("Needs work.", private_metadata="")
+    assert "review page" in lost["errors"]["reason_block"]

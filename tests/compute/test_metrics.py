@@ -325,3 +325,16 @@ def test_a_network_chart_shades_the_runners_part() -> None:
 
     assert shaded.count('class="chart__part"') == 1
     assert "chart__part" not in plain
+
+
+def test_a_gpu_name_is_kept_as_plain_text(machine, db_session) -> None:  # noqa: F811
+    """The job's own code can choose it. A NUL would fail the whole batch, sent again for good."""
+    job, row, _ = machine
+    gpus = [{"index": 0, "name": "=RTX\x00 40\ud80090\n"}, {"index": 1, "name": 7}]
+    metrics.record(db_session, row, {"boot": "b", "records": [_record(1, gpus=gpus)]}, now=datetime.now(UTC))
+    db_session.expire_all()
+
+    (stored,) = metrics.for_job(db_session, job)
+    assert [gpu.get("name") for gpu in stored.gpus] == ["=RTX 4090", None]
+    name = metrics.CSV_COLUMNS.index("gpu_name")
+    assert metrics.csv_rows([stored])[0][name] == "'=RTX 4090"  # not a formula in a spreadsheet

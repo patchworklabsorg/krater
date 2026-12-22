@@ -8,8 +8,8 @@
   <div class="field">
     <label for="{{ field_id }}">Fund it now?</label>
     <select id="{{ field_id }}" name="funding_hold">
-      <option value="">Yes: add the budget once the team is verified</option>
-      {% for value, label in funding_hold_choices %}<option value="{{ value }}">No: approve as {{ label | lower }}</option>{% endfor %}
+      <option value="">Yes, once the team is verified</option>
+      {% for value, label in funding_hold_choices %}<option value="{{ value }}">No, {{ label | lower }}</option>{% endfor %}
     </select>
     <p class="field-hint">A hold approves it but keeps its budget and compute back until an admin clears the hold.</p>
     {% if error_form == form and errors.funding_hold %}<p class="field-error">{{ errors.funding_hold }}</p>{% endif %}
@@ -62,6 +62,8 @@
   {% endif %}
 </div>
 
+{# Before an approval there is no budget: three $0.00 tiles would only look like something went wrong. #}
+{% if summary.ceiling_cents or summary.spend_cents or project.status.value in ("approved", "completed") or (partner_usage and partner_usage.used) %}
 <dl class="stats">
   <div class="stat stat--accent"><dt>Budget</dt>
 <dd>{{ summary.ceiling_cents | dollars }}</dd></div>
@@ -75,6 +77,7 @@
     </div>
   {% endif %}
 </dl>
+{% endif %}
 
 {% if demographics_error %}
   <div class="demographics-banner" role="alert">

@@ -98,6 +98,7 @@ _NEXT_STEPS = {
     ProjectStatus.DRAFT: "Not submitted yet: it goes to reviewers once you submit it.",
     ProjectStatus.PENDING_REVIEW: "With the reviewers. They ask questions in the project's Slack channel.",
     ProjectStatus.CHANGES_REQUESTED: "A reviewer asked for changes: open it to read why, then submit it again.",
+    ProjectStatus.APPROVED: "Approved: open it to run jobs and post updates.",
     ProjectStatus.PENDING_COMPLETION_REVIEW: "Reviewers are reading your write-up.",
     ProjectStatus.COMPLETION_CHANGES_REQUESTED: "A reviewer asked for changes to your write-up: open it to read why.",
 }
@@ -112,6 +113,8 @@ def _next_step(project: Project) -> str | None:
             return f"You have an unfinished {name} draft: open it to finish or discard it."
         if current.kind is RevisionKind.AMENDMENT and current.outcome is RevisionOutcome.PENDING:
             return f"Your {'top-up request' if current.topup else 'amendment'} is with the reviewers."
+    if project.status is ProjectStatus.APPROVED and project.funding_hold is not None:
+        return "Approved, but its budget and compute wait until an admin clears the hold."
     return _NEXT_STEPS.get(project.status)
 
 

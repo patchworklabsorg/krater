@@ -147,8 +147,8 @@ When you grant less, the team asks for the rest later with a top-up or an amendm
 Approve a project before Patchwork can pay for it with **Fund it now?** on the web approve form:
 
 - **Yes:** the budget is added once the team is verified (the usual case);
-- **No: approve as awaiting funding**: the money isn't there yet;
-- **No: approve as awaiting 3rd party review**: a funder has to review it first.
+- **No, awaiting funding**: the money isn't there yet;
+- **No, awaiting 3rd party review**: a funder has to review it first.
 
 While a hold is set, the project is approved and reads *Approved · awaiting funding* (or *· awaiting 3rd party
 review*). Every grant is held, nothing reaches the ledger or Quilt, and no compute starts. Machines already running

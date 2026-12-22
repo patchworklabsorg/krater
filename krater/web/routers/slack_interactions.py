@@ -23,6 +23,7 @@ from typing import Annotated
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 
 from krater.config import Settings, get_settings
 from krater.services import slack_reviews
@@ -108,12 +109,21 @@ def _handle_view_submission(payload: dict) -> Response:
     revision_id = metadata.get("revision_id")
     response_url = metadata.get("response_url")
 
-    if revision_id and response_url and slack_user_id:
-        slack_process_reject.defer(
-            revision_id=revision_id, slack_user_id=slack_user_id, reason=reason, response_url=response_url
-        )
+    if not reason:
+        return _modal_error("Say why, so the team knows what to change.")
+    if not (revision_id and response_url and slack_user_id):
+        # Closing the modal would look like a rejection that went through.
+        return _modal_error("Krater couldn't tell which proposal this is. Reject it on Krater's review page instead.")
+    slack_process_reject.defer(
+        revision_id=revision_id, slack_user_id=slack_user_id, reason=reason, response_url=response_url
+    )
     # An empty JSON body tells Slack the submission succeeded and closes the modal.
     return Response(content="{}", media_type="application/json", status_code=status.HTTP_200_OK)
+
+
+def _modal_error(message: str) -> Response:
+    """Keep the reject modal open, with `message` under its reason field."""
+    return JSONResponse({"response_action": "errors", "errors": {slack_reviews.REJECT_REASON_BLOCK_ID: message}})
 
 
 __all__ = ["router"]
