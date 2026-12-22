@@ -40,6 +40,7 @@ from krater.lambda_cloud.types import (
     launch_body,
     parse_offer_id,
 )
+from krater.net_retry import LookupRetry
 from krater.providers import gpus
 from krater.providers.money import usd_to_microusd
 from krater.providers.types import SEARCH_RESULT_CAP, Charge, Offer, OfferQuery, SearchQuota
@@ -80,6 +81,7 @@ class LambdaClient:
         self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
         self._clock = clock
         self._sleep = sleep
+        self._retry = LookupRetry("Lambda", sleep=lambda seconds: self._sleep(seconds))
         self._last_launch: float | None = None
         self._catalog_seconds = catalog_seconds
         self._catalog: tuple[float, list[InstanceType]] | None = None
@@ -159,12 +161,13 @@ class LambdaClient:
             wait = LAUNCH_GAP - (self._clock() - self._last_launch)
             if wait > 0:
                 self._sleep(wait)  # Lambda takes one launch every 12 seconds
-        self._last_launch = self._clock()
         try:
             data = self._request("POST", "/api/v1/instance-operations/launch", json=body)
         except LambdaRateLimitedError as exc:
             # Lambda launched nothing: refuse, so the scheduler requeues the job rather than looking for a machine.
             raise LambdaRequestFailedError(str(exc), status_code=429, error="global/rate-limited") from exc
+        finally:
+            self._last_launch = self._clock()  # not before the request: it may wait for a DNS lookup first
         ids = data.get("instance_ids") if isinstance(data, dict) else None
         if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str):
             # Lambda took the launch: the next pass finds the machine by its label.
@@ -243,12 +246,14 @@ class LambdaClient:
         """One call; the answer's `data`."""
         what = f"{method} {path}"
         try:
-            response = self._http.request(
-                method,
-                f"{self._base_url}{path}",
-                json=json,
-                headers={"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"},
-                follow_redirects=False,
+            response = self._retry(
+                lambda: self._http.request(
+                    method,
+                    f"{self._base_url}{path}",
+                    json=json,
+                    headers={"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"},
+                    follow_redirects=False,
+                )
             )
         except httpx.TimeoutException as exc:
             raise LambdaUnavailableError(f"Lambda timed out on {what}") from exc

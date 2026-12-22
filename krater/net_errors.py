@@ -30,7 +30,8 @@ NO_ROUTE = "This server has no route to the internet (network unreachable): its 
 OWN_NETWORK_DOWN = (DNS_FAILED, NO_ROUTE)
 
 
-def _chain(exc: BaseException) -> list[BaseException]:
+def chain(exc: BaseException) -> list[BaseException]:
+    """`exc` and what caused it, down to the root."""
     seen: list[BaseException] = []
     current: BaseException | None = exc
     while current is not None and len(seen) < _MAX_DEPTH and all(current is not e for e in seen):
@@ -45,8 +46,8 @@ def _eai(name: str) -> int | None:
 
 def hint(exc: BaseException) -> str | None:
     """A plain-English cause of a network failure anywhere in `exc`'s chain, or `None` when it wasn't one."""
-    chain = _chain(exc)
-    for link in reversed(chain):  # the root first: it is the most specific
+    links = chain(exc)
+    for link in reversed(links):  # the root first: it is the most specific
         if isinstance(link, socket.gaierror):
             if link.errno is not None and link.errno == _eai("EAI_NONAME"):
                 return "DNS says the host name doesn't exist (or this server's DNS servers can't find it)."
@@ -61,7 +62,7 @@ def hint(exc: BaseException) -> str | None:
             return NO_ROUTE
         if isinstance(link, OSError) and link.errno == errno.EHOSTUNREACH:
             return "No route to the host: the network between this server and the service is down."
-    for link in chain:
+    for link in links:
         if isinstance(link, httpx.ConnectTimeout):
             return (
                 "Nothing answered while connecting: the network between this server and the service is down or "
@@ -80,8 +81,8 @@ def describe(exc: BaseException, *, limit: int = 1000) -> str:
     """`Type: message` for `exc`, then the root cause's own text when the message leaves it out ("could not reach
     Vast ...: ConnectError" says nothing of DNS), then `hint`."""
     text = f"{type(exc).__name__}: {exc}"
-    chain = _chain(exc)
-    root = chain[-1]
+    links = chain(exc)
+    root = links[-1]
     root_text = str(root)
     if root is not exc and root_text and root_text not in text:
         text += f" ({type(root).__name__}: {root_text})"
