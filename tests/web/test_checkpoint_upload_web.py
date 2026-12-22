@@ -117,6 +117,10 @@ def test_the_job_page_says_how_often_it_uploads(client: TestClient, login_as, pr
     form = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
     assert 'name="checkpoint_upload_minutes" placeholder="10" value="2"' in form
 
+    job.checkpoint_upload_minutes = 1
+    db_session.commit()
+    assert "go up every minute, and when" in client.get(f"/projects/{project.id}/compute/{job.id}").text
+
 
 def test_the_job_page_names_the_default(client: TestClient, login_as, project, db_session) -> None:
     member = login_as(MEMBER_SUB)

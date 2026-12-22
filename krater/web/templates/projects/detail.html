@@ -601,7 +601,7 @@
   </div>
   {% if can_withdraw %}
     <form method="post" action="/projects/{{ project.id }}/withdraw" class="form--inline"
-          data-confirm="Withdraw this project? It ends for good: running jobs stop, unspent budget goes back, and it can't be reopened.">
+          data-confirm="{% if project.status.value == 'draft' %}Withdraw this draft? It ends for good: it can't be edited or submitted afterwards. Its text stays here to read.{% else %}Withdraw this project? It ends for good: running jobs stop, unspent budget goes back, and it can't be reopened.{% endif %}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="button button--danger button--small">Withdraw project</button>
     </form>

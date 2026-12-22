@@ -2607,8 +2607,8 @@ class Scheduler:
                 margin_percent=self._bid_margin(policy),
                 transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
             )
-            kind = "bid" if rental_type == "bid" else "on-demand"
-            job.state_reason = f"Waiting for a {kind} offer at or under {_dollars(limit)}" + (
+            kind = "a bid" if rental_type == "bid" else "an on-demand"
+            job.state_reason = f"Waiting for {kind} offer at or under {_dollars(limit)}" + (
                 f" (cheapest now {_dollars(low)})." if low is not None else " (none right now; see the price history)."
             )
             return False
