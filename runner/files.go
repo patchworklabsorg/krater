@@ -256,9 +256,6 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	stamps := map[string]fileStamp{}
 	still := map[string]fileStamp{} // of `uploaded`, what is still there
 	walkErr := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -297,6 +294,9 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	if s.Files != nil {
 		s.uploaded = still // a job could otherwise fill the runner's memory with names it used once
+	}
+	if len(names) > 0 && ctx.Err() != nil { // with nothing left to save, a cut-off changes nothing
+		return 0, ctx.Err()
 	}
 	sort.Strings(names)
 	todo := make([]pendingUpload, 0, len(names))
