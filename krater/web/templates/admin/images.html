@@ -21,6 +21,11 @@
       machines with. Inspecting one asks its registry for its config and build history (the Dockerfile steps).
     </p>
   </div>
+  <nav class="page-actions" aria-label="On this page">
+    <a class="button" href="#imports">Imports</a>
+    {% if scans_on %}<a class="button" href="#scans">Scans</a>{% endif %}
+    <a class="button" href="#images-used">Images members use</a>
+  </nav>
 </div>
 
 <section class="card" aria-labelledby="inspect-any">
@@ -113,13 +118,14 @@
       {% for scan, project, can_allow, found in scans %}
         <section class="card" id="scan-{{ scan.id }}">
           <div class="card-head">
-            <h3><code class="break">{{ scan.digest }}</code></h3>
+            <h3><code class="break">{{ scan_names.get(scan.id, scan.digest) }}</code></h3>
             {% if scan.blocked %}<span class="badge badge--bad">Blocked</span>
             {% elif scan.scanned_at %}<span class="badge badge--good">Jobs may run</span>
             {% else %}<span class="badge badge--info">Not scanned yet</span>{% endif %}
           </div>
           <dl class="details">
             <dt>Project</dt><dd><a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a></dd>
+            {% if scan.id in scan_names %}<dt>Digest</dt><dd><code class="break">{{ scan.digest }}</code></dd>{% endif %}
             {% if scan.scanned_at %}<dt>Scanned</dt><dd>{{ scan.scanned_at | when }}, with {{ scan.scanner }}</dd>{% endif %}
             {% if scan.attempts %}<dt>Failed tries since</dt><dd>{{ scan.attempts }}</dd>{% endif %}
             {% if scan.error %}<dt>Last error</dt><dd>{{ scan.error }}</dd>{% endif %}

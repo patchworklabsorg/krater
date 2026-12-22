@@ -21,6 +21,7 @@ from krater.models import (
     ImageImport,
     ImageInspection,
     ImageScan,
+    SifUpload,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import FakeRegistry, HistoryStep, ImageDetails, get_registry
@@ -334,6 +335,24 @@ def test_the_pages_show_what_a_scan_found_as_text(client, login_as, job, scan, m
     assert "Image scan" in page and "/allow" not in page
     monkeypatch.setattr(get_settings(), "compute_image_scans", False)
     assert "Image scan" not in client.get(job_page).text
+
+
+def test_a_scan_names_its_image(client, login_as, job, scan, db_session) -> None:
+    other = ImageScan(project_id=job.project_id, digest="sha256:other", created_at=scan.created_at)
+    own = ImageScan(project_id=job.project_id, digest=f"sha256:{'a' * 64}", created_at=scan.created_at)
+    db_session.add_all([other, own])
+    db_session.add(
+        SifUpload(
+            project_id=job.project_id, name="lab.sif", uploaded_by_id=login_as(MEMBER_SUB).id, sif_sha256="a" * 64,
+            created_at=scan.created_at, expires_at=scan.created_at,
+        )
+    )  # fmt: skip
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/images").text
+    for row, title in ((scan, IMAGE), (other, "sha256:other"), (own, "lab.sif")):
+        card = page.split(f'id="scan-{row.id}"')[1].split("</section>")[0]
+        assert f'<h3><code class="break">{title}</code></h3>' in card and row.digest in card
+    assert "1 stops jobs." in page
 
 
 def test_with_scans_off_there_is_no_section_and_no_query(client, login_as, scan, db_session, monkeypatch) -> None:
