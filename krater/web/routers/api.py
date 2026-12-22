@@ -23,7 +23,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import runner_api
+from krater.compute import runner_api, sif_upload
+from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeEscalation, ComputeEvent, ComputeJob, ComputeJobKind, ComputeOutbid, Project, User
@@ -59,9 +60,10 @@ from krater.services.errors import (
     ValidationFailed,
 )
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
-from krater.storage import StorageError, get_compute_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
+from krater.web.routers import sifs
 from krater.worker.app import slack_post_project_update
 
 router = APIRouter(prefix="/api/v1")
@@ -276,6 +278,8 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
     }
     if job.definition_build is not None:
         body.update(image=None, definition=str(job.definition_build.definition_id))
+    if job.sif_upload_id is not None:
+        body.update(image=None, sif=str(job.sif_upload_id))
     if job.smoke_minutes:
         body["smoke_minutes"] = job.smoke_minutes
     if job.checkpoint_upload_minutes:
@@ -331,6 +335,7 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         name=str(body.get("name", "")),
         image=str(body.get("image") or "").strip(),
         definition_id=_definition(body, session, project),
+        sif_id=_sif(body, session, project),
         command=command or None,
         kind=ComputeJobKind.BOX if body.get("kind") == "box" else ComputeJobKind.JOB,
         gpu_names=tuple(gpus),
@@ -373,6 +378,18 @@ def _definition(body: dict, session: Session | None, project: Project | None) ->
         return uuid.UUID(value)
     except (ValueError, TypeError, AttributeError):
         raise ValidationFailed({"definition": "Give a definition file's version number or id."}) from None
+
+
+def _sif(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+    """The uploaded SIF a submit names: its id, or the name of a ready one of `project`."""
+    ref = body.get("sif")
+    if ref is None:
+        return None
+    if body.get("image") or body.get("definition") is not None:
+        raise ValidationFailed({"sif": "Give one of an image, a definition file and an uploaded SIF."})
+    if not isinstance(ref, str) or session is None or project is None:
+        raise ValidationFailed({"sif": "Give an uploaded SIF's name or id."})
+    return sif_upload.find(session, project, ref)
 
 
 def _provider(body: dict) -> str | None:
@@ -1019,6 +1036,94 @@ def submit_definition(project_id: uuid.UUID, body: ApiBody, actor: Me, db_sessio
     db_session.commit()
     url = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/definitions/{definition.id}"
     return {**_definition_json(definition), "url": url}
+
+
+# -- SIFs that the team uploads (`krater.compute.sif_upload`) -------------------------------------------------------
+
+
+def _sif_refused(session: Session, exc: DomainError | StorageError) -> JSONResponse:
+    session.rollback()
+    if isinstance(exc, StorageError):
+        return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    if isinstance(exc, ValidationFailed):
+        return _error(422, "Check the upload.", fields=exc.errors)
+    return _error(403 if isinstance(exc, NotAllowed) else 409, exc.message)
+
+
+@router.get("/projects/{project_id}/sifs")
+def list_sifs(project_id: uuid.UUID, actor: Me, db_session: Db):
+    """The project's uploaded SIFs, and why it can't use any now (`off`, null when it can)."""
+    project = _project(db_session, actor, project_id)
+    return {
+        "off": sif_upload.why_off(db_session, project.id, get_settings()),
+        "sifs": [sifs.upload_json(each) for each in sif_upload.for_project(db_session, project)],
+    }
+
+
+@router.post("/projects/{project_id}/sifs", status_code=201)
+def begin_sif_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
+    """Start an upload of `size` bytes as `name`: a presigned PUT address for each part of `part_bytes`."""
+    project = _project(db_session, actor, project_id)
+    name, size = (body or {}).get("name"), (body or {}).get("size")
+    if not isinstance(name, str) or not isinstance(size, int) or isinstance(size, bool):
+        return _error(400, "Send a JSON object with name and size.")
+    try:
+        begun = sif_upload.begin(
+            db_session,
+            actor,
+            project=project,
+            name=name,
+            size=size,
+            store=get_job_image_store(),
+            files=get_compute_store(),
+            room=room_for(get_settings()),
+            now=datetime.now(UTC),
+        )
+    except (DomainError, StorageError) as exc:
+        return _sif_refused(db_session, exc)
+    return sifs.begun_json(begun)
+
+
+@router.get("/projects/{project_id}/sifs/{sif_id}")
+def show_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: Db):
+    project = _project(db_session, actor, project_id)
+    return sifs.upload_json(sif_upload.get(db_session, project, sif_id))
+
+
+@router.post("/projects/{project_id}/sifs/{sif_id}/complete")
+def complete_sif_upload(project_id: uuid.UUID, sif_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
+    """Every part is sent: their `etags`, in order, and optionally the file's `sha256`, for Krater to compare."""
+    project = _project(db_session, actor, project_id)
+    upload = sif_upload.get(db_session, project, sif_id)
+    body = body or {}
+    try:
+        sif_upload.complete(
+            db_session,
+            actor,
+            upload=upload,
+            etags=body.get("etags"),
+            said_sha256=body.get("sha256"),
+            store=get_job_image_store(),
+            now=datetime.now(UTC),
+        )
+    except (DomainError, StorageError) as exc:
+        return _sif_refused(db_session, exc)
+    db_session.commit()
+    return sifs.upload_json(upload)
+
+
+@router.delete("/projects/{project_id}/sifs/{sif_id}")
+def delete_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: Db, unfinished: bool = False):
+    """Delete it. With `unfinished=true` only if it isn't complete, for a client that gave up; the answer says what it
+    is now."""
+    project = _project(db_session, actor, project_id)
+    upload = sif_upload.get(db_session, project, sif_id)
+    try:
+        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished)
+    except DomainError as exc:
+        return _sif_refused(db_session, exc)
+    db_session.commit()
+    return sifs.upload_json(upload) if unfinished else {"ok": True}
 
 
 @router.get("/projects/{project_id}/secrets")

@@ -14,6 +14,7 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
 - [The admin page](#the-admin-page)
 - [Admin overrides](#admin-overrides)
 - [Compute settings](#compute-settings)
+- [Allow uploaded SIFs](#allow-uploaded-sifs)
 - [Watching compute](#watching-compute)
 - [Funders](#funders)
 - [Alerts](#alerts)
@@ -197,8 +198,8 @@ to those teams, off until you turn it on there), **Live compute** (`/admin/live`
 **Images** (`/admin/images`), the funder page (a button at the top of `/admin`) and **Compute settings**
 (`/admin/compute`).
 
-**Images** lists every image members used, except definition files, and can inspect one. Above that list are the
-**Imports**: the Apptainer files that Krater builds from job images, each with its state, its error and the jobs that
+**Images** lists every image members used, except definition files and uploaded SIFs, and can inspect
+one. Above that list are the **Imports**: the Apptainer files that Krater builds from job images, each with its state, its error and the jobs that
 wait for it. You can show one state only. **Try again** builds a failed import again, and is audited. The button is there
 only while imports are on and the project can run jobs. Jobs that failed with the import stay failed, so their team must
 submit them again.
@@ -306,6 +307,25 @@ For an approved [definition file](compute-jobs.md#definition-files) of an approv
 If the script says the network rules changed, it uploaded nothing. Delete the VM, revoke the approval and tell the
 other admins. Never build on your own computer, on Krater's server or on partner compute: the file's author decides what
 runs. The reasons are in [definition-files.md](../compute/definition-files.md).
+
+## Allow uploaded SIFs
+
+A team can ask to run a [SIF file that it built itself](compute-jobs.md#uploaded-sifs). Nobody reviews that file, unlike a
+definition file. Krater checks its format and scans it for private keys and known vulnerabilities, and the job runs in
+the same sandbox as every other job. It is off for every project until an admin allows it.
+
+**Don't allow it for any project until the proxy in front of the storage for images is set up for it.** The steps and a
+check are in [storage.md](../dev/storage.md#the-store-for-job-images).
+
+1. Open **Compute settings for this project** on the project's Admin card, and go to **Uploaded SIFs**. If it says that
+   image scans are off, no uploaded SIF can run, whatever you choose.
+2. Ask yourself if you trust this team to run software that nobody read, and if a definition file would do.
+3. Give a reason and press **Allow uploaded SIFs**. It is audited. An admin on the project's team can't allow it.
+
+**Stop uploaded SIFs** takes it back, also with a reason; an admin on the team can do that. Queued jobs on such a file
+fail, except those that wait for a funding hold or for the team's verification: they fail when that wait is over.
+Running jobs go on: cancel them on their pages if they must end. The files stay until the team deletes them, or go with
+the finished project's other files. The rules are in [sif-uploads.md](../compute/sif-uploads.md).
 
 ## Watching compute
 

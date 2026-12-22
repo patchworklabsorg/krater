@@ -41,6 +41,19 @@ def test_csp_includes_the_s3_public_origin(client: TestClient, monkeypatch) -> N
     assert "form-action 'self' http://storage.example.com:8333" in csp
 
 
+def test_csp_lets_the_browser_upload_to_the_image_store_only_with_scans_on(client: TestClient, monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "compute_mode", "vast")
+    monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
+    monkeypatch.setattr(settings, "compute_image_s3_public_endpoint_url", "https://images.example.com/")
+    assert "images.example.com" not in client.get("/").headers["Content-Security-Policy"]
+
+    monkeypatch.setattr(settings, "compute_image_scans", True)
+    csp = client.get("/").headers["Content-Security-Policy"]
+    assert "connect-src 'self' https://files.example.com https://images.example.com;" in csp
+    assert csp.count("images.example.com") == 1  # to connect to, and nothing else
+
+
 def test_csp_falls_back_to_self_only_without_a_configured_s3_origin(client: TestClient, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "s3_public_endpoint_url", "")
 

@@ -14,13 +14,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import search_quota
+from krater.compute import search_quota, sif_upload
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.config import get_settings
 from krater.db import get_session
@@ -45,7 +45,7 @@ from krater.services import (
     provider_settings,
 )
 from krater.services.actor import Actor
-from krater.services.errors import InvalidState, NotFound, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash
@@ -503,6 +503,7 @@ def _project_page(
     reason="",
     status_code=200,
     provider_errors=None,
+    sif_errors=None,
 ):
     overrides = compute_settings.project_overrides(db_session, project)
     defaults = compute_settings.global_policy(db_session).values()
@@ -521,6 +522,9 @@ def _project_page(
             "enabled_providers": {info.name for info in providers.enabled(get_settings())},
             "allowed_providers": provider_settings.allowed_for(db_session, project),
             "provider_errors": provider_errors or {},
+            "sifs_allowed": sif_upload.allowed(db_session, project.id),
+            "sifs_possible": sif_upload.scans_on(get_settings()),
+            "sif_errors": sif_errors or {},
         },
         status_code=status_code,
     )
@@ -579,6 +583,31 @@ async def update_project_providers(
     db_session.commit()
     flash(request, "Providers for this project saved.", "success")
     return RedirectResponse(f"/admin/compute/projects/{project.id}#providers", status_code=303)
+
+
+@router.post("/admin/compute/projects/{project_id}/sifs", dependencies=[Depends(verify_csrf_token)])
+def update_project_sifs(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    allow: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """Allow the project to run SIFs that its team uploads, or stop it (`sif_upload.allow`)."""
+    project = _get_project(db_session, project_id)
+    try:
+        sif_upload.allow(db_session, actor, project, allow == "yes", reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _project_page(request, db_session, project, sif_errors=exc.errors, status_code=422)
+    except NotAllowed as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+    else:
+        db_session.commit()
+        flash(request, "Saved: uploaded SIFs are " + ("allowed." if allow == "yes" else "not allowed."), "success")
+    return RedirectResponse(f"/admin/compute/projects/{project.id}#sifs", status_code=303)
 
 
 __all__ = ["router"]

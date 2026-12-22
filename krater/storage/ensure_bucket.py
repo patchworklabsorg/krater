@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 from krater.config import get_settings
 from krater.storage import get_job_image_store
@@ -49,7 +50,12 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
     if settings.compute_image_s3_endpoint_url:
         # Images have storage of their own. While it's down only their jobs wait, so a deploy doesn't.
         try:
-            get_job_image_store().ensure_exists()
+            images = get_job_image_store()
+            images.ensure_exists()
+            if settings.compute_image_scans:
+                # Only then can a team upload a SIF from its browser (`krater.compute.sif_upload`).
+                portal = urlsplit(settings.base_url)
+                images.allow_uploads_from(f"{portal.scheme}://{portal.netloc}")
             logger.info("bucket %s is ready", settings.compute_image_s3_bucket)
         except StorageUnavailableError as exc:
             logger.warning("the storage for images isn't ready: %s", exc)

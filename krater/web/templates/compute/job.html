@@ -18,11 +18,15 @@
   <h2>{{ "Box" if job.kind.value == "box" else "Job" }}</h2>
   <dl class="details">
     <dt>Kind</dt><dd>{{ "Box (SSH workspace)" if job.kind.value == "box" else "Job" }}</dd>
-    <dt>{{ 'Runs' if job.definition_build else 'Image' }}</dt>
+    <dt>{{ 'Runs' if job.definition_build or job.sif_upload else 'Image' }}</dt>
     <dd>
       {% if job.definition_build %}
         <a href="/projects/{{ project.id }}/definitions/{{ job.definition_build.definition_id }}">{{ job.image }}</a>
         <div class="muted">built file sha256 <code class="break">{{ job.definition_build.sif_sha256 }}</code></div>
+      {% elif job.sif_upload %}
+        <a href="/projects/{{ project.id }}/sifs">Uploaded SIF</a> <span class="break">{{ job.sif_upload.name }}</span>
+        <div class="muted">sha256 <code class="break">{{ job.sif_upload.sif_sha256 }}</code></div>
+        <div class="muted">{{ sif_checks_skipped }}</div>
       {% else %}
         <code class="break">{{ job.image }}</code>
       {% endif %}

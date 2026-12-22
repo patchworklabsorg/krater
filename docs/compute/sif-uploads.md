@@ -13,6 +13,9 @@ A job names exactly one of: an image, a [definition file](definition-files.md), 
 - An admin's yes, for each project, with a reason. It is off by default. An admin on the project's team can only stop
   it. Each change is an `AuditEvent` (`sif_uploads_allowed`, `sif_uploads_stopped`).
 
+Keep uploads off for every project until the proxy in front of the store for job images is set up for them
+([storage.md](../dev/storage.md#the-store-for-job-images)).
+
 When uploads are stopped, queued jobs on an uploaded SIF fail on the next pass, and the team sees why. A job that waits
 for a funding hold, or for its team's verification, fails only when that wait is over. A job that has a machine goes on,
 but doesn't move to another. The files stay, count in the quota, and can still be deleted.
@@ -36,6 +39,32 @@ but doesn't move to another. The files stay, count in the quota, and can still b
 | Size of one file (`sif.MAX_BYTES`) | 20 GB, the same as for a SIF from a definition file |
 | Uploads of a project that aren't checked yet | 3 |
 | Time for one upload | 6 hours |
+
+## Sending a file
+
+The browser does it on the project's page for uploaded SIFs and on the job form. Over the API, with the project's id in
+`/api/v1/projects/{id}/sifs`:
+
+| Request | What it does |
+| --- | --- |
+| `GET …/sifs` | `sifs`: the uploads that aren't deleted, newest first. `off`: why the project can't use any now, or null |
+| `POST …/sifs` with `{"name", "size"}` | Starts one. The answer (201) has its `id`, `part_bytes` and `parts`, one address for each part |
+| `POST …/sifs/{sif}/complete` with `{"etags", "sha256"}` | Every part is sent. `etags` are in the order of the parts, `sha256` is optional. Sent again after a lost answer, it changes nothing |
+| `GET …/sifs/{sif}` | Its `state` (`uploading`, `uploaded`, `ready`, `failed` or `deleted`), `error`, `sha256` and `size_bytes` |
+| `DELETE …/sifs/{sif}` | Deletes it. Refused while an unfinished job uses it |
+| `DELETE …/sifs/{sif}?unfinished=true` | Deletes it only while its state is `uploading`. The answer is the upload as it is now |
+
+`uploaded` means that Krater has the whole file and hasn't checked it yet. A refused request has an `error`, and for a
+wrong field (422) also `fields`. A submit and an estimate take `"sif"`, an id or a name, and then no `image` and no
+`definition`.
+
+**A client that gives up uses `unfinished=true`.** It can't know whether its last `complete` still runs in Krater. Krater
+looks under the project's lock, so it never deletes a file that it has whole. The client then goes on if the state is
+`uploaded` or `ready`, and shows the `error` if it is `failed`. The browser does this. If Krater can't be asked, it keeps
+the upload and names its id.
+
+On the job form, a file is chosen from the moment the member picks it, and stays chosen when it is refused. So Krater
+refuses the job, and never runs it in the default image instead.
 
 ## Rules
 

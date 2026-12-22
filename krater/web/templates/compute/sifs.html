@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}Uploaded SIFs: {{ project.title or "Untitled proposal" }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
+    <h1>Uploaded SIFs</h1>
+    <p class="page-subtitle">
+      Apptainer files that the team built, for jobs on machines that run Apptainer. Krater checks and scans each one.
+      It can't make the checks that read an image from its registry.
+    </p>
+  </div>
+</div>
+
+{% if off %}<p class="notice notice--warn" role="status">{{ off }}</p>{% endif %}
+
+<section aria-labelledby="files">
+  <div class="section-head"><h2 id="files">Files</h2></div>
+  {% if uploads %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">File</th><th scope="col" class="num">Size</th><th scope="col">Uploaded</th>{% if on_team %}<th scope="col"><span class="visually-hidden">Delete</span></th>{% endif %}</tr></thead>
+        <tbody>
+          {% for each in uploads %}
+            <tr>
+              <td class="cell-title">
+                <span class="break">{{ each.name }}</span>
+                <span class="badge badge--sif-{{ each.state }}">{{ {"uploaded": "checking"}.get(each.state, each.state) }}</span>
+                {% if each.sif_sha256 %}<span class="cell-sub">sha256 <code class="break">{{ each.sif_sha256 }}</code></span>{% endif %}
+                {% if each.error %}<span class="cell-sub break">{{ each.error }}</span>{% endif %}
+              </td>
+              <td class="num nowrap">{% if each.sif_bytes or each.upload_bytes %}{{ (each.sif_bytes or each.upload_bytes) | filesize }}{% endif %}</td>
+              <td class="nowrap">{{ each.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+              {% if on_team %}
+                <td>
+                  <form method="post" action="/projects/{{ project.id }}/sifs/{{ each.id }}/delete" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="button button--small button--danger" aria-label="Delete {{ each.name }}">Delete</button>
+                  </form>
+                </td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted">A file that a job still uses can't be deleted.</p>
+  {% else %}
+    <div class="empty-state"><p class="empty-state__title">No uploaded SIFs yet.</p></div>
+  {% endif %}
+</section>
+
+{% if on_team and not off %}
+<section class="card form-card">
+  <h2>Upload a SIF</h2>
+  {% include "compute/_sif_upload.html" %}
+</section>
+<script src="/static/js/sif-upload.js" defer></script>
+{% endif %}
+{% endblock %}
