@@ -945,6 +945,11 @@ def test_a_machine_without_figures_says_so(client: TestClient, login_as, project
     assert "No figures yet" in page
     assert "metrics.csv" not in page
 
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.commit()
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert "No figures yet" not in page and "it ended before its machine sent any" in page
+
 
 def test_the_team_and_admins_download_the_machines_use_and_reviewers_dont(
     client: TestClient, login_as, project, db_session, store

@@ -904,6 +904,7 @@ def test_a_project_withdrawn_as_a_draft_offers_no_editing(
     member = login_as(MEMBER_SUB)
     project = create_project(member)
     detail = client.get(f"/projects/{project.id}")
+    assert "Withdraw this draft?" in detail.text and "running jobs stop" not in detail.text
     csrf = get_csrf_token(detail.text)
     client.post(f"/projects/{project.id}/withdraw", data={"csrf_token": csrf}, follow_redirects=False)
     db_session.refresh(project)

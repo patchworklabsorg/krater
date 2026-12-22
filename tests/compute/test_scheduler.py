@@ -325,6 +325,14 @@ def test_a_search_asks_only_for_offers_under_the_jobs_price(db_session, member, 
     assert job.state_reason == "Waiting for a bid offer at or under $0.0200/h (none right now; see the price history)."
 
 
+def test_a_waiting_on_demand_job_says_so(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job = _submit(db_session, member, project, interruptible=False, target_microusd=20_000, max_microusd=100_000)
+
+    _pass(db_session, client)
+
+    assert job.state_reason.startswith("Waiting for an on-demand offer at or under $0.0200/h")
+
+
 def test_an_on_demand_search_filters_on_the_full_price(db_session, member, project, client, fake) -> None:  # noqa: F811
     _submit(db_session, member, project, interruptible=False, target_microusd=90_000, max_microusd=100_000)
 
