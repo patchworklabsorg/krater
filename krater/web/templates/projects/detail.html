@@ -54,14 +54,11 @@
       <p class="page-subtitle project-link"><a href="{{ project.repo_url }}">{{ project.repo_url }}</a></p>
     {% endif %}
   </div>
-  {% if compute_on or definitions_on %}
-    <div class="page-actions">
+  {% if can_review or compute_on or definitions_on %}
+    <div class="page-actions{% if not (compute_on or definitions_on) %} only-one-column{% endif %}">
+      {% if can_review %}<a class="button only-one-column" href="#decision">Go to your decision</a>{% endif %}
       {% if definitions_on %}<a class="button" href="/projects/{{ project.id }}/definitions">Definition files</a>{% endif %}
       {% if compute_on %}<a class="button button--primary" href="/projects/{{ project.id }}/compute">Compute</a>{% endif %}
-    </div>
-  {% elif can_review %}
-    <div class="page-actions only-one-column">
-      <a class="button" href="#decision">Go to your decision</a>
     </div>
   {% endif %}
 </div>

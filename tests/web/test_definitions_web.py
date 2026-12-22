@@ -136,6 +136,15 @@ def test_nothing_is_there_while_the_setting_is_off(client: TestClient, login_as,
     assert "Definition files" not in client.get(base).text
 
 
+def test_a_reviewer_on_a_phone_gets_a_link_to_the_decision(client: TestClient, login_as, submitted_project) -> None:
+    waiting = submitted_project(login_as(MEMBER_SUB))
+    login_as(REVIEWER_SUB)
+    page = client.get(f"/projects/{waiting.id}").text
+    assert "Definition files</a>" in page and 'href="#decision">Go to your decision</a>' in page
+    login_as(MEMBER_SUB)
+    assert "Go to your decision" not in client.get(f"/projects/{waiting.id}").text
+
+
 def test_a_team_member_submits(client: TestClient, login_as, project, db_session) -> None:
     login_as(MEMBER_SUB)
     base = f"/projects/{project.id}/definitions"

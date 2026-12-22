@@ -657,7 +657,8 @@ img {
 }
 
 @media (min-width: 64rem) {
-  .only-one-column {
+  .only-one-column,
+  .button.only-one-column {
     display: none;
   }
 }
