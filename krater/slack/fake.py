@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 
+from krater.slack.errors import SlackChannelMissingError, SlackRequestFailedError
 from krater.slack.types import SlackUserInfo
 
 #: `PWLSLACKGUEST`'s `slack_id` in `krater/weave/stub_users.json`.
@@ -24,6 +25,8 @@ class FakeSlackClient:
         # channel_id -> {"name": str, "members": set[str], "archived": bool}
         self.channels: dict[str, dict] = {}
         self._channel_id_seq = itertools.count(1)
+        self._deleted_channel_ids: set[str] = set()
+
         # (channel_id, ts) -> {"blocks": list[dict], "text": str}
         self.messages: dict[tuple[str, str], dict] = {}
         self._ts_seq = itertools.count(1)
@@ -51,15 +54,16 @@ class FakeSlackClient:
     def invite_users(self, channel_id: str, slack_user_ids: list[str]) -> None:
         if not slack_user_ids:
             return
-        self.channels[channel_id]["members"].update(slack_user_ids)
+        self._channel("conversations.invite", channel_id)["members"].update(slack_user_ids)
 
     def remove_user(self, channel_id: str, slack_user_id: str) -> None:
-        self.channels[channel_id]["members"].discard(slack_user_id)
+        self._channel("conversations.kick", channel_id)["members"].discard(slack_user_id)
 
     def archive_channel(self, channel_id: str) -> None:
-        self.channels[channel_id]["archived"] = True
+        self._channel("conversations.archive", channel_id)["archived"] = True
 
     def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+        self._not_deleted("chat.postMessage", channel_id)
         ts = f"{next(self._ts_seq)}.000000"
         self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
         return ts
@@ -68,6 +72,9 @@ class FakeSlackClient:
         return self.post_message(channel_id, blocks=blocks, text=text)
 
     def update_message(self, channel_id: str, ts: str, *, blocks: list[dict], text: str) -> None:
+        self._not_deleted("chat.update", channel_id)
+        if (channel_id, ts) not in self.messages:
+            raise SlackRequestFailedError("chat.update failed: message_not_found")
         self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
 
     def open_view(self, trigger_id: str, view: dict) -> None:
@@ -84,7 +91,23 @@ class FakeSlackClient:
         # Unknown ids answer as a full, active member -- see module docstring.
         return SlackUserInfo(slack_id=slack_user_id, deleted=False, is_restricted=False, is_ultra_restricted=False)
 
+    def _channel(self, method: str, channel_id: str) -> dict:
+        channel = self.channels.get(channel_id)
+        if channel is None:
+            raise SlackChannelMissingError(f"{method} failed: channel_not_found")
+        return channel
+
+    def _not_deleted(self, method: str, channel_id: str) -> None:
+        # Only channels a test deleted: messages also go to the feed channel and to people, which aren't created here.
+        if channel_id in self._deleted_channel_ids:
+            raise SlackChannelMissingError(f"{method} failed: channel_not_found")
+
     # -- Test helpers ----------------------------------------------------------------------------------
+
+    def delete_channel(self, channel_id: str) -> None:
+        """Make Slack answer `channel_not_found` for a channel, as when someone deletes it by hand."""
+        del self.channels[channel_id]
+        self._deleted_channel_ids.add(channel_id)
 
     def set_user_info(
         self,

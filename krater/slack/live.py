@@ -19,7 +19,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from slack_sdk.webhook import WebhookClient
 
 from krater.config import Settings
-from krater.slack.errors import SlackRequestFailedError, SlackUnavailableError
+from krater.slack.errors import SlackChannelMissingError, SlackRequestFailedError, SlackUnavailableError
 from krater.slack.types import SlackUserInfo
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,12 @@ _SKIPPABLE_INVITE_ERRORS = _ALREADY_IN_CHANNEL_ERRORS | frozenset(
 _UNCLEAR_ERRORS = frozenset({"fatal_error", "internal_error", "request_timeout", "service_unavailable"})
 
 
+#: Slack's limit on a channel name's length.
+_MAX_CHANNEL_NAME_LENGTH = 80
+#: How many names `create_channel` tries (`name`, `name-2`, `name-3`) when a channel it can't see has the name.
+_CHANNEL_NAME_ATTEMPTS = 3
+
+
 def _slack_error_code(exc: SlackApiError) -> str | None:
     try:
         return exc.response.get("error")
@@ -55,7 +61,8 @@ def _request_failed(method: str, exc: SlackApiError) -> SlackRequestFailedError:
     code = error if error is not None and error.isidentifier() else None
     status = getattr(exc.response, "status_code", 200)
     refused = status < 500 and (status != 200 or code is not None) and code not in _UNCLEAR_ERRORS
-    return SlackRequestFailedError(f"{method} failed: {error or exc}", code=code, refused=refused)
+    kind = SlackChannelMissingError if code == "channel_not_found" else SlackRequestFailedError
+    return kind(f"{method} failed: {error or exc}", code=code, refused=refused)
 
 
 def _unavailable(method: str, exc: Exception) -> SlackUnavailableError:
@@ -87,17 +94,23 @@ class LiveSlackClient:
     # -- Channels --------------------------------------------------------------------------------------
 
     def create_channel(self, name: str) -> str:
-        try:
-            response = self._client.conversations_create(name=name, is_private=True)
-        except SlackApiError as exc:
-            if _slack_error_code(exc) == "name_taken":
-                existing = self._find_channel_by_name(name)
-                if existing is not None:
-                    return existing
-            raise _request_failed("conversations.create", exc) from exc
-        except SlackClientError as exc:
-            raise _unavailable("conversations.create", exc) from exc
-        return response["channel"]["id"]
+        for attempt in range(1, _CHANNEL_NAME_ATTEMPTS + 1):
+            candidate = name if attempt == 1 else f"{name[: _MAX_CHANNEL_NAME_LENGTH - 2]}-{attempt}"
+            try:
+                response = self._client.conversations_create(name=candidate, is_private=True)
+            except SlackApiError as exc:
+                if _slack_error_code(exc) == "name_taken":
+                    existing = self._find_channel_by_name(candidate)
+                    if existing is not None:
+                        return existing
+                    if attempt < _CHANNEL_NAME_ATTEMPTS:
+                        # A channel Krater can't see has the name: an archived one, or one its app was removed from.
+                        continue
+                raise _request_failed("conversations.create", exc) from exc
+            except SlackClientError as exc:
+                raise _unavailable("conversations.create", exc) from exc
+            return response["channel"]["id"]
+        raise AssertionError("unreachable: the last attempt returns or raises")
 
     def _find_channel_by_name(self, name: str) -> str | None:
         """Best-effort lookup for the `name_taken` case: someone (or a previous, half-finished attempt)

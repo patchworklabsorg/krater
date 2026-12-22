@@ -11,7 +11,7 @@ import pytest
 from slack_sdk.errors import SlackApiError, SlackRequestError
 
 from krater.config import Settings
-from krater.slack.errors import SlackRequestFailedError, SlackUnavailableError
+from krater.slack.errors import SlackChannelMissingError, SlackRequestFailedError, SlackUnavailableError
 from krater.slack.live import LiveSlackClient
 from tests.slack.fake_server import DROP, fake_slack_server
 
@@ -171,6 +171,37 @@ def test_someone_already_out_of_the_channel_or_slack_is_fine(code: str) -> None:
 def test_a_refused_kick_raises() -> None:
     with pytest.raises(SlackRequestFailedError):
         _client(_KickWebClient(_api_error("restricted_action"))).remove_user("C1", "U1")  # type: ignore[arg-type]
+
+
+def test_a_channel_that_is_gone_has_its_own_error() -> None:
+    with pytest.raises(SlackChannelMissingError):
+        _client(_InviteWebClient(_api_error("channel_not_found"))).invite_users("C1", ["U1"])
+
+
+class _TakenNamesWebClient:
+    """A workspace where `taken` channel names exist but Krater's app can't see those channels."""
+
+    def __init__(self, taken: set[str]) -> None:
+        self.taken = taken
+
+    def conversations_create(self, *, name: str, is_private: bool) -> dict:
+        if name in self.taken:
+            raise _api_error("name_taken")
+        return {"channel": {"id": f"C-{name}"}}
+
+    def conversations_list(self, **kwargs: Any) -> dict:
+        return {"channels": []}
+
+
+def test_a_name_held_by_a_channel_krater_cant_see_gets_a_number() -> None:
+    client = _client(_TakenNamesWebClient({"ganymede-rover"}))  # type: ignore[arg-type]
+    assert client.create_channel("ganymede-rover") == "C-ganymede-rover-2"
+
+
+def test_a_name_taken_every_time_still_raises() -> None:
+    client = _client(_TakenNamesWebClient({"rover", "rover-2", "rover-3"}))  # type: ignore[arg-type]
+    with pytest.raises(SlackRequestFailedError, match="name_taken"):
+        client.create_channel("rover")
 
 
 # -- A message that must never arrive twice, through the real `slack_sdk` client -------------------------------------
