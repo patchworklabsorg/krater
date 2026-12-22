@@ -22,7 +22,8 @@ flowchart TD
   stopped may hold the only model.
 - The `code/<hash>/` inputs those jobs ran. While the archive is on, the cleanup of old code folders leaves these alone. They
   count against the project's quota.
-- `manifest.json`: each job's command, image, digest, GPU, cost and final-run mark, and each file's size and SHA-256.
+- `manifest.json`: each job's command, image, digest, GPU, cost and final-run mark, the SHA-256 of the SIF it ran (if
+  it ran one), and each file's size and SHA-256.
 
 Not kept: box workspaces, other inputs, secret values, and anything of a withdrawn project. A job's own files can still
 hold a secret that the job printed or wrote.

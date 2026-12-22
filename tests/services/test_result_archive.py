@@ -17,12 +17,14 @@ from krater.models import (
     ComputeJob,
     ComputeJobKind,
     ComputeJobState,
+    ImageImport,
     ProjectStatus,
     ResultArchive,
     ResultArchiveState,
     ReviewDecision,
     ReviewSource,
 )
+from krater.models.image_import import IMPORT_READY
 from krater.services import compute_watch, ops_alerts, projects, result_archive, slack_notify
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.slack.fake import FakeSlackClient
@@ -140,6 +142,35 @@ def test_results_are_moved_and_the_rest_is_deleted_without_any_run_being_marked(
     assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == [project.id]
     assert store.list_prefix(f"projects/{project.id}/") == []
     assert len(names(store, target)) == 5
+
+
+def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved, complete) -> None:
+    sif = ImageImport(
+        project_id=approved.id,
+        source_digest="sha256:" + "a" * 64,
+        source_image="ghcr.io/a/b:1",
+        state=IMPORT_READY,
+        needs_sif=True,
+        sif_key="images/x.sif",
+        sif_sha256="b" * 64,
+        sif_bytes=4,
+        created_at=NOW,
+    )
+    db_session.add(sif)
+    db_session.flush()
+    on_sif = make_job(db_session, approved, member, image_import_id=sif.id)
+    on_image = make_job(db_session, approved, member)
+    project = complete(approved)
+    store = FakeObjectStore()
+    put(store, project, f"jobs/{on_sif.id}/outputs/model.pt")
+
+    assert run(db_session, store, project) == (1, [])
+
+    manifest = json.loads(store.read_prefix(result_archive.archive_prefix(project.id) + "manifest.json", CAP))
+    assert {job["id"]: job["sif_sha256"] for job in manifest["jobs"]} == {
+        str(on_sif.id): "b" * 64,
+        str(on_image.id): None,
+    }
 
 
 def test_nothing_moves_or_is_deleted_before_the_archive_is_done(db_session, member, approved, complete) -> None:

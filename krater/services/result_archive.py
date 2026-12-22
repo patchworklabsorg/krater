@@ -257,6 +257,8 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
                 "state": job.state.value,
                 "exit_code": job.exit_code,
                 "image": job.image,
+                # The exact SIF built from `image` for this job. None for a job that ran the image itself.
+                "sif_sha256": job.image_import.sif_sha256 if job.image_import is not None else None,
                 "command": job.command,
                 "inputs": list(job.input_names or ()),
                 "started_at": when(job.started_at),
