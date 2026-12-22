@@ -111,16 +111,21 @@ def next_due(session: Session, now: datetime) -> StashFollow | None:
 
 
 def next_stale(session: Session, exclude: set, *, before: datetime) -> StashFollow | None:
-    """Lock and return a running follow with nothing to send that nobody read back since `before`, least recently
-    read first."""
+    """Lock and return a follow with nothing to send to read back, least recently read first: a running one that nobody
+    read since `before`, or one an event from Stash made due."""
     stmt = (
         sa.select(StashFollow)
         .where(
-            StashFollow.wanted.is_(True),
             StashFollow.action.is_(None),
             StashFollow.follow_id.is_not(None),
-            StashFollow.follow_state == "active",
-            sa.or_(StashFollow.refreshed_at.is_(None), StashFollow.refreshed_at <= before),
+            sa.or_(
+                StashFollow.refresh_due.is_(True),
+                sa.and_(
+                    StashFollow.wanted.is_(True),
+                    StashFollow.follow_state == "active",
+                    sa.or_(StashFollow.refreshed_at.is_(None), StashFollow.refreshed_at <= before),
+                ),
+            ),
             StashFollow.id.not_in(exclude) if exclude else sa.true(),
         )
         .order_by(StashFollow.refreshed_at.asc().nulls_first(), StashFollow.seq)
@@ -429,7 +434,7 @@ def _settle(
 
 
 def refresh(session: Session, client: StashClient, token: str, *, limit: int, now: Callable[[], datetime]) -> FollowRun:
-    """Read back up to `limit` running follows not read for `REFRESH_INTERVAL`, claiming each before the request.
+    """Read back up to `limit` follows (`next_stale`), claiming each before the request.
     Returns how many were read and changed, and why it stopped early."""
     run = FollowRun()
     seen: set = set()
@@ -440,9 +445,10 @@ def refresh(session: Session, client: StashClient, token: str, *, limit: int, no
             session.commit()
             break
         seen.add(row.id)
-        row_id, follow_id, previous = row.id, row.follow_id, row.refreshed_at
+        row_id, follow_id, previous, due = row.id, row.follow_id, row.refreshed_at, row.refresh_due
         assert follow_id is not None
         row.refreshed_at = current  # the claim: no other run reads it now
+        row.refresh_due = False  # an event that comes during the request sets it again, for the next run
         session.commit()
 
         response = client.get_follow(follow_id, token=token)
@@ -460,6 +466,7 @@ def refresh(session: Session, client: StashClient, token: str, *, limit: int, no
         elif (response.status, response.error) == (404, "not_found"):
             row.follow_state = "missing"  # deleted in Stash; a renewal starts a new one
         else:
+            row.refresh_due = row.refresh_due or due  # not read: the next run tries again
             kind = _kind(response)
             if kind == RATE_LIMITED:
                 row.refreshed_at = previous  # not read: the next run reads it

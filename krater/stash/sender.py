@@ -10,6 +10,7 @@ Rules (see `docs/stash-integration.md`, "Delivery"):
   too, but they are a configuration error: the run stops and logs it. 422 and 413 fail for good: the URL can't be
   archived.
 - A member's request never waits on Stash, and a submission never fails because Stash is down: the rows wait.
+- An event from Stash (`krater.services.stash_events`) only makes a row due for the same read-back, at the next run.
 - The same run sends the follows' actions first and reads the running follows back (`krater.stash.follows`), within
   the same budget: at most `limit` requests that change something and `limit` reads.
 """
@@ -29,6 +30,7 @@ from sqlalchemy.orm import Session
 from krater.config import Settings
 from krater.models import StashArchive, StashArchiveState
 from krater.models.stash_archive import FINAL_ARCHIVE_STATUSES
+from krater.services import stash_events
 from krater.stash import follows
 from krater.stash.client import StashClient, StashResponse
 from krater.weave import WeaveClient, WeaveUnavailableError
@@ -155,14 +157,22 @@ def next_row(session: Session, now: datetime) -> StashArchive | None:
 
 
 def next_unfinished(session: Session, exclude: set, *, before: datetime) -> StashArchive | None:
-    """Lock and return an archived row whose archive Stash hasn't finished and that nothing touched since
-    `before`, least recently updated first."""
+    """Lock and return an archived row to read back, least recently updated first: one whose archive Stash hasn't
+    finished and that nothing touched since `before`, or one an event from Stash made due."""
     stmt = (
         sa.select(StashArchive)
         .where(
             StashArchive.state == StashArchiveState.ARCHIVED,
-            sa.or_(StashArchive.archive_status.is_(None), StashArchive.archive_status.not_in(FINAL_ARCHIVE_STATUSES)),
-            StashArchive.updated_at <= before,
+            sa.or_(
+                StashArchive.refresh_due.is_(True),
+                sa.and_(
+                    sa.or_(
+                        StashArchive.archive_status.is_(None),
+                        StashArchive.archive_status.not_in(FINAL_ARCHIVE_STATUSES),
+                    ),
+                    StashArchive.updated_at <= before,
+                ),
+            ),
             StashArchive.id.not_in(exclude) if exclude else sa.true(),
         )
         .order_by(StashArchive.updated_at, StashArchive.seq)
@@ -341,6 +351,7 @@ def deliver(
             result.stopped = f"http_{response.status}"
             return result
 
+    stash_events.mark(session, now=now())
     reads = 0
     if result.follows_stopped is None:
         read = follows.refresh(session, client, token, limit=follow_limit, now=now)
@@ -378,12 +389,14 @@ def _refresh(
             _apply_archive(row, response.archive)
             row.last_status = response.status
             row.last_error = None
+            row.refresh_due = False
             if row.archive_status != before:
                 result.refreshed += 1
         elif response.status == 404:
             # An admin deleted the archive in Stash. Stop asking; the page says the copy is gone, and nothing
             # about why the deleted copy had failed.
             row.archive_status = "missing"
+            row.refresh_due = False
             row.problem_code = row.problem_hint = row.problem_message = None
             row.last_status = response.status
             row.last_error = response.error

@@ -55,6 +55,7 @@ from krater.web.routers import (
     runner,
     sifs,
     slack_interactions,
+    stash_events,
     updates,
 )
 from krater.web.security_headers import SecurityHeadersMiddleware, apply_security_headers
@@ -199,6 +200,7 @@ def create_app() -> FastAPI:
     app.include_router(pricing.router)
     app.include_router(help_pages.router)
     app.include_router(slack_interactions.router)
+    app.include_router(stash_events.router)
     app.include_router(api.router)
 
     @app.middleware("http")
