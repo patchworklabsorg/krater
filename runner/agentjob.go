@@ -1,0 +1,670 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// agentJob is one job of this machine, from the answer that brings it to the poll that tells Krater it is gone. All of
+// it is under Agent.mu but for what never changes: the first line.
+type agentJob struct {
+	ID, Label, Project string
+	machine            *machine
+	gpus               []GPUDevice
+	disk               int64 // bytes it asked for
+
+	phase, detail string
+	gone          bool   // no process of it is left, and its folder is removed
+	sif           SIF    // these two as Krater's latest answer has them
+	runnerSHA     string //
+	runner        string // the file that it runs
+	stopping      time.Time
+	why           string // it was asked to stop
+	killing       bool
+	sharesFolder  bool // it has the project's shared folder, or had it
+	sharedFull    bool // the runner didn't start it for that
+
+	cancel context.CancelFunc
+	proc   jobProcess
+}
+
+func (j *agentJob) final() bool { return j.phase == phaseExited || j.phase == phaseInterrupted }
+
+// jobRecord is in the job's folder, so that an agent that starts again knows whose processes and folder it finds.
+type jobRecord struct {
+	Machine string      `json:"machine"`
+	Label   string      `json:"label"`
+	Project string      `json:"project"`
+	GPUs    []GPUDevice `json:"gpus"`
+}
+
+const recordFile = "agent.json"
+
+// held returns copies of the machine's jobs, or of all.
+func (a *Agent) held(m *machine) []agentJob {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []agentJob
+	for _, j := range a.jobs {
+		if m == nil || j.machine == m {
+			out = append(out, *j)
+		}
+	}
+	slices.SortFunc(out, func(x, y agentJob) int { return strings.Compare(x.ID, y.ID) })
+	return out
+}
+
+// findOldJobs: the jobs of an earlier agent ended with its service. They stay in the polls until Krater heard it, and
+// one whose processes don't end stays until they do, because the first poll without a job frees its GPUs for the next.
+func (a *Agent) findOldJobs() error {
+	stuck := a.Host.Leftovers()
+	folders, err := os.ReadDir(filepath.Join(a.State, "jobs"))
+	if err != nil {
+		return err
+	}
+	for _, f := range folders {
+		j := &agentJob{ID: f.Name(), machine: a.machines[0], phase: phaseInterrupted, detail: "the machine's agent started again"}
+		folder := filepath.Join(a.State, "jobs", j.ID)
+		var record jobRecord
+		if data, err := os.ReadFile(filepath.Join(folder, recordFile)); err == nil && json.Unmarshal(data, &record) == nil {
+			j.Label, j.Project, j.gpus, j.sharesFolder = record.Label, record.Project, record.GPUs, true
+			for _, m := range a.machines {
+				if m.ID == record.Machine {
+					j.machine = m
+				}
+			}
+		}
+		_ = os.Remove(filepath.Join(folder, "env.json"))
+		a.jobs[j.ID] = j
+	}
+	for _, j := range a.held(nil) { // when all are known: a project's folder may belong to several
+		j, folder := a.jobs[j.ID], filepath.Join(a.State, "jobs", j.ID)
+		go func() {
+			for gone := !slices.Contains(stuck, j.ID); !gone; gone = a.Host.EndOld(j.ID) {
+				time.Sleep(leftoverEvery)
+			}
+			removeFolder(folder)
+			a.checkShared(j)
+			a.finished(j)
+			a.emptyShared(j.Project)
+		}()
+	}
+	return nil
+}
+
+var leftoverEvery = 10 * time.Second
+
+// assign takes a job of Krater's answer: a new one is started, a known one gets its fresh image address and runner.
+func (a *Agent) assign(m *machine, job assignment) {
+	if !uuidPattern.MatchString(job.ID) {
+		logf("an assignment has no proper id")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if job.RunnerSHA256 != "" {
+		a.otherRunner(job.RunnerSHA256)
+	}
+	if j := a.jobs[job.ID]; j != nil {
+		if job.SIF != nil && job.SIF.SHA256 == j.sif.SHA256 {
+			j.sif.URL = job.SIF.URL // blank for null: then there is none until the next answer
+		}
+		if job.RunnerSHA256 != "" {
+			j.runnerSHA = job.RunnerSHA256
+		}
+		return
+	}
+	j := &agentJob{ID: job.ID, Label: printable(truncate(job.Label, 100)), Project: job.Project, machine: m, phase: phaseStarting,
+		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256}
+	folder := filepath.Join(a.State, "jobs", j.ID)
+	err := a.accept(m, j, job, folder)
+	a.jobs[j.ID] = j
+	defer a.wake()
+	if err != nil {
+		logf("%s: not started: %v", j.Label, err)
+		j.phase, j.detail, j.gone = phaseInterrupted, err.Error(), true
+		return
+	}
+	logf("%s: accepted, %d GPUs", j.Label, len(j.gpus))
+	var ctx context.Context
+	ctx, j.cancel = context.WithCancel(context.Background())
+	j.sif = *job.SIF
+	a.images.hold(j.sif.SHA256, 1)
+	go a.live(ctx, j, job, folder)
+}
+
+// accept checks the assignment and writes the job's folder. Its error goes to Krater: no name or path of the machine
+// may be in it.
+func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) error {
+	// Each id starts once, ever: also when this agent forgot the job and Krater didn't.
+	seen := filepath.Join(a.State, "seen", j.ID)
+	if _, err := os.Lstat(seen); err == nil {
+		return errors.New("this job was on this machine before")
+	}
+	if err := writeFile(seen, nil); err != nil {
+		return errors.New("the machine can't write to its disk")
+	}
+	switch {
+	case !a.available(m), a.proving: // the test has a GPU and its place at the relay
+		return errors.New("the machine is not available")
+	case a.misfit != "":
+		return errMisfit
+	case job.Box:
+		return errors.New("this machine doesn't run boxes")
+	case job.SIF == nil || !sha256Hex.MatchString(job.SIF.SHA256) || job.SIF.Bytes <= 0:
+		return errors.New("there is no image for this machine")
+	case !sha256Hex.MatchString(job.RunnerSHA256):
+		return errors.New("there is no runner for this machine")
+	case !uuidPattern.MatchString(job.Project):
+		return errors.New("the project has no proper id")
+	case job.Env["KRATER_JOB_TOKEN"] == "" || !strings.HasPrefix(job.Env["KRATER_RUNNER_URL"], "https://"):
+		return errors.New("the job's environment is missing")
+	case len(job.GPUIndexes) == 0 || job.DiskGB <= 0 || job.DiskGB > 1<<20:
+		return errors.New("the job names no GPU or disk")
+	}
+	taken := a.taken()
+	var gpus []GPUDevice
+	for _, i := range job.GPUIndexes {
+		if i < 0 || i >= len(m.GPUs) || taken[m.GPUs[i].UUID] {
+			return errors.New("a GPU of the job isn't free")
+		}
+		taken[m.GPUs[i].UUID] = true
+		gpus = append(gpus, m.GPUs[i].GPUDevice)
+	}
+	// Krater gives the job's environment until the first poll that reports the job, so it is on the disk before that.
+	env, err := json.Marshal(job.Env)
+	record, err2 := json.Marshal(jobRecord{m.ID, j.Label, j.Project, gpus})
+	if err = errors.Join(err, err2); err == nil {
+		err = os.Mkdir(folder, 0o700)
+	}
+	if err == nil {
+		err = errors.Join(writeFile(filepath.Join(folder, recordFile), record), writeFile(filepath.Join(folder, "env.json"), env))
+	}
+	if err != nil {
+		removeFolder(folder)
+		return errors.New("the machine can't write to its disk")
+	}
+	j.gpus = gpus
+	return nil
+}
+
+// taken has the GPUs of the jobs that are here. a.mu is held.
+func (a *Agent) taken() map[string]bool {
+	out := map[string]bool{}
+	for _, j := range a.jobs {
+		if !j.gone {
+			for _, g := range j.gpus {
+				out[g.UUID] = true
+			}
+		}
+	}
+	return out
+}
+
+// live is a job's life from its download to its last process.
+func (a *Agent) live(ctx context.Context, j *agentJob, job assignment, folder string) {
+	defer a.images.hold(job.SIF.SHA256, -1)
+	phase, detail := a.runJob(ctx, j, job, folder)
+	_ = os.Remove(filepath.Join(folder, "env.json"))
+	a.mu.Lock()
+	j.phase, j.detail = phase, detail
+	proc := j.proc
+	a.mu.Unlock()
+	logf("%s: %s: %s", j.Label, phase, detail)
+	a.wake()
+	if proc != nil {
+		for said := false; ; time.Sleep(killEvery) {
+			err := proc.Kill()
+			if err == nil {
+				break
+			}
+			if !said {
+				logf("%s: %v; its GPUs stay taken until they do", j.Label, err)
+				said = true
+			}
+		}
+		proc.Clean()
+	}
+	removeFolder(folder)
+	a.checkShared(j) // before the poll that frees its GPUs for the project's next job
+	a.finished(j)
+	a.emptyShared(j.Project)
+}
+
+var killEvery = 5 * time.Second
+
+func (a *Agent) finished(j *agentJob) {
+	a.mu.Lock()
+	j.gone = true
+	a.mu.Unlock()
+	a.wake()
+}
+
+// --- shared folders that are full ---
+
+// sharedAgain is how often a job that waits for its project's folder looks at it.
+var sharedAgain = 30 * time.Second
+
+func (a *Agent) sharedPath(project string) string { return filepath.Join(a.State, "shared", project) }
+
+// checkShared notes if a job that ended left its project's folder too full, whatever its runner said: one that is stopped
+// for that while it runs looks like any other that is stopped.
+func (a *Agent) checkShared(j *agentJob) {
+	a.mu.Lock()
+	full, had := j.sharedFull, j.sharesFolder
+	a.mu.Unlock()
+	if !had || a.Config.SharedGB == 0 {
+		return
+	}
+	if full = full || a.overFull(j.Project); full {
+		a.mu.Lock()
+		a.full[j.Project] = true
+		a.mu.Unlock()
+	}
+}
+
+func (a *Agent) overFull(project string) bool {
+	if _, err := os.Lstat(a.sharedPath(project)); err != nil {
+		return false
+	}
+	used, err := a.Host.Used(a.sharedPath(project))
+	return err != nil || used > a.Config.SharedGB<<30
+}
+
+// emptyShared empties a project's full folder once no job that has it is here.
+func (a *Agent) emptyShared(project string) {
+	a.mu.Lock()
+	full := a.full[project]
+	a.mu.Unlock()
+	if !full {
+		return
+	}
+	sharing := func() map[string]bool {
+		out := map[string]bool{}
+		for _, j := range a.held(nil) {
+			out[j.Project] = out[j.Project] || (j.sharesFolder && !j.gone)
+		}
+		return out
+	}
+	// Until the mark is off, no job gets the folder (shareFolder).
+	if a.shared.Empty(project, sharing) {
+		a.mu.Lock()
+		delete(a.full, project)
+		a.mu.Unlock()
+		a.shared.Clean(a.liveProjects)
+	}
+}
+
+// shareFolder gives the job its project's folder. One that is full is emptied first, and the job waits until the
+// project's other jobs have ended, as `starting`: to give it back would count as a start that failed.
+func (a *Agent) shareFolder(ctx context.Context, j *agentJob) (string, error) {
+	if a.Config.SharedGB == 0 {
+		return "", nil
+	}
+	for said := false; ; {
+		a.mu.Lock()
+		if !a.full[j.Project] {
+			j.sharesFolder = true
+			a.mu.Unlock()
+			return a.shared.Folder(j.Project)
+		}
+		a.mu.Unlock()
+		if !said {
+			logf("%s: waits until its project's shared folder is emptied", j.Label)
+			said = true
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(sharedAgain):
+		}
+		a.emptyShared(j.Project)
+		if !a.overFull(j.Project) { // a job that still runs made room
+			a.mu.Lock()
+			delete(a.full, j.Project)
+			a.mu.Unlock()
+		}
+	}
+}
+
+// keepFree is the disk that must stay free: the machine's own, and what the jobs here may still write.
+func (a *Agent) keepFree() int64 {
+	left := func(most int64, folders ...string) int64 {
+		if used, err := a.Host.Used(folders...); err == nil {
+			return max(most-used, 0)
+		}
+		return most
+	}
+	keep, projects := a.Config.ReserveDiskGB<<30, map[string]bool{}
+	for _, j := range a.held(nil) {
+		if !j.gone {
+			data := filepath.Join(a.State, "jobs", j.ID, "data")
+			keep += left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			projects[j.Project] = true
+		}
+	}
+	for project := range projects {
+		keep += left(a.Config.SharedGB<<30, a.sharedPath(project))
+	}
+	return keep
+}
+
+// runnerTries is how many answers in a row may name another runner than the one that Krater serves.
+const runnerTries = 6
+
+// runJob gets what the job needs, runs it, and returns how it ended for Krater.
+func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder string) (phase, detail string) {
+	latest := func() agentJob {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return *j
+	}
+	notStarted := func(detail string, err error) (string, string) {
+		if ctx.Err() != nil {
+			return phaseInterrupted, "stopped before it ran: " + latest().why
+		}
+		if err != nil {
+			logf("%s: %v", j.Label, err)
+		}
+		return phaseInterrupted, detail
+	}
+	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
+	switch {
+	case errors.Is(err, errWrongImage), errors.Is(err, errNoRoom):
+		return notStarted(err.Error(), nil)
+	case err != nil:
+		return notStarted("the image can't be stored", err)
+	}
+	sharedFolder, err := a.shareFolder(ctx, j)
+	if err != nil {
+		return notStarted("the project's shared folder can't be made", err)
+	}
+	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time.
+	runner := ""
+	for bad := 0; ; {
+		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), job.Env["KRATER_RUNNER_URL"], latest().runnerSHA)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errMismatch) {
+			if bad++; bad == runnerTries {
+				return notStarted("the runner isn't what Krater said", err)
+			}
+			a.wake()
+		}
+		logf("%s: fetching the runner: %v; trying again", j.Label, withoutURL(err))
+		select {
+		case <-ctx.Done():
+			return notStarted("", nil)
+		case <-time.After(imageRetry):
+		}
+	}
+	if err := a.images.makeRoom("", 0); err != nil {
+		return notStarted("the machine's disk is almost full", err)
+	}
+	spec := a.spec(j.gpus, job.DiskGB<<30)
+	spec.SIF, spec.SIFBytes, spec.SIFSHA256 = image, job.SIF.Bytes, job.SIF.SHA256
+	if sharedFolder != "" {
+		spec.Shared, spec.SharedScope, spec.Limits.SharedBytes = sharedFolder, "machine", a.Config.SharedGB<<30
+	}
+
+	proc, err := a.start(ctx, j, folder, runner, spec)
+	if err != nil {
+		return notStarted("the runner can't be started", err)
+	}
+	logf("%s: running", j.Label)
+	a.wake()
+	code := proc.Wait()
+	why := latest().why
+	if code != 0 && code != ExitInterrupted {
+		logf("%s: the runner ended with %d. Its last words:\n%s", j.Label, code, proc.Tail())
+	}
+	switch code {
+	case 0:
+		return phaseExited, "done"
+	case SetupFailed: // it couldn't read what this agent wrote for it: nothing ran
+		a.dontFit(runner)
+		detail = errMisfit.Error()
+	case ExitUnsafe:
+		a.doubt()
+		detail = "the machine's sandbox failed its check"
+	case ExitNoRelay:
+		a.relayGone()
+		detail = "the machine has no internet for jobs"
+	case ExitShared:
+		a.mu.Lock()
+		j.sharedFull = true
+		a.mu.Unlock()
+		detail = "the project's shared folder on the machine was full. It is emptied when no job uses it"
+	case ExitImage: // the next job that needs it finds that the file is wrong, and gets it again
+		detail = "the image on the machine was damaged"
+	case ExitStuck:
+		detail = "a process of the job doesn't end"
+	case ExitInterrupted:
+		detail = "the runner gave the job back"
+	default:
+		if detail = fmt.Sprintf("the runner ended with %d", code); why == "" {
+			return phaseExited, detail
+		}
+	}
+	if why != "" {
+		detail = why
+	}
+	return phaseInterrupted, detail
+}
+
+// start starts the runner under the lock that stop takes: either stop sees the process, or this sees the stop.
+func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, spec JobSpec) (jobProcess, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err := a.writeStopBy(j.ID, j.machine.over); err != nil {
+		return nil, err
+	}
+	proc, err := a.Host.Start(j.ID, folder, runner, spec)
+	if err != nil {
+		return nil, err
+	}
+	j.proc, j.runner, j.phase = proc, runner, phaseRunning
+	return proc, nil
+}
+
+// spec is what every job on these GPUs gets, and what the escape test gets.
+func (a *Agent) spec(gpus []GPUDevice, disk int64) JobSpec {
+	limits := a.Host.Limits(float64(len(gpus)) / float64(a.places()))
+	limits.Processes = a.Config.ProcessesPerGPU * int64(len(gpus))
+	limits.DiskBytes, limits.DiskReserve = disk, a.Config.ReserveDiskGB<<30
+	place := a.place(gpus[0].UUID)
+	relay := a.Config.Relay
+	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
+		Relay: RelaySpec{Endpoint: relay.Endpoint, PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
+}
+
+// place is a GPU's number among all that Krater may use. A job has the place of its first GPU at the relay.
+func (a *Agent) place(uuid string) int {
+	n := 0
+	for _, m := range a.machines {
+		for _, g := range m.GPUs {
+			if g.UUID == uuid {
+				return n
+			}
+			n++
+		}
+	}
+	return 0
+}
+
+// --- the escape test ---
+
+const (
+	proveAgain = time.Hour   // after a hole: a person has to look, and what it was may also pass
+	relayAgain = time.Minute // after no answer from the relay
+	proveMax   = 15 * time.Minute
+)
+
+// doubt: a job's runner found a protection missing. No job starts until the escape test has passed.
+func (a *Agent) doubt() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.proven, a.proveAt = false, time.Now()
+	logf("a job's sandbox failed its check: this machine takes no job until the escape test passes")
+}
+
+func (a *Agent) relayGone() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
+	logf("the relay doesn't answer: this machine takes no job until it does")
+}
+
+// --- an agent that is too old for Krater's runner ---
+
+var errMisfit = errors.New("the machine's agent and Krater's runner don't fit together: the agent needs an update")
+
+// runnerAgain is how often Krater is asked if it serves another runner.
+const runnerAgain = 10 * time.Minute
+
+func (a *Agent) dontFit(runner string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.misfit, a.servedAt = filepath.Base(runner), time.Now()
+	logf("KRATER'S RUNNER DOESN'T TAKE JOBS FROM THIS AGENT (version %s), so this machine takes none until Krater has another runner. Update the agent", agentVersion)
+}
+
+// otherRunner: Krater has the runner with this sum now. a.mu is held.
+func (a *Agent) otherRunner(sha string) {
+	if a.misfit != "" && a.misfit != sha {
+		logf("Krater has another runner: this machine takes jobs again")
+		a.misfit = ""
+		go a.wake()
+	}
+}
+
+// askForRunner looks if Krater serves another runner than the one that doesn't fit. Without a job, no answer names one.
+func (a *Agent) askForRunner(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.misfit == "" || time.Since(a.servedAt) < runnerAgain {
+		return
+	}
+	a.servedAt = time.Now()
+	go func() {
+		path, sha, err := getRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL)
+		if err != nil {
+			return
+		}
+		_ = os.Remove(path)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.otherRunner(sha)
+	}()
+}
+
+// prove runs the escape test when it is due. After a doubt about the sandbox that is when no job is here. After the
+// relay was away it can be beside other jobs, with a GPU that is free and that GPU's place at the relay. Without one, the
+// relay counts as away until a job ends: only a test shows that it is back.
+func (a *Agent) prove(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if (a.proven && !a.relayAway) || a.proving || a.busy != "" || time.Now().Before(a.proveAt) || (!a.proven && !a.idle()) {
+		return
+	}
+	taken := a.taken()
+	for _, m := range a.machines {
+		for _, g := range m.GPUs {
+			if !a.proving && !taken[g.UUID] {
+				a.proving = true
+				go a.runProof(ctx, g.GPUDevice)
+			}
+		}
+	}
+}
+
+func (a *Agent) runProof(ctx context.Context, gpu GPUDevice) {
+	ctx, cancel := context.WithTimeout(ctx, proveMax)
+	defer cancel()
+	go func() { // the partner's own use comes first
+		for ; ctx.Err() == nil; time.Sleep(time.Second) {
+			a.mu.Lock()
+			busy := a.busy != ""
+			a.mu.Unlock()
+			if busy {
+				cancel()
+			}
+		}
+	}()
+	folder := filepath.Join(a.State, "check")
+	removeFolder(folder)
+	code := ExitUnsafe
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		logf("the escape test has no folder: %v", err)
+	} else {
+		spec := a.spec([]GPUDevice{gpu}, 1<<30)
+		spec.Limits.MemoryBytes, spec.Limits.CPUs, spec.Limits.Processes = min(spec.Limits.MemoryBytes, 2<<30), 1, 512
+		logf("running the escape test")
+		code = a.Host.Prove(ctx, folder, spec)
+		removeFolder(folder)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.proving = false
+	switch {
+	case code == 0:
+		a.proven, a.relayAway = true, false
+		logf("the sandbox holds: this machine takes jobs")
+	case ctx.Err() != nil && ctx.Err() != context.DeadlineExceeded:
+		a.proveAt = time.Now() // it was interrupted
+	case code == ExitNoRelay:
+		a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
+		logf("the relay, or the address that says who asks, doesn't answer: this machine takes no job until it does")
+	default:
+		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
+		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
+	}
+	go a.wake()
+}
+
+// --- housekeeping ---
+
+const runnerKeep = 7 * 24 * time.Hour
+
+func (a *Agent) liveProjects() map[string]bool {
+	out := map[string]bool{}
+	for _, j := range a.held(nil) {
+		out[j.Project] = out[j.Project] || !j.gone
+	}
+	return out
+}
+
+// clean removes what no job needs any more: runners of old deploys, and shared folders.
+func (a *Agent) clean() {
+	a.shared.Clean(a.liveProjects)
+	used := map[string]bool{}
+	for _, j := range a.held(nil) {
+		used[filepath.Base(j.runner)] = true
+	}
+	files, _ := os.ReadDir(filepath.Join(a.State, "runners"))
+	for _, f := range files {
+		if info, err := f.Info(); err == nil && !used[f.Name()] && time.Since(info.ModTime()) > runnerKeep {
+			_ = os.Remove(filepath.Join(a.State, "runners", f.Name()))
+		}
+	}
+}
+
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return -1
+		}
+		return r
+	}, s)
+}

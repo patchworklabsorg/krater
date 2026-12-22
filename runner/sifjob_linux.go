@@ -23,6 +23,8 @@ import (
 // SIF files"). Without a subcommand this program is the runner in a rented container.
 func hostCommand(name string, args []string) int {
 	switch name {
+	case "agent":
+		return agentMain(args)
 	case "sif-job":
 		if len(args) != 1 {
 			logf("usage: krater-runner sif-job <job folder>")

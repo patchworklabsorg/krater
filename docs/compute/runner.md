@@ -217,7 +217,8 @@ Things to know:
 
 Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and
 `$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. Otherwise neither variable is set.
-Files there can go away between jobs. Checkpoints and outputs belong in their own folders.
+**It is a cache**: Krater may empty it at any time when no job of the project uses it. Results belong in
+`$KRATER_OUTPUT_DIR` and checkpoints in `$KRATER_CHECKPOINT_DIR`.
 
 The folder is on a disk of the machine's own. A folder on a network (a scope `site`) isn't supported: the kernel shows
 every program the server's name, and nothing would count or limit what jobs write there.
