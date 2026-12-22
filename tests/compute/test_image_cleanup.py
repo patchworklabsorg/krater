@@ -360,10 +360,10 @@ def test_a_store_that_fails_is_left_alone_for_the_rest_of_the_run(db_session, me
 
     with pytest.raises(StorageUnavailableError):
         compute_watch.delete_due_files(db_session, store, images, now=NOW)
-    assert images.failures == 1 and store.stored() == []  # the other store's part is done all the same
+    assert images.failures == 2 and store.stored() == []  # one in each pass, and the other store's part is done
     images.failures = 0
     assert image_cleanup.delete_unused(db_session, images).error is not None
-    assert images.failures == 1
+    assert images.failures == 2
 
     images.broken = ""
     assert len(compute_watch.delete_due_files(db_session, store, images, now=NOW)) == 3
@@ -525,6 +525,62 @@ def test_one_error_ends_the_run_which_uses_short_timeouts(db_session, project, s
 
     assert image_cleanup.delete_unused(db_session, store).error is not None
     assert (quick.failures, store.failures) == (1, 0)
+
+
+def test_an_ended_sif_that_never_goes_does_not_keep_the_folders_waiting(db_session, project, store) -> None:  # noqa: F811
+    stuck = _import(db_session, store, project, "1")
+    store.delete_quietly(stuck.sif_key)
+    stuck.state, stuck.sif_key = IMPORT_FAILED, "images/elsewhere/1.sif"
+    store.put(stuck.sif_key, content_type="", size_bytes=1)
+    _stored(store, _import(db_session, store, project, "2", state=IMPORT_FAILED), "2" * 64)
+    _copy(db_session, store, project, "a", layers="1", state=IMPORT_FAILED)
+    db_session.commit()
+    store.broken = stuck.sif_key
+
+    gone = image_cleanup.delete_unused(db_session, store)
+
+    assert gone.error is not None and gone.objects == 3
+    assert store.stored() == [stuck.sif_key]
+
+
+def test_a_store_that_is_down_is_asked_once_in_each_pass(db_session, project, store) -> None:  # noqa: F811
+    for digit in "123":
+        _import(db_session, store, project, digit).state = IMPORT_FAILED
+    db_session.commit()
+    asked = []
+
+    def down(*args):
+        asked.append(args)
+        raise StorageUnavailableError("no answer")
+
+    store.head = store.list_prefix = store.list_multipart_uploads = store.delete = down
+    assert image_cleanup.delete_unused(db_session, store).error is not None
+    assert len(asked) == 2
+
+
+def test_a_stop_after_the_jobs_are_cancelled_leaves_the_rest_to_the_next_run(
+    db_session,
+    member,
+    project,  # noqa: F811
+    store,
+    monkeypatch,
+) -> None:
+    row = _import(db_session, store, project)
+    job = _job(db_session, project, member)
+    job.state, job.image_import_id = ComputeJobState.QUEUED, row.id
+    _finish(db_session, project)
+
+    def stops(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(image_cleanup, "release", stops)
+        compute_watch.delete_due_files(db_session, store, store, now=NOW)
+    db_session.rollback()
+    assert (job.state, row.state, store.stored()) == (ComputeJobState.CANCELLED, IMPORT_READY, [row.sif_key])
+
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
+    assert store.stored() == [] and project.files_deleted_at == NOW
 
 
 def test_a_file_that_becomes_an_imports_own_during_the_run_stays(db_session, project, store) -> None:  # noqa: F811

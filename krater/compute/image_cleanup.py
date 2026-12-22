@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 class Deleted:
     objects: int = 0
     bytes: int = 0
-    #: The storage error that ended the run. The next run tries again.
+    #: The first storage error. The next run tries again.
     error: StorageError | None = None
 
 
@@ -93,17 +93,18 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
     project or for all. `store` is the one for images (`get_job_image_store`). Anything under `images/` that is in none
     of `_folders` is not touched. Commits after each folder.
 
-    It holds a lock while it calls the storage, so it uses short timeouts, and one error ends the run: a store that is
-    down would hold up every folder's lock in turn. The order is random, so a file that never goes can't keep the same
-    others waiting."""
+    It holds a lock while it calls the storage, so it uses short timeouts, and one error ends each of its two passes: a
+    store that is down would hold up every folder's lock in turn. The second pass runs all the same: if the
+    store is down, its listing fails, with no lock held. The order is random, so a file that never goes can't keep the
+    same others waiting."""
     gone = Deleted()
     store = store.quick()
     try:
         _delete_ended_sifs(session, store, project_id, gone)
     except StorageError as exc:
+        logger.warning("krater.image_cleanup: couldn't delete the SIF of an ended import")
         session.commit()
-        gone.error = exc
-        return gone
+        gone.error = exc  # it may be that one file, so the folders get their turn
     folders = _folders(session, project_id)
     if not folders:
         return gone
@@ -116,11 +117,12 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
         for upload in store.list_multipart_uploads(prefix):
             found.setdefault(_folder(upload.key), _Found()).uploads.append(upload)
     except StorageError as exc:
-        gone.error = exc
+        gone.error = gone.error or exc
         return gone
     shared = sorted(found.keys() & folders.keys())
     for folder in random.sample(shared, len(shared)):
         keep = folders[folder]()
+        failed = False
         try:
             if keep is not None:
                 for item in found[folder].files:
@@ -132,9 +134,9 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
                     store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
         except StorageError as exc:
             logger.warning("krater.image_cleanup: couldn't delete all unused files in %s", folder)
-            gone.error = exc
+            gone.error, failed = gone.error or exc, True
         session.commit()
-        if gone.error is not None:
+        if failed:
             break
     return gone
 

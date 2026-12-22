@@ -259,7 +259,8 @@ stops no job that is running. It's a second SeaweedFS on Patchwork's own hardwar
 
 Images may then fill that store: the reserve is for the shared one. Any other S3 service works with the same settings.
 `KRATER_COMPUTE_IMAGE_S3_BUCKET` alone gives images their own bucket on the main storage, which still shares its space.
-Images stored before a change of store are neither moved nor deleted there: empty `images/` in the old store by hand.
+Move or delete the SIFs and copies in the old store **before you change the store**: Krater never looks there again. It
+takes an old file for gone when the new store doesn't have it, and forgets where it was.
 
 **When a stored image is gone.** Before it rents a machine for a ready image, the scheduler asks the storage for the
 image's file (the SIF, or the copy's first manifest), for 5 seconds at most. If the file is not there, because the store
@@ -354,10 +355,11 @@ message tells the team, and the audit event counts them (`image_objects`, `image
   scheduler doesn't: it makes only a ready image again whose file is gone. A stop in between leaves files that no ready
   image uses, and the next hourly run deletes them. `/admin/images` shows such an import as "Deleted".
 - **What keeps an image.** A job on it that is starting, running, paused or stopped. The project's other files go all the
-  same, and it gets its `files_deleted_at` only when the image is gone too, on a later run. A queued job is cancelled in
-  the same transaction: a finished project can't start it, and with its provider off nothing else would end it.
-- **After a storage error** the run leaves that store alone, since it holds a lock at each call, and the next run tries
-  again. An import keeps its `sif_key` until that file is gone, so the file is found wherever it is.
+  same, and it gets its `files_deleted_at` only when the image is gone too, on a later run. A queued job is cancelled
+  first: a finished project can't start it, and with its provider off nothing else would end it.
+- **After a storage error** the run soon leaves that store alone, since it holds a lock at each delete, and the next run
+  tries again. One file that never goes doesn't keep the others. An import keeps its `sif_key` until that file is gone,
+  so the file is found wherever it is in that store.
 - **A project whose other files are gone already,** deleted by a release that kept images, still loses its images.
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
   point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored

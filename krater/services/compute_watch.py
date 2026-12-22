@@ -263,28 +263,11 @@ def _delete_files(
 ) -> tuple[bool, StorageError | None, StorageError | None]:
     """Delete one project's files: whether that is all of them, the first error, and the images' store's error. With
     `images_down` (it failed for an earlier project) that store isn't asked again in this run."""
-    # Before the project's lock, as the scheduler does: it holds a job's lock when it takes the project's. So a job it
-    # is starting now is either active when this has the lock, and then it keeps its image, or never starts.
-    waiting = session.scalars(
-        sa.select(ComputeJob)
-        .where(ComputeJob.project_id == project_id, ComputeJob.state == ComputeJobState.QUEUED)
-        .order_by(ComputeJob.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).all()
-    # Asked again under the lock: the projects before this one can take long, and it may be active again.
-    project = session.scalar(
-        sa.select(Project)
-        .where(Project.id == project_id, _due(now))
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    _cancel_queued(session, project_id, now=now)
+    project = _lock_due(session, project_id, now=now)
     if project is None:
         session.commit()
         return False, None, images_down
-    for job in waiting:
-        _cancel(session, job, project, now=now)
-    session.flush()  # `release` asks the database which jobs are left, and the worker's session doesn't flush by itself
     kept = image_cleanup.release(session, project_id, now=now)
     session.commit()  # before any file goes, so no ready image lacks its files
 
@@ -331,10 +314,36 @@ def _delete_files(
     return finished, error, images.error
 
 
-def _cancel(session: Session, job: ComputeJob, project: Project, *, now: datetime) -> None:
-    """End a queued job of a finished project, as the scheduler's next pass would. With its provider off there is no
-    such pass, and the job would keep its image for ever. The caller holds the job's lock."""
-    job.state, job.state_reason = ComputeJobState.CANCELLED, f"The project is {project.status.value}."
-    job.ended_at, job.hold_cents = now, 0
-    message = "Cancelled: the project can't launch any more."
-    session.add(ComputeEvent(job_id=job.id, kind="cancelled", message=message, payload={}, at=now))
+def _lock_due(session: Session, project_id: uuid.UUID, *, now: datetime) -> Project | None:
+    """The project, locked, if it is still due: the projects before it can take long, and it may be active again."""
+    return session.scalar(
+        sa.select(Project)
+        .where(Project.id == project_id, _due(now))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def _cancel_queued(session: Session, project_id: uuid.UUID, *, now: datetime) -> None:
+    """End a due project's queued jobs, as the scheduler's next pass would. With their provider off there is no such
+    pass, and they would keep their images for ever.
+
+    The jobs' locks come before the project's, as in the scheduler. So a job it is starting now is either active when
+    this has the lock, and then it keeps its image, or never starts. Commits, so that no job is locked when `release`
+    asks for the images: an import that ends holds its image's lock when it asks for the jobs' (`image_import.run_one`).
+    After a stop here the project is still due, and the next run does the rest."""
+    waiting = session.scalars(
+        sa.select(ComputeJob)
+        .where(ComputeJob.project_id == project_id, ComputeJob.state == ComputeJobState.QUEUED)
+        .order_by(ComputeJob.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    project = _lock_due(session, project_id, now=now) if waiting else None
+    if project is not None:
+        for job in waiting:
+            job.state, job.state_reason = ComputeJobState.CANCELLED, f"The project is {project.status.value}."
+            job.ended_at, job.hold_cents = now, 0
+            message = "Cancelled: the project can't launch any more."
+            session.add(ComputeEvent(job_id=job.id, kind="cancelled", message=message, payload={}, at=now))
+    session.commit()
