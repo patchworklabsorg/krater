@@ -1,10 +1,15 @@
-"""Which SIF file a job runs, on a provider that runs SIF files (`ProviderInfo.runs_sif`)."""
+"""Which SIF file a job runs, on a provider that runs SIF files (`ProviderInfo.runs_sif`), and what a project's SIFs
+take in storage."""
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 
-from krater.models import ComputeJob
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageImport
 
 
 @dataclass(frozen=True)
@@ -17,9 +22,28 @@ class Sif:
 
 
 def for_job(job: ComputeJob) -> Sif | None:
-    """`job`'s ready SIF, built from its image (`krater.compute.image_import`). `None` for a job that runs its image
-    as named, or while the SIF isn't ready."""
-    source = job.image_import
+    """`job`'s ready SIF: built from the team's definition file (`krater.compute.definition_build`) or from its image
+    (`krater.compute.image_import`). None for a job that runs its image as named, or while the SIF isn't ready."""
+    source = job.definition_build or job.image_import
     if source is None or not source.ready:
         return None
     return Sif(key=source.sif_key, sha256=source.sif_sha256, bytes=source.sif_bytes)
+
+
+def built(session: Session, project_id: uuid.UUID) -> list[int]:
+    """The size of each SIF in storage that was built from a definition file of the project, with uploads that are still
+    coming. They are under `images/`, so the listing of the project's files (`stored_usage`) doesn't have them. They
+    count when somebody chooses to store more: a new build, or a member's upload. A running job's uploads never fail
+    because of them (`runner_api._QuotaUsage`)."""
+    size = sa.func.coalesce(DefinitionBuild.sif_bytes, DefinitionBuild.upload_bytes)
+    found = sa.select(size).join(DefinitionFile).where(DefinitionFile.project_id == project_id, size.is_not(None))
+    return [int(each) for each in session.scalars(found)]
+
+
+def imported(session: Session, project_id: uuid.UUID) -> list[int]:
+    """The size of each SIF that Krater made from an image of the project's jobs. In no quota: the team doesn't choose
+    them."""
+    found = sa.select(ImageImport.sif_bytes).where(
+        ImageImport.project_id == project_id, ImageImport.sif_bytes.is_not(None)
+    )
+    return [int(each) for each in session.scalars(found)]

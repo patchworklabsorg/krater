@@ -79,11 +79,13 @@ def begin_upload(
     session: Session, store: ObjectStore, actor: Actor, *, project: Project, name: str, size: int, now: datetime
 ) -> dict[str, Any]:
     """Presigned URL(s) for uploading input `name` of `size` bytes, within the project's storage quota (as a machine's
-    uploads are). The caller commits."""
+    uploads are, and with the SIFs built from its definition files). The caller commits."""
     _team_only(actor, project)
     key = runner_api.inputs_prefix(project.id) + runner_api.check_name(name)
     quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
-    return runner_api.reserve_upload(session, store, project.id, key, name, size, quota_bytes=quota, now=now)
+    return runner_api.reserve_upload(
+        session, store, project.id, key, name, size, quota_bytes=quota, now=now, with_built=True
+    )
 
 
 def complete_upload(

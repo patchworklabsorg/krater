@@ -64,6 +64,13 @@ class FakeObjectStore:
             return None
         return content[-n:] if n else b""
 
+    def iter_bytes(self, key: str) -> Iterator[bytes]:
+        if key not in self._content:
+            raise StorageUnavailableError(f"no object {key!r}")
+        content = self._content[key]
+        for start in range(0, len(content), 1 << 20):
+            yield content[start : start + (1 << 20)]
+
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         self._objects[key] = ObjectMeta(size_bytes=len(content), content_type=content_type)
         self._content[key] = content

@@ -17,6 +17,8 @@ from krater.models import (
     ComputeJob,
     ComputeJobKind,
     ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
     ImageImport,
     ProjectStatus,
     ResultArchive,
@@ -24,6 +26,7 @@ from krater.models import (
     ReviewDecision,
     ReviewSource,
 )
+from krater.models.definition_file import BUILD_READY
 from krater.models.image_import import IMPORT_READY
 from krater.services import compute_watch, ops_alerts, projects, result_archive, slack_notify
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -156,8 +159,27 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
         sif_bytes=4,
         created_at=NOW,
     )
-    db_session.add(sif)
+    built = DefinitionBuild(
+        definition=DefinitionFile(
+            project_id=approved.id,
+            version=1,
+            content="x",
+            content_sha256="c" * 64,
+            state="approved",
+            submitted_by_id=member.user.id,
+            created_at=NOW,
+        ),
+        state=BUILD_READY,
+        sif_key="images/y.sif",
+        sif_sha256="d" * 64,
+        sif_bytes=4,
+        expires_at=NOW,
+        started_by_id=member.user.id,
+        created_at=NOW,
+    )
+    db_session.add_all([sif, built])
     db_session.flush()
+    on_definition = make_job(db_session, approved, member, definition_build_id=built.id)
     on_sif = make_job(db_session, approved, member, image_import_id=sif.id)
     on_image = make_job(db_session, approved, member)
     project = complete(approved)
@@ -169,6 +191,7 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
     manifest = json.loads(store.read_prefix(result_archive.archive_prefix(project.id) + "manifest.json", CAP))
     assert {job["id"]: job["sif_sha256"] for job in manifest["jobs"]} == {
         str(on_sif.id): "b" * 64,
+        str(on_definition.id): "d" * 64,
         str(on_image.id): None,
     }
 

@@ -2362,7 +2362,10 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
-        if job.image_import is None and self.settings.compute_image_imports and not self._copy_ready(job):
+        if self._definition_revoked(job):
+            return False
+        own = job.image_import is not None or job.definition_build is not None  # a SIF, so it pulls nothing
+        if not own and self.settings.compute_image_imports and not self._copy_ready(job):
             return False
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
@@ -2417,7 +2420,11 @@ class Scheduler:
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
         digest, _ = self._image_for(job)
-        transfer = _transfer(job, market.image_bytes(self.session, self.registry, job.image, digest, now=self.now))
+        if job.definition_build is not None:
+            transfer = _transfer(job, job.definition_build.sif_bytes)
+        else:
+            image_bytes = market.image_bytes(self.session, self.registry, job.image, digest, now=self.now)
+            transfer = _transfer(job, image_bytes)
         choice = None
         for pool in self._by_preference(job, found):
             choice = offers.choose(
@@ -2500,6 +2507,23 @@ class Scheduler:
         """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
         own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
         return policy.bid_margin_percent if self.provider.capabilities.bids else 0
+
+    def _definition_revoked(self, job: ComputeJob, *, lock: bool = False) -> bool:
+        """Fail a job whose definition file was approved when it was queued (`definition_files.build_for_job`) and
+        isn't any more. With `lock`, a revoke waits until this job is committed as started, and then lists it. The
+        project's lock comes first, as in `definition_build.lock_project`."""
+        build = job.definition_build
+        if build is None:
+            return False
+        if lock:
+            self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        self.session.refresh(build.definition, with_for_update={"read": True} if lock else None)
+        if build.definition.approved and self.settings.compute_definition_files:
+            return False
+        reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
+        return True
 
     @property
     def free(self) -> bool:
@@ -2717,6 +2741,8 @@ class Scheduler:
         image and is None when the registry can't say; then, or with pinning off, the machine gets the tag. A job with
         a SIF (`krater.compute.image_import`) keeps the digest it was queued with, which is the one the SIF has. So
         does one with Patchwork's copy, and its machine gets the copy (`_copy_ready`)."""
+        if job.definition_build is not None:
+            return None, job.image  # a label, not an image in a registry
         if job.image_import is not None:
             digest = job.image_import.source_digest
             return digest, parse_reference(job.image).pinned(digest)
@@ -2744,6 +2770,8 @@ class Scheduler:
                 "An admin must remove them."
             )
             return False
+        if self._definition_revoked(job, lock=True):
+            return False  # revoked while this pass searched
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
         token, token_hash = runner_api.new_token()

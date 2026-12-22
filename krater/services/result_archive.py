@@ -27,6 +27,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from krater.compute import sif
 from krater.config import get_settings
 from krater.models import (
     ComputeJob,
@@ -257,8 +258,8 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
                 "state": job.state.value,
                 "exit_code": job.exit_code,
                 "image": job.image,
-                # The exact SIF built from `image` for this job. None for a job that ran the image itself.
-                "sif_sha256": job.image_import.sif_sha256 if job.image_import is not None else None,
+                # The exact SIF this job ran, from its image or its definition file. None for one that ran the image.
+                "sif_sha256": ready.sha256 if (ready := sif.for_job(job)) is not None else None,
                 "command": job.command,
                 "inputs": list(job.input_names or ()),
                 "started_at": when(job.started_at),

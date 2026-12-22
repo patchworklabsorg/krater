@@ -478,3 +478,27 @@ def test_a_connection_that_breaks_in_the_body_is_a_storage_error(clients, monkey
     monkeypatch.setattr(internal, "_make_api_call", lambda *args, **kwargs: cut_off)
     with pytest.raises(StorageUnavailableError):
         getattr(store, read)("k", 10)
+
+
+def test_iter_bytes_reads_in_pieces_and_names_a_missing_object(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    content = b"x" * ((1 << 20) + 5)
+    with Stubber(internal) as stub:
+        body = StreamingBody(io.BytesIO(content), len(content))
+        stub.add_response("get_object", {"Body": body}, {"Bucket": "krater-screenshots", "Key": "k"})
+        assert [len(piece) for piece in store.iter_bytes("k")] == [1 << 20, 5]
+        stub.add_client_error("get_object", "NoSuchKey", http_status_code=404)
+        with pytest.raises(StorageUnavailableError):
+            list(store.iter_bytes("k"))
+
+
+def test_aborting_an_upload_that_is_gone_is_no_error(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    with Stubber(internal) as stub:
+        stub.add_client_error("abort_multipart_upload", "NoSuchUpload", http_status_code=404)
+        store.abort_multipart_upload("k", upload_id="gone")
+        stub.add_client_error("abort_multipart_upload", "SlowDown", http_status_code=503)
+        with pytest.raises(StorageUnavailableError):
+            store.abort_multipart_upload("k", upload_id="u")

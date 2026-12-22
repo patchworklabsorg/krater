@@ -7,6 +7,7 @@ in dev, and `docs/SPEC.md` ("Completion flow & public gallery") for why screensh
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from typing import Protocol, runtime_checkable
 
@@ -54,6 +55,11 @@ class ObjectStore(Protocol):
     def read_tail(self, key: str, n: int) -> bytes | None:
         """The last `n` bytes of `key` (a suffix-ranged `GET`), or `None` if no such object exists. Used to show the
         end of a job's log without fetching all of it."""
+        ...
+
+    def iter_bytes(self, key: str) -> Iterator[bytes]:
+        """All of `key` in chunks, never whole in memory: for hashing a file of many GB. Raises `StorageError`, also
+        when there is no such object or the connection breaks half way."""
         ...
 
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
@@ -122,7 +128,7 @@ class ObjectStore(Protocol):
         ...
 
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:
-        """Abort an unfinished multipart upload and free its parts."""
+        """Abort an unfinished multipart upload and free its parts. One that is already gone is no error."""
         ...
 
 

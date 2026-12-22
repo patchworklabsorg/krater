@@ -31,6 +31,7 @@ from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.compute_workspace import ComputeWorkspace
+    from krater.models.definition_file import DefinitionBuild
     from krater.models.image_copy import ImageCopy
     from krater.models.image_import import ImageImport
     from krater.models.project import Project
@@ -115,6 +116,12 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     image_copy_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("image_copies.id"), nullable=True, index=True
     )
+    # The build of the team's own definition file that the job runs instead of an image
+    # (`krater.services.definition_files`), chosen when it was queued and kept for all its machines. `image` then only
+    # describes it.
+    definition_build_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("definition_builds.id"), nullable=True, index=True
+    )
 
     state: Mapped[ComputeJobState] = mapped_column(pg_enum(ComputeJobState, name="compute_job_state"), nullable=False)
     # Why the job is where it is, for the member: "waiting for an RTX 4090 bid at or under $0.20/h", ...
@@ -156,6 +163,7 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     workspace: Mapped[ComputeWorkspace | None] = relationship()
     image_import: Mapped[ImageImport | None] = relationship()
     image_copy: Mapped[ImageCopy | None] = relationship()
+    definition_build: Mapped[DefinitionBuild | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property

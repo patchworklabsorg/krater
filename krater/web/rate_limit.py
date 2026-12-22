@@ -145,6 +145,9 @@ _RUNNER_PREFIX = "/runner/"
 #: Partner machines' agents poll every 30 seconds, and a site's machines share an address. The runners' limit, counted
 #: apart from them: a full site (256 machines) would leave its own runners little of a shared one.
 _PARTNER_PREFIX = "/partner/"
+#: Machines that build a definition file (`krater.web.routers.builds`): a handful of calls each.
+_BUILD_LIMIT = RateLimit(capacity=60, per_seconds=60)
+_BUILD_PREFIX = "/build/"
 #: The CLI's API, every method: each request is checked with Weave (cached a minute), so this also shields Weave.
 _API_LIMIT = RateLimit(capacity=120, per_seconds=60)
 _API_PREFIX = "/api/"
@@ -165,6 +168,8 @@ def _classify(request: Request) -> tuple[str, RateLimit, bool] | None:
         return "auth", _LOGIN_LIMIT, True
     if path == _SLACK_PATH:
         return "slack", _SLACK_LIMIT, True
+    if path.startswith(_BUILD_PREFIX):
+        return "build", _BUILD_LIMIT, True
     if path.startswith(_RUNNER_PREFIX):
         return "runner", _RUNNER_LIMIT, True
     if path.startswith(_PARTNER_PREFIX):
