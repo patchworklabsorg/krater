@@ -34,9 +34,14 @@
         </a>
         <nav class="site-nav" aria-label="Primary">
           {% set show_admin = nav_is_admin(request) %}
-          {% set on_home = path == "/" or path.startswith("/projects") or path.startswith("/reviews") or (path.startswith("/admin") and not show_admin) %}
+          {% set show_reviews = nav_is_reviewer(request) %}
+          {% set on_home = path == "/" or path.startswith("/projects") or (path.startswith("/reviews") and not show_reviews) or (path.startswith("/admin") and not show_admin) %}
           <a class="site-nav__link" href="/"{% if on_home %} aria-current="{{ 'page' if path == '/' else 'true' }}"{% endif %}>{{ "My projects" if signed_in_name else "Home" }}</a>
-          <a class="site-nav__link" href="/gallery"{% if path.startswith("/gallery") %} aria-current="{{ 'page' if path == '/gallery' else 'true' }}"{% endif %}>Gallery</a>
+          {% if show_reviews %}
+            <a class="site-nav__link" href="/reviews"{% if path.startswith("/reviews") %} aria-current="page"{% endif %}>Reviews</a>
+          {% endif %}
+          <a class="site-nav__link" href="/gallery"
+{% if path.startswith("/gallery") %} aria-current="{{ 'page' if path == '/gallery' else 'true' }}"{% endif %}>Gallery</a>
           <a class="site-nav__link" href="/pricing"{% if path.startswith("/pricing") %} aria-current="{{ 'page' if path == '/pricing' else 'true' }}"{% endif %}>GPU pricing</a>
           <a class="site-nav__link" href="/help"{% if path.startswith("/help") %} aria-current="{{ 'page' if path == '/help' else 'true' }}"{% endif %}>Help</a>
           {% if show_admin %}

@@ -6,7 +6,7 @@
 <div class="page-head">
   <div>
     <h1>Review queue</h1>
-    <p class="page-subtitle">Submitted revisions that wait for your decision.</p>
+    <p class="page-subtitle">Proposals, amendments and final write-ups waiting for your decision, longest wait first.</p>
   </div>
 </div>
 
@@ -28,11 +28,14 @@
         <li class="project-list__item">
           <div class="project-list__main">
             <a class="project-list__title" href="/projects/{{ revision.project_id }}">{{ revision.project.title or "Untitled proposal" }}</a>
+            {% if revision.summary %}<span class="project-list__meta">{{ revision.summary }}</span>{% endif %}
             <span class="project-list__meta">
-              {{ revision.kind.value | capitalize }}
-              &middot; {{ revision.budget_requested_cents | dollars }} requested
-              {%- if revision.submitted_at %} &middot; submitted {{ revision.submitted_at.strftime("%Y-%m-%d") }}{% endif %}
+              {{ "Top-up" if revision.topup else (revision.kind.value | capitalize) }} by {{ leads[revision.project.submitter_id] }}
+              {%- if revision.kind.value == "amendment" %} &middot; new total {{ revision.budget_requested_cents | dollars }}
+              {%- elif revision.kind.value == "proposal" %} &middot; {{ revision.budget_requested_cents | dollars }} requested{% endif %}
+              {%- if revision.submitted_at %} &middot; {{ waiting_text(revision.submitted_at) }}{% endif %}
             </span>
+
           </div>
           <a class="button button--small" href="/projects/{{ revision.project_id }}">Review</a>
         </li>
