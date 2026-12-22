@@ -29,7 +29,7 @@ from krater.models import Project, ProjectRevision
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
-from krater.registry import get_registry
+from krater.registry import scheduler_registry
 from krater.services import (
     box_access,
     compute_watch,
@@ -300,7 +300,7 @@ def compute_schedule(timestamp: int) -> None:
             "pacer": SEARCH_PACER,
             "network": NETWORK_CHECK,
             "ssh_check": SSH_CHECK,
-            "registry": get_registry(),
+            "registry": scheduler_registry(),
         }
         if several:
             result = compute_scheduler.run_all(session, settings, **common)

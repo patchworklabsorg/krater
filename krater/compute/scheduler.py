@@ -1882,19 +1882,28 @@ class Scheduler:
             .order_by(ComputeJob.queued_at)
         )
         taken: set[str] = set()
+        self.session.commit()  # so that a rollback below undoes one job's start and nothing before it
         try:
-            for job in list(self.session.scalars(stmt)):
+            for job_id, job in [(job.id, job) for job in self.session.scalars(stmt)]:
                 try:
-                    stop = self._start_one(job, taken)
-                except ProviderSearchQuotaError as exc:
-                    logger.warning("krater.compute: %s; not searching until then", exc)
-                    job.state_reason = _quota_reason(exc.reset_at, self.provider.title)
-                    stop = True
-                except ProviderError as exc:
-                    logger.exception("krater.compute: starting job %s failed", job.id)
-                    self._note_error(f"starting job {job.id}", exc)
-                    stop = True
-                self.session.commit()
+                    try:
+                        stop = self._start_one(job, taken)
+                    except ProviderSearchQuotaError as exc:
+                        logger.warning("krater.compute: %s; not searching until then", exc)
+                        job.state_reason = _quota_reason(exc.reset_at, self.provider.title)
+                        stop = True
+                    except ProviderError as exc:
+                        logger.exception("krater.compute: starting job %s failed", job_id)
+                        self._note_error(f"starting job {job_id}", exc)
+                        stop = True
+                    self.session.commit()
+                except Exception as exc:
+                    # Something about this job, so the next one gets its turn. A machine already asked for isn't lost:
+                    # `_rent` commits its row first, and the next pass finds it by its label (`_settle_creates`).
+                    self.session.rollback()
+                    logger.exception("krater.compute: starting job %s failed", job_id)
+                    self._note_error(f"starting job {job_id}", exc)
+                    continue
                 if stop:
                     return
         finally:

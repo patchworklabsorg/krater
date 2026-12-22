@@ -94,4 +94,16 @@ the only code that talks to registries:
   as `localhost` or `*.internal`; it checks the registry, its token server, and every redirect (blobs redirect to a
   CDN) one hop at a time, and never sends the registry's token to a redirect;
 - checks the manifest and config against their digests;
-- caps every answer (1 MB for a manifest, 8 MB for a config) and times out after 10 seconds.
+- caps every answer (1 MB for a manifest, 8 MB for a config), and refuses one that is compressed for the way;
+- ends each question (a digest, an image's details or its size) within 20 seconds in all, with every request, redirect
+  and token it needs. The scheduler also adds up what each registry costs it: the time over three
+  seconds of each question in the last five minutes. At 15 seconds it doesn't ask that registry for five minutes, so
+  it doesn't wait for it on every pass; until then it counts as a registry that can't be asked. One timeout of the
+  whole question does that, one slow answer of 10 seconds doesn't. A registry is a host at the usual port, however an
+  image spells it; all other ports of a host count together, apart from it. One question is still asked in a pause:
+  the size of the image whose digest Krater just got, if that took less than 10 seconds. The portal never pauses a
+  registry. Known limit: a whole pass has no limit of its own, so many slow registries, or many answers just under
+  three seconds, add up;
+- counts an answer it can't read as a registry that can't be asked: a manifest or config that isn't a JSON object, or
+  layer sizes that aren't whole numbers or come to more than 1 TB. If starting one job still fails in a way nothing
+  expected, the scheduler undoes that job's changes, notes it for the admin alert and goes on with the next job.

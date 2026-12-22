@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from krater.compute.scheduler import PassResult
 from krater.config import get_settings
+from krater.registry import scheduler_registry
 from krater.slack import SlackError
 from krater.worker.app import COMPUTE_SCHEDULER_LOCK, app, compute_schedule
 
@@ -54,8 +55,9 @@ def test_compute_schedule_runs_a_pass(monkeypatch) -> None:
         mock_scheduler.run_pass.return_value = PassResult()
         compute_schedule.func(timestamp=1_791_700_000)
 
-        args, _ = mock_scheduler.run_pass.call_args
+        args, kwargs = mock_scheduler.run_pass.call_args
         assert args[0] is session and args[1] is mock_client.return_value
+        assert kwargs["registry"] is scheduler_registry()  # the one that leaves a slow registry alone
         session.close.assert_called_once()
 
 

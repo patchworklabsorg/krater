@@ -3,13 +3,35 @@ with a token), and refusing to reach hosts Krater must not."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import socket
+import ssl
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import NameOID
 
-from krater.registry import ImageUnavailable, LiveRegistry, RegistryError, UnsafeHostError, parse_reference
+from krater.registry import (
+    ImageUnavailable,
+    LiveRegistry,
+    RegistryError,
+    RegistryPaused,
+    UnsafeHostError,
+    WrongPlatform,
+    get_registry,
+    parse_reference,
+    scheduler_registry,
+)
 
 PUBLIC = "151.101.1.1"
 
@@ -51,7 +73,10 @@ def test_a_digest_reference_keeps_its_digest() -> None:
     assert ref.reference == ref.digest
 
 
-@pytest.mark.parametrize("image", ["UPPER/case", "ubuntu@sha256:short", "a/b:bad tag", ""])
+@pytest.mark.parametrize(
+    "image",
+    ["UPPER/case", "ubuntu@sha256:short", "a/b:bad tag", "", "[::1/a/b:1", "ghcr.io:port/a/b", "ghcr.io?x.y/a/b"],
+)
 def test_bad_references_are_refused(image) -> None:
     with pytest.raises(RegistryError):
         parse_reference(image)
@@ -288,3 +313,427 @@ def test_an_oversized_answer_is_refused() -> None:
 
     with pytest.raises(RegistryError, match="too big"):
         LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public).inspect("ghcr.io/me/x:1")
+
+
+# --------------------------------------------------------------------------------------------------
+# The total time limit
+# --------------------------------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _slow_server(head: bytes, rest: bytes, tls: ssl.SSLContext | None = None):
+    """A server that sends `head`, then `rest` slowly and without end."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def answer(conn: socket.socket) -> None:
+        with contextlib.suppress(OSError), tls.wrap_socket(conn, server_side=True) if tls else conn as conn:
+            conn.recv(65536)
+            conn.sendall(head)
+            while True:
+                conn.sendall(rest)
+                time.sleep(0.02)
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=answer, args=(server.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.getsockname()[1]}/"
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize(
+    ("head", "rest"),
+    [(b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"), (b"HTTP/1.1 200 OK\r\n\r\n", b" ")],
+    ids=["headers", "body"],
+)
+def test_a_request_ends_at_its_deadline(monkeypatch, head, rest) -> None:
+    monkeypatch.setattr("krater.registry._require_public", lambda url, resolve: 1)
+    began = time.monotonic()
+    with _slow_server(head, rest) as url, pytest.raises(RegistryError, match="too long"):
+        LiveRegistry()._send("GET", url, headers={}, limit=1000, deadline=began + 0.5)
+    assert time.monotonic() - began < 5
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory) -> ssl.SSLContext:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path_factory.mktemp("tls") / "server.pem"
+    path.write_bytes(
+        key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()) + cert.public_bytes(Encoding.PEM)
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(path)
+    return context
+
+
+@pytest.mark.parametrize("stalls_in", ["handshake", "headers", "body"])
+def test_a_tls_request_ends_at_its_deadline(monkeypatch, certificate, stalls_in) -> None:
+    monkeypatch.setattr("krater.registry._require_public", lambda url, resolve: 1)
+    head, rest = {
+        "handshake": (b"", b""),
+        "headers": (b"HTTP/1.1 200 OK\r\nX-Slow: ", b"a"),
+        "body": (b"HTTP/1.1 200 OK\r\n\r\n", b" "),
+    }[stalls_in]
+    monkeypatch.setattr("krater.registry.MIN_CONNECT_SECONDS", 1.0)  # which is what ends a handshake
+    registry = LiveRegistry(transport=httpx.HTTPTransport(verify=False))
+    began = time.monotonic()
+    with (
+        _slow_server(head, rest, None if stalls_in == "handshake" else certificate) as url,
+        pytest.raises(RegistryError, match="too long"),
+    ):
+        registry._send("GET", url.replace("http:", "https:"), headers={}, limit=1000, deadline=began + 0.5)
+    assert 0.4 < time.monotonic() - began < 2.5  # sooner than any timeout of one step
+
+
+ASKING = pytest.mark.parametrize("question", ["resolve_digest", "inspect", "image_size"])
+
+
+@ASKING
+def test_redirects_and_the_token_share_one_limit(monkeypatch, question) -> None:
+    monkeypatch.setattr("krater.registry.ANSWER_SECONDS", 0.5)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        time.sleep(0.2)
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"token": "t"})
+        if "authorization" not in request.headers:
+            return httpx.Response(401, headers={"www-authenticate": 'Bearer realm="https://ghcr.io/token"'})
+        return httpx.Response(307, headers={"location": str(request.url)})
+
+    with pytest.raises(RegistryError, match="too long"):
+        getattr(_registry(handler), question)("ghcr.io/me/x:1")
+    assert len(seen) <= 3
+
+
+@ASKING
+def test_the_caller_stops_waiting_for_a_step_that_cant_be_ended(monkeypatch, question) -> None:
+    monkeypatch.setattr("krater.registry.ANSWER_SECONDS", -0.8)  # the caller waits a second longer
+    free = threading.Event()
+
+    def resolve(host: str) -> list[str]:
+        free.wait(10)
+        return ["8.8.8.8"]
+
+    registry = _registry(lambda request: httpx.Response(500), resolve=resolve)
+    began = time.monotonic()
+    with pytest.raises(RegistryError, match="too long"):
+        getattr(registry, question)("ghcr.io/me/x:1")
+    assert time.monotonic() - began < 5
+    free.set()
+
+
+class Clock:
+    """`krater.registry`'s clock, and a registry whose every answer takes `seconds` of it."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.now, self.seconds, self.seen = 1000.0, 0.0, []
+        monkeypatch.setattr("krater.registry.time", SimpleNamespace(monotonic=lambda: self.now))
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request.url.host)
+        self.now += self.seconds
+        if request.method == "GET":
+            return httpx.Response(200, content=MANIFEST_BYTES)
+        return httpx.Response(200, headers={"docker-content-digest": MANIFEST_DIGEST})
+
+    def registry(self, *, pauses: bool = True) -> LiveRegistry:
+        return LiveRegistry(transport=httpx.MockTransport(self), resolve=_public, pauses=pauses)
+
+
+def test_a_registry_that_used_a_whole_question_is_left_alone_for_five_minutes(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 20
+    with pytest.raises(RegistryError, match="too long"):
+        registry.resolve_digest("slow.example.com/a/x:1")
+    clock.seconds = 0
+    with pytest.raises(RegistryPaused) as refused:
+        registry.resolve_digest("slow.example.com/b/y:1")  # another image there
+    assert not isinstance(refused.value, ImageUnavailable)  # it says nothing about the image
+    registry.resolve_digest("ghcr.io/me/x:1")  # another registry
+    assert clock.seen == ["slow.example.com", "ghcr.io"]
+    clock.now += 299
+    with pytest.raises(RegistryPaused):
+        registry.resolve_digest("slow.example.com/b/y:1")
+    clock.now += 2
+    assert registry.resolve_digest("slow.example.com/b/y:1") == MANIFEST_DIGEST
+
+
+@pytest.mark.parametrize(
+    ("seconds", "allowed"),
+    [
+        (10, 3),  # one stall doesn't pause it, nor do two
+        (7.9, 4),
+        (2.9, 200),  # quick answers never do
+    ],
+)
+def test_a_registrys_time_adds_up(monkeypatch, seconds, allowed) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = seconds
+    for _ in range(allowed):
+        registry.resolve_digest("slow.example.com/a/x:1")
+    if seconds > 3:
+        with pytest.raises(RegistryPaused):
+            registry.resolve_digest("slow.example.com/a/x:1")
+
+
+def test_a_registrys_time_counts_for_five_minutes(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    for _ in range(5):
+        clock.seconds = 10
+        registry.resolve_digest("slow.example.com/a/x:1")
+        clock.now += 300
+
+
+def test_only_the_schedulers_registry_pauses(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry(pauses=False)
+    clock.seconds = 19
+    for _ in range(3):
+        registry.resolve_digest("slow.example.com/a/x:1")
+    assert scheduler_registry()._pauses and scheduler_registry() is scheduler_registry()
+    assert not get_registry()._pauses
+
+
+@pytest.mark.parametrize(
+    "spelling", ["slow.example.com:443", "slow.example.com:0443", "slow.example.com.", "SLOW.example.com"]
+)
+def test_a_pause_is_for_the_host_however_it_is_written(monkeypatch, spelling) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 19
+    registry.resolve_digest(f"{spelling}/a/x:1")
+    with pytest.raises(RegistryPaused):
+        registry.resolve_digest("slow.example.com/a/x:1")
+
+
+def test_a_hosts_other_ports_count_together_and_apart_from_the_usual_one(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 19
+    registry.resolve_digest("slow.example.com:444/a/x:1")
+    clock.seconds = 0
+    with pytest.raises(RegistryPaused):
+        registry.resolve_digest("slow.example.com.:5000/a/x:1")
+    assert registry.resolve_digest("slow.example.com/a/x:1") == MANIFEST_DIGEST
+
+
+def test_docker_hub_answers_whatever_its_other_ports_do(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        clock.seconds = 20 if request.url.port == 444 else 0.2
+        return clock(request)
+
+    registry = LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public, pauses=True)
+    for _ in range(30):  # passes, a minute apart
+        with pytest.raises(RegistryError):
+            registry.resolve_digest("registry-1.docker.io:444/a/b:1")
+        assert registry.resolve_digest("ubuntu:24.04") == MANIFEST_DIGEST
+        clock.now += 40
+
+
+def test_the_size_after_a_digest_that_took_long_isnt_asked_in_a_pause(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 19
+    digest = registry.resolve_digest("slow.example.com/a/x:1")
+    with pytest.raises(RegistryPaused):
+        registry.image_size(f"slow.example.com/a/x@{digest}")
+
+
+def test_the_size_of_the_image_just_found_is_still_asked(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 9
+    for _ in range(3):
+        digest = registry.resolve_digest("slow.example.com/a/x:1")
+    clock.seconds = 0
+    assert registry.image_size(f"slow.example.com/a/x@{digest}") == 3500
+    for again in (f"slow.example.com/a/x@{digest}", f"slow.example.com/a/x@{INDEX_DIGEST}"):
+        with pytest.raises(RegistryPaused):
+            registry.image_size(again)
+
+
+def test_another_images_size_isnt_asked_in_a_pause(monkeypatch) -> None:
+    clock = Clock(monkeypatch)
+    registry = clock.registry()
+    clock.seconds = 9
+    for _ in range(3):
+        registry.resolve_digest("slow.example.com/a/x:1")
+    with pytest.raises(RegistryPaused):
+        registry.image_size(f"slow.example.com/a/x@{INDEX_DIGEST}")
+
+
+def test_a_hosts_addresses_share_the_time_left() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200, headers={"docker-content-digest": INDEX_DIGEST})
+
+    _registry(handler).resolve_digest("one.example.com/me/x:1")
+    _registry(handler, resolve=lambda host: [PUBLIC] * 40).resolve_digest("many.example.com/me/x:1")
+    _registry(handler, resolve=lambda host: [PUBLIC] * 16).resolve_digest("some.example.com/me/x:1")
+    assert seen[0]["connect"] == seen[0]["read"] == 10
+    assert seen[1]["connect"] == 1.5  # a minute in all at worst
+    assert seen[1]["read"] == 10
+    assert seen[2]["connect"] == 3  # and enough to agree on TLS
+
+
+@pytest.mark.parametrize("status", [201, 203, 204, 206])
+def test_only_a_200_is_an_answer(status) -> None:
+    with pytest.raises(RegistryError, match=str(status)):
+        _registry(lambda request: httpx.Response(status)).resolve_digest("ghcr.io/me/x:1")
+
+
+@pytest.mark.parametrize("encoding", ["", " ", "identity", "Identity, identity", "identity, ,"])
+def test_an_answer_that_isnt_really_encoded_is_read(encoding) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=MANIFEST_BYTES)
+
+    assert _registry(handler).image_size("ghcr.io/me/x:1") == 3500
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "GZIP, identity", "br", "gzip, gzip"])
+def test_an_answer_in_an_encoding_krater_didnt_ask_for_is_refused_unread(encoding) -> None:
+    class Unread(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("read")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"content-encoding": encoding}, stream=Unread())
+
+    with pytest.raises(RegistryError, match="encoding"):
+        _registry(handler).image_size("ghcr.io/me/x:1")
+
+
+def test_an_encoded_error_still_counts_by_its_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, headers={"content-encoding": "br"}, stream=httpx.ByteStream(b"x"))
+
+    with pytest.raises(ImageUnavailable):
+        _registry(handler).image_size("ghcr.io/me/x:1")
+
+
+# --------------------------------------------------------------------------------------------------
+# Answers Krater can't read
+# --------------------------------------------------------------------------------------------------
+
+
+def _serve(manifest: object, config: object = CONFIG) -> LiveRegistry:
+    """A registry with one image: `manifest`, whose config is `config`."""
+    config_body = json.dumps(config).encode()
+    if isinstance(manifest, dict) and "config" in manifest:
+        manifest = {**manifest, "config": {"digest": "sha256:" + hashlib.sha256(config_body).hexdigest()}}
+    body = json.dumps(manifest).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=config_body if "/blobs/" in request.url.path else body)
+
+    return LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public)
+
+
+def _layers(*layers: object) -> dict:
+    return {**MANIFEST, "layers": list(layers)}
+
+
+@pytest.mark.parametrize("question", ["image_size", "inspect"])
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        [],
+        "text",
+        None,
+        7,
+        _layers({"size": "x"}),
+        _layers({"size": "12"}),
+        _layers({"size": None}),
+        _layers({"size": 1.5}),
+        _layers({"size": True}),
+        _layers({"size": -1}),
+        _layers({"size": 10**30}),
+        _layers({"size": 6 * 10**11}, {"size": 6 * 10**11}),
+        _layers("layer"),
+        {**MANIFEST, "layers": 5},
+        {**MANIFEST, "mediaType": ["a"]},
+        {**INDEX, "manifests": 5},
+        {**INDEX, "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]},
+        {**INDEX, "manifests": [{"digest": "../x", "platform": {"os": "linux", "architecture": "amd64"}}]},
+    ],
+    ids=str,
+)
+def test_a_manifest_krater_cant_read_is_a_registry_error(manifest, question) -> None:
+    with pytest.raises(RegistryError) as refused:
+        getattr(_serve(manifest), question)("ghcr.io/me/x:1")
+    assert not isinstance(refused.value, ImageUnavailable)  # it says nothing about the image
+
+
+@pytest.mark.parametrize("config", [[], "text", None, {"config": ["a"]}, {"config": 5}, {"history": 5}], ids=str)
+def test_a_config_krater_cant_read_is_a_registry_error(config) -> None:
+    with pytest.raises(RegistryError):
+        _serve(MANIFEST, config).inspect("ghcr.io/me/x:1")
+
+
+def test_odd_values_in_a_config_are_left_out() -> None:
+    config = {**CONFIG, "created": 5, "config": {"User": ["a"], "WorkingDir": {}}, "history": ["a", {"created": 1}]}
+    details = _serve(MANIFEST, config).inspect("ghcr.io/me/x:1")
+    assert (details.created, details.user, details.working_dir) == (None, None, None)
+    assert [step.created for step in details.history] == [None]
+
+
+def test_index_entries_krater_cant_read_are_skipped() -> None:
+    odd = ["text", 5, None, {}, {"platform": None}, {"platform": "linux"}, {"platform": {"os": ["linux"]}}]
+    index = json.dumps({**INDEX, "manifests": [*odd, *INDEX["manifests"]]}).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=MANIFEST_BYTES if "@" in str(request.url) or "sha256" in str(request.url) else index
+        )
+
+    registry = LiveRegistry(transport=httpx.MockTransport(handler), resolve=_public)
+    assert registry.image_size("ghcr.io/me/x:1") == 3500
+
+
+def test_a_platform_name_krater_cant_read_isnt_repeated() -> None:
+    entries = [
+        {"platform": {"os": "a\x00b", "architecture": "c"}},
+        {"platform": {"os": "linux", "architecture": "arm64"}},
+    ]
+    with pytest.raises(WrongPlatform, match="only for linux/arm64, and"):
+        _serve({**INDEX, "manifests": entries}).image_size("ghcr.io/me/x:1")
+
+
+@pytest.mark.parametrize("host", ["a" * 64 + ".example.com", "a..example.com"])
+def test_a_name_that_cant_be_a_host_is_a_registry_error(host) -> None:
+    with pytest.raises(RegistryError, match="resolve"):
+        LiveRegistry().resolve_digest(f"{host}/me/x:1")
+
+
+def test_whatever_goes_wrong_is_a_registry_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise OverflowError("port must be 0-65535")
+
+    with pytest.raises(RegistryError, match="OverflowError"):
+        _registry(handler).resolve_digest("ghcr.io:99999/me/x:1")

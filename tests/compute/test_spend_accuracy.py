@@ -3,12 +3,15 @@ market data Krater collects for later price work (waits, outbids, hosts' prices)
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from decimal import Decimal
 
+import httpx
+import pytest
 import sqlalchemy as sa
 
-from krater.compute import offers, reconcile, runner_api, scheduler, spend
+from krater.compute import market, offers, reconcile, runner_api, scheduler, spend
 from krater.models import (
     ComputeEscalation,
     ComputeInstanceState,
@@ -19,7 +22,7 @@ from krater.models import (
     ImageSize,
     ProviderAccount,
 )
-from krater.registry import FakeRegistry, ImageDetails
+from krater.registry import FakeRegistry, ImageDetails, LiveRegistry, RegistryPaused
 from krater.services import compute_halt, price_history
 from krater.vast import Offer, usd_to_microusd
 from tests.compute.conftest import current_weave
@@ -168,6 +171,82 @@ def test_a_registry_that_cant_say_the_size_leaves_the_pull_out(db_session, membe
     _pass(db_session, client, NOW, registry)
     row = _instance(db_session, job)
     assert row.image_bytes is None and row.est_image_microusd == 0
+
+
+def test_a_paused_registry_leaves_no_failed_size_behind(db_session, member, project, client, fake) -> None:  # noqa: F811
+    registry = _registry(4 * GB)
+
+    def paused(image: str) -> int:
+        raise RegistryPaused("too slow")
+
+    asked, registry.image_size = registry.image_size, paused
+    assert market.image_bytes(db_session, registry, IMAGE, DIGEST, now=NOW) is None
+    assert db_session.get(ImageSize, DIGEST) is None
+    registry.image_size = asked  # the pause is over, less than an hour later
+    assert market.image_bytes(db_session, registry, IMAGE, DIGEST, now=NOW + timedelta(minutes=5)) == 4 * GB
+
+
+def test_an_answer_krater_cant_read_leaves_the_pull_out_and_the_next_job_starts(
+    db_session, member, project, client, fake
+) -> None:  # noqa: F811
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = b"[]" if request.url.host == "odd.example.com" else json.dumps({"layers": [{"size": GB}]}).encode()
+        return httpx.Response(200, content=body)
+
+    registry = LiveRegistry(transport=httpx.MockTransport(handler), resolve=lambda host: ["151.101.1.1"])
+    odd = _submit(db_session, member, project, image="odd.example.com/a/b:1")
+    odd.queued_at = NOW - timedelta(minutes=1)
+    healthy = _submit(db_session, member, project, image=IMAGE)
+    _pass(db_session, client, NOW, registry)
+    assert _instance(db_session, odd).image_bytes is None
+    assert _instance(db_session, healthy).image_bytes == GB
+
+
+@pytest.mark.parametrize("fails", ["before the rental", "after the machine was asked for"])
+def test_a_job_that_fails_to_start_in_an_unexpected_way_doesnt_stop_the_next(
+    db_session, member, project, client, fake, monkeypatch, fails
+) -> None:  # noqa: F811
+    bad = _submit(db_session, member, project, name="bad")
+    bad.queued_at = NOW - timedelta(minutes=1)
+    healthy = _submit(db_session, member, project)
+    db_session.commit()
+    if fails == "before the rental":
+        start = scheduler.Scheduler._start_one
+
+        def start_one(self, job, taken):
+            if job.id == bad.id:
+                job.state_reason = "half done"
+                raise ValueError("unexpected")
+            return start(self, job, taken)
+
+        monkeypatch.setattr(scheduler.Scheduler, "_start_one", start_one)
+    else:
+        create, asked = client.create_instance, []
+
+        def create_instance(offer_id, request):
+            made = create(offer_id, request)
+            asked.append(made)
+            if len(asked) == 1:
+                raise ValueError("unexpected")
+            return made
+
+        monkeypatch.setattr(client, "create_instance", create_instance)
+
+    result = _pass(db_session, client, NOW)
+
+    assert result.errors == 1 and str(bad.id) in result.problems[0]
+    db_session.refresh(healthy)
+    assert healthy.state is ComputeJobState.STARTING
+    db_session.refresh(bad)
+    if fails == "before the rental":
+        assert bad.state is ComputeJobState.QUEUED and bad.state_reason != "half done"
+        return
+    # Its machine is found by its label, not lost or rented twice.
+    row = _instance(db_session, bad)
+    assert row.state is ComputeInstanceState.CREATING and bad.state is ComputeJobState.STARTING and bad.hold_cents > 0
+    _pass(db_session, client, NOW + timedelta(minutes=1))
+    db_session.refresh(row)
+    assert row.provider_instance_id == asked[0] and len(bad.instances) == 1 and len(fake.instances) == 2
 
 
 def test_a_machine_that_never_appeared_is_not_charged_for_a_pull(db_session, member, project, client, fake) -> None:  # noqa: F811
