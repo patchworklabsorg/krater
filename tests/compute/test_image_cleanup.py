@@ -10,7 +10,8 @@ import pytest
 import sqlalchemy as sa
 
 from krater.compute import image_cleanup, image_copy, image_import
-from krater.models import AuditEvent, ComputeJobState, ImageCopy, ImageImport, ProjectStatus, StorageUsage
+from krater.models import AuditEvent, ComputeEvent, ComputeJobState, ImageCopy, ImageImport, ProjectStatus, StorageUsage
+from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.services import compute_watch
 from krater.storage import StorageUnavailableError
@@ -27,7 +28,7 @@ class Store(FakeObjectStore):
 
     def __init__(self, session) -> None:
         super().__init__()
-        self.session, self.broken, self.unsaved = session, "", False
+        self.session, self.broken, self.unsaved, self.failures = session, "", False, 0
         sa.event.listen(session, "after_flush", lambda *_: self._changed(True))
         sa.event.listen(session, "after_commit", lambda _: self._changed(False))
 
@@ -36,6 +37,7 @@ class Store(FakeObjectStore):
 
     def delete(self, key: str) -> None:
         if self.broken and self.broken in key:
+            self.failures += 1
             raise StorageUnavailableError(f"could not delete {key!r}")
         pointing = self.session.scalar(
             sa.select(ImageImport).where(ImageImport.sif_key == key, ImageImport.state == IMPORT_READY)
@@ -45,6 +47,9 @@ class Store(FakeObjectStore):
             used = [image_copy.blob_key(copy.project_id, digest) for digest in [*copy.manifests, *copy.blobs]]
             assert key not in used, "a ready copy uses this file"
         assert not self.unsaved, "deleted before the commit"
+        super().delete(key)
+
+    def delete_quietly(self, key: str) -> None:
         super().delete(key)
 
     def stored(self, prefix: str = "") -> list[str]:
@@ -234,15 +239,14 @@ def test_the_scheduler_does_not_make_a_deleted_image_again(db_session, project, 
 
 
 def test_an_image_made_again_for_a_waiting_job_is_not_taken_from_it(db_session, member, project, store) -> None:  # noqa: F811
-    """The other way round: its file is lost, a job waits, and the project's date has come."""
+    """The other way round: its file is lost, a job waits, and the hourly run comes by."""
     row = _import(db_session, store, project)
     job = _job(db_session, project, member)
     job.state, job.image_import_id = ComputeJobState.QUEUED, row.id
     image_import.rebuild_lost(db_session, row, now=NOW)
     started = _stored(store, row, "e" * 64)
-    _finish(db_session, project)
+    db_session.commit()
 
-    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == []
     image_cleanup.delete_unused(db_session, store)
 
     assert row.state == IMPORT_PENDING and started in store.stored()
@@ -259,7 +263,7 @@ def test_a_later_job_builds_a_deleted_sif_again(db_session, project, store) -> N
     assert (row.state, row.attempts, row.error) == (IMPORT_PENDING, 0, None)
 
 
-@pytest.mark.parametrize("state", [ComputeJobState.QUEUED, ComputeJobState.STARTING, ComputeJobState.RUNNING])
+@pytest.mark.parametrize("state", sorted(ACTIVE_JOB_STATES))
 def test_a_job_that_has_not_ended_keeps_its_sif(db_session, member, project, store, state) -> None:  # noqa: F811
     used, unused = _import(db_session, store, project, "1"), _import(db_session, store, project, "2")
     job = _job(db_session, project, member)
@@ -279,6 +283,91 @@ def test_a_job_that_has_not_ended_keeps_its_sif(db_session, member, project, sto
     assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
     assert store.stored() == [] and used.state == IMPORT_FAILED
     assert [event["image_objects"] for event in _events(db_session)] == [1, 1]
+
+
+def test_a_finished_projects_queued_job_is_cancelled_and_keeps_nothing(db_session, member, project, store) -> None:  # noqa: F811
+    """With its provider off no scheduler pass would ever end it."""
+    db_session.autoflush = False  # as the worker's (`krater.db.get_sessionmaker`)
+    row = _import(db_session, store, project)
+    active, waiting = _job(db_session, project, member), _job(db_session, project, member)
+    active.state, waiting.state, waiting.image_import_id = ComputeJobState.RUNNING, ComputeJobState.QUEUED, row.id
+    waiting.hold_cents = 50
+    theirs = _job(db_session, new_project(db_session, member, title="Still going"), member)
+    theirs.state = ComputeJobState.QUEUED
+    _finish(db_session, project)
+
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
+
+    assert (waiting.state, waiting.ended_at, waiting.hold_cents) == (ComputeJobState.CANCELLED, NOW, 0)
+    assert waiting.state_reason == "The project is completed."
+    (event,) = db_session.scalars(sa.select(ComputeEvent)).all()
+    assert (event.job_id, event.kind) == (waiting.id, "cancelled")
+    assert (active.state, theirs.state) == (ComputeJobState.RUNNING, ComputeJobState.QUEUED)
+    assert store.stored() == []
+
+
+def test_a_queued_job_stays_until_its_projects_date(db_session, member, project, store) -> None:  # noqa: F811
+    job = _job(db_session, project, member)
+    job.state = ComputeJobState.QUEUED
+    _finish(db_session, project)
+    compute_watch.delete_due_files(db_session, store, store, now=NOW - timedelta(minutes=1))
+    assert job.state is ComputeJobState.QUEUED
+
+
+@pytest.mark.parametrize("make", [_import, _copy])
+@pytest.mark.parametrize("state", [IMPORT_READY, IMPORT_PENDING])
+def test_images_that_an_earlier_release_left_go_too(db_session, project, store, make, state) -> None:  # noqa: F811
+    """It deleted the project's other files, and said so in `files_deleted_at`."""
+    row = make(db_session, store, project, state=state)
+    earlier = NOW - timedelta(days=3)
+    _finish(db_session, project, on=earlier).files_deleted_at = earlier
+    db_session.commit()
+
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
+    assert (row.state, store.stored(), project.files_deleted_at) == (IMPORT_FAILED, [], earlier)
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == []
+
+
+def test_a_sif_outside_its_folder_goes_and_is_found_again_after_an_error(db_session, project, store) -> None:  # noqa: F811
+    row = _import(db_session, store, project)
+    elsewhere = f"images/{project.id}/{'d' * 64}/{'d' * 64}.sif"
+    store.delete_quietly(row.sif_key)
+    row.sif_key = elsewhere
+    store.put(elsewhere, content_type="", size_bytes=4 * GB)
+    _finish(db_session, project)
+    store.broken = elsewhere
+
+    with pytest.raises(StorageUnavailableError):
+        compute_watch.delete_due_files(db_session, store, store, now=NOW)
+    assert (row.state, row.sif_key, project.files_deleted_at) == (IMPORT_FAILED, elsewhere, None)
+
+    store.broken = ""
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
+    assert store.stored() == [] and row.sif_key is None
+    (event,) = _events(db_session)
+    assert (event["image_objects"], event["image_bytes"]) == (1, 4 * GB)
+
+
+def test_a_store_that_fails_is_left_alone_for_the_rest_of_the_run(db_session, member, project, store) -> None:  # noqa: F811
+    images = Store(db_session)
+    others = [new_project(db_session, member, title=title) for title in "ab"]
+    for each in (project, *others):
+        _import(db_session, images, each, "1")
+        _copy(db_session, images, each, "a")
+        _output(store, each)
+        _finish(db_session, each)
+    images.broken = "images/"
+
+    with pytest.raises(StorageUnavailableError):
+        compute_watch.delete_due_files(db_session, store, images, now=NOW)
+    assert images.failures == 1 and store.stored() == []  # the other store's part is done all the same
+    images.failures = 0
+    assert image_cleanup.delete_unused(db_session, images).error is not None
+    assert images.failures == 1
+
+    images.broken = ""
+    assert len(compute_watch.delete_due_files(db_session, store, images, now=NOW)) == 3
+    assert images.stored() == []
 
 
 def test_an_active_project_loses_nothing(db_session, project, store) -> None:  # noqa: F811
@@ -350,17 +439,19 @@ def test_a_storage_error_leaves_the_rest_done_and_is_tried_again(
     with pytest.raises(StorageUnavailableError):
         compute_watch.delete_due_files(db_session, store, store, now=NOW)
 
-    (left,) = store.stored()
-    assert left.startswith(store.broken)
-    assert [each.files_deleted_at for each in (project, *others)] == [None, NOW, NOW]
+    left = store.stored()
+    assert any(key.startswith(store.broken) for key in left) and project.files_deleted_at is None
+    if broken == "projects/":  # an image's error ends the run for the images of the projects after it
+        assert len(left) == 1 and [each.files_deleted_at for each in others] == [NOW, NOW]
+    assert not [key for key in left if key.startswith("projects/") and broken == "images/"]
     assert not db_session.scalars(sa.select(ImageImport).where(ImageImport.state == IMPORT_READY)).all()
     assert str(project.id) in caplog.text
 
     store.broken = ""
-    assert compute_watch.delete_due_files(db_session, store, store, now=NOW) == [project.id]
-    assert store.stored() == []
-    mine = [event for event in _events(db_session) if event["objects"] == 1]
-    assert sorted(event["image_objects"] for event in mine) == [0, 1]  # each run's event counts what it deleted
+    assert project.id in compute_watch.delete_due_files(db_session, store, store, now=NOW)
+    assert store.stored() == [] and {each.files_deleted_at for each in others} == {NOW}
+    events = _events(db_session)  # each run's event counts what it deleted
+    assert (sum(event["objects"] for event in events), sum(event["image_objects"] for event in events)) == (6, 3)
 
 
 # -- Leftovers -----------------------------------------------------------------------------------------------------
@@ -423,6 +514,19 @@ def test_a_failed_import_does_not_keep_the_file_it_once_had(db_session, project,
     assert key not in store.stored()
 
 
+def test_one_error_ends_the_run_which_uses_short_timeouts(db_session, project, store) -> None:  # noqa: F811
+    """It holds a lock at each call to the storage."""
+    for digit in "123":
+        _stored(store, _import(db_session, store, project, digit, state=IMPORT_FAILED), digit * 64)
+    db_session.commit()
+    quick = Store(db_session)
+    quick._objects, quick.broken = store._objects, "images/"
+    store.quick, store.broken = lambda: quick, "images/"
+
+    assert image_cleanup.delete_unused(db_session, store).error is not None
+    assert (quick.failures, store.failures) == (1, 0)
+
+
 def test_a_file_that_becomes_an_imports_own_during_the_run_stays(db_session, project, store) -> None:  # noqa: F811
     """The list is older than the lock: meanwhile a try can end with the very file that a failed one had stored."""
     row = _import(db_session, store, project, state=IMPORT_FAILED)
@@ -440,14 +544,14 @@ def test_a_file_that_becomes_an_imports_own_during_the_run_stays(db_session, pro
     assert store.stored() == [key]
 
 
-def test_a_leftover_that_cannot_be_deleted_leaves_the_others_to_go(db_session, project, store) -> None:  # noqa: F811
+def test_a_leftover_that_never_goes_does_not_keep_the_others_for_ever(db_session, project, store) -> None:  # noqa: F811
     keys = [
         _stored(store, _import(db_session, store, project, digit, state=IMPORT_FAILED), digit * 64) for digit in "123"
     ]
     db_session.commit()
     store.broken = keys[1]
-    gone = image_cleanup.delete_unused(db_session, store)
-    assert gone.objects == 2 and gone.error is not None
+    # An error ends the run, but each run takes them in another order.
+    assert all(image_cleanup.delete_unused(db_session, store).error for _ in range(60))
     assert store.stored() == [keys[1]]
     store.broken = ""
     assert image_cleanup.delete_unused(db_session, store).error is None

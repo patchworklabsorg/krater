@@ -427,6 +427,7 @@ def compute_overview_page(
             "credit_alert_cents": compute_settings.org_limits(db_session).credit_alert_cents,
             "stored_bytes": stored,
             "image_bytes": images,
+            "job_images_apart": bool(settings.compute_image_s3_endpoint_url),
             "counted_at": counted_at,
             "capacity_bytes": settings.compute_store_capacity_gb * 1024**3,
             "store_alert_percent": compute_watch.STORE_ALERT_PERCENT,

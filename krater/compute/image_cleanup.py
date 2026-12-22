@@ -5,14 +5,15 @@ Two things leave one behind: a finished project, whose images go with its other 
 (`krater.services.compute_watch.delete_due_files`), and a try that stored a file, or a part of it, and then failed.
 
 A ready image must never lack its files: a machine would be rented for it. So the database always goes first. `release`
-takes the files from a finished project's images, and the caller commits. Only then does `delete_unused` delete the
-files that no ready image uses, which is also how leftovers go. A stop in between leaves files that the next run finds,
-never a ready image without its file.
+ends a finished project's images, and the caller commits. Only then does `delete_unused` delete the files that no ready
+image uses, which is also how leftovers go. A stop in between leaves files that the next run finds, never a ready image
+without its file.
 """
 
 from __future__ import annotations
 
 import logging
+import random
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 class Deleted:
     objects: int = 0
     bytes: int = 0
-    #: The first storage error. The rest was still done, and the next run tries again.
+    #: The storage error that ended the run. The next run tries again.
     error: StorageError | None = None
 
 
@@ -61,10 +62,10 @@ def _needed(session: Session, row: ImageImport | ImageCopy) -> bool:
 
 
 def release(session: Session, project_id: uuid.UUID, *, now: datetime) -> int:
-    """Take the files from a finished project's images, and end the ones still waiting to be made. Returns how many must
-    stay for now. The state is "failed", so a later job makes the image again, and the scheduler doesn't
-    (`image_import.rebuild_lost` is for ready ones); `sif_sha256` stays, to say what earlier jobs ran. The caller
-    commits before it deletes anything."""
+    """End a finished project's images, so that `delete_unused` takes their files, and the ones still waiting to be
+    made. Returns how many must stay for now. A SIF's `sif_key` stays until that file is really gone. The state is
+    "failed", so a later job makes the image again, and the scheduler doesn't (`image_import.rebuild_lost` is for
+    ready ones); `sif_sha256` stays, to say what earlier jobs ran. The caller commits before it deletes anything."""
     kept = 0
     for model in (ImageImport, ImageCopy):
         for row in session.scalars(
@@ -80,7 +81,7 @@ def release(session: Session, project_id: uuid.UUID, *, now: datetime) -> int:
             row.state, row.error, row.no_room = IMPORT_FAILED, FILES_DELETED, False
             row.finished_at, row.next_try_at = now, None
             if isinstance(row, ImageImport):
-                row.sif_key = row.retried_at = None
+                row.retried_at = None
             else:
                 row.manifests = row.blobs = None
     session.flush()
@@ -90,9 +91,20 @@ def release(session: Session, project_id: uuid.UUID, *, now: datetime) -> int:
 def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID | None = None) -> Deleted:
     """Delete each stored SIF and layer that no ready image uses, and abort each unfinished upload of one, for one
     project or for all. `store` is the one for images (`get_job_image_store`). Anything under `images/` that is in none
-    of `_folders` is not touched. Commits after each folder."""
-    folders = _folders(session, project_id)
+    of `_folders` is not touched. Commits after each folder.
+
+    It holds a lock while it calls the storage, so it uses short timeouts, and one error ends the run: a store that is
+    down would hold up every folder's lock in turn. The order is random, so a file that never goes can't keep the same
+    others waiting."""
     gone = Deleted()
+    store = store.quick()
+    try:
+        _delete_ended_sifs(session, store, project_id, gone)
+    except StorageError as exc:
+        session.commit()
+        gone.error = exc
+        return gone
+    folders = _folders(session, project_id)
     if not folders:
         return gone
     prefix = IMAGES_PREFIX if project_id is None else project_prefix(project_id)
@@ -106,7 +118,8 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
     except StorageError as exc:
         gone.error = exc
         return gone
-    for folder in sorted(found.keys() & folders.keys()):
+    shared = sorted(found.keys() & folders.keys())
+    for folder in random.sample(shared, len(shared)):
         keep = folders[folder]()
         try:
             if keep is not None:
@@ -119,9 +132,30 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
                     store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
         except StorageError as exc:
             logger.warning("krater.image_cleanup: couldn't delete all unused files in %s", folder)
-            gone.error = gone.error or exc
+            gone.error = exc
         session.commit()
+        if gone.error is not None:
+            break
     return gone
+
+
+def _delete_ended_sifs(session: Session, store: ObjectStore, project_id: uuid.UUID | None, gone: Deleted) -> None:
+    """Delete the file that each failed import still names, wherever it is: it may not be in the import's folder, and
+    then no listing leads to it. The name goes only after the file, so the next run finds what this one couldn't
+    delete."""
+    ended = sa.select(ImageImport.id).where(ImageImport.state == IMPORT_FAILED, ImageImport.sif_key.is_not(None))
+    if project_id is not None:
+        ended = ended.where(ImageImport.project_id == project_id)
+    for import_id in session.scalars(ended.order_by(sa.func.random())).all():
+        row = session.get(ImageImport, import_id, with_for_update=True, populate_existing=True)
+        if row.state == IMPORT_FAILED and row.sif_key is not None:
+            stored = store.head(row.sif_key)
+            if stored is not None:
+                store.delete(row.sif_key)
+                gone.objects += 1
+                gone.bytes += stored.size_bytes
+            row.sif_key = None
+        session.commit()
 
 
 def _folders(session: Session, project_id: uuid.UUID | None) -> dict[str, _Keep]:

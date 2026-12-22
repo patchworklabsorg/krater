@@ -37,6 +37,11 @@ class ObjectStore(Protocol):
         """A short-lived, presigned `GET` URL for `key`. Doesn't check the object exists."""
         ...
 
+    def quick(self) -> ObjectStore:
+        """The same store with short timeouts and one retry, for small calls (`head`, `delete`, a listing) made while
+        a database lock is held: the usual limits come to minutes. Not for uploads."""
+        ...
+
     def head(self, key: str) -> ObjectMeta | None:
         """`key`'s size and declared content type, or `None` if no such object exists."""
         ...

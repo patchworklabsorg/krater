@@ -46,6 +46,9 @@ class FakeObjectStore:
     def presign_download(self, key: str, *, expires: int = 3600) -> str:
         return f"fake://krater-storage/{key}?expires={expires}"
 
+    def quick(self) -> FakeObjectStore:
+        return self
+
     def head(self, key: str) -> ObjectMeta | None:
         return self._objects.get(key)
 

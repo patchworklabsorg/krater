@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.models import AuditEvent, ComputeSettings
+from krater.config import get_settings
+from krater.models import AuditEvent, ComputeSettings, StorageUsage
 from krater.services import compute_halt, compute_settings
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 
@@ -175,3 +178,23 @@ def test_the_overview_lists_projects_and_switches_periods(
         assert "Spender" in page.text and "$12.34" in page.text
     assert "Not read yet" in page.text  # no credit reading yet
     assert 'aria-current="page"' in client.get("/admin/compute/overview?period=all").text
+
+
+def test_the_overview_leaves_images_in_a_store_of_their_own_out_of_the_total(
+    client: TestClient, login_as, create_project, db_session, monkeypatch
+) -> None:
+    project = create_project(login_as(MEMBER_SUB), title="Keeper")
+    now = datetime.now(UTC)
+    for scope, gb in ((f"project:{project.id}", 2), (f"job-images:{project.id}", 5)):
+        db_session.add(StorageUsage(scope=scope, project_id=project.id, bytes=gb * 1024**3, objects=1, observed_at=now))
+    db_session.flush()
+    login_as(ADMIN_SUB)
+
+    page = " ".join(client.get("/admin/compute/overview").text.split())
+    assert "7.0 GB stored as of" in page and "+ 5.0 GB of job images" in page
+    assert "in a store of their own" not in page
+
+    monkeypatch.setattr(get_settings(), "compute_image_s3_endpoint_url", "https://images.example.org")
+    page = " ".join(client.get("/admin/compute/overview").text.split())
+    assert "2.0 GB stored as of" in page and "+ 5.0 GB of job images" in page
+    assert "in a store of their own, and not in this number" in page

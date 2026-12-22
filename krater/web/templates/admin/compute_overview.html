@@ -133,9 +133,12 @@
   {% if counted_at %}
     <p>
       {{ stored_bytes | filesize }} stored as of {{ counted_at.strftime("%Y-%m-%d %H:%M UTC") }}, counted every hour:
-      checkpoints, outputs, logs and workspaces by project, the images Krater keeps for its jobs, which
-      don't count against its quota, plus {{ image_bytes | filesize }} of proposal and gallery
+      checkpoints, outputs, logs and workspaces by project,{% if not job_images_apart %} the images Krater keeps for its
+      jobs, which don't count against its quota,{% endif %} plus {{ image_bytes | filesize }} of proposal and gallery
       images, which share the store.
+      {% if job_images_apart %}
+        The images Krater keeps for jobs are in a store of their own, and not in this number.
+      {% endif %}
       {% if capacity_bytes %}
         The store holds {{ capacity_bytes | filesize }}; admins are alerted at {{ store_alert_percent }}%.
       {% else %}

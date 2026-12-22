@@ -11,7 +11,8 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.config import Settings
+from krater.compute.image_import import project_prefix
+from krater.config import Settings, get_settings
 from krater.models import (
     AuditEvent,
     ComputeEscalation,
@@ -28,7 +29,7 @@ from krater.services import compute_halt, compute_watch, ops_alerts, projects, s
 from krater.services.actor import Actor
 from krater.services.compute_jobs import AUDIT_JOB_ENDED, AUDIT_JOB_IDLE
 from krater.slack.fake import FakeSlackClient
-from krater.storage import FakeObjectStore
+from krater.storage import FakeObjectStore, StorageUnavailableError
 from tests.factories import new_project
 
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
@@ -94,6 +95,33 @@ def test_storage_is_counted_by_project_with_images_apart(db_session: Session, me
 
     compute_watch.record_storage(db_session, FakeObjectStore(), None, now=NOW + timedelta(hours=1))
     assert db_session.scalars(sa.select(StorageUsage)).all() == []  # replaced, not added to
+
+
+def test_job_images_on_a_service_of_their_own_count_but_not_towards_the_main_store(
+    db_session: Session, member: Actor, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_s3_endpoint_url", "https://images.example.org")
+    project = new_project(db_session, member, title="Rover")
+    compute, job_images = FakeObjectStore(), FakeObjectStore()
+    _put(compute, f"projects/{project.id}/jobs/x/outputs/a", 300)
+    _put(job_images, f"{project_prefix(project.id)}blobs/x", 60)
+    _put(job_images, "images/privacy-check", 5)
+
+    def count(at: datetime) -> int:
+        return compute_watch.record_storage(db_session, compute, None, job_images, job_images_apart=True, now=at)
+
+    assert count(NOW) == 300
+    assert compute_watch.job_images_by_project(db_session) == {project.id: 60}
+    assert compute_watch.storage_totals(db_session) == (300, 0, NOW)
+
+    def down(prefix: str) -> list:
+        raise StorageUnavailableError("no answer")
+
+    # Only the main store answers: it is counted, and the images keep their last count.
+    job_images.list_prefix = down
+    _put(compute, f"projects/{project.id}/jobs/x/outputs/b", 100)
+    assert count(NOW + timedelta(hours=1)) == 400
+    assert compute_watch.storage_by_project(db_session) == {project.id: 460}
 
 
 # -- Finished projects' files --------------------------------------------------------------------------------------

@@ -384,8 +384,12 @@ def _reconcile_one(provider: providers.ProviderInfo, client, settings: Settings)
         session.close()
 
 
+#: A run can take longer than an hour (a finished project with many files): two never delete, or count, together.
+STORAGE_CLEANUP_LOCK = "compute_storage_cleanup"
+
+
 @app.periodic(cron="37 * * * *")
-@app.task(name="compute_storage_cleanup")
+@app.task(name="compute_storage_cleanup", lock=STORAGE_CLEANUP_LOCK, queueing_lock=STORAGE_CLEANUP_LOCK)
 def compute_storage_cleanup(timestamp: int) -> None:
     """Hourly: delete the files of finished projects whose date has come, count what's stored per project
     (`krater.services.compute_watch`), delete image files that no ready image uses (`krater.compute.image_cleanup`),
@@ -417,8 +421,14 @@ def compute_storage_cleanup(timestamp: int) -> None:
             if pruned:
                 logger.info("krater compute_storage_cleanup: deleted %d unused code folders", pruned)
         # Images on a service of their own take no space from this store.
-        shared = images is not store and not get_settings().compute_image_s3_endpoint_url
-        compute_watch.record_storage(session, store, get_object_store(), images if shared else None, now=now)
+        compute_watch.record_storage(
+            session,
+            store,
+            get_object_store(),
+            images if images is not store else None,
+            job_images_apart=bool(get_settings().compute_image_s3_endpoint_url),
+            now=now,
+        )
         session.commit()
         if failed is not None:
             raise failed

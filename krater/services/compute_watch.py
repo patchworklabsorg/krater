@@ -6,11 +6,10 @@ storage each project uses, and deleting a finished project's files on the date i
 (`ComputeSettings.credit_alert_cents`, off by default).
 
 **Storage use.** Every hour the worker lists both buckets (`record_storage`): each project's checkpoints and outputs,
-the images its jobs run from (unless they have a storage service of their own), and the images (screenshots, gallery)
-that share the same store. These are stored bytes. Members are charged for the first against their quota, not for the
-second, which they can't delete. The store's disk use is higher: SeaweedFS frees a deleted file's space only when it
-compacts a volume. `KRATER_COMPUTE_STORE_CAPACITY_GB` (0 = unknown, the default) says how big the store is, for the
-overview and the "storage nearly full" alert.
+the images its jobs run from, and the images (screenshots, gallery) that share the same store. These are stored bytes.
+Members are charged for the first against their quota, not for the second, which they can't delete. The store's disk use
+is higher: SeaweedFS frees a deleted file's space only when it compacts a volume. `KRATER_COMPUTE_STORE_CAPACITY_GB` (0
+= unknown, the default) says how big the store is, for the overview and the "storage nearly full" alert.
 
 **Finished projects' files.** When a project is completed or withdrawn it gets a date (`schedule_file_deletion`):
 `ComputeSettings.finished_files_days` after it finished, fixed then, and posted in its channel with the archive notice
@@ -32,8 +31,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import image_cleanup, image_import
+from krater.config import get_settings
 from krater.models import (
+    ComputeEvent,
     ComputeJob,
+    ComputeJobState,
     ImageCopy,
     ImageImport,
     Project,
@@ -42,6 +44,7 @@ from krater.models import (
     ResultArchive,
     StorageUsage,
 )
+from krater.models.image_import import IMPORT_FAILED
 from krater.services import audit, compute_settings, result_archive
 from krater.storage import ObjectStore, StorageError
 from krater.storage.types import ListedObject
@@ -93,11 +96,14 @@ def record_storage(
     image_store: ObjectStore | None,
     job_image_store: ObjectStore | None = None,
     *,
+    job_images_apart: bool = False,
     now: datetime,
 ) -> int:
     """Count every object in the compute bucket by project, the images its jobs run from apart, and the image bucket as
     one scope, replacing the last count. `job_image_store` is the bucket of the images jobs run from, when it isn't the
-    compute bucket. Returns the total bytes. The caller commits."""
+    compute bucket. With `job_images_apart` it is a service of its own: its images count for their projects, but not in
+    the total, and when it doesn't answer their last count stays. Returns the total bytes in the main store. The caller
+    commits."""
     known = set(session.scalars(sa.select(Project.id)))
     image_owner = image_import.project_finder(session)
     counts: dict[str, list] = {}  # scope -> [project_id, bytes, objects]
@@ -126,15 +132,27 @@ def record_storage(
     if image_store is not None:
         for item in image_store.list_prefix(""):
             add(SCOPE_IMAGES, None, item.size_bytes)
-    if job_image_store is not None:
+    total = sum(entry[1] for entry in counts.values())
+    outdated = sa.delete(StorageUsage)
+    if job_image_store is not None and job_images_apart:
+        try:
+            for item in job_image_store.list_prefix(image_import.IMAGES_PREFIX):
+                if image_owner(item.key) is not None:
+                    add_job_image(item)
+        except StorageError:
+            logger.warning("krater.compute: couldn't count the images in their own store")
+            counts = {scope: entry for scope, entry in counts.items() if not scope.startswith(SCOPE_JOB_IMAGES)}
+            outdated = outdated.where(~StorageUsage.scope.startswith(SCOPE_JOB_IMAGES))
+    elif job_image_store is not None:
         for item in job_image_store.list_prefix(""):
             add_job_image(item)
+        total = sum(entry[1] for entry in counts.values())
 
-    session.execute(sa.delete(StorageUsage))
+    session.execute(outdated)
     for scope, (project_id, size, objects) in counts.items():
         session.add(StorageUsage(scope=scope, project_id=project_id, bytes=size, objects=objects, observed_at=now))
     session.flush()
-    return sum(entry[1] for entry in counts.values())
+    return total
 
 
 def storage_by_project(session: Session) -> dict[uuid.UUID, int]:
@@ -157,9 +175,11 @@ def _stored_bytes(session: Session, where: sa.ColumnElement[bool]) -> dict[uuid.
 
 
 def storage_totals(session: Session) -> tuple[int, int, datetime | None]:
-    """(all bytes, image bytes, when counted) from the last count."""
+    """(all bytes in the main store, image bytes, when counted) from the last count. Job images on a service of their
+    own take no space from that store."""
     rows = session.scalars(sa.select(StorageUsage)).all()
-    total = sum(row.bytes for row in rows)
+    apart = bool(get_settings().compute_image_s3_endpoint_url)
+    total = sum(row.bytes for row in rows if not (apart and row.scope.startswith(SCOPE_JOB_IMAGES)))
     images = sum(row.bytes for row in rows if row.scope == SCOPE_IMAGES)
     observed = max((row.observed_at for row in rows), default=None)
     return total, images, observed
@@ -194,7 +214,14 @@ def _due(now: datetime) -> sa.ColumnElement[bool]:
         Project.status.in_(_FINISHED),
         Project.files_delete_on.isnot(None),
         Project.files_delete_on <= now,
-        Project.files_deleted_at.is_(None),
+        # Its images can be left after the rest: the release before `image_cleanup` deleted only the rest.
+        sa.or_(
+            Project.files_deleted_at.is_(None),
+            *(
+                sa.exists().where(model.project_id == Project.id, model.state != IMPORT_FAILED)
+                for model in (ImageImport, ImageCopy)
+            ),
+        ),
         # Its results are moved to the staff archive first (`krater.services.result_archive`).
         ~sa.exists().where(ResultArchive.project_id == Project.id, ResultArchive.state.in_(result_archive.UNFINISHED)),
     )
@@ -207,23 +234,44 @@ def delete_due_files(
     come, and any upload of theirs left unfinished. Commits after each project, and one storage error leaves the
     others to be done; it is raised at the end, and the failed project is tried again on the next run. A project with
     an image that must stay for now (`image_cleanup.release`) isn't done either: the next runs delete the rest."""
-    done, failed = [], None
-    for project_id in session.scalars(sa.select(Project.id).where(_due(now))).all():
-        try:
-            if _delete_files(session, store, job_image_store, project_id, now=now):
-                done.append(project_id)
-        except StorageError as exc:
+    done: list[uuid.UUID] = []
+    failed: StorageError | None = None
+    images_down: StorageError | None = None
+    # In no fixed order, so a file that never goes can't keep the same other projects' images waiting.
+    for project_id in session.scalars(sa.select(Project.id).where(_due(now)).order_by(sa.func.random())).all():
+        finished, error, images_down = _delete_files(
+            session, store, job_image_store, project_id, images_down=images_down, now=now
+        )
+        if finished:
+            done.append(project_id)
+        if error is not None:
             logger.warning("krater.compute: couldn't delete all files of finished project %s", project_id)
-            failed = failed or exc
+            failed = failed or error
     if failed is not None:
         raise failed
     return done
 
 
 def _delete_files(
-    session: Session, store: ObjectStore, job_image_store: ObjectStore, project_id: uuid.UUID, *, now: datetime
-) -> bool:
-    """Delete one project's files, and whether that is all of them."""
+    session: Session,
+    store: ObjectStore,
+    job_image_store: ObjectStore,
+    project_id: uuid.UUID,
+    *,
+    images_down: StorageError | None,
+    now: datetime,
+) -> tuple[bool, StorageError | None, StorageError | None]:
+    """Delete one project's files: whether that is all of them, the first error, and the images' store's error. With
+    `images_down` (it failed for an earlier project) that store isn't asked again in this run."""
+    # Before the project's lock, as the scheduler does: it holds a job's lock when it takes the project's. So a job it
+    # is starting now is either active when this has the lock, and then it keeps its image, or never starts.
+    waiting = session.scalars(
+        sa.select(ComputeJob)
+        .where(ComputeJob.project_id == project_id, ComputeJob.state == ComputeJobState.QUEUED)
+        .order_by(ComputeJob.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
     # Asked again under the lock: the projects before this one can take long, and it may be active again.
     project = session.scalar(
         sa.select(Project)
@@ -233,7 +281,10 @@ def _delete_files(
     )
     if project is None:
         session.commit()
-        return False
+        return False, None, images_down
+    for job in waiting:
+        _cancel(session, job, project, now=now)
+    session.flush()  # `release` asks the database which jobs are left, and the worker's session doesn't flush by itself
     kept = image_cleanup.release(session, project_id, now=now)
     session.commit()  # before any file goes, so no ready image lacks its files
 
@@ -249,12 +300,14 @@ def _delete_files(
             store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
     except StorageError as exc:
         error = exc
-    images = image_cleanup.delete_unused(session, job_image_store, project_id=project_id)
+    images = image_cleanup.Deleted(error=images_down)
+    if images_down is None:
+        images = image_cleanup.delete_unused(session, job_image_store, project_id=project_id)
     error = error or images.error
 
     finished = error is None and not kept
     if finished:
-        project.files_deleted_at = now
+        project.files_deleted_at = project.files_deleted_at or now
         session.execute(sa.delete(StorageUsage).where(StorageUsage.project_id == project_id))
     if finished or objects or images.objects:
         audit.record(
@@ -275,6 +328,13 @@ def _delete_files(
         "krater.compute: deleted %d files and %d image files of finished project %s; %d images stay for now",
         *(objects, images.objects, project_id, kept),
     )
-    if error is not None:
-        raise error
-    return finished
+    return finished, error, images.error
+
+
+def _cancel(session: Session, job: ComputeJob, project: Project, *, now: datetime) -> None:
+    """End a queued job of a finished project, as the scheduler's next pass would. With its provider off there is no
+    such pass, and the job would keep its image for ever. The caller holds the job's lock."""
+    job.state, job.state_reason = ComputeJobState.CANCELLED, f"The project is {project.status.value}."
+    job.ended_at, job.hold_cents = now, 0
+    message = "Cancelled: the project can't launch any more."
+    session.add(ComputeEvent(job_id=job.id, kind="cancelled", message=message, payload={}, at=now))

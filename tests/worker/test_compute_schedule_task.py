@@ -172,6 +172,12 @@ def test_compute_storage_cleanup_is_hourly_and_only_with_vast(monkeypatch) -> No
         mock_cleanup.abort_abandoned_uploads.assert_not_called()
 
 
+def test_the_storage_cleanup_never_overlaps_itself() -> None:
+    from krater.worker.app import STORAGE_CLEANUP_LOCK, compute_storage_cleanup
+
+    assert compute_storage_cleanup.lock == compute_storage_cleanup.queueing_lock == STORAGE_CLEANUP_LOCK
+
+
 def test_unused_images_go_with_compute_off_and_an_error_still_leaves_the_storage_counted(monkeypatch) -> None:
     from krater.compute.image_cleanup import Deleted
     from krater.storage import StorageUnavailableError
@@ -193,6 +199,8 @@ def test_unused_images_go_with_compute_off_and_an_error_still_leaves_the_storage
         # The images' own store, when they have one.
         assert watch.delete_due_files.call_args.args[1:] == (compute.return_value, images.return_value)
         assert delete_unused.call_args.args[1] is images.return_value
+        assert watch.record_storage.call_args.args[3] is images.return_value
+        assert watch.record_storage.call_args.kwargs["job_images_apart"] is False
 
         delete_unused.return_value = Deleted(error=broken)
         compute_storage_cleanup.func(timestamp=1_791_700_000)

@@ -18,6 +18,7 @@ support virtual-hosted-style bucket URLs. SigV4 (`signature_version="s3v4"`) thr
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from typing import Any
@@ -36,6 +37,10 @@ from krater.storage.errors import StorageUnavailableError
 from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
 _BOTO_CONFIG = BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"})
+#: `quick`: boto3's own limits are a minute for each connect and each read, and several tries.
+_QUICK_CONFIG = _BOTO_CONFIG.merge(
+    BotoConfig(connect_timeout=3, read_timeout=15, retries={"total_max_attempts": 2, "mode": "standard"})
+)
 
 #: `put_stream`'s part size, and the most parts S3 takes: a bigger object gets bigger parts.
 _PART_BYTES = 16 * 1024 * 1024
@@ -86,6 +91,7 @@ class S3ObjectStore:
         anonymous_clients: list[Any] | None = None,
     ) -> None:
         self._bucket = bucket or settings.s3_bucket
+        self._quick_from = settings if internal_client is None else None
         self._internal = (
             internal_client if internal_client is not None else self._build_client(settings, settings.s3_endpoint_url)
         )
@@ -119,14 +125,14 @@ class S3ObjectStore:
         ]
 
     @staticmethod
-    def _build_client(settings: Settings, endpoint_url: str) -> Any:
+    def _build_client(settings: Settings, endpoint_url: str, config: BotoConfig = _BOTO_CONFIG) -> Any:
         return boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
-            config=_BOTO_CONFIG,
+            config=config,
         )
 
     # -- Setup (not part of ObjectStore) ---------------------------------------------------------------
@@ -181,6 +187,13 @@ class S3ObjectStore:
         return self._public.generate_presigned_url(
             "get_object", Params={"Bucket": self._bucket, "Key": key}, ExpiresIn=expires
         )
+
+    def quick(self) -> S3ObjectStore:
+        if self._quick_from is None:  # an injected client
+            return self
+        store = copy.copy(self)
+        store._internal = self._build_client(self._quick_from, self._quick_from.s3_endpoint_url, _QUICK_CONFIG)
+        return store
 
     def head(self, key: str) -> ObjectMeta | None:
         try:
@@ -340,6 +353,8 @@ class S3ObjectStore:
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:
         try:
             self._internal.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload_id)
+        except self._internal.exceptions.NoSuchUpload:
+            return  # finished or aborted since it was listed
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 

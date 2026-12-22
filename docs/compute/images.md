@@ -349,13 +349,16 @@ A project's SIFs and copies are deleted with its other compute files, on the dat
 (`compute_watch.delete_due_files`, `krater.compute.image_cleanup`), from whichever store holds the images. The finish
 message tells the team, and the audit event counts them (`image_objects`, `image_bytes`).
 
-- **The database goes first.** Each import and copy becomes `failed`, without its key or its list of layers and with a
-  fixed text as its `error`, and that is committed before any file is deleted. So a ready image never lacks its files,
-  and a later job makes it again. The scheduler doesn't: it makes only a ready image again whose file is gone. A stop in
-  between leaves files that no ready image uses, and the next hourly run deletes them. `/admin/images` shows such an
-  import as "Deleted".
-- **What keeps an image.** A job on it that hasn't ended. The project's other files go all the same, and it gets its
-  `files_deleted_at` only when the image is gone too, on a later run. After a storage error the next run tries again.
+- **The database goes first.** Each import and copy becomes `failed`, with a fixed text as its `error`, and that is
+  committed before any file is deleted. So a ready image never lacks its files, and a later job makes it again. The
+  scheduler doesn't: it makes only a ready image again whose file is gone. A stop in between leaves files that no ready
+  image uses, and the next hourly run deletes them. `/admin/images` shows such an import as "Deleted".
+- **What keeps an image.** A job on it that is starting, running, paused or stopped. The project's other files go all the
+  same, and it gets its `files_deleted_at` only when the image is gone too, on a later run. A queued job is cancelled in
+  the same transaction: a finished project can't start it, and with its provider off nothing else would end it.
+- **After a storage error** the run leaves that store alone, since it holds a lock at each call, and the next run tries
+  again. An import keeps its `sif_key` until that file is gone, so the file is found wherever it is.
+- **A project whose other files are gone already,** deleted by a release that kept images, still loses its images.
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
   point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
   it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a
@@ -363,7 +366,7 @@ message tells the team, and the audit event counts them (`image_objects`, `image
 
 The storage count keeps job images apart from the project's other files (`storage_usage`, scope
 `job-images:<project id>`), and they don't count against its quota: members can't delete them. Images on a storage
-service of their own aren't in the count.
+service of their own count for their projects too, but not in the total that is compared with the size of the main store.
 
 ### Before turning imports on
 
