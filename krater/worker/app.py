@@ -41,6 +41,7 @@ from krater.services import (
     compute_watch,
     draft_reminders,
     grants,
+    job_history,
     live_prices,
     network_watch,
     ops_alerts,
@@ -680,6 +681,27 @@ def compute_metrics_cleanup(timestamp: int) -> None:
         logger.exception("krater.compute_metrics_cleanup failed")
         session.rollback()
         _report_failure("compute_metrics_cleanup", _failure(exc))
+    finally:
+        session.close()
+
+
+@app.periodic(cron="53 4 * * *")
+@app.task(name="job_history_cleanup")
+def job_history_cleanup(timestamp: int) -> None:
+    """Daily: delete finished background jobs older than `krater.services.job_history` keeps, a batch at a time."""
+    now = datetime.fromtimestamp(timestamp, tz=UTC)
+    session = get_sessionmaker()()
+    total = 0
+    try:
+        while deleted := job_history.delete_old(session, now=now):
+            session.commit()
+            total += deleted
+        if total:
+            logger.info("krater job_history_cleanup: deleted %d finished jobs", total)
+    except Exception as exc:
+        logger.exception("krater.job_history_cleanup failed")
+        session.rollback()
+        _report_failure("job_history_cleanup", _failure(exc))
     finally:
         session.close()
 
