@@ -249,6 +249,18 @@ Either way the workspace stays, and `show` on an ended box says how to download 
 `"definition": 2` and no `image`; the API takes a version number or an id. A job's `spec` has the id, so `krater rerun`
 runs the same version. `krater run` refuses it: it uses Docker. See [definition-files.md](definition-files.md).
 
+### Uploaded SIFs
+
+`krater sifs upload <project> FILE [--as NAME]` sends a SIF in parts, each tried up to four times, and with them the
+sha256 of what it read. It stops if the file changes meanwhile. Then it waits until Krater has checked the file, and ends
+with an error if Krater refuses it. An upload that fails on the way is deleted, unless Krater has the whole file already
+or can't be asked: the command then names the upload that it left. `krater sifs list <project>` prints the files with
+their state, and `krater sifs rm <project> <name|id>` deletes one that no job uses.
+
+`krater submit --sif <name|id>` sends `"sif"` and no `image`, also from a job file (`sif = "lab.sif"`). A name must be
+that of exactly one ready file. A job's `spec` has the id, so `krater rerun` runs the same file. `krater run` refuses it,
+as for a definition file. See [sif-uploads.md](sif-uploads.md).
+
 ### Workspaces and stored files
 
 `krater submit --box --workspace <name|id>` continues a workspace (`--end-holder` ends the stopped box holding it),

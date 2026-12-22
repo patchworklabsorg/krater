@@ -306,13 +306,14 @@ reviews it, so an admin has to allow it for your project first: ask one. Then th
 **Uploaded SIFs** button.
 
 1. **Upload the file** there, or on the job form. It starts when you choose the file. Keep the page open until Krater
-   says that it is uploaded. An upload has 6 hours.
+   says that it is uploaded. An upload has 6 hours. For a big file, use `krater sifs upload <project> lab.sif`: it also
+   compares the file that arrived with yours.
 2. **Krater checks it**, which can take several minutes. It must be a SIF for `linux/amd64` with one squashfs file
    system and no overlay, of up to 20 GB. If Krater refuses the file, the page says why.
-3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, and choose where the job runs: a machine
-   that runs only Docker images can't run a SIF. The container image on the form is then not used. The first job waits
-   until Krater has scanned the file, and fails if the scan finds a private key, or a high or critical vulnerability that
-   an update fixes.
+3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, or use `krater submit --sif lab.sif`.
+   Choose where the job runs too: a machine that runs only Docker images can't run a SIF. The container image on the
+   form is then not used. The first job waits until Krater has scanned the file, and fails if the scan finds a private
+   key, or a high or critical vulnerability that an update fixes.
 
 Good to know:
 
@@ -322,8 +323,9 @@ Good to know:
 - Krater can't make the checks that read an image from its registry. So it doesn't warn about a CUDA version, a missing
   tool or a user that doesn't suit the job.
 - It is for jobs, not boxes. Only your project can use it.
-- You can delete a file that no unfinished job uses. Its space is free again a few minutes later. A new version is a new
-  upload.
+- If two of your ready files have the same name, give `--sif` the id that `krater sifs list <project>` shows.
+- You can delete a file that no unfinished job uses, on the page or with `krater sifs rm`. Its space is free again a few
+  minutes later. A new version is a new upload.
 - If an admin stops uploads for your project, queued jobs on such a file fail, and running ones go on.
 
 ## What your command sees
@@ -958,6 +960,7 @@ queues nothing.
 | `krater init [FOLDER]` | Writes the [starter job](first-job.md) into a folder (`--project` fills in `job.toml`) |
 | `krater inputs list\|upload\|rm <project>` | The project's [inputs](#inputs) |
 | `krater definitions list\|submit <project> [FILE]` | The project's [definition files](#definition-files); `--note` for the reviewer |
+| `krater sifs list\|upload\|rm <project> [FILE or NAME]` | The project's [uploaded SIFs](#uploaded-sifs); `--as` gives an upload another name |
 | `krater logs <job>` | The end of the output. `-f` follows it; `--attempt 1` shows an earlier attempt. When the newest attempt hasn't printed anything yet, it says so and shows the one before |
 | `krater compare <job> <job> ...` | Each job's `outputs/metrics.json`, side by side |
 | `krater wait <job>` | Blocks until the job is finished. Exits 0 if it succeeded, the command's own code if it failed with one, 124 on `--timeout` |
