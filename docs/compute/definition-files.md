@@ -109,7 +109,8 @@ runs on it. As root it:
 1. installs Apptainer 1.6.1 from its GitHub release, checked against a sha256 in the script;
 2. sets public DNS servers, and loads firewall rules (nftables) that refuse all traffic to private, link-local, carrier
    NAT, reserved, multicast and cloud metadata addresses, over IPv4 and IPv6;
-3. asks for the ticket and fetches the text;
+3. asks for the ticket, fetches the text and uploads a test part of 64 MB to the image store. If the store's public
+   address doesn't take it, no build starts: it says what the store answered, and asks for the ticket to try again;
 4. runs `apptainer build` as a user without rights, in a process namespace of its own, without a terminal, for at most
    3 hours. Each line of its output starts with `[build]`, has at most 60 characters after it and no control
    characters, so it can't pass for the script's own words. Before the build the script prints a random word. Paste the
@@ -139,7 +140,7 @@ repository. Partner compute is never a build machine: the file's author must not
 
 | Step | Who |
 | --- | --- |
-| 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first), and tell Krater the size of its storage ("Room", above). The worker's `images` queue must run | Jasper (**not approved yet**) |
+| 1. Turn on `KRATER_COMPUTE_DEFINITION_FILES` (staging first), and tell Krater the size of its storage ("Room", above). The worker's `images` queue must run. The public address of the store for images must take `PUT` with bodies of any size ([images.md](images.md#room-for-images)): the build machine uploads there | Jasper (**not approved yet**) |
 | 2. Read and approve the team's file | A reviewer who isn't on the team |
 | 3. Create the VM: an empty project at the cloud provider, Ubuntu 24.04 on amd64, 4 cores, 8 GB of memory, 80 GB of disk or more, no role, no private network, no user data, one new SSH key | Jasper or Adam (**not approved yet**) |
 | 4. Press **Start a build** on the version's page. It shows the ticket and the command once | An admin who isn't on the team |

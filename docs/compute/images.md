@@ -245,9 +245,11 @@ stops no job that is running. It's a second SeaweedFS on Patchwork's own hardwar
 
 - a container like `storage` in `docker-compose.yml`, with its own keys, data folder and port. `-volume.max` is the
   disk's size in GB less a tenth (a volume is 1 GB);
-- a public name beside the portal's, such as `krater-images.example.org`, that reaches its port 8333. Only downloads
-  with a presigned address have to pass, so the proxy can refuse everything but `GET` and `HEAD`. No request limit on
-  size or time may cut a layer of several GB off;
+- a public name beside the portal's, such as `krater-images.example.org`, that reaches its port 8333. Only requests
+  with a presigned address have to pass: `GET` and `HEAD` for downloads, and `PUT` for the parts that a build machine
+  uploads ([definition-files.md](definition-files.md)). The proxy can refuse every other method. It must have no limit on
+  the size of a body: a part has 64 MB, and nginx takes 1 MB unless it is told otherwise. It must pass the `ETag` header
+  of an answer on. No limit on size or time may cut a layer of several GB off;
 - these settings, for the portal and both workers:
 
 | Setting | Value |

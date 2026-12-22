@@ -66,6 +66,8 @@ BLOCKED_V4 = (
 BLOCKED_V6 = ("64:ff9b::/96", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8")
 METADATA = ("169.254.169.254", 80)
 TABLE = "krater_build"
+#: One whole part of an upload (`runner_api.PART_BYTES`).
+TEST_BYTES = 64 << 20
 RULES = f"""
 table inet {TABLE} {{
   chain out {{
@@ -290,7 +292,8 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
 
 
 def fetch(base: str, path: str) -> None:
-    answer = call(f"{base}/build/v1/definition", ask_ticket())
+    ticket = ask_ticket()
+    answer = call(f"{base}/build/v1/definition", ticket)
     content = answer["content"].encode()
     digest = hashlib.sha256(content).hexdigest()
     if digest != answer["sha256"]:
@@ -298,7 +301,22 @@ def fetch(base: str, path: str) -> None:
     with open(path, "wb") as file:
         file.write(content)
     os.chmod(path, 0o644)
+    test_upload(base, ticket)
     print(f"Definition file sha256 {digest}. Compare it with the page in Krater.")
+
+
+def test_upload(base: str, ticket: str) -> None:
+    """Upload one whole part of nothing, as `upload` does hours later: a proxy that refuses `PUT`, or a body of that
+    size, must stop the build before it starts. The real upload replaces it, and Krater deletes it with the build."""
+    answer = call(f"{base}/build/v1/upload", ticket, {"size": TEST_BYTES})
+    try:
+        put(answer["parts"][0], bytes(TEST_BYTES))
+    except Stop as exc:
+        raise Stop(
+            f"{exc}\nThe build didn't start: this machine couldn't upload a test part of {TEST_BYTES >> 20} MB to "
+            "Krater's storage. Its public address must take PUT with bodies of that size (docs/compute/images.md)."
+        ) from None
+    print("A test upload to Krater's storage worked.")
 
 
 def upload(base: str, path: str, built_from: str, word: str) -> None:
@@ -331,11 +349,14 @@ def put(url: str, chunk: bytes) -> str:
         try:
             request = urllib.request.Request(url, data=chunk, method="PUT")
             with urllib.request.urlopen(request, timeout=600) as response:
-                return response.headers["ETag"]
+                if etag := response.headers["ETag"]:
+                    return etag
+                raise Stop("Storage's answer to a part has no ETag header. A proxy in front of it may remove it.")
         except (OSError, http.client.HTTPException) as exc:
             if wait is None:
                 # Not the exception's own text: it can hold the URL, which lets its reader write this part.
-                raise Stop(f"Storage didn't take a part ({type(exc).__name__}). Start the upload again.") from None
+                said = f"status {exc.code}" if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+                raise Stop(f"Storage didn't take a part ({said}). Try again.") from None
             time.sleep(wait)
     raise AssertionError
 

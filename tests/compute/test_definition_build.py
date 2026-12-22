@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import io
 import subprocess
+import urllib.error
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -1012,6 +1014,54 @@ def test_the_script_can_try_again_with_the_network_checked_each_time(monkeypatch
     codes.append(1)
     with pytest.raises(build_machine.Stop):
         build_machine.with_ticket("upload", "x", rules="the rules")
+
+
+def _fetching(monkeypatch, status: int | None, headers: dict) -> list:
+    """The script's calls for the definition file, with a storage that answers `status` to every part."""
+    calls = []
+
+    def call(url, ticket, body=None):
+        calls.append((url, body))
+        return {"content": "one", "sha256": hashlib.sha256(b"one").hexdigest(), "parts": ["https://s/1?secret"]}
+
+    def urlopen(request, timeout):
+        calls.append((request.get_method(), len(request.data)))
+        if status is not None:
+            raise urllib.error.HTTPError(request.full_url, status, "no", {}, None)
+        return contextlib.nullcontext(SimpleNamespace(headers=headers))
+
+    monkeypatch.setattr(build_machine, "call", call)
+    monkeypatch.setattr(build_machine, "ask_ticket", lambda: "ticket")
+    monkeypatch.setattr(build_machine.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(build_machine.time, "sleep", lambda _: None)
+    return calls
+
+
+def test_the_script_uploads_a_whole_part_before_it_builds(monkeypatch, tmp_path) -> None:
+    calls = _fetching(monkeypatch, None, {"ETag": "x"})
+    build_machine.fetch("https://k", str(tmp_path / "krater.def"))
+    size = runner_api.PART_BYTES
+    assert size == build_machine.TEST_BYTES
+    assert calls == [
+        ("https://k/build/v1/definition", None),
+        ("https://k/build/v1/upload", {"size": size}),
+        ("PUT", size),
+    ]
+
+
+@pytest.mark.parametrize(("status", "said"), [(405, "status 405"), (413, "status 413"), (None, "no ETag")])
+def test_the_script_doesnt_build_when_storage_takes_no_part(monkeypatch, tmp_path, status, said) -> None:
+    _fetching(monkeypatch, status, {"ETag": None})
+    with pytest.raises(build_machine.Stop, match=said) as stopped:
+        build_machine.fetch("https://k", str(tmp_path / "krater.def"))
+    assert "The build didn't start" in str(stopped.value) and "secret" not in str(stopped.value)
+
+
+def test_a_test_part_gives_way_to_the_real_upload(db_session, admin, approved, store, builder) -> None:
+    build, ticket = _start(db_session, admin, approved, store, builder)
+    _begin(db_session, store, build, build_machine.TEST_BYTES)
+    _upload(db_session, store, ticket)
+    assert build.state == BUILD_UPLOADED and store.multipart_uploads == {}
 
 
 def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -> None:
