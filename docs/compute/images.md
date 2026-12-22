@@ -380,14 +380,17 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 - **Images stored before scans were turned on**, and new SIFs from definition files, get their first scan from the same
   worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
   hour. When the fifth try has failed, jobs on the image fail and the alert "Scanning a stored job image failed" opens
-  (the error is in `image_scans`). Until that try ends, jobs wait. Krater then tries it once a day.
-- **A full disk.** A scan asks for free space first: twice the compressed layers, or three times the SIF. Without it, or
-  when the disk fills up during the scan, no try is used. The job's page says why it waits, the alert "Job images wait
-  for room in the storage" opens, and Krater tries again after 15 minutes.
-- **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, at most one image an
-  hour, and only when no import waits. If a scan blocks an image that jobs ran or could run, or finds a private key in a
-  blocked one, the alert "Stored job images have new findings that block jobs" opens for 7 days. A job that has a machine goes on. One
-  that is queued, or that loses its machine, fails. So 168 images are the most that get a scan every week.
+  (the error is in `image_scans`). Until that try ends, jobs wait. Krater then tries it once a day, and jobs wait for that
+  try too. A new job on the image starts the five tries again. The alert isn't sent again for the same error. If the
+  scan of a private copy fails and only a job on the SIF of the same digest waits, the SIF is scanned.
+- **A full disk.** A scan asks for free space first: the image's compressed size (or its SIF's), three times that again
+  and 1 GB, but no more on top than an import may use. Without it, or when others fill the disk during the scan, no try is
+  used. The job's page says why it waits, the alert "Job images wait for room in the storage" says that the image isn't
+  scanned, and Krater tries again after 15 minutes. The others get their scans meanwhile.
+- **The rescan.** Each stored image of a project that can run jobs is scanned again after 7 days, first the one whose last try is
+  the oldest, at most one image an hour, and only when no import waits. If a scan blocks an image that jobs ran or could run, or finds a private key in a
+  blocked one, the alert "Stored job images have new findings that block jobs" opens for 7 days. A job that has a machine goes on.
+  One that is queued, or that loses its machine, fails. So 168 images are the most that get a scan every week.
 - **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay.
 
 **How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March

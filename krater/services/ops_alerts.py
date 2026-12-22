@@ -78,8 +78,9 @@ IMAGE_IMPORT_LONGEST = timedelta(hours=7)
 #: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
 #: scans.
 IMAGE_SCANS_LONGEST = timedelta(hours=6)
-#: A scan that waits for disk space is tried again within this time (`krater.compute.image_scan`).
-NO_ROOM_WINDOW = timedelta(days=1)
+#: A scan that waits for disk space is tried again within this time, however many others there are
+#: (`krater.compute.image_scan`).
+NO_ROOM_WINDOW = timedelta(days=7)
 #: A stored image that a later scan blocked keeps its alert open this long, unless an admin allows it.
 BLOCKED_LATER_WINDOW = timedelta(days=7)
 #: Charges for machines Krater never rented (`krater.compute.reconcile`) keep their alert open this long.
@@ -423,17 +424,34 @@ def _images_no_room(session: Session, settings: Settings, now: datetime) -> str 
         )
         for model, column in ((ImageImport, ComputeJob.image_import_id), (ImageCopy, ComputeJob.image_copy_id))
     )
+    unscanned = 0
     if settings.compute_image_scans:
-        # A try sets it again each time, so an old one is of an image that is gone.
-        tried = sa.and_(ImageScan.no_room, ImageScan.tried_at >= now - NO_ROOM_WINDOW)
-        waiting += session.scalar(sa.select(sa.func.count()).select_from(ImageScan).where(tried))
-    if not waiting:
-        return None
+        unscanned = session.scalar(
+            sa.select(sa.func.count())
+            .select_from(ImageScan)
+            .join(Project, Project.id == ImageScan.project_id)
+            # A try sets it again each time, so an old one is of an image that is gone.
+            .where(
+                ImageScan.no_room,
+                ImageScan.tried_at >= now - NO_ROOM_WINDOW,
+                Project.status.in_(LAUNCHABLE_STATUSES),
+            )
+        )
+    said = [_waiting_for_room(waiting)] if waiting else []
+    if unscanned:
+        said.append(
+            f"{unscanned} stored job image(s) aren't scanned, or not again: the import worker's disk has too little "
+            "space for them. Others are still scanned. The sizes are in `image_scans.error`."
+        )
+    return " ".join(said) or None
+
+
+def _waiting_for_room(waiting: int) -> str:
     return (
         f"{waiting} job image(s) wait for room, and so do their jobs. Images stop before the storage is full, so "
         "running jobs still save their work. Make the storage (or the import worker's disk) bigger or delete files, "
         "and check that Krater knows its size (KRATER_COMPUTE_STORE_CAPACITY_GB). The sizes are in "
-        "`image_imports.error`, `image_copies.error` and `image_scans.error`."
+        "`image_imports.error` and `image_copies.error`."
     )
 
 

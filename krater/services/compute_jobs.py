@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import image_copy, image_import
+from krater.compute import image_copy, image_import, image_scan
 from krater.config import get_settings
 from krater.models import (
     ComputeEscalation,
@@ -521,6 +521,8 @@ def submit_job(
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
+    if get_settings().compute_image_scans and (runs := build or imported or copied) is not None:
+        image_scan.try_again(session, runs)
     job = ComputeJob(
         project_id=project.id,
         submitter_id=actor.user.id,

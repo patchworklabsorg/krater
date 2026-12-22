@@ -28,7 +28,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -53,6 +53,7 @@ from krater.compute.image_scanner import (
     Scanner,
     blob_path,
     require_config_size,
+    scratch_bytes,
 )
 from krater.config import Settings
 from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport, ImageScan, Project
@@ -132,6 +133,17 @@ def judge(scan: ImageScan) -> None:
         scan.blocked = BLOCKED_PRIVATE_KEY
     else:
         scan.blocked = BLOCKED_VULNERABILITY if fixable(scan) else None
+
+
+def try_again(session: Session, image: Image) -> None:
+    """For a new job on `image`: forget the tries of a scan that never finished, as `image_import.request_row` does.
+    Nothing is written for an image that has its scan."""
+    scan = find(session, image)
+    if scan is None or not scan.gave_up or done_at(scan, image) is not None:
+        return
+    session.refresh(scan, with_for_update=True)
+    if scan.gave_up:
+        scan.gave_up, scan.attempts, scan.next_try_at = False, 0, None
 
 
 def refusal(scan: ImageScan) -> str | None:
@@ -224,7 +236,9 @@ class ImageScans:
         prepare()
         scan = _row(self.session, image, now=self.clock())
         scan.tried_at = self.clock()
-        if scan.attempts >= MAX_ATTEMPTS and not scan.gave_up:
+        if scan.gave_up:  # the daily try: it is the last one again, so new jobs wait for it
+            scan.gave_up, scan.attempts = False, MAX_ATTEMPTS - 1
+        if scan.attempts >= MAX_ATTEMPTS:
             scan.error = "The scan stopped before it finished, every time it was tried."
             self._give_up(scan)
             return scan
@@ -248,7 +262,7 @@ class ImageScans:
             self.session.rollback()
             scan.no_room = False
             scan.error = str(exc) if isinstance(exc, ScanFailed | TooBig) else type(exc).__name__
-            if isinstance(exc, TooBig) or scan.gave_up or scan.attempts >= MAX_ATTEMPTS:
+            if isinstance(exc, TooBig) or scan.attempts >= MAX_ATTEMPTS:
                 self._give_up(scan)
             self.session.commit()
             return scan
@@ -258,6 +272,14 @@ class ImageScans:
         scan.gave_up, scan.no_room, scan.next_try_at = True, False, self.clock() + FAILED_RETRY
         self.session.commit()
 
+    def is_news(self, scan: ImageScan) -> bool:
+        """Whether an admin must hear of `scan`: it gave up, and not for what they were told last time."""
+        if not scan.gave_up or scan.reported == scan.error:
+            return False
+        scan.reported = scan.error
+        self.session.commit()
+        return True
+
     def _stored(self, image: Image) -> Findings:
         if isinstance(image, ImageCopy):
             manifest = self._manifest(image, image.source_digest)
@@ -265,8 +287,7 @@ class ImageScans:
             if entry is not None:
                 manifest = self._manifest(image, entry["digest"])
             return self._layers(manifest, self._stored_blob(image))
-        # The SIF beside the tar of its files, and then that tar beside what the scanner unpacks.
-        with self._folder(3 * image.sif_bytes) as folder:
+        with self._folder(image.sif_bytes) as folder:
             path = os.path.join(folder, "image.sif")
             self._download(image.sif_key, path)
             return self.scanner.scan_sif(path)
@@ -283,7 +304,7 @@ class ImageScans:
             raise ScanFailed("The image's manifest has no layers that Krater can scan.")
         require_config_size(manifest["config"]["size"])
         blobs = {Blob(each["digest"], each["size"]) for each in [manifest["config"], *manifest["layers"]]}
-        with self._folder(2 * sum(blob.size for blob in blobs)) as folder:
+        with self._folder(sum(blob.size for blob in blobs)) as folder:
             os.makedirs(os.path.dirname(blob_path(folder, "")))
             for blob in blobs:
                 fetch(blob, blob_path(folder, blob.digest))
@@ -298,7 +319,8 @@ class ImageScans:
         scan.scanned_at, scan.scanner, scan.left_out = self.clock(), findings.scanner, findings.left_out
         if every_layer:
             scan.layers_at = scan.scanned_at
-        scan.attempts, scan.next_try_at, scan.gave_up, scan.no_room, scan.error = 0, None, False, False, None
+        scan.attempts, scan.next_try_at, scan.gave_up, scan.no_room = 0, None, False, False
+        scan.error = scan.reported = None
         judge(scan)
         if could_run and scan.blocked != was and (was is None or scan.blocked == BLOCKED_PRIVATE_KEY):
             scan.blocked_later_at = scan.scanned_at
@@ -307,9 +329,11 @@ class ImageScans:
         return scan
 
     @contextlib.contextmanager
-    def _folder(self, need: int) -> Iterator[str]:
-        """A folder for a scan that takes about `need` bytes. A disk that fills up meanwhile is `NoRoom` too."""
-        require_disk(need, self.settings)
+    def _folder(self, size: int) -> Iterator[str]:
+        """A folder for an image of `size` bytes and what its scan needs. A disk that fills up meanwhile is `NoRoom`
+        too."""
+        most = self.settings.compute_image_work_max_gb * 10**9
+        require_disk(size + min(scratch_bytes(size), most), self.settings)
         try:
             with tempfile.TemporaryDirectory(
                 prefix="krater-scan-", dir=self.settings.compute_image_work_dir or None
@@ -375,15 +399,17 @@ def _used(session: Session, image: Image) -> bool:
 
 def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
     """Of the stored images of projects that can run jobs. A digest is looked at once, by its copy if it has one, and a
-    job on any image of the digest waits for that."""
+    job on any image of the digest waits for that. But a copy that nobody waits for, and whose scan failed or had no
+    room, holds up no SIF: the job's own image goes then."""
     unfinished = ComputeJob.state.not_in(FINISHED_JOB_STATES)
     columns = (ImageScan.scanned_at, ImageScan.layers_at, ImageScan.tried_at, ImageScan.next_try_at)
+    columns += (ImageScan.attempts, ImageScan.no_room)
     scans = {
         (scan.project_id, scan.digest): scan
         for scan in session.execute(sa.select(ImageScan.project_id, ImageScan.digest, *columns))
     }
     images: dict[tuple[uuid.UUID, str], Image] = {}
-    waited_for: set[tuple[uuid.UUID, str]] = set()
+    waited_for: dict[tuple[uuid.UUID, str], Image] = {}
     for model, column, ready, project_id in _MODELS:
         wanted = sa.exists().where(column == model.id, unfinished)
         for image, waits in session.execute(
@@ -395,18 +421,26 @@ def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
             key = (_project_id(image), digest_of(image))
             images.setdefault(key, image)
             if waits:
-                waited_for.add(key)
-    found: list[tuple[datetime | None, Image]] = []
+                waited_for.setdefault(key, image)
+    # By the last try, not by the last scan: an image that can never be scanned mustn't be first each time.
+    never = datetime.min.replace(tzinfo=UTC)
+    waiting: list[tuple[datetime, Image]] = []
+    due: list[tuple[datetime, Image]] = []
     for key, image in images.items():
         scan = scans.get(key)
         if scan is not None and scan.next_try_at is not None and scan.next_try_at > now:
             continue
-        last = done_at(scan, image)
-        if last is None and key in waited_for:
-            return image
-        found.append((last, image))
-    recent = any(scan.tried_at is not None and now - scan.tried_at < RESCAN_PAUSE for scan in scans.values())
-    due = [each for each in found if each[0] is None or now - each[0] >= RESCAN_AFTER]
+        last, tried = done_at(scan, image), scan.tried_at if scan is not None else None
+        if key in waited_for and done_at(scan, waited_for[key]) is None:
+            goes = waited_for[key] if scan is not None and (scan.attempts or scan.no_room) else image
+            waiting.append((tried or never, goes))
+        elif last is None or now - last >= RESCAN_AFTER:
+            due.append((tried or last or never, image))
+    if waiting:
+        return min(waiting, key=lambda each: each[0])[1]
+    # A try with no room did next to nothing.
+    tries = [scan.tried_at for scan in scans.values() if scan.tried_at is not None and not scan.no_room]
+    recent = any(now - at < RESCAN_PAUSE for at in tries)
     if not idle or recent or not due:
         return None
-    return min(due, key=lambda each: (each[0] is not None, each[0] or now))[1]
+    return min(due, key=lambda each: each[0])[1]

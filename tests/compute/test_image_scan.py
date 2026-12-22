@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from krater.compute import image_copy, image_import, image_scan, image_scanner, offers
 from krater.compute.image_import import ApptainerBuilder, NotReady
+from krater.compute.image_room import NoRoom
 from krater.compute.image_scanner import CONFIG_NAME, SAMPLE_KEY, FakeScanner, Findings, TrivyScanner
 from krater.config import Settings, get_settings
 from krater.models import ComputeInstance, ComputeJobState, ImageCopy, ImageImport, ImageScan
@@ -533,6 +534,83 @@ def test_a_try_that_was_killed_counts(db_session, submit, faked, fake) -> None:
     assert faked.next().scanned_at == faked.now
 
 
+def _gave_up(faked) -> ImageScan:
+    """A stored copy that can't be scanned, after its last try."""
+    assert faked.copy(scan=False).ready
+    faked.scanner.fail = "It is broken."
+    for _ in range(image_import.MAX_ATTEMPTS):
+        scan = faked.next()
+        faked.now += timedelta(hours=1, minutes=1)
+    assert scan.gave_up
+    return scan
+
+
+def test_a_new_job_starts_the_tries_again(db_session, submit, faked, fake) -> None:
+    submit()
+    scan = _gave_up(faked)
+    faked.schedule(fake)
+    faked.scanner.fail = None
+    job = submit(name="again")
+    assert (scan.gave_up, scan.attempts, scan.next_try_at) == (False, 0, None)
+    faked.schedule(fake)
+    assert job.state is ComputeJobState.QUEUED
+    assert faked.next().scanned_at == faked.now  # with no day in between
+    faked.schedule(fake)
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+
+
+def test_with_scans_off_a_new_job_looks_at_no_scan(db_session, submit, faked, monkeypatch) -> None:
+    submit()
+    scan = _gave_up(faked)
+    monkeypatch.setattr(get_settings(), "compute_image_scans", False)
+    submit(name="again")
+    assert scan.gave_up
+
+
+@pytest.mark.parametrize("ends", ["ready", "failed", "no room"])
+def test_jobs_wait_while_the_daily_try_runs(db_session, submit, faked, fake, ends) -> None:
+    submit()
+    _gave_up(faked)
+    faked.schedule(fake)
+    job = submit(name="again")
+    db_session.execute(sa.text("UPDATE image_scans SET gave_up = true, attempts = 5"))  # as if submitted before
+    db_session.commit()
+    faked.now += image_scan.FAILED_RETRY
+    during = []
+
+    def meanwhile() -> None:
+        faked.schedule(fake)
+        during.append(job.state)
+
+    faked.scanner.on_scan, faked.scanner.fail = meanwhile, None if ends == "ready" else "It is broken."
+    if ends == "no room":
+        faked.settings = faked.settings.model_copy(update={"compute_image_work_min_free_gb": 10**6})
+    faked.next()
+    scan = _scan_row(db_session)
+    if ends == "no room":
+        assert scan.no_room and not scan.gave_up
+    else:
+        assert during == [ComputeJobState.QUEUED] and scan.gave_up is (ends == "failed")
+    faked.schedule(fake)
+    ended = {"ready": ComputeJobState.STARTING, "failed": ComputeJobState.FAILED, "no room": ComputeJobState.QUEUED}
+    assert job.state is ended[ends], job.state_reason
+
+
+def test_an_admin_hears_once_of_the_same_error(submit, faked) -> None:
+    submit()
+    scan = _gave_up(faked)
+    assert faked.scans.is_news(scan) and not faked.scans.is_news(scan)
+    faked.now += image_scan.FAILED_RETRY
+    assert not faked.scans.is_news(faked.next())
+    submit(name="again")
+    assert not faked.scans.is_news(scan)  # it hasn't given up again
+    faked.scanner.fail = "It is broken in another way."
+    for _ in range(image_import.MAX_ATTEMPTS):
+        scan = faked.next()
+        faked.now += timedelta(hours=1, minutes=1)
+    assert faked.scans.is_news(scan)
+
+
 # -- The worker's disk -----------------------------------------------------------------------------------------------
 
 
@@ -561,8 +639,8 @@ def test_a_full_disk_uses_no_try_and_an_admin_is_told(
     worker.schedule(fake)
     assert job.state is ComputeJobState.QUEUED and "no disk room to scan its image" in job.state_reason
     said = ops_alerts._images_no_room(db_session, worker.settings, worker.now)
-    assert said.startswith("1 job image(s)") and "`image_scans.error`" in said
-    assert ops_alerts._images_no_room(db_session, worker.settings, worker.now + 2 * DAY) is None
+    assert said.startswith("1 stored job image(s) aren't scanned") and "`image_scans.error`" in said
+    assert ops_alerts._images_no_room(db_session, worker.settings, worker.now + 8 * DAY) is None
     off = worker.settings.model_copy(update={"compute_image_scans": False})
     assert ops_alerts._images_no_room(db_session, off, worker.now) is None
 
@@ -587,11 +665,71 @@ def test_a_scan_asks_for_the_disk_it_needs(submit, faked, registry, monkeypatch,
     submit(provider)
     if provider == "vast":
         faked.copy(scan=False)
-        need = 2 * sum(blob.size for blob in registry.images[PINNED].blobs)
+        size = sum(blob.size for blob in registry.images[PINNED].blobs)
     else:
-        need = 3 * faked.build(scan=False).sif_bytes
+        size = faked.build(scan=False).sif_bytes
     faked.next()
-    assert asked == [need]
+    assert asked == [size + image_scanner.scratch_bytes(size)]
+    faked.session.execute(sa.delete(ImageScan))
+    monkeypatch.setattr(image_scan, "scratch_bytes", lambda size: 10**15)
+    faked.next()
+    assert asked[1:] == [size + 30 * 10**9]  # what an import may use
+
+
+@pytest.mark.parametrize("step", [timedelta(minutes=1), image_import.NO_ROOM_RETRY])
+@pytest.mark.parametrize("waited_for", [True, False])
+def test_an_image_that_never_fits_stops_no_other(
+    db_session, submit, faked, other_project, monkeypatch, waited_for, step
+) -> None:
+    job, _ = submit(), submit(project=other_project)
+    faked.copy()
+    faked.copy()
+    of_it = ImageScan.project_id == job.project_id
+    if waited_for:
+        db_session.execute(sa.delete(ImageScan))
+    else:
+        db_session.execute(sa.update(ImageScan).where(of_it).values(layers_at=NOW - DAY))  # the oldest
+    db_session.commit()
+    faked.now += image_scan.RESCAN_AFTER
+    stored, tries = image_scan.ImageScans._stored, []
+
+    def one_is_too_big(self, image):
+        tries.append(image.project_id)
+        if image.project_id == job.project_id:
+            raise NoRoom("too little disk")
+        return stored(self, image)
+
+    monkeypatch.setattr(image_scan.ImageScans, "_stored", one_is_too_big)
+    for _ in range(3):  # within the pause between two rescans
+        faked.next()
+        faked.now += step
+    assert other_project.id in tries and job.project_id in tries
+    said = ops_alerts._images_no_room(db_session, faked.settings, faked.now)
+    assert "1 stored job image(s) aren't scanned" in said
+
+
+@pytest.mark.parametrize("why", ["failed", "no room"])
+def test_a_copy_that_cant_be_scanned_holds_up_no_sif(db_session, submit, faked, fake, monkeypatch, why) -> None:
+    old = submit()
+    assert faked.copy(scan=False).ready
+    old.state = ComputeJobState.CANCELLED
+    db_session.commit()
+    job = submit("cloud")
+    assert faked.build(scan=False).ready
+
+    def broken(*_):
+        raise NoRoom("too little disk") if why == "no room" else image_scanner.ScanFailed("broken")
+
+    monkeypatch.setattr(image_scan.ImageScans, "_layers", broken)
+    faked.next(idle=False)
+    faked.now += image_import.NO_ROOM_RETRY
+    assert faked.next(idle=False).scanned_at == faked.now
+    assert faked.scanner.scans == ["sif"]
+    faked.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+    on_copy = submit(name="on the copy")
+    faked.schedule(fake)
+    assert on_copy.state is ComputeJobState.QUEUED  # the copy's layers were never seen
 
 
 # -- A config that is too big ----------------------------------------------------------------------------------------

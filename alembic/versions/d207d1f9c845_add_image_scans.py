@@ -46,6 +46,7 @@ def upgrade() -> None:
         sa.Column("gave_up", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("no_room", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("error", sa.Text(), nullable=True),
+        sa.Column("reported", sa.Text(), nullable=True),
         sa.Column("id", sa.UUID(), nullable=False),
         sa.CheckConstraint("blocked IN ('private_key', 'vulnerability')", name=op.f("ck_image_scans_blocked")),
         sa.ForeignKeyConstraint(["allowed_by_id"], ["users.id"], name=op.f("fk_image_scans_allowed_by_id_users")),

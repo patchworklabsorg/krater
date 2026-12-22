@@ -63,6 +63,8 @@ class ImageScan(UUIDPrimaryKeyMixin, Base):
     no_room: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     # Why the last try didn't finish, for admins. Krater's own words, with nothing from the image.
     error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    # The `error` that opened the admin alert, so that the next tries don't send the same one again.
+    reported: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
     def __repr__(self) -> str:
         return f"<ImageScan {self.digest} {self.blocked or 'not blocked'}>"

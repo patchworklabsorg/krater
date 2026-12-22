@@ -583,7 +583,7 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             if scans is None or context.should_abort():
                 return
             scanned = scans.next(idle=copied is None and built is None, prepare=prepare)
-            if scanned is not None and scanned.gave_up:
+            if scanned is not None and scans.is_news(scanned):
                 _report_failure(
                     "image_scan",
                     f"Scan {scanned.id} for project {scanned.project_id} failed. Its error is in `image_scans`. A job "
