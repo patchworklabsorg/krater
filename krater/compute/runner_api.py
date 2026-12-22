@@ -565,8 +565,8 @@ class _QuotaUsage:
     1 to N-1 already counted.
 
     `with_built` also counts the SIFs built from the project's definition files, for what a person chooses to store. A
-    running job's checkpoints and outputs leave them out: its work must not be lost to a build. So a project can store
-    up to twice its quota until built SIFs can be deleted (issue #144)."""
+    running job's checkpoints and outputs leave them out: its work must not be lost to a build. So an active
+    project can store up to twice its quota. Its SIFs go with its other files (`krater.compute.image_cleanup`)."""
 
     def __init__(
         self,

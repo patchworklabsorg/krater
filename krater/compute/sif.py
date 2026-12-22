@@ -35,7 +35,10 @@ def built(session: Session, project_id: uuid.UUID) -> list[int]:
     coming. They are under `images/`, so the listing of the project's files (`stored_usage`) doesn't have them. They
     count when somebody chooses to store more: a new build, or a member's upload. A running job's uploads never fail
     because of them (`runner_api._QuotaUsage`)."""
-    size = sa.func.coalesce(DefinitionBuild.sif_bytes, DefinitionBuild.upload_bytes)
+    # A file that was deleted keeps its size, and not its key (`krater.compute.image_cleanup`).
+    size = sa.case(
+        (DefinitionBuild.sif_key.is_not(None), DefinitionBuild.sif_bytes), else_=DefinitionBuild.upload_bytes
+    )
     found = sa.select(size).join(DefinitionFile).where(DefinitionFile.project_id == project_id, size.is_not(None))
     return [int(each) for each in session.scalars(found)]
 
@@ -44,7 +47,7 @@ def imported(session: Session, project_id: uuid.UUID) -> list[int]:
     """The size of each SIF and each private copy (`krater.compute.image_copy`) that Krater made from an image of the
     project's jobs. In no quota: the team doesn't choose them. Copies share layers, so a layer counts once."""
     found = sa.select(ImageImport.sif_bytes).where(
-        ImageImport.project_id == project_id, ImageImport.sif_bytes.is_not(None)
+        ImageImport.project_id == project_id, ImageImport.sif_key.is_not(None)
     )
     sizes = [int(each) for each in session.scalars(found)]
     seen: set[str] = set()

@@ -13,7 +13,16 @@ import pytest
 import sqlalchemy as sa
 
 from krater import providers
-from krater.compute import build_machine, definition_build, image_import, offers, runner_api, scheduler, sif
+from krater.compute import (
+    build_machine,
+    definition_build,
+    image_cleanup,
+    image_import,
+    offers,
+    runner_api,
+    scheduler,
+    sif,
+)
 from krater.compute.image_import import project_prefix
 from krater.compute.image_room import Room
 from krater.config import Settings, get_settings
@@ -25,6 +34,7 @@ from krater.models import (
     ImageCopy,
     ImageImport,
     ProjectStatus,
+    StorageUsage,
 )
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, BUILD_UPLOADED, BUILD_WAITING
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
@@ -33,6 +43,7 @@ from krater.services import (
     compute_inputs,
     compute_jobs,
     compute_settings,
+    compute_watch,
     definition_files,
     funding_holds,
     project_files,
@@ -319,6 +330,8 @@ def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(
             source_digest="sha256:" + "d" * 64,
             source_image="a",
             state=IMPORT_READY,
+            sif_key="a",
+            sif_sha256="a",
             sif_bytes=1000,
             created_at=NOW,
         )
@@ -549,6 +562,87 @@ def test_a_job_whose_built_file_is_lost_fails_before_a_machine_is_rented(
     assert build.ready  # a wrong storage setting must not end every build
 
 
+def _finish(db_session, project) -> None:
+    project.status, project.finished_at, project.files_delete_on = ProjectStatus.COMPLETED, NOW, NOW
+    db_session.commit()
+
+
+def test_built_files_go_with_a_finished_projects_other_files(
+    db_session, member, admin, project, approved, store, builder
+) -> None:
+    other = _approved(db_session, member, admin, project, TEXT + "    echo 2\n")
+    built = _ready(db_session, admin, approved, store, builder)
+    open_build, ticket = _start(db_session, admin, other, store, builder)
+    _begin(db_session, store, open_build, 100)
+    sha256 = built.sif_sha256
+    compute_watch.record_storage(db_session, store, None, now=NOW)
+    assert dict(db_session.execute(sa.select(StorageUsage.scope, StorageUsage.bytes)).all()) == {
+        f"job-images:{project.id}": len(SIF)
+    }
+    _finish(db_session, project)
+
+    assert compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW) == [project.id]
+    assert list(store.list_prefix("")) == [] and store.multipart_uploads == {}
+    for build in (built, open_build):
+        assert (build.state, build.sif_key, build.error) == (BUILD_FAILED, None, image_cleanup.BUILD_DELETED)
+    assert built.sif_sha256 == sha256  # what its jobs ran
+    assert sif.built(db_session, project.id) == [100]  # until `clean_up`
+    definition_build.clean_up(db_session, store)
+    assert sif.built(db_session, project.id) == []
+    with pytest.raises(NotAllowed):
+        definition_build.authenticate(db_session, ticket, now=NOW)
+
+
+def test_a_job_that_has_not_ended_keeps_its_built_file(
+    db_session, member, admin, project, approved, store, builder
+) -> None:
+    unused = _ready(db_session, admin, approved, store, builder)
+    db_session.expire_all()
+    used = _ready(db_session, admin, approved, store, builder, now=NOW + timedelta(hours=1))
+    job = _submit(db_session, member, project, approved)
+    job.state = ComputeJobState.RUNNING
+    _finish(db_session, project)
+
+    assert compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW) == []
+    assert (used.state, unused.state, project.files_deleted_at) == (BUILD_READY, BUILD_FAILED, None)
+    assert [item.key for item in store.list_prefix("")] == [used.sif_key]
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.commit()
+    assert compute_watch.delete_due_files(db_session, FakeObjectStore(), store, now=NOW) == [project.id]
+    assert list(store.list_prefix("")) == []
+
+
+def test_the_hourly_cleanup_keeps_built_files_and_uploads_that_go_on(
+    db_session, member, admin, project, approved, store, builder
+) -> None:
+    built = _ready(db_session, admin, approved, store, builder)
+    leftover = f"{definition_build.folder(project.id)}old.sif"
+    store.put(leftover, content_type="", size_bytes=5)
+    open_build, _ = _start(db_session, admin, approved, store, builder)
+    _begin(db_session, store, open_build, 100)
+    db_session.commit()
+
+    assert image_cleanup.delete_unused(db_session, store).objects == 0  # the open build's upload goes on
+    assert len(store.multipart_uploads) == 1
+    definition_build.cancel(db_session, admin, build=open_build, builder=builder, now=NOW)
+    db_session.commit()
+    assert image_cleanup.delete_unused(db_session, store).objects == 1
+    assert store.multipart_uploads == {} and [item.key for item in store.list_prefix("")] == [built.sif_key]
+
+
+def test_a_queued_job_never_starts_on_a_deleted_file(
+    db_session, member, admin, project, approved, store, builder, fake
+) -> None:
+    build = _ready(db_session, admin, approved, store, builder)
+    job = _submit(db_session, member, project, approved)
+    build.state, build.sif_key = BUILD_FAILED, None
+    db_session.commit()
+    _offer(fake)
+    _pass(db_session, fake, image_store=store)
+    assert job.state is ComputeJobState.FAILED and job.instances == []
+    assert "Ask an admin to build that version again" in job.state_reason
+
+
 def test_storage_that_doesnt_answer_says_nothing_about_a_built_file(
     db_session, member, admin, project, approved, store, builder, fake, monkeypatch
 ) -> None:
@@ -729,6 +823,8 @@ def test_built_images_count_for_what_a_member_stores_and_never_for_a_jobs_own_fi
             source_digest="sha256:" + "d" * 64,
             source_image="a",
             state=IMPORT_READY,
+            sif_key="a",
+            sif_sha256="a",
             sif_bytes=5000,
             created_at=NOW,
         )

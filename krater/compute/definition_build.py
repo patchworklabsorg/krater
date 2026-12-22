@@ -91,10 +91,15 @@ def get_builder() -> DefinitionBuilder:
     return ByHand()
 
 
+def folder(project_id: uuid.UUID) -> str:
+    """Where a project's built files are. It doesn't name the project, since a machine's host sees it
+    (`image_import.project_prefix`)."""
+    return f"{project_prefix(project_id)}definitions/"
+
+
 def key_for(build: DefinitionBuild) -> str:
-    """Its own key per build, so a rebuild never replaces a file that a job runs. It doesn't name the project, since a
-    machine's host sees it (`image_import.project_prefix`)."""
-    return f"{project_prefix(build.definition.project_id)}definitions/{build.id}.sif"
+    """Its own key per build, so a rebuild never replaces a file that a job runs."""
+    return f"{folder(build.definition.project_id)}{build.id}.sif"
 
 
 def lock_project(session: Session, project_id: uuid.UUID) -> None:

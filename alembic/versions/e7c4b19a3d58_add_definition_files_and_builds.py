@@ -1,7 +1,7 @@
 """add definition_files, definition_builds and compute_jobs.definition_build_id: a team's own Apptainer files
 
 Revision ID: e7c4b19a3d58
-Revises: e7b3c5d9a1f4
+Revises: b4d9e2a7c581
 Create Date: 2026-12-21 17:27:12.311735
 
 See krater.services.definition_files and docs/compute/definition-files.md. The previous release never reads these;
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "e7c4b19a3d58"
-down_revision: str | Sequence[str] | None = "e7b3c5d9a1f4"
+down_revision: str | Sequence[str] | None = "b4d9e2a7c581"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -2378,7 +2378,7 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
-        if self._definition_revoked(job):
+        if self._definition_refused(job):
             return False
         has_sif = job.image_import is not None or job.definition_build is not None
         if not has_sif and self.settings.compute_image_imports and not self._copy_ready(job):
@@ -2524,18 +2524,22 @@ class Scheduler:
         own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
         return policy.bid_margin_percent if self.provider.capabilities.bids else 0
 
-    def _definition_revoked(self, job: ComputeJob, *, lock: bool = False) -> bool:
+    def _definition_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
         """Fail a job whose definition file was approved when it was queued (`definition_files.build_for_job`) and
-        isn't any more. With `lock`, a revoke waits until this job is committed as started, and then lists it. The
-        project's lock comes first, as in `definition_build.lock_project`."""
+        isn't any more, or whose file Krater deleted. With `lock`, a revoke waits until this job is committed as
+        started, and then lists it. The project's lock comes first, as in `definition_build.lock_project`."""
         build = job.definition_build
         if build is None:
             return False
         if lock:
             self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         self.session.refresh(build.definition, with_for_update={"read": True} if lock else None)
+        self.session.refresh(build)
         if build.definition.approved and self.settings.compute_definition_files:
-            return False
+            if build.ready:
+                return False
+            self._fail_lost_build(job, build)  # deleted with its finished project (`image_cleanup.release`)
+            return True
         reason = f"Version {build.definition.version} of the definition file isn't approved to run any more."
         _finish(job, ComputeJobState.FAILED, reason, now=self.now)
         _event(self.session, job, "definition_not_approved", reason, now=self.now, build_id=str(build.id))
@@ -2787,7 +2791,7 @@ class Scheduler:
                 "An admin must remove them."
             )
             return False
-        if self._definition_revoked(job, lock=True):
+        if self._definition_refused(job, lock=True):
             return False  # revoked while this pass searched
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
