@@ -18,3 +18,9 @@ htmlcov/
 *.log
 backups/
 runner/dist/
+
+# Agent session files. .entire holds raw transcripts.
+/.entire
+/.codex
+/.claude
+/.worktrees
