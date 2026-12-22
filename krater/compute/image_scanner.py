@@ -52,11 +52,15 @@ MAX_REPORT_BYTES = 16 << 20
 MAX_FINDINGS = 5000
 MAX_TEXT = 200
 PRIVATE_KEY = "private-key"
-#: Folders of tests, examples, documentation and installed packages, whose keys nearly always are samples: many base
-#: images have some. Only the folders count, so `/root/.ssh/deploy-test.pem` is no sample.
-SAMPLE_PATH = re.compile(
-    r"/(?:tests?|testing|testdata|test[-_]data|fixtures?|examples?|samples?|docs?|documentation|vendor|node_modules"
-    r"|site-packages|dist-packages|lib(?:64)?/python[\d.]+)/|^/usr/(?:share|lib|lib64|include|local/go)/|^/opt/conda/pkgs/",
+#: A private key in a folder of samples (`is_sample`).
+SAMPLE_KEY = "sample-private-key"
+_SAMPLES = re.compile(
+    r"/(?:tests?|testing|testdata|test[-_]data|fixtures?|examples?|samples?|docs?|documentation)/",
+    re.IGNORECASE,
+)
+_PACKAGES = re.compile(
+    r"/(?:vendor|node_modules|site-packages|dist-packages|lib(?:64)?/python[\d.]+)/"
+    r"|^/usr/(?:lib|lib64|include|local/go)/|^/opt/conda/pkgs/",
     re.IGNORECASE,
 )
 #: The file that holds the text of the image's config in the layer that Krater adds, and what a member reads instead.
@@ -83,7 +87,7 @@ def _key_rule(name: str, title: str, keyword: str, regex: str) -> dict:
 
 
 #: Trivy looks for no secret of any kind in some paths (`/test`, `.git`, `*.bin`), and a member's key can be there. So
-#: none of its exceptions; `_read_report` leaves out what isn't a key in a `SAMPLE_PATH`. Trivy's own rule for private
+#: none of its exceptions; `_read_report` leaves out what isn't a key and is a sample. Trivy's own rule for private
 #: keys knows no key with headers (an encrypted PEM, a PGP key) and no PuTTY key.
 _RULES = {
     "skip-patterns": [],
@@ -107,13 +111,19 @@ _CONFIG = "application/vnd.oci.image.config.v1+json"
 _LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
 
 
+def scratch_bytes(size: int) -> int:
+    """How much disk a tool may need to scan `size` compressed bytes, besides those. The most measured is 2.6 times
+    (docs, "Measured")."""
+    return 10**9 + 3 * size
+
+
 class ScanFailed(ImportFailed):
     """The scanner didn't finish, so nobody knows what is in the image. The message has nothing from the image."""
 
 
 @dataclass
 class Findings:
-    #: Each {"type", "title", "path"}. `type` is `PRIVATE_KEY` for every kind of private key.
+    #: Each {"type", "title", "path"}. `type` is `PRIVATE_KEY` or `SAMPLE_KEY` for every kind of private key.
     secrets: list[dict]
     #: High and critical ones, each {"id", "severity", "package", "installed", "fixed"}; `fixed` is empty without a fix.
     vulnerabilities: list[dict]
@@ -316,42 +326,50 @@ class TrivyScanner:
                 # Trivy finds what a JAR is in a second database of over 1 GB.
                 *("--skip-files", "**/*.{jar,war,ear,par}", "--timeout", f"{TIMEOUT_SECONDS}s"),
             ]
-            self._run(command, self.folder, scratch, env)
+            self._run(command, self.folder, scratch, env, share=scratch_bytes(_size(manifest)))
             findings = _read_report(paths["report"])
         have = _database(self.folder)
         findings.scanner = f"Trivy {self.version}, database of {have['updated']:%Y-%m-%d}" if have else ""
         return findings
 
     def scan_sif(self, path: str) -> Findings:
-        _keep_only(path, *sif_partition(path))
+        at, size = sif_partition(path)
+        _keep_only(path, at, size)
         with tempfile.TemporaryDirectory(prefix="krater-scan-", dir=self.tool.work_dir) as scratch:
             layer = _add(scratch, b"", _LAYER)  # its file is written over below; nothing checks this digest
             packed, skipped = blob_path(scratch, layer["digest"]), os.path.join(scratch, "skipped")
             # A tar stream, never files: an image can hold devices, links to anywhere and files that nobody may read.
             script = 'sqfs2tar "$1" 2> "$3" | gzip -1 > "$2"'
             command = ["bash", "-o", "pipefail", "-c", script, "bash", path, packed, skipped]
-            self._tool(command, self.tool.env(scratch), "Reading the SIF")
+            self._tool(command, self.tool.env(scratch), "Reading the SIF", scratch_bytes(size))
             with open(skipped, errors="replace") as file:
-                if not _SOCKETS_SKIPPED.fullmatch(file.read(_MAX_SKIPPED)):
+                if os.path.getsize(skipped) > _MAX_SKIPPED or not _SOCKETS_SKIPPED.fullmatch(file.read()):
                     raise ScanFailed("The SIF has files that can't be read, so Krater can't scan all of it.")
             os.unlink(path)
             layer["size"] = os.path.getsize(packed)
             return self.scan_layers(scratch, {"config": _add(scratch, b"{}", _CONFIG), "layers": [layer]})
 
-    def _run(self, arguments: list[str], cache: str, home: str, env: dict[str, str]) -> None:
+    def _run(self, arguments: list[str], cache: str, home: str, env: dict[str, str], share: int | None = None) -> None:
         # First in line when the container runs out of memory: the worker itself must live to count the try.
         first = 'echo 1000 > /proc/self/oom_score_adj; exec "$@"'
         always = ["--cache-dir", cache, "--quiet", "--disable-telemetry", "--skip-version-check"]
         env = env | {"GOMEMLIMIT": MEMORY_TARGET, "TMPDIR": home}
-        self._tool(["sh", "-c", first, "sh", "trivy", *arguments, *always], env, "The image scanner")
+        self._tool(["sh", "-c", first, "sh", "trivy", *arguments, *always], env, "The image scanner", share)
 
-    def _tool(self, command: list[str], env: dict[str, str], name: str) -> None:
+    def _tool(self, command: list[str], env: dict[str, str], name: str, share: int | None) -> None:
+        most = self.tool.max_bytes
+        if share is not None and most is not None:
+            share = min(share, most)
         try:
-            self.tool.run(command, env, hidden_as=name)
+            self.tool.run(command, env, hidden_as=name, share=share)
         except DiskShort as exc:
             raise NoRoom(str(exc)) from None
         except ImportFailed as exc:
             raise ScanFailed(str(exc)) from None
+
+
+def _size(manifest: dict) -> int:
+    return sum(each["size"] for each in [manifest["config"], *manifest["layers"]])
 
 
 def _keep_only(path: str, at: int, size: int) -> None:
@@ -391,9 +409,12 @@ def _read_report(path: str) -> Findings:
             for each in map(json.loads, filter(str.strip, file)):
                 if "secret" in each:
                     is_key = each["secret"].startswith(PRIVATE_KEY)
-                    if not is_key and SAMPLE_PATH.search(each["path"]):
+                    sample = is_sample(each["path"])  # of the whole path, before it is shortened
+                    if sample and not is_key:
                         continue
-                    kind, where = PRIVATE_KEY if is_key else each["secret"], plain(each["path"])
+                    kind, where = each["secret"], plain(each["path"])
+                    if is_key:
+                        kind = SAMPLE_KEY if sample else PRIVATE_KEY
                     where = CONFIG_NAME if where.lstrip("/") == CONFIG_FILE else where
                     found = {"type": kind, "title": plain(each["title"]), "path": where}
                     (keys if is_key else others)[(kind, where)] = found
@@ -415,6 +436,18 @@ def _read_report(path: str) -> Findings:
         "",
         left_out=len(others[MAX_FINDINGS:]) + len(worst[1][MAX_FINDINGS:]),
     )
+
+
+def is_sample(path: str) -> bool:
+    """Whether the file is in a folder of tests, examples, documentation or installed packages. A key there nearly
+    always is a sample, and many base images have some. Only the folders count, so `/root/.ssh/deploy-test.pem` is
+    none."""
+    parts = path.lower().strip("/").split("/")
+    if {".ssh", ".gnupg"} & set(parts):
+        return False
+    if parts[0] == "home":  # a user can be called "test"
+        path = "/" + "/".join(parts[2:])
+    return bool(_SAMPLES.search(path) or (parts[:2] != ["usr", "share"] and _PACKAGES.search(path)))
 
 
 def plain(text: str) -> str:

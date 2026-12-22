@@ -10,10 +10,18 @@ from pathlib import Path
 
 import pytest
 
-from krater.compute import image_scanner
+from krater.compute import image_import, image_scanner
 from krater.compute.image_import import ApptainerBuilder, NotReady
 from krater.compute.image_room import NoRoom, TooBig
-from krater.compute.image_scanner import CONFIG_NAME, PRIVATE_KEY, ScanFailed, TrivyScanner, blob_path, sif_partition
+from krater.compute.image_scanner import (
+    CONFIG_NAME,
+    PRIVATE_KEY,
+    SAMPLE_KEY,
+    ScanFailed,
+    TrivyScanner,
+    blob_path,
+    sif_partition,
+)
 from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, layer, manifest_of, sif, tar
 from tests.compute.test_scheduler import NOW
 
@@ -112,6 +120,24 @@ def test_a_disk_that_is_short_is_no_failed_scan(scanner, tools, tmp_path, monkey
         _scan(scanner, tmp_path, [layer(a=b"x")])
 
 
+@pytest.mark.parametrize("limit", ["floor", "most"])
+@pytest.mark.parametrize("when", ["running", "ended"])
+@pytest.mark.parametrize("own", [True, False])
+def test_an_image_that_unpacks_without_end_is_a_failed_scan(
+    scanner, tools, tmp_path, monkeypatch, own, when, limit
+) -> None:
+    """The disk gets short while the tool runs. It is the image's fault only if the tool has more than its share."""
+    monkeypatch.setattr(image_import, "DISK_CHECK_SECONDS", 0.2)
+    monkeypatch.setattr(image_scanner, "scratch_bytes", lambda size: 1 << 20)
+    write = f'head -c {(3 << 20) if own else 1000} /dev/zero > "$HOME/unpacked"'
+    (tools.bin / "trivy").write_text(f"#!/bin/sh\n{write}\n{'sleep 30' if when == 'running' else 'exit 1'}\n")
+    free = [(100 << 20, 9, 9), (100 << 20, 9, 9), (10 << 20, 9, 9)]
+    scanner.tool.min_free_bytes, scanner.tool.max_bytes = (20 << 20, None) if limit == "floor" else (0, 50 << 20)
+    monkeypatch.setattr(ApptainerBuilder, "_free", lambda _: free.pop(0) if len(free) > 1 else free[0])
+    with pytest.raises(ScanFailed if own else NoRoom, match="may take" if own else "GB"):
+        _scan(scanner, tmp_path, [layer(a=b"x")])
+
+
 def test_a_scanner_that_fails_says_nothing_of_the_image(scanner, tools, tmp_path) -> None:
     tools.break_scans()
     with pytest.raises(ScanFailed) as failed:
@@ -193,7 +219,7 @@ def test_a_key_in_a_sample_folder_is_reported_and_another_secret_isnt(tmp_path) 
     lines = [{"secret": kind, "title": "T", "path": path} for kind in ("private-key", "jwt-token") for path in paths]
     found = _report(tmp_path, "\n".join(map(json.dumps, lines))).secrets
     assert [(each["type"], each["path"]) for each in found] == [
-        (PRIVATE_KEY, "/app/tests/x"),
+        (SAMPLE_KEY, "/app/tests/x"),
         (PRIVATE_KEY, "/app/x"),
         ("jwt-token", "/app/x"),
     ]
@@ -218,10 +244,25 @@ def test_a_key_in_a_sample_folder_is_reported_and_another_secret_isnt(tmp_path) 
         ("/tests", False),
         ("/app/.git/key", False),
         ("/usr/src/app/key", False),
+        ("/home/test/.ssh/id_rsa", False),
+        ("/test/.ssh/id_ed25519", False),
+        ("/srv/docs/.gnupg/key", False),
+        ("/usr/lib/node_modules/x/.ssh/id_rsa", False),
+        ("/home/vendor/server.key", False),
+        ("/home/me/tests/server.key", True),
+        ("/usr/share/nginx/ssl/server.key", False),
+        ("/usr/share/app/vendor/server.key", False),
+        ("/usr/share/nginx/examples/server.key", True),
     ],
 )
 def test_which_paths_are_samples(path, sample) -> None:
-    assert bool(image_scanner.SAMPLE_PATH.search(path)) is sample
+    assert image_scanner.is_sample(path) is sample
+
+
+def test_a_long_path_is_judged_before_it_is_shortened(tmp_path) -> None:
+    path = f"/app/tests/{'x' * 300}/.ssh/id_rsa"
+    found = _report(tmp_path, json.dumps({"secret": "private-key", "title": "Key", "path": path})).secrets
+    assert found[0]["type"] == PRIVATE_KEY and len(found[0]["path"]) == image_scanner.MAX_TEXT
 
 
 def test_the_extra_rules_find_encrypted_and_putty_keys_and_no_text_about_them() -> None:
@@ -232,6 +273,15 @@ def test_the_extra_rules_find_encrypted_and_putty_keys_and_no_text_about_them() 
     assert headers.search(f"-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n{body}")
     assert putty.search(f"Private-Lines: 1\r\n{body}")
     assert not headers.search("-----BEGIN RSA PRIVATE KEY-----\nComment: how such a file starts.\n and then its text")
+
+
+def test_a_scan_may_take_no_more_than_an_import(scanner, tmp_path, monkeypatch) -> None:
+    shares = []
+    monkeypatch.setattr(ApptainerBuilder, "run", lambda *_, share, **__: shares.append(share))
+    for scanner.tool.max_bytes in (None, 5):
+        with pytest.raises(ScanFailed):  # it wrote no report
+            _scan(scanner, tmp_path, [layer(a=b"x")])
+    assert shares[0] > 10**9 and shares[1] == 5
 
 
 # -- SIF files -------------------------------------------------------------------------------------------------------
@@ -253,6 +303,25 @@ def test_a_sif_is_read_without_a_second_copy(tmp_path) -> None:
     before = path.stat().st_ino
     image_scanner._keep_only(str(path), *sif_partition(str(path)))
     assert path.read_bytes() == body and path.stat().st_ino == before
+
+
+def test_more_warnings_than_krater_reads_are_no_clean_scan(scanner, tools, tmp_path, monkeypatch) -> None:
+    """The first ones are all sockets, and the limit falls between two."""
+    said = "WARNING: run/s: cannot pack socket\nSkipping run/s\n"
+    monkeypatch.setattr(image_scanner, "_MAX_SKIPPED", len(said) * 2)
+    path = tmp_path / "image.sif"
+    for more, whole in (
+        (said * 2, True),
+        (said * 2 + "Found a file named 'a/b', skipping.\n", False),
+        (said * 3, False),
+    ):
+        (tools.bin / "said").write_text(more)
+        path.write_bytes(sif(tar(a=b"x")))
+        if whole:
+            scanner.scan_sif(str(path))
+        else:
+            with pytest.raises(ScanFailed, match="can't scan all of it"):
+                scanner.scan_sif(str(path))
 
 
 @pytest.mark.parametrize(

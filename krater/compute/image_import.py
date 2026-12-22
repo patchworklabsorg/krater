@@ -65,6 +65,8 @@ TOOL_TIMEOUT_SECONDS = 3 * 60 * 60
 DISK_CHECK_SECONDS = 2.0
 #: How much of a tool's error output an import keeps.
 ERROR_CHARS = 500
+#: A tool that was given a share of the disk (`ApptainerBuilder.run`) needs no more files than this.
+SHARE_FILES = 10_000
 #: The work folders of an import: its SIF, what the tool unpacks, a layer that is being copied, and a scan's files.
 WORK_PREFIXES = ("krater-sif-", "krater-apptainer-", "krater-copy-", "krater-scan-")
 #: The file in the work folder that a run holds locked (`work_folder`).
@@ -475,8 +477,10 @@ class ApptainerBuilder:
             env |= dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), self.proxy)
         return env | {"HOME": home}
 
-    def run(self, command: list[str], env: dict[str, str], *, hidden_as: str = "") -> None:
-        """`hidden_as` names a tool whose output must not get into an error: it can quote what is in the image."""
+    def run(self, command: list[str], env: dict[str, str], *, hidden_as: str = "", share: int | None = None) -> None:
+        """`hidden_as` names a tool whose output must not get into an error: it can quote what is in the image. `share`
+        is how many bytes it may need in its home folder: a disk that fills up is `DiskShort` only if the tool has no
+        more than that."""
         name = hidden_as or " ".join(command[:2])
         free_before = self._free()
         self._check_disk(free_before)
@@ -504,18 +508,32 @@ class ApptainerBuilder:
                         raise ImportFailed(f"{name} took longer than {self.timeout / 60:.0f} minutes.") from None
                     if self.should_stop():
                         raise ImportStopped from None
-                    self._check_disk(free_before)
+                    self._check_share(free_before, env["HOME"], share, name)
         finally:
             # The tool's own children too (mksquashfs): they would go on writing.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tool.pid, signal.SIGKILL)
             tool.wait()
         if tool.returncode != 0 and hidden_as:
-            self._check_disk(free_before)  # a full disk may be why
+            self._check_share(free_before, env["HOME"], share, name)  # a full disk may be why
             raise ImportFailed(f"{name} failed with exit code {tool.returncode}.")
         if tool.returncode != 0:
             said = (err or out).strip()[-ERROR_CHARS:]
             raise ImportFailed(f"{name} failed: {said}")
+
+    def _check_share(self, before: tuple[int, int, int], home: str, share: int | None, name: str) -> None:
+        try:
+            self._check_disk(before)
+        except ImportFailed as exc:
+            if share is None:
+                raise
+            used, files = _used(home)
+            if used > share or files > SHARE_FILES:
+                raise ImportFailed(
+                    f"{name} was stopped: it may take {share / 1e9:.1f} GB and {SHARE_FILES} files on the disk for "
+                    "this image, and it took more."
+                ) from None
+            raise DiskShort(str(exc)) from None  # others filled it
 
     def _free(self) -> tuple[int, int, int]:
         """The work disk's free bytes, its free files, and how many files it can hold."""
@@ -537,6 +555,17 @@ class ApptainerBuilder:
             raise DiskShort(f"The import worker's disk has room for only {files} more files.")
         if self.max_files is not None and before[1] - files > self.max_files:
             raise ImportFailed(f"The image has more than the {self.max_files} files an import may write.")
+
+
+def _used(folder: str) -> tuple[int, int]:
+    """The bytes and the files in `folder`, which a tool may be changing."""
+    used = files = 0
+    for at, _folders, names in os.walk(folder):
+        for name in names:
+            with contextlib.suppress(OSError):
+                used += os.lstat(os.path.join(at, name)).st_blocks * 512
+                files += 1
+    return used, files
 
 
 def builder_for(settings: Settings, should_stop: Callable[[], bool] = lambda: False) -> ApptainerBuilder:

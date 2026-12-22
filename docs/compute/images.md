@@ -361,18 +361,20 @@ vulnerabilities (issue #143). No job's image is scanned yet; `krater.compute.che
 - Everything in an image is hostile. Krater unpacks nothing of it on the disk: Trivy reads the compressed
   layers, and a SIF's file system becomes a tar stream (`sqfs2tar`). A SIF with more than one partition, or another file
   system than squashfs, is refused: a scan would miss what an overlay partition holds. The same for a file that
-  `sqfs2tar` leaves out, unless it is a socket, which holds nothing.
+  `sqfs2tar` leaves out, unless it is a socket, which holds nothing, and for more than 1 MB of its warnings.
 - An image's config may have 8 MB, as when Krater inspects it: parsed, it takes about 30 times that of the worker's
   memory. A bigger one ends the scan for good.
 - Trivy runs with no settings, no secrets and no proxy, so it reaches nothing. It gets 45 minutes, and the disk limits of
   an import. It is the first to be killed when the container runs out of memory, and that is a failed try. A disk
-  that is nearly full is not: the image waits for room.
+  that is nearly full is not: the image waits for room. But a tool that has more on the disk than its share (1 GB and
+  three times the compressed size, `scratch_bytes`) when that happens is a failed try: an image can unpack without end.
 - Trivy trusts an image's config: it skips the secret scan of layers that look like a base image's. So Krater gives it a
   config of its own, and the text of the real one as a file in one more layer.
 - Trivy looks for no secrets in many paths, such as `/test`, `.git` and `*.bin`. Krater turns these exceptions off, and
   gives Trivy's settings file a random name, since Trivy skips a file of the image with the same name. A private key is
-  always reported. Another secret is left out if it is in a folder of tests, examples, documentation or installed
-  packages (`SAMPLE_PATH`).
+  always reported, as a sample if it is in a folder of tests, examples, documentation or installed packages
+  (`is_sample`). Another secret there is left out. Nothing below a `.ssh` or `.gnupg` folder is a sample, a user's name
+  in `/home` doesn't count, and `/usr/share` counts only for its folders of tests, examples and documentation.
 - Trivy writes only the kind, path, package and versions (`_TEMPLATE`). What it prints is never kept, since it can quote
   the image. A path from an image is shortened and written in plain ASCII.
 - **The vulnerability database** comes from `ghcr.io/aquasecurity/trivy-db` (the file itself from
