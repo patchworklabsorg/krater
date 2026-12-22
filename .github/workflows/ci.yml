@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+    # The merge queue's own branches run on merge_group instead.
+    branches-ignore: ['gh-readonly-queue/**']
   pull_request:
+  # The merge queue tests each pull request on top of main. Without this
+  # trigger the required checks never report and the queue stops.
+  merge_group:
 
 # Least privilege: jobs read the code; one that needs more (the image push) asks for it itself.
 permissions:
