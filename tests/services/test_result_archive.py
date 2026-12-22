@@ -26,8 +26,8 @@ from krater.models import (
     ReviewDecision,
     ReviewSource,
 )
-from krater.models.definition_file import BUILD_READY
-from krater.models.image_import import IMPORT_READY
+from krater.models.definition_file import BUILD_FAILED, BUILD_READY
+from krater.models.image_import import IMPORT_FAILED, IMPORT_READY
 from krater.services import compute_watch, ops_alerts, projects, result_archive, slack_notify
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.slack.fake import FakeSlackClient
@@ -147,7 +147,8 @@ def test_results_are_moved_and_the_rest_is_deleted_without_any_run_being_marked(
     assert len(names(store, target)) == 5
 
 
-def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved, complete) -> None:
+@pytest.mark.parametrize("deleted", [False, True])
+def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved, complete, deleted) -> None:
     sif = ImageImport(
         project_id=approved.id,
         source_digest="sha256:" + "a" * 64,
@@ -177,6 +178,8 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
         started_by_id=member.user.id,
         created_at=NOW,
     )
+    if deleted:  # `image_cleanup` took the files
+        sif.state, sif.sif_key, built.state, built.sif_key = IMPORT_FAILED, None, BUILD_FAILED, None
     db_session.add_all([sif, built])
     db_session.flush()
     on_definition = make_job(db_session, approved, member, definition_build_id=built.id)
