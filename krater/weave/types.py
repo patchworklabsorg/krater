@@ -9,7 +9,7 @@ See `docs/weave-integration.md`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -69,3 +69,28 @@ class WeaveUser:
     verification_status: str | None = None
     slack_required: bool | None = None
     code_of_conduct_required: bool | None = None
+
+
+@dataclass(frozen=True)
+class ReportEmail:
+    """One monthly report for Weave to email (docs/weave-integration.md "Monthly reports"). `sub` is the reader, or
+    for a `guardian` report the member it is about. A `partner` report has an address instead, and a PDF."""
+
+    kind: str  # member, guardian, reviewer, admin or partner
+    #: Weave sends one email per reference and reader, so asking again is safe.
+    reference: str
+    subject: str
+    blocks: list[dict] = field(repr=False)
+    sub: str | None = None
+    to: str | None = field(default=None, repr=False)
+    pdf_name: str = ""
+    pdf: bytes | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class ReportReceipt:
+    """Weave's answer: how many emails wait and went out, or why there are none (`opted_out`, `no_recipients`)."""
+
+    queued: int = 0
+    sent: int = 0
+    skipped: str | None = None

@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+
+{% block title %}Monthly reports{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin">&larr; Admin</a>
+    <h1>Monthly reports</h1>
+    <p class="page-subtitle">
+      On the 1st at 10:00 US Eastern, Krater writes a report about the month before and Weave emails it.
+      {% if sending %}The reports for {{ sending.label }} are going out now.{% else %}The next ones start {{ next_send | when }}.{% endif %}
+    </p>
+  </div>
+  <div class="page-actions">
+    <a class="button" href="/admin/reports/preview">Preview an admin's report</a>
+  </div>
+</div>
+
+{% if failures %}
+  <div class="notice notice--warn" role="status">
+    <p><strong>Some reports didn't go out.</strong></p>
+    <ul>
+      {% for row in failures %}<li>{{ row.kind.value | capitalize }}, {{ row.month.strftime("%B %Y") }}: {{ row.detail }}</li>{% endfor %}
+    </ul>
+  </div>
+{% endif %}
+
+<section aria-labelledby="groups">
+  <div class="section-head">
+    <h2 id="groups">Groups that lend compute</h2>
+    <p>Each group's report covers only the compute it lent. An admin reads and approves each one before it goes out.
+      Sites show only by their code.</p>
+  </div>
+  {% if groups %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Group</th>
+            <th scope="col" class="num">Contacts</th>
+            <th scope="col">{{ month.label }}</th>
+            <th scope="col">Report</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for group in groups %}
+            <tr>
+              <td class="cell-title"><a href="/admin/reports/partners/{{ group.source }}">{{ group.label }}</a></td>
+              <td class="num">{{ group.contacts }}</td>
+              <td>{% if group.lent.used %}{{ "{:,.1f}".format(group.lent.gpu_hours) }} GPU-hours, {{ group.lent.projects | length }} project{{ "s" if group.lent.projects | length != 1 }}{% else %}Not used{% endif %}</td>
+              <td>
+                {% if group.report and group.report.state.value == "approved" %}<span class="badge badge--good">Approved</span>
+                {% elif group.report %}<span class="badge badge--info">Not approved yet</span>
+                {% else %}Not written{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state"><p>No group lends compute yet.</p></div>
+  {% endif %}
+</section>
+
+<section aria-labelledby="sent">
+  <div class="section-head"><h2 id="sent">What went out</h2></div>
+  {% if counts %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Month</th><th scope="col">For</th><th scope="col" class="num">Sent</th>
+            <th scope="col" class="num">Waiting</th><th scope="col" class="num">Not wanted</th><th scope="col" class="num">Failed</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in counts %}
+            {% for kind, states in entry.kinds %}
+              <tr>
+                <td class="nowrap">{{ entry.month.label if loop.first }}</td>
+                <td>{{ {"member": "Members", "guardian": "Parents and guardians", "reviewer": "Reviewers", "admin": "Admins", "partner": "Groups that lend compute"}[kind.value] }}</td>
+                <td class="num">{{ states.get("sent", 0) }}</td>
+                <td class="num">{{ states.get("waiting", 0) }}</td>
+                <td class="num">{{ states.get("skipped", 0) }}</td>
+                <td class="num">{{ states.get("failed", 0) }}</td>
+              </tr>
+            {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted after-table">&ldquo;Not wanted&rdquo; counts people who unsubscribed, and members under 18 whose parents didn't ask for reports.</p>
+  {% else %}
+    <div class="empty-state"><p>No report has gone out yet.</p></div>
+  {% endif %}
+</section>
+
+<section class="card form-card" aria-labelledby="report-settings">
+  <h2 id="report-settings">Who gets reports</h2>
+  <p class="muted">A kind that is off isn't written or sent. Turned on in the first week of a month, it sends last
+    month's reports right away. Parents and guardians choose in Weave, and their addresses stay there.</p>
+  <form method="post" action="/admin/reports/settings" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for field, label in choices.items() %}
+      <div class="field">
+        <label class="choice">
+          <input type="checkbox" name="enabled" value="{{ field }}" {% if settings[field] %}checked{% endif %}>
+          <span>{{ label }}</span>
+        </label>
+      </div>
+    {% endfor %}
+    <div class="field">
+      <label for="reports-reason">Reason (required)</label>
+      <input type="text" id="reports-reason" name="reason">
+    </div>
+    <div class="form-actions"><button type="submit" class="button button--primary">Save</button></div>
+  </form>
+</section>
+{% endblock %}

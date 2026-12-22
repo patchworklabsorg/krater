@@ -1,0 +1,231 @@
+"""Partners' reports: contacts, what each group reads, and the approval (`krater.services.partner_reports`)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from krater.models import AuditEvent, MonthlyReport, PartnerContact, PartnerReportState
+from krater.services import partner_reports, site_settings
+from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.services.report_blocks import Month, digest
+from tests.factories import approved_project
+from tests.services.conftest import PROFILES
+from tests.services.reports_support import JANUARY, SENDING, age, at, ospool_use, rental, words
+
+SITE, OTHER = "PTN-1234", "PTN-9876"
+
+
+@pytest.fixture
+def admin(make_actor) -> Actor:
+    return make_actor(groups=frozenset({GROUP_MEMBER, GROUP_ADMIN}))
+
+
+@pytest.fixture
+def lead(make_actor) -> Actor:
+    return make_actor(groups=frozenset({GROUP_MEMBER}), display_name="Lee Lead")
+
+
+@pytest.fixture
+def projects(db_session: Session, weave, make_actor, lead: Actor):
+    reviewer = make_actor(groups=frozenset({GROUP_MEMBER, GROUP_REVIEWER}))
+    return [
+        age(db_session, approved_project(db_session, weave, reviewer, lead, title=title, summary=f"{title} summary."))
+        for title in ("Alpha", "Beta", "Gamma")
+    ]
+
+
+@pytest.fixture
+def lending(db_session: Session, admin: Actor, projects):
+    """Alpha and Beta ran on the site, Beta on the other site, Gamma on OSPool."""
+    alpha, beta, gamma = projects
+    rental(db_session, alpha, at(5), provider="partner", machine=f"{SITE}/m-1", hours=3, gpus=2)
+    rental(db_session, beta, at(9), provider="partner", machine=f"{SITE}/m-2", hours=1.5)
+    rental(db_session, beta, at(9), provider="partner", machine=f"{OTHER}/m-1", hours=100)
+    rental(db_session, alpha, at(9), provider="vast", hours=50)
+    rental(db_session, alpha, at(9, 12, 2026), provider="partner", machine=f"{SITE}/m-1", hours=4)
+    ospool_use(db_session, gamma, admin.user, {date(2027, 1, 31): (7, 20), date(2027, 2, 1): (99, 99)})
+    return projects
+
+
+def _save(session: Session, actor: Actor, ticked=(), *, source: str = SITE, note: str = "", month: Month = JANUARY):
+    ids = {project.id for project in ticked}
+    return partner_reports.save(session, actor, source=source, month=month, project_ids=ids, note=note, now=SENDING)
+
+
+def _approve(session: Session, actor: Actor, row, read: str | None = None):
+    read = digest(row.subject, row.blocks) if read is None else read
+    return partner_reports.approve(session, actor, source=row.source, month=JANUARY, read=read, now=SENDING)
+
+
+def _ready(session: Session, admin: Actor, source: str = SITE) -> PartnerContact:
+    site_settings.set_monthly_reports(session, admin, enabled={"partner_reports_enabled"}, reason="Go.")
+    return partner_reports.add_contact(session, admin, source=source, email="Lab@Example.org ")
+
+
+# -- What a group reads ------------------------------------------------------------------------------------------
+
+
+def test_a_group_reads_only_about_the_compute_it_lent(db_session: Session, admin: Actor, lending) -> None:
+    text = words(_save(db_session, admin, lending[:2]).blocks)
+
+    assert "GPU-hours: 7.5" in text
+    assert "Jobs: 2" in text
+    assert "Projects: 2" in text
+    assert "In December 2026: 4.0 GPU-hours in 1 job" in text
+    assert "Alpha: Alpha summary." in text and "Beta: Beta summary." in text
+    for other in (OTHER, SITE, "OSPool", "partner", "$", "Vast", "Gamma"):
+        assert other.lower() not in text.lower()
+
+
+def test_the_ospool_reads_its_own_hours(db_session: Session, admin: Actor, lending) -> None:
+    text = words(_save(db_session, admin, source="ospool").blocks)
+
+    assert "GPU-hours: 7.0\nCPU core-hours: 20.0\nJobs: 2\nProjects: 1" in text
+    assert "Gamma" not in text  # counted, and not named until an admin ticks it
+    assert "PTN-" not in text and "$" not in text
+
+
+def test_no_member_is_named(db_session: Session, admin: Actor, lead: Actor, lending) -> None:
+    text = words(_save(db_session, admin, lending).blocks)
+
+    assert PROFILES[lead.user.weave_sub][0] not in text
+    assert lead.user.weave_sub not in text
+
+
+def test_a_project_that_never_used_the_groups_compute_cant_be_named(db_session: Session, admin: Actor, lending) -> None:
+    row = _save(db_session, admin, lending)
+
+    assert "Gamma" not in words(row.blocks)
+    assert len(row.project_ids) == 2
+
+
+def test_a_machine_that_never_ran_the_job_isnt_use(db_session: Session, projects) -> None:
+    rental(db_session, projects[0], at(5), provider="partner", machine=f"{SITE}/m-1", hours=0)
+
+    assert not partner_reports.lent(db_session, SITE, JANUARY).used
+
+
+def test_a_quiet_month_says_so(db_session: Session, admin: Actor) -> None:
+    text = words(_save(db_session, admin, note="We hope to use more next month.").blocks)
+
+    assert "No Ganymede project ran on your compute in January 2027." in text
+    assert "We hope to use more next month." in text
+
+
+def test_the_groups_an_admin_sees(db_session: Session, admin: Actor, lending) -> None:
+    partner_reports.add_contact(db_session, admin, source=OTHER, email="a@example.org")
+
+    assert partner_reports.sources(db_session, sites={SITE}) == ["ospool", SITE, OTHER]
+
+
+# -- Months ------------------------------------------------------------------------------------------------------
+
+
+def test_only_months_that_are_over_have_a_report_from_january_on() -> None:
+    assert partner_reports.open_months(at(20)) == []
+    assert partner_reports.open_months(SENDING) == [JANUARY]
+    assert [month.key for month in partner_reports.open_months(at(2, 7))] == ["2027-06", "2027-05", "2027-04"]
+
+
+def test_a_month_that_isnt_over_cant_be_written(db_session: Session, admin: Actor) -> None:
+    with pytest.raises(InvalidState):
+        _save(db_session, admin, month=Month.parse("2027-02"))
+
+
+# -- Contacts ----------------------------------------------------------------------------------------------------
+
+
+def test_contacts_are_added_once_and_the_audit_log_has_no_address(db_session: Session, admin: Actor) -> None:
+    contact = partner_reports.add_contact(db_session, admin, source=SITE, email=" Lab@Example.org ")
+    with pytest.raises(ValidationFailed):
+        partner_reports.add_contact(db_session, admin, source=SITE, email="lab@example.org")
+    partner_reports.add_contact(db_session, admin, source=OTHER, email="lab@example.org")
+    partner_reports.remove_contact(db_session, admin, contact_id=contact.id)
+
+    assert partner_reports.contacts(db_session, SITE) == []
+    events = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action.like("partner_contact%"))).all()
+    assert len(events) == 3
+    assert not [event for event in events if "example" in str(event.payload)]
+
+
+@pytest.mark.parametrize("email", ["", "lab", "lab@example", "a@b.org, c@d.org", "Lab <lab@example.org>", "a b@c.org"])
+def test_a_contact_needs_one_address(db_session: Session, admin: Actor, email: str) -> None:
+    with pytest.raises(ValidationFailed):
+        partner_reports.add_contact(db_session, admin, source=SITE, email=email)
+
+
+def test_only_an_admin_touches_partner_reports(db_session: Session, make_actor, admin: Actor, lending) -> None:
+    reviewer = make_actor(groups=frozenset({GROUP_MEMBER, GROUP_REVIEWER}))
+    contact = _ready(db_session, admin)
+    row = _save(db_session, admin)
+
+    with pytest.raises(NotAllowed):
+        partner_reports.add_contact(db_session, reviewer, source=SITE, email="x@example.org")
+    with pytest.raises(NotAllowed):
+        partner_reports.remove_contact(db_session, reviewer, contact_id=contact.id)
+    with pytest.raises(NotAllowed):
+        _save(db_session, reviewer)
+    with pytest.raises(NotAllowed):
+        _approve(db_session, reviewer, row)
+
+
+def test_an_unknown_source_is_not_found(db_session: Session, admin: Actor) -> None:
+    with pytest.raises(NotFound):
+        partner_reports.add_contact(db_session, admin, source="vast", email="x@example.org")
+
+
+# -- Approval ----------------------------------------------------------------------------------------------------
+
+
+def test_approving_queues_what_the_admin_read(db_session: Session, admin: Actor, lending) -> None:
+    contact = _ready(db_session, admin)
+    row = _save(db_session, admin, lending[:1])
+    read = list(row.blocks)
+    lending[0].title = "Renamed since"
+    db_session.flush()
+
+    queued = _approve(db_session, admin, row)
+
+    assert [(send.recipient, send.blocks) for send in queued] == [(str(contact.id), read)]
+    assert row.state is PartnerReportState.APPROVED
+    with pytest.raises(InvalidState):
+        _save(db_session, admin)
+    with pytest.raises(InvalidState):
+        _approve(db_session, admin, row)
+    assert len(db_session.scalars(sa.select(MonthlyReport)).all()) == 1
+
+
+def test_a_report_that_changed_since_isnt_approved(db_session: Session, admin: Actor, lending) -> None:
+    _ready(db_session, admin)
+    read = _save(db_session, admin)
+    read = digest(read.subject, read.blocks)
+    row = _save(db_session, admin, lending[:1])
+
+    with pytest.raises(InvalidState, match="changed since"):
+        _approve(db_session, admin, row, read)
+
+
+def test_approval_needs_reports_on_and_someone_to_read_it(db_session: Session, admin: Actor, lending) -> None:
+    row = _save(db_session, admin)
+    with pytest.raises(InvalidState, match="Turn on"):
+        _approve(db_session, admin, row)
+    contact = _ready(db_session, admin)
+    partner_reports.remove_contact(db_session, admin, contact_id=contact.id)
+    with pytest.raises(InvalidState, match="Add someone"):
+        _approve(db_session, admin, row)
+
+
+def test_an_admin_is_told_which_reports_wait(db_session: Session, admin: Actor, lending) -> None:
+    assert partner_reports.to_approve(db_session, JANUARY) == []  # nobody to send one to
+    _ready(db_session, admin)
+    partner_reports.add_contact(db_session, admin, source="ospool", email="o@example.org")
+    assert partner_reports.to_approve(db_session, JANUARY) == [SITE, "ospool"]
+
+    _approve(db_session, admin, _save(db_session, admin))
+
+    assert partner_reports.to_approve(db_session, JANUARY) == ["ospool"]

@@ -43,6 +43,7 @@ from krater.services import (
     grants,
     job_history,
     live_prices,
+    monthly_reports,
     network_watch,
     ops_alerts,
     ospool_grants,
@@ -1121,6 +1122,35 @@ def draft_reminders_send(timestamp: int) -> None:
         _report_failure("draft_reminders", _failure(exc))
     finally:
         checker.close()
+        session.close()
+
+
+MONTHLY_REPORTS_LOCK = "monthly_reports"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="monthly_reports", lock=MONTHLY_REPORTS_LOCK, queueing_lock=MONTHLY_REPORTS_LOCK)
+def monthly_reports_send(timestamp: int) -> None:
+    """Write the monthly reports that are due and hand them to Weave (`krater.services.monthly_reports`). Every
+    minute, in small batches; a no-op but for the first days of a month and after an admin approves a partner's."""
+    # The web package draws the PDF, as it does the funder packet; only this task needs it here.
+    from krater.web import report_pdf
+
+    now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
+    session = get_sessionmaker()()
+    try:
+        result = monthly_reports.run(
+            session, get_weave_client(), base_url=get_settings().base_url, make_pdf=report_pdf.to_pdf, now=now
+        )
+        if result.written or result.sent:
+            logger.info("krater monthly_reports: %d written, %d sent", result.written, result.sent)
+        if result.problems:
+            _report_failure("monthly_reports", "; ".join(result.problems[:PASS_PROBLEMS_SHOWN]))
+    except Exception as exc:
+        logger.exception("krater.monthly_reports failed")
+        session.rollback()
+        _report_failure("monthly_reports", _failure(exc))
+    finally:
         session.close()
 
 

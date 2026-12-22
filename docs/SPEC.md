@@ -286,6 +286,15 @@ Postgres. All money is stored as **integer cents** (`*_cents`). Names are sugges
 - `id`, `actor_id`, `action` (e.g. `admin_approve`, `admin_reject`, `budget_adjust`, `policy_change`,
   `launch_blocked`, `teardown`), `project_id`, `payload` (jsonb), `reason`, `created_at`
 
+**MonthlyReport** (see "Monthly reports")
+- `id`, `month`, `kind` (`member` | `guardian` | `reviewer` | `admin` | `partner`), `recipient` (a Patchwork ID; for a
+  guardian's report the member's; for a partner the contact's id), `state` (`waiting` | `sent` | `skipped` | `nothing` |
+  `failed`), `subject`, `blocks` (jsonb), `partner_report_id`, `detail`, `sent_at`
+
+**PartnerReport**, **PartnerContact**
+- One group's report for a month, with the ticked projects, the note, the text and who approved it; and the addresses
+  that get a group's reports
+
 **GalleryEntry:** a view over `completed` projects plus their approved completion revision. It isn't a separate table.
 
 ## The application
@@ -764,6 +773,39 @@ values the usage at what renting the GPU would have cost.
   residency filter, and the public Help guides. Admin pages, the audit log, the funder packet and the two OSPool
   guides on Help (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
   packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
+
+## Monthly reports
+
+On the 1st of each month at 10:00 US Eastern, Krater writes reports about the month before and Weave emails them
+(`krater.services.monthly_reports`). The first ones cover January 2027. A month is a calendar month in UTC. Every kind
+is **off** until an admin turns it on at `/admin/reports`, with a reason in the audit log.
+
+| To | When | What it says |
+| --- | --- | --- |
+| Members | Something happened on one of their projects that month: a submission, an edited draft, an update, a job, spend or grant use | Each project's status, summary, submissions, budget used and jobs, and the team's progress updates in full |
+| Parents and guardians of members under 18 | The same, if they asked for reports in Weave | The same text without links |
+| Reviewers | Every month | The program's totals, the proposals waiting for their review, and approved projects with budget left that nobody touched |
+| Admins | Every month | The reviewers' report, plus spending by provider, problems, and partner reports to approve. An admin who reviews gets only this one |
+| Groups that lend compute | An admin approved the report | The hours, jobs and number of projects on **their** compute, and the titles and summaries of the projects the admin ticked. Attached as a PDF too |
+
+- **Who decides:** Weave holds every address but the partners', and checks consent, age, the parent's choice and
+  unsubscribes, once when Krater asks and again as the email goes out. Krater asks about each active member Weave says
+  is under 18, and never learns whether a parent gets the report. Everyone but admins can unsubscribe in the email.
+- **Names:** a report names no member. Progress updates are quoted as the team wrote them, so they may name a teammate.
+  A member's own report names the OSPool where their project has its grant; the parents' says "a partner" (see "OSPool
+  grants").
+- **Members read theirs in Krater** at `/account/reports`, with the parents' version next to it when there is one.
+- **Partners** (`krater.services.partner_reports`): a group is a partner site, by its `PTN-` code, or the OSPool. Its
+  report counts only its own machines' or grants' use, in hours and never in dollars, and says nothing of other
+  groups. Admins add its contacts, tick projects among those that used its compute, may add a note, then read and
+  approve it. What was saved is what goes out: a report another admin changed since isn't approved. An admin can
+  approve a month's report for up to three months.
+- **Never twice:** a report is a `monthly_reports` row, unique per month, kind and reader, committed before Krater asks
+  Weave. Asking again uses the same reference, and Weave sends one email per reference. The worker's task runs every
+  minute in small batches.
+- **Failures:** while Weave can't take reports they wait, and the admin alert "Monthly reports aren't going out" opens
+  after 5 failed runs in 30 minutes. A report Weave refuses is listed on `/admin/reports`. Reports are written during
+  the first 7 days after they are due, and one Weave hasn't taken for 14 days is given up.
 
 ## Admin overrides
 
