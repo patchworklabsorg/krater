@@ -52,6 +52,13 @@ class Posted:
     errors: dict[str, str] = field(default_factory=dict)
     changes: dict = field(default_factory=dict)
     summaries: dict[str, str | None] = field(default_factory=dict)
+    #: What an unfinished estimate (no card yet, or no hours) still needs, apart from `errors`: a draft saves without
+    #: it (nothing is required while drafting), while submitting and estimating need it (`require_estimates`).
+
+    estimate_errors: dict[str, str] = field(default_factory=dict)
+
+    def require_estimates(self) -> None:
+        self.errors |= self.estimate_errors
 
 
 def _estimator_keys() -> list[str]:
@@ -103,14 +110,23 @@ def summaries_from_draft(draft: ProjectRevision) -> dict[str, str | None]:
 
 
 def parse(
-    session: Session, form: Mapping[str, str], settings: Settings, *, fill: str | None = None, base_cents: int = 0
+    session: Session,
+    form: Mapping[str, str],
+    settings: Settings,
+    *,
+    fill: str | None = None,
+    base_cents: int = 0,
+    draft: ProjectRevision | None = None,
 ) -> Posted:
     """Read the posted application. `fill` names an estimator (`poc`, `full`) whose amount should be replaced by its
     estimate: the no-JavaScript "Estimate" button.
 
     `base_cents` is the budget approved so far, for an amendment: its first estimate is the extra compute the next
     stage needs, while its amount is the project's new total, so a filled-in amount is `base_cents` plus the
-    estimate. The total can still be typed lower (an amendment may cut the budget)."""
+    estimate. The total can still be typed lower (an amendment may cut the budget).
+
+    `draft` is the revision being edited. An estimate the team left as it was stays as it was when Krater can't work
+    it out again: its card may have left the price list since."""
     keys = [
         *ANSWERS,
         *CHECKBOXES,
@@ -141,12 +157,26 @@ def parse(
 
     for prefix, (estimate_field, amount_field) in SECTIONS.items():
         estimate = None
+        stored = None if draft is None else getattr(draft, estimate_field)
+        kept = None
         if not estimator_form.is_blank(values, prefix):
             try:
                 estimate = estimator_form.parse_prefixed(session, values, prefix)
             except ValidationFailed as exc:
-                posted.errors |= exc.errors
-        posted.summaries[prefix] = estimator_form.summary_text(estimate) if estimate else None
+                before = estimator_form.values_from_estimate(stored, settings, prefix)
+                if stored and all(values[key] == value for key, value in before.items()):
+                    kept = stored
+                elif values[f"{prefix}_gpu"].strip() and values[f"{prefix}_hours"].strip():
+                    posted.errors |= exc.errors
+                else:
+                    posted.estimate_errors |= exc.errors
+        posted.summaries[prefix] = (
+            estimator_form.summary_text(estimate)
+            if estimate
+            else estimator_form.summary_text_from_dict(kept)
+            if kept
+            else None
+        )
         if estimate is not None and (fill == prefix or not values[f"{prefix}_budget"].strip()):
             base = base_cents if prefix == "poc" else 0
             values[f"{prefix}_budget"] = cents_to_input(base + estimate.total_cents)
@@ -158,7 +188,8 @@ def parse(
                 amount = parse_dollars(raw)
             except InvalidDollarAmount as exc:
                 posted.errors[f"{prefix}_budget"] = str(exc)
-        changes[estimate_field] = estimate.as_dict() if estimate is not None else None
+        changes[estimate_field] = estimate.as_dict() if estimate is not None else kept
+
         changes[amount_field] = amount if prefix == "full" else (amount or 0)
     return posted
 

@@ -87,7 +87,7 @@
           <textarea id="emergency-reason" name="reason" rows="2"></textarea>
         </div>
         <div class="form-actions">
-          <button type="submit" class="button button--danger">Emergency stop: don't wait for saves</button>
+          <button type="submit" class="button button--danger" data-confirm="Stop every machine now, without saving?">Emergency stop: don't wait for saves</button>
         </div>
       </form>
     {% endif %}
@@ -133,7 +133,7 @@
       </div>
       <div class="form-actions">
         <button type="submit" name="mode" value="regular" class="button button--primary">Stop and save</button>
-        <button type="submit" name="mode" value="emergency" class="button button--danger">Emergency stop</button>
+        <button type="submit" name="mode" value="emergency" class="button button--danger" data-confirm="Stop every machine now, without saving?">Emergency stop</button>
       </div>
     </form>
   {% endif %}

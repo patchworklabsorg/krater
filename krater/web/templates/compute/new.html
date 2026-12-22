@@ -46,6 +46,7 @@
 {% endif %}
 
 <section class="card form-card">
+  {% if errors %}<p class="flash flash--error" role="alert">Not queued yet: fix what's marked below.</p>{% endif %}
   <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 

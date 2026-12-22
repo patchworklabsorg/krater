@@ -30,8 +30,7 @@ from krater.services import users as user_service
 from krater.services.actor import Actor
 from krater.services.errors import NotAMember
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
-
-SESSION_USER_ID_KEY = "user_id"
+from krater.web.csrf import SESSION_USER_ID_KEY, form_page
 
 
 def current_user(request: Request, db_session: Annotated[Session, Depends(get_session)]) -> User | None:
@@ -58,6 +57,8 @@ def require_user(request: Request, user: Annotated[User | None, Depends(current_
     next_path = request.url.path
     if request.url.query:
         next_path = f"{next_path}?{request.url.query}"
+    if request.method not in _CACHEABLE_METHODS:
+        next_path = form_page(request)  # sign-in comes back with a GET, which a form's own address may not answer
     raise HTTPException(
         status_code=status.HTTP_303_SEE_OTHER,
         headers={"Location": f"/login?next={quote(next_path, safe='')}"},
@@ -94,14 +95,15 @@ def fresh_actor(
 def require_reviewer(actor: Annotated[Actor, Depends(fresh_actor)]) -> Actor:
     """`fresh_actor`, plus a 403 unless the actor is a Ganymede reviewer."""
     if not actor.is_reviewer:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="reviewer access required")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Ganymede reviewers can do this.")
     return actor
 
 
 def require_admin(actor: Annotated[Actor, Depends(fresh_actor)]) -> Actor:
     """`fresh_actor`, plus a 403 unless the actor is a Ganymede admin."""
     if not actor.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin access required")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Ganymede admins can do this.")
+
     return actor
 
 

@@ -432,7 +432,9 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
 6. **Amend.** An `approved` project can have its scope or budget amended. This creates an `amendment` revision reviewed
    under the same policy. **The project stays `approved` and keeps its current ceiling while the amendment is
    reviewed.** If the amendment is approved, the budget difference is written to the ledger. If it's rejected, nothing
-   changes.
+   changes. The team can discard an amendment or completion draft it hasn't submitted (`projects.discard_draft`), which
+   puts the project back as it was; completion can't be started while an amendment is in review. Saving a draft that
+   a teammate has changed meanwhile is refused and shown, and saving again replaces their change.
 7. **Progress updates and top-ups.** While a project is approved (or its completion is in review) its team posts
    progress updates (`project_updates`, Markdown): the team, reviewers and admins read them on the project page, and
    Krater posts each to the project's channel (from the worker, and the periodic Slack job posts any it missed for 3

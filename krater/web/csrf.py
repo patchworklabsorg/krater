@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Annotated
+from urllib.parse import quote, urlsplit
 
 import jinja2
 from fastapi import Form, HTTPException, Request, status
@@ -20,6 +21,11 @@ CSRF_SESSION_KEY = "csrf_token"
 
 #: The form field name every CSRF-protected form must post the token under.
 CSRF_FORM_FIELD = "csrf_token"
+
+#: The session key of the signed-in user's id (set by `krater.web.routers.auth`).
+SESSION_USER_ID_KEY = "user_id"
+
+STALE_FORM = "This page was open too long to send. Go back, reload it and try again."
 
 
 def get_or_create_csrf_token(request: Request) -> str:
@@ -36,10 +42,28 @@ def verify_csrf_token(request: Request, csrf_token: Annotated[str | None, Form()
 
     `csrf_token` is optional at the FastAPI level (rather than required) so that a request missing it
     entirely fails with a clear 403, the same as a mismatched one, instead of a generic 422.
+
+    Someone whose sign-in ran out while they filled in the form is sent to sign in and back to the form's page
+    (`krater/web/static/js/forms.js` then offers what they typed), rather than told they aren't allowed.
     """
     expected = request.session.get(CSRF_SESSION_KEY)
-    if not expected or not csrf_token or not secrets.compare_digest(csrf_token, expected):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid or missing CSRF token")
+    # As bytes: `compare_digest` raises on a string that isn't ASCII, and this one comes from the request.
+    if expected and csrf_token and secrets.compare_digest(csrf_token.encode(), expected.encode()):
+        return
+    if not request.session.get(SESSION_USER_ID_KEY) and "text/html" in request.headers.get("accept", ""):
+        raise HTTPException(
+            status_code=status.HTTP_303_SEE_OTHER,
+            headers={"Location": f"/login?next={quote(form_page(request), safe='')}"},
+        )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=STALE_FORM)
+
+
+def form_page(request: Request) -> str:
+    """The path of the page a form was posted from (its `Referer`), or `/` when that's missing or another site's."""
+    parts = urlsplit(request.headers.get("referer", ""))
+    if parts.netloc != request.headers.get("host") or not parts.path.startswith("/"):
+        return "/"
+    return f"{parts.path}?{parts.query}" if parts.query else parts.path
 
 
 @jinja2.pass_context
@@ -56,6 +80,8 @@ def register_csrf_template_global(templates: Jinja2Templates) -> None:
 __all__ = [
     "CSRF_FORM_FIELD",
     "CSRF_SESSION_KEY",
+    "SESSION_USER_ID_KEY",
+    "form_page",
     "get_or_create_csrf_token",
     "register_csrf_template_global",
     "verify_csrf_token",

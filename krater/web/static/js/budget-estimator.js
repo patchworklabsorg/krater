@@ -91,12 +91,16 @@
       if (row) row.hidden = estimateButton.hidden && (!useButton || useButton.hidden);
     }
 
-    function isBlank() {
-      return !input("gpu").value && !input("hours").value;
+    // Nothing to ask Krater yet, and nothing to complain about: a half-finished estimate is fine in a draft.
+    function isUnfinished() {
+      return !input("gpu").value || !input("hours").value;
     }
 
     function estimate() {
-      if (isBlank()) {
+      if (isUnfinished()) {
+        requestNumber += 1; // an answer still on its way is for what was there before
+        lastEstimate = null;
+        showUseButton();
         setStatus("");
         return;
       }
@@ -197,7 +201,8 @@
     }
 
     // Know the current estimate from the start, so "Use the estimate" can show for an amount saved earlier.
-    if (!isBlank()) estimate();
+    if (!isUnfinished()) estimate();
+
   }
 
   function init() {

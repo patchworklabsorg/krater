@@ -34,7 +34,7 @@
     <p class="muted">Open your Weave profile and answer the demographics form, then ask again.</p>
   {% endif %}
   {% if errors.application %}<p class="field-error" role="alert">{{ errors.application }}</p>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/updates" class="form">
+  <form method="post" action="/projects/{{ project.id }}/updates" class="form" data-keep-typing{% if errors %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% if topup %}<input type="hidden" name="topup" value="1">{% endif %}
     <div class="field">
