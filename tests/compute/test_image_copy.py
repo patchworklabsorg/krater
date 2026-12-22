@@ -580,6 +580,43 @@ def test_a_host_isnt_blamed_for_kraters_registry(db_session, member, project, im
     assert scheduler_bad_machines(db_session, fake, images, NOW + timedelta(minutes=7)) == set()
 
 
+def test_a_machine_confirmed_gone_later_leaves_the_job_its_place_and_says_why(
+    db_session, member, project, images, imports_on, fake, monkeypatch
+) -> None:
+    job = _vast(db_session, member, project, images)
+    make_copy(db_session, images)
+    _pass(db_session, fake, images, provider="vast", settings=ON)
+    before = job.queued_at, job.wait_started_at
+    confirm = scheduler.Scheduler._destroy_and_confirm
+    monkeypatch.setattr(scheduler.Scheduler, "_destroy_and_confirm", lambda self, instance_id: False)
+    _refuse(db_session, fake, images, job, NOW + timedelta(minutes=6))
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.STARTING
+
+    monkeypatch.setattr(scheduler.Scheduler, "_destroy_and_confirm", confirm)
+    monkeypatch.setattr(scheduler.Scheduler, "_start_queued", lambda self: None)
+    _pass(db_session, fake, images, provider="vast", settings=ON, now=NOW + timedelta(minutes=9))
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.QUEUED
+    assert (job.queued_at, job.wait_started_at) == before
+    assert "couldn't get the image from Krater" in job.state_reason
+
+
+def test_a_ready_copy_that_left_the_storage_is_made_again(
+    db_session, member, project, images, imports_on, fake
+) -> None:
+    job = _vast(db_session, member, project, images)
+    row = make_copy(db_session, images)
+    current = FakeObjectStore()
+    _pass(db_session, fake, images, provider="vast", settings=ON, image_store=current)
+    db_session.refresh(row)
+    assert row.state == IMPORT_PENDING and fake.instances == {}
+
+    assert make_copy(db_session, images, current).state == IMPORT_READY
+    _pass(db_session, fake, images, provider="vast", settings=ON, image_store=current)
+    assert job.state is ComputeJobState.STARTING
+
+
 @pytest.fixture
 def market(fake) -> None:
     """Enough hosts at one price that a job always finds another."""

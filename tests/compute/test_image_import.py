@@ -7,7 +7,9 @@ import dataclasses
 import hashlib
 import os
 import stat
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -94,7 +96,7 @@ def _submit(db_session, member, project, registry, **overrides):
     )
 
 
-def _pass(db_session, fake, registry, *, provider="cloud", settings=SETTINGS, now=NOW) -> None:
+def _pass(db_session, fake, registry, *, provider="cloud", settings=SETTINGS, now=NOW, image_store=None) -> None:
     scheduler.Scheduler(
         db_session,
         fake.client(),
@@ -103,6 +105,7 @@ def _pass(db_session, fake, registry, *, provider="cloud", settings=SETTINGS, no
         runner_sha256=RUNNER_SHA,
         weave_client=current_weave[0],
         registry=registry,
+        image_store=image_store,
         provider=providers.registered()[provider],
     ).run()
 
@@ -588,3 +591,57 @@ def test_a_tool_that_fails_or_is_missing_says_so(tmp_path, monkeypatch) -> None:
     _tool(bin_dir, "apptainer", 'printf "UNAUTHORIZED: authentication required \\377" >&2\nexit 1\n')
     with pytest.raises(image_import.ImportFailed, match="apptainer build failed: UNAUTHORIZED"):
         builder.build_sif(PINNED, str(tmp_path / "out.sif"))
+
+
+def test_a_ready_sif_that_left_the_storage_is_built_again_before_a_machine_is_rented(
+    db_session, member, project, registry, imports_on, sif_cloud, fake
+) -> None:
+    job = _submit(db_session, member, project, registry)
+    row = _import(db_session, registry, store=FakeObjectStore())
+    assert row.state == IMPORT_READY
+    current = FakeObjectStore()  # the settings name another store now
+
+    _pass(db_session, fake, registry, image_store=current)
+    db_session.refresh(row)
+    assert (row.state, job.state, fake.instances) == (IMPORT_PENDING, ComputeJobState.QUEUED, {})
+    assert "building its image" in job.state_reason
+
+    _import(db_session, registry, store=current)
+    assert row.state == IMPORT_READY and row.error is None and current.head(row.sif_key) is not None
+    _pass(db_session, fake, registry, image_store=current)
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_a_sif_that_goes_away_each_time_fails_in_the_end(
+    db_session, member, project, registry, imports_on, sif_cloud, fake
+) -> None:
+    # As when the import worker stores in another place than the scheduler looks.
+    job = _submit(db_session, member, project, registry)
+    for _ in range(image_import.MAX_ATTEMPTS + 1):
+        row = _import(db_session, registry, store=FakeObjectStore())
+        _pass(db_session, fake, registry, image_store=FakeObjectStore())
+    db_session.refresh(job)
+    assert row.state == IMPORT_FAILED and "not in the storage" in row.error
+    assert job.state is ComputeJobState.FAILED and fake.instances == {}
+
+
+@pytest.mark.parametrize("problem", ["error", "silence"])
+def test_storage_that_doesnt_answer_doesnt_mean_the_sif_is_gone(
+    db_session, member, project, registry, imports_on, sif_cloud, fake, monkeypatch, problem
+) -> None:
+    for name in ("one", "two"):
+        _submit(db_session, member, project, registry, name=name)
+    row = _import(db_session, registry)
+    asked, over = [], threading.Event()
+
+    def head(key):
+        asked.append(key)
+        if problem == "silence":
+            over.wait(20)
+        raise StorageUnavailableError("down")
+
+    monkeypatch.setattr(scheduler, "STORED_CHECK_SECONDS", 0.2)
+    _pass(db_session, fake, registry, image_store=SimpleNamespace(head=head))
+    over.set()
+    db_session.refresh(row)
+    assert row.state == IMPORT_READY and len(asked) == 1  # asked once in the pass

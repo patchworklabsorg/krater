@@ -186,6 +186,14 @@ def test_a_guarded_worker_proves_it_before_a_copy_too_and_copies_through_the_pro
     run_next.assert_not_called()
 
 
+def test_a_worker_that_stops_during_a_copy_starts_no_build(run_next) -> None:
+    stopping = []
+    context = SimpleNamespace(should_abort=lambda: bool(stopping))
+    with patch("krater.worker.app.compute_image_copy.run_next", side_effect=lambda *_, **__: stopping.append(1)):
+        worker_app.image_import(context, 0)
+    run_next.assert_not_called()
+
+
 def test_a_run_that_finds_the_work_folder_in_use_does_nothing(monkeypatch, run_next, tmp_path: Path) -> None:
     # The running build's worker looked dead, so its job's lock was freed.
     monkeypatch.setattr(get_settings(), "compute_image_work_dir", str(tmp_path))

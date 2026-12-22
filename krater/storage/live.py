@@ -65,7 +65,7 @@ def _is_not_found(exc: ClientError) -> bool:
 
 def _is_invalid_range(exc: ClientError) -> bool:
     """A `Range` past the end of a shorter-than-requested (including empty) object: not an error worth
-    surfacing to `read_prefix`'s caller, just fewer bytes than asked for."""
+    surfacing to `_read_range`'s caller, just fewer bytes than asked for."""
     error = exc.response.get("Error", {})
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     return error.get("Code") == "InvalidRange" or status == 416
@@ -194,19 +194,15 @@ class S3ObjectStore:
         return ObjectMeta(size_bytes=int(response["ContentLength"]), content_type=response.get("ContentType"))
 
     def read_prefix(self, key: str, n: int) -> bytes | None:
-        try:
-            response = self._internal.get_object(Bucket=self._bucket, Key=key, Range=f"bytes=0-{n - 1}")
-        except ClientError as exc:
-            if _is_not_found(exc):
-                return None
-            if _is_invalid_range(exc):
-                return b""
-            raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
-        return response["Body"].read()
+        return self._read_range(key, f"bytes=0-{n - 1}")
 
     def read_tail(self, key: str, n: int) -> bytes | None:
+        return self._read_range(key, f"bytes=-{n}")
+
+    def _read_range(self, key: str, asked: str) -> bytes | None:
         try:
-            response = self._internal.get_object(Bucket=self._bucket, Key=key, Range=f"bytes=-{n}")
+            response = self._internal.get_object(Bucket=self._bucket, Key=key, Range=asked)
+            return response["Body"].read()  # the connection can fail here too
         except ClientError as exc:
             if _is_not_found(exc):
                 return None
@@ -215,7 +211,6 @@ class S3ObjectStore:
             raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
         except BotoCoreError as exc:
             raise StorageUnavailableError(f"could not read {key!r}: {exc}") from exc
-        return response["Body"].read()
 
     def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
         try:

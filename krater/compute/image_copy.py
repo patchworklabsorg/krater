@@ -29,7 +29,7 @@ from krater import providers
 from krater.compute import image_import
 from krater.compute.image_room import Room, room_for
 from krater.config import Settings
-from krater.models import ComputeInstance, ComputeJob, ImageCopy
+from krater.models import ComputeInstance, ComputeJob, ImageCopy, ImageImport
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import Registry, parse_reference
@@ -164,6 +164,12 @@ def _copy(
 def _stored(store: ObjectStore, project_id: uuid.UUID, digest: str, size: int) -> bool:
     found = store.head(blob_key(project_id, digest))
     return found is not None and found.size_bytes == size
+
+
+def stored_key(row: ImageImport | ImageCopy) -> str:
+    """The one file that says whether a ready image is still in the storage. For a copy that is the manifest its digest
+    names: a store that was changed or lost has none of it, and one lost layer is found by the machines (`give_up`)."""
+    return row.sif_key if isinstance(row, ImageImport) else blob_key(row.project_id, row.source_digest)
 
 
 def _lock_blobs(session: Session, project_id: uuid.UUID) -> None:

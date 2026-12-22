@@ -258,8 +258,15 @@ stops no job that is running. It's a second SeaweedFS on Patchwork's own hardwar
 
 Images may then fill that store: the reserve is for the shared one. Any other S3 service works with the same settings.
 `KRATER_COMPUTE_IMAGE_S3_BUCKET` alone gives images their own bucket on the main storage, which still shares its space.
-Images stored before a change of store aren't moved, and nothing deletes images yet. The images need no backup: Krater
-can copy a public image again.
+Images stored before a change of store aren't moved, and nothing deletes images yet.
+
+**When a stored image is gone.** Before it rents a machine for a ready image, the scheduler asks the storage for the
+image's file (the SIF, or the copy's first manifest), for 5 seconds at most. If the file is not there, because the store
+was changed or lost, Krater makes the image again and the job waits. Storage that doesn't answer doesn't count as a lost
+image. An image that goes away after each of five tries fails: then the workers have different storage settings. One lost
+layer of a copy shows only when machines can't pull it, and three of those end the copy. So the images need no backup
+while their source is still public. If a member deleted the image or made it private, Krater can't make it again, and
+the job fails.
 
 **Every pull uses Patchwork's own upload link**, whichever store holds the images: each machine downloads the whole
 image from here, once for each rental. A 10 GB image in the 30 minutes a machine gets needs about 45 Mbit/s, so three at
@@ -343,6 +350,18 @@ Proof on 2026-12-21:
 - Check the host names, and run the staging check ([Private pulls](#private-pulls)).
 - Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too.
 - Keep `KRATER_COMPUTE_IMAGE_IMPORTS` and the storage settings for images the same for the portal and both workers.
+
+### Upgrading with imports already on
+
+Nothing should have imports on before this release. If a deployment does, set these before the upgrade, or turn imports
+off first:
+
+- `KRATER_COMPUTE_STORE_CAPACITY_GB` (or `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`, for a store of their own). Without a
+  size no image goes in, so jobs wait until it is set, and the alert "Job images wait for room in the storage" opens.
+- `KRATER_COMPUTE_IMAGE_REGISTRY_HOST`, if the storage's public name is the portal's or below it. Krater refuses to start
+  until the names are right ([Private pulls](#private-pulls)).
+- Vast and Lambda jobs then run from Krater's copy too, so the portal's `/v2/` must be reachable from the internet.
+  Queued jobs get their copy on the scheduler's next pass. SIFs that are already built keep their place in the storage.
 
 ### Not built yet (#132 follow-ups)
 

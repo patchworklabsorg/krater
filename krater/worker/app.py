@@ -305,6 +305,7 @@ def compute_schedule(timestamp: int) -> None:
             "network": NETWORK_CHECK,
             "ssh_check": SSH_CHECK,
             "registry": scheduler_registry(),
+            "image_store": get_job_image_store() if settings.compute_image_imports else None,
         }
         if several:
             result = compute_scheduler.run_all(session, settings, **common)
@@ -515,6 +516,8 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
                     "image_import",
                     f"Copy {copied.id} for project {copied.project_id} failed. Its error is in `image_copies`.",
                 )
+            if context.should_abort():
+                return
             built = compute_image_import.run_next(
                 session,
                 compute_image_import.builder_for(settings, should_stop=context.should_abort),

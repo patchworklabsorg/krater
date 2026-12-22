@@ -128,7 +128,8 @@ worker serves every queue, and with imports on it builds nothing and alerts. CI 
 `ghcr.io/patchworklabsorg/krater:<full sha>-import`; if that fails, the run on GitHub shows an error, and the deploy goes
 on without it. Start the import worker before giving the main worker `--queues=default`, so that the `images` queue
 always has one. weft's work folder shares a 100 GB disk with the database dumps and both stores: give it a file system of
-its own first.
+its own first. A deployment that already has imports on needs new settings before it upgrades:
+[images.md](../compute/images.md#upgrading-with-imports-already-on).
 
 #### Turning image imports off, or rolling back
 

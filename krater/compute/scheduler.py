@@ -33,7 +33,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import uuid
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -44,6 +47,7 @@ from sqlalchemy.orm import Session
 from krater import net_errors, providers
 from krater.compute import (
     image_copy,
+    image_import,
     launch,
     market,
     offers,
@@ -101,6 +105,7 @@ from krater.services import (
 )
 from krater.services.compute_settings import ComputePolicy
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
+from krater.storage import ObjectStore, StorageError
 from krater.weave import WeaveClient, WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -116,6 +121,11 @@ HOST_START_GRACE = timedelta(minutes=5)
 #: The least a job waits for a registry that doesn't answer, when Krater needs the image's digest before it can rent.
 DIGEST_WAIT_MINUTES = 60
 DIGEST_LOOKUPS = 10
+COPY_REFUSED_WAIT = (
+    "The machine couldn't get the image from Krater. The image itself is fine. Waiting for another machine."
+)
+#: The longest a pass waits to hear whether an image is still stored.
+STORED_CHECK_SECONDS = 5.0
 #: `destroy_reason` of such a machine. The job doesn't go back to it.
 HOST_FAILED = "container never started"
 #: Machines a job may lose this way before it fails: by then the fault is more likely the job's own.
@@ -347,6 +357,28 @@ def _requeue(session: Session, job: ComputeJob, reason: str, *, now: datetime) -
     job.hold_cents = 0
 
 
+def _requeue_in_place(session: Session, job: ComputeJob, reason: str, *, now: datetime) -> None:
+    """`_requeue`, for what is neither the job's fault nor its machine's: it keeps its place in the queue."""
+    queued_at, wait_started_at = job.queued_at, job.wait_started_at
+    _requeue(session, job, reason, now=now)
+    job.queued_at, job.wait_started_at = queued_at, wait_started_at
+
+
+def _within[T](seconds: float, ask: Callable[[], T]) -> T:
+    """What `ask` answers, or `TimeoutError` after `seconds`. S3's own limits come to minutes, and the pass is every
+    project's; the thread ends by itself at those."""
+    answer: Future[T] = Future()
+
+    def work() -> None:
+        try:
+            answer.set_result(ask())
+        except BaseException as exc:  # noqa: BLE001 - it is raised in the caller
+            answer.set_exception(exc)
+
+    threading.Thread(target=work, name="storage", daemon=True).start()
+    return answer.result(timeout=seconds)
+
+
 def _quota_reason(reset_at: datetime, provider: str) -> str:
     return (
         f"Waiting: {provider}'s daily search quota is used up until {reset_at:%H:%M} UTC. Krater searches again then."
@@ -374,6 +406,7 @@ class Scheduler:
         registry: Registry | None = None,
         network: network_watch.NetworkCheck | None = None,
         ssh_check: ssh_reach.SshCheck | None = None,
+        image_store: ObjectStore | None = None,
         provider: providers.ProviderInfo | None = None,
     ) -> None:
         self.session = session
@@ -389,6 +422,10 @@ class Scheduler:
         self._digests: dict[str, str | None] = {}
         #: Why, for the ones of those whose registry refused for good.
         self._unavailable: dict[str, str] = {}
+        # Asked whether a ready image is still stored, before a machine is rented for it (`_check_stored`). None: not
+        # asked.
+        self.image_store = image_store
+        self._stored: set[uuid.UUID] = set()
         self.client = client
         self.weave_client = weave_client
         # Each project's clearance, asked of Weave once per pass: a reason string while it is held, else `None`.
@@ -1432,15 +1469,7 @@ class Scheduler:
             provider_message=((seen.status_msg if seen else None) or "")[:500],
         )
         if self._destroy(row, image_copy.COPY_REFUSED) and self._still_active(job):
-            queued_at, wait_started_at = job.queued_at, job.wait_started_at
-            _requeue(
-                self.session,
-                job,
-                "The machine couldn't get the image from Krater. The image itself is fine. Waiting for another "
-                "machine.",
-                now=self.now,
-            )
-            job.queued_at, job.wait_started_at = queued_at, wait_started_at
+            _requeue_in_place(self.session, job, COPY_REFUSED_WAIT, now=self.now)
         if job.image_copy is not None:
             image_copy.give_up(self.session, job.image_copy, now=self.now)
 
@@ -2048,6 +2077,12 @@ class Scheduler:
         )
         for job in list(self.session.scalars(stmt)):
             logger.warning("krater.compute: job %s was %s with no machine; requeued", job.id, job.state.value)
+            last = max(job.instances, key=lambda row: row.attempt, default=None)
+            if last is not None and last.destroy_reason == image_copy.COPY_REFUSED:
+                # `_give_up_on_pull`, whose destroy was confirmed only now.
+                _event(self.session, job, "requeued", COPY_REFUSED_WAIT, now=self.now)
+                _requeue_in_place(self.session, job, COPY_REFUSED_WAIT, now=self.now)
+                continue
             _event(self.session, job, "requeued", "Its machine is gone; waiting for another offer.", now=self.now)
             _requeue(
                 self.session,
@@ -2153,6 +2188,7 @@ class Scheduler:
             for job_id, job in [(job.id, job) for job in self.session.scalars(stmt)]:
                 try:
                     try:
+                        self._check_stored(job)
                         stop = self._start_one(job, taken)
                     except ProviderSearchQuotaError as exc:
                         logger.warning("krater.compute: %s; not searching until then", exc)
@@ -2195,6 +2231,26 @@ class Scheduler:
                     else None
                 )
         return self._held[project.id]
+
+    def _check_stored(self, job: ComputeJob) -> None:
+        """Before `job` runs a ready image, whether that image is still in the storage: if it is really gone, the
+        import worker makes it again, and the job waits. Storage that doesn't answer says nothing about the image, and
+        isn't asked again in this pass. No lock is held while Krater waits for the storage."""
+        row = job.image_import or (job.image_copy if self._runs_copy(job) else None)
+        if self.image_store is None or row is None or not row.ready or row.id in self._stored:
+            return
+        key = image_copy.stored_key(row)
+        self.session.commit()
+        try:
+            found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
+        except (StorageError, TimeoutError) as exc:
+            logger.warning("krater.compute: couldn't check that an image is stored (%s)", type(exc).__name__)
+            self.image_store = None
+            return
+        if found is not None:
+            self._stored.add(row.id)
+        else:
+            image_import.rebuild_lost(self.session, row, now=self.now)
 
     def _copy_ready(self, job: ComputeJob) -> bool:
         """Whether Patchwork's copy of the job's image is ready (`krater.compute.image_copy`): with image imports on,
@@ -2835,6 +2891,7 @@ def run_all(
     registry: Registry | None = None,
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
+    image_store: ObjectStore | None = None,
 ) -> PassResult:
     """One run over every enabled provider (`providers.enabled`), each in its own `try` so one failing provider
     doesn't stop the next: the shared steps once (spend, budgets, the global halt), each provider's watch, the shared
@@ -2864,6 +2921,7 @@ def run_all(
                 registry=registry,
                 network=network,
                 ssh_check=ssh_check,
+                image_store=image_store,
                 provider=info,
             )
         )
@@ -2923,6 +2981,7 @@ def run_pass(
     registry: Registry | None = None,
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
+    image_store: ObjectStore | None = None,
 ) -> PassResult:
     return Scheduler(
         session,
@@ -2935,4 +2994,5 @@ def run_pass(
         registry=registry,
         network=network,
         ssh_check=ssh_check,
+        image_store=image_store,
     ).run()

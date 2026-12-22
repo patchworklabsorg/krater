@@ -4,17 +4,19 @@ and nothing else, and only until the runner starts."""
 from __future__ import annotations
 
 import base64
+import socket
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from krater.compute import image_copy, pull_login, runner_api
-from krater.config import get_settings
+from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance, ComputeInstanceState, ComputeJobState, ImageCopy
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
 from krater.storage import FakeObjectStore, StorageUnavailableError
+from krater.storage.live import S3ObjectStore
 from krater.web.app import create_app
 from tests.compute.test_scheduler import _submit
 
@@ -232,3 +234,23 @@ def test_storage_being_down_says_so_without_details(http, machine, store, monkey
     assert http.get(_manifest(copy), headers=_auth(login)).status_code == 200
     db_session.refresh(row)
     assert row.pull_served_at > row.pull_failed_at
+
+
+def test_a_storage_nobody_answers_for_is_kraters_failure_too(http, machine, monkeypatch, db_session) -> None:
+    row, copy, login = machine
+    with socket.socket() as closed:  # bound and never listening, so nothing else can take the port
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        settings = Settings(
+            s3_mode="live",
+            s3_endpoint_url=url,
+            s3_public_endpoint_url=url,
+            s3_access_key_id="key",
+            s3_secret_access_key="secret",
+        )
+        real = S3ObjectStore(settings)
+        monkeypatch.setattr("krater.web.routers.image_registry.get_job_image_store", lambda: real)
+        answer = http.get(_manifest(copy), headers=_auth(login))
+    assert answer.status_code == 503 and "127.0.0.1" not in answer.text
+    db_session.refresh(row)
+    assert row.pull_failed_at is not None and row.pull_served_at is None

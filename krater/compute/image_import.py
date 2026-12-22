@@ -258,6 +258,19 @@ def run_one[Row: (ImageImport, ImageCopy)](
     return row
 
 
+def rebuild_lost(session: Session, row: ImageImport | ImageCopy, *, now: datetime) -> None:
+    """Make a ready image again whose file is not in the storage any more (the store was changed or lost). It keeps its
+    count of tries, so one that goes away each time (a worker with other storage settings) fails in the end, instead of
+    being built for ever. Commits."""
+    finished_at = row.finished_at
+    session.refresh(row, with_for_update=True)
+    if row.state == IMPORT_READY and row.finished_at == finished_at:
+        logger.warning("krater.image_import: %s %s is gone from the storage", row.__tablename__, row.id)
+        row.state, row.finished_at, row.next_try_at = IMPORT_PENDING, None, now
+        row.error = "It was ready, but its file is not in the storage any more."
+    session.commit()
+
+
 def _fail(row: ImageImport | ImageCopy, now: datetime) -> None:
     row.state, row.finished_at = IMPORT_FAILED, now
     if isinstance(row, ImageCopy):
