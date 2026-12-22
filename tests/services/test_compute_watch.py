@@ -175,6 +175,7 @@ def test_files_are_deleted_on_the_date_and_not_before(db_session: Session, membe
 def test_a_project_that_finished_before_dates_existed_is_never_deleted(db_session: Session, member: Actor) -> None:
     project = _withdrawn(db_session, member)
     project.files_delete_on = None
+    db_session.flush()
     store = FakeObjectStore()
     _put(store, f"projects/{project.id}/jobs/j/outputs/a.txt", 10)
 
@@ -225,6 +226,7 @@ def test_the_finish_notice_says_the_built_images_go_too(db_session: Session, mem
             created_at=NOW,
         )
     db_session.add(row)
+    db_session.flush()
     slack_client = FakeSlackClient()
     project.slack_channel_id = slack_client.create_channel("ganymede-rover")
 

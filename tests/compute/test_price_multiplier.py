@@ -249,6 +249,7 @@ def test_snapshots_keep_the_list_cost_where_it_differs(db_session, member, proje
     _pass(db_session, client)
     row = _instance(db_session, job)
     row.accrued_microusd = 20_000  # 2 cents of budget, 10 of Vast's own
+    db_session.flush()
     spend.record_snapshots(db_session, {project.id}, now=NOW + timedelta(minutes=1))
 
     latest = db_session.scalars(

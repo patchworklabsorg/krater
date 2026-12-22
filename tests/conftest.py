@@ -75,7 +75,8 @@ def db_session(engine: Engine) -> Generator[Session, None, None]:
     outer_transaction = connection.begin()
     # As in the compose file, whatever the test server has: a page prints a time as it is read, and says "UTC".
     connection.execute(text("SET LOCAL TIME ZONE 'UTC'"))
-    session = Session(bind=connection)
+    # As `krater.db.get_sessionmaker`: without autoflush, code that forgets to flush fails here as it would live.
+    session = Session(bind=connection, autoflush=False, expire_on_commit=False)
 
     nested = connection.begin_nested()
 

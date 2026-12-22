@@ -234,13 +234,16 @@ def test_a_build_needs_an_approved_version(db_session, member, admin, project, s
 def test_a_build_needs_what_a_job_needs(db_session, member, admin, project, approved, store, builder, weave) -> None:
     for status in (ProjectStatus.PENDING_REVIEW, ProjectStatus.CHANGES_REQUESTED, ProjectStatus.WITHDRAWN):
         project.status = status
+        db_session.flush()
         with pytest.raises(InvalidState, match="can't have a build"):
             _start(db_session, admin, approved, store, builder)
     project.status = ProjectStatus.APPROVED
     project.funding_hold = next(iter(funding_holds.LABELS))
+    db_session.flush()
     with pytest.raises(funding_holds.FundingHeld):
         _start(db_session, admin, approved, store, builder)
     project.funding_hold = None
+    db_session.flush()
     weave.set_verification_status(member.user.weave_sub, "pending")
     with pytest.raises(VerificationRequired):
         _start(db_session, admin, approved, store, builder)
@@ -523,6 +526,7 @@ def test_a_build_with_no_upload_ends_with_its_ticket(db_session, admin, approved
     assert definition_build.end_expired(db_session, builder, now=build.expires_at - timedelta(seconds=1)) == 0
     assert definition_build.end_expired(db_session, builder, now=build.expires_at) == 1
     assert (build.state, build.ticket_hash, builder.stopped) == (BUILD_FAILED, None, ["vm-1"])
+    db_session.commit()
     definition_build.clean_up(db_session, store)
     assert store.multipart_uploads == {}
 
@@ -975,6 +979,7 @@ def test_built_images_count_for_what_a_member_stores_and_never_for_a_jobs_own_fi
     instance = SimpleNamespace(job=_submit(db_session, member, project, approved))
     quota = compute_settings.effective_policy(db_session, project).storage_quota_gb * 1024**3
     build.sif_bytes = quota  # the whole quota is one built image
+    db_session.flush()
 
     def member_uploads(size):
         compute_inputs.begin_upload(db_session, store, member, project=project, name="a", size=size, now=NOW)
@@ -988,7 +993,9 @@ def test_built_images_count_for_what_a_member_stores_and_never_for_a_jobs_own_fi
         )
         assert "error" not in answer
     build.sif_bytes = quota - 500
+    db_session.flush()
     member_uploads(100)
+    db_session.flush()
     with pytest.raises(ValidationFailed, match="quota"):
         member_uploads(101)
 

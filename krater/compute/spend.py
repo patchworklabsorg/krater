@@ -140,6 +140,7 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
     if not touched_jobs:
         return set()
 
+    session.flush()  # Krater's sessions don't autoflush, and the sums below must have what was just added
     totals = session.execute(
         sa.select(ComputeInstance.job_id, sa.func.sum(ComputeInstance.accrued_microusd))
         .where(ComputeInstance.job_id.in_(touched_jobs))
