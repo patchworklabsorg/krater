@@ -346,15 +346,28 @@ guest), their demographics answers in Weave (linking Weave's form, which returns
 Stash can read (the invite instructions otherwise), and the Submission Criteria box. With nothing left but the box
 it says **Ready to submit**, and the *Not submitted yet* banner counts what's left.
 
-The list only reads: it changes and locks nothing, and the submit checks everything again. The Slack and demographics
+The list only reads: it changes nothing on the application, and the submit checks everything again. The Slack and demographics
 items are the member's own, as the gates are the submitter's: one member who passes them can submit for the team. A
 check that can't be made now (Slack down, Stash busy) doesn't count as a blocker. The page never waits on Stash: it
 loads the repository item afterwards (`/projects/<id>/submit-checks/repository`, team only), and asks Stash about a
-link at most once a minute.
+link at most once a minute. A clear answer is kept on the draft (`project_revisions.repo_check`) for the admin list
+below.
 
 The submit box and the *Not submitted yet* banner also say that a submit isn't final, so a team needn't hold a draft
 until it is perfect: a proposal can be edited while it's in review and submitted again after a rejection, a rejected
 completion can be submitted again, and a rejected amendment leaves the project approved, free to send another (#125).
+
+### Unsubmitted drafts
+
+`/admin/drafts` (admins only; reviewers get a 403) lists every proposal and amendment draft a submit would take now,
+with the one left alone longest first (`krater.services.drafts`, issue #127): the title, when it was started and last
+saved (`project_revisions.edited_at`), how many answers are missing, the repository, and for each team member what
+would stop their submit. The checks are the submit's own (`krater.services.submit_checks`), and a draft counts as
+blocked only when nobody on the team could submit it. Completion write-ups aren't listed.
+
+The page stores nothing about members: names, Slack membership and demographics come from Weave each time. A failed
+lookup leaves that member "not checked", and the page says so; after 3 in a row it stops asking. A page shows 25 drafts and asks Weave about at most 100 members. It never asks Slack or Stash, however many drafts there are: a
+repository shows the last clear answer Krater got when the team looked at its draft, with its date, or "not checked".
 
 ## Proposal & review workflow
 

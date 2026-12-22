@@ -16,15 +16,18 @@ first. `docs/stash-integration.md`, "The access check at submit".
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from krater.models import Project
+from krater.models import Project, ProjectRevision
 
 GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 
 #: Stash's answer that refuses a link (`krater.stash.access.NEEDS_ACCESS`).
 _NEEDS_ACCESS = "needs_access"
+#: The answers worth keeping: the others mean Krater couldn't ask, or Stash couldn't tell.
+_CLEAR_ANSWERS = frozenset({_NEEDS_ACCESS, "readable"})
 
 
 class AccessAnswer(Protocol):
@@ -82,4 +85,39 @@ def refusal(url: str, answer: AccessAnswer) -> Refusal | None:
     return Refusal(url=url, errors={"repo_url": needs_access_message(answer.bot)})
 
 
-__all__ = ["AccessAnswer", "Refusal", "is_github", "needs_access_message", "refusal", "url_to_check"]
+@dataclass(frozen=True)
+class KnownAnswer:
+    """The last clear answer kept for a draft's repository link, and when Stash gave it."""
+
+    result: str
+    bot: str | None
+    at: datetime
+
+
+def remember(draft: ProjectRevision, url: str, answer: AccessAnswer, *, now: datetime) -> bool:
+    """Keep Stash's `answer` for `url` on `draft`, when it is a clear one. Whether it was kept."""
+    if answer.result not in _CLEAR_ANSWERS:
+        return False
+    draft.repo_check = {"url": url, "result": answer.result, "bot": answer.bot, "at": now.isoformat()}
+    return True
+
+
+def last_known(project: Project, draft: ProjectRevision) -> KnownAnswer | None:
+    """What Stash last said about the link `project` has now, or `None`: never asked, or the link changed since."""
+    kept = draft.repo_check
+    if not kept or kept["url"] != url_to_check(project):
+        return None
+    return KnownAnswer(kept["result"], kept["bot"], datetime.fromisoformat(kept["at"]))
+
+
+__all__ = [
+    "AccessAnswer",
+    "KnownAnswer",
+    "Refusal",
+    "is_github",
+    "last_known",
+    "needs_access_message",
+    "refusal",
+    "remember",
+    "url_to_check",
+]

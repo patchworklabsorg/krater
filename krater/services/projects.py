@@ -319,6 +319,7 @@ def update_draft(
         screenshot_keys=screenshot_keys,
         tags=tags,
     )
+    draft.edited_at = datetime.now(UTC)  # a save that changes nothing counts too: the team is still at it
     session.flush()
     return project
 
@@ -423,25 +424,34 @@ def apply_answers(
 # --------------------------------------------------------------------------------------------------
 
 
+def waiting_application(project: Project) -> ProjectRevision | None:
+    """The proposal or amendment draft `submit` would take now, by its state alone, or `None`: a proposal of a project
+    in `draft` or `changes_requested`, or an amendment of an approved one."""
+    draft = project.current_revision
+    if draft is None or draft.submitted_at is not None:
+        return None
+    if draft.kind is RevisionKind.AMENDMENT:
+        return draft if project.status is ProjectStatus.APPROVED else None
+    if draft.kind is RevisionKind.PROPOSAL:
+        return draft if project.status in (ProjectStatus.DRAFT, ProjectStatus.CHANGES_REQUESTED) else None
+    return None
+
+
 def may_submit(project: Project, actor: Actor, *, completion: bool = False) -> bool:
     """Whether `submit` (or `submit_completion`, with `completion`) would get past its team and state checks now,
     without the lock. A cheap guard before a costly check, such as the repository access check in Stash: the submit
     itself checks again under the lock."""
     if not teams.on_team(project, actor.user.id):
         return False
+    if not completion:
+        return waiting_application(project) is not None
     draft = project.current_revision
-    if draft is None or draft.submitted_at is not None:
-        return False
-    if completion:
-        return draft.kind is RevisionKind.COMPLETION and project.status in (
-            ProjectStatus.APPROVED,
-            ProjectStatus.COMPLETION_CHANGES_REQUESTED,
-        )
-    if draft.kind is RevisionKind.COMPLETION:
-        return False
-    if draft.kind is RevisionKind.AMENDMENT:
-        return project.status is ProjectStatus.APPROVED
-    return project.status in (ProjectStatus.DRAFT, ProjectStatus.CHANGES_REQUESTED)
+    return (
+        draft is not None
+        and draft.submitted_at is None
+        and draft.kind is RevisionKind.COMPLETION
+        and project.status in (ProjectStatus.APPROVED, ProjectStatus.COMPLETION_CHANGES_REQUESTED)
+    )
 
 
 def submit(session: Session, actor: Actor, *, project: Project, criteria_read: bool | None = None) -> Project:

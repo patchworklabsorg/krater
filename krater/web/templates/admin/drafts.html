@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% import "_macros.html" as macros %}
+
+{% block title %}Unsubmitted drafts{% endblock %}
+
+{#- What a member's own check that isn't done means, to an admin (the checklist's own words speak to the member). -#}
+{% macro member_item(item) -%}
+  {%- if item.key == "slack" -%}
+    {{ "not a full Slack member" if item.state == "todo" else "Slack not checked" }}
+  {%- else -%}
+    demographics not answered
+  {%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin">&larr; Admin</a>
+    <h1>Unsubmitted drafts</h1>
+    <p class="page-subtitle">
+      Every proposal and amendment a team has written but not submitted, with what would stop a submit now. The one
+      left alone longest comes first.
+    </p>
+  </div>
+</div>
+
+{% if overview.weave_failed %}
+  <p class="notice notice--warn" role="status">Weave didn't answer about some members, so their names and checks are missing.</p>
+{% endif %}
+{% if overview.capped %}
+  <p class="notice" role="status">This page has more team members than Krater asks Weave about at once, so the last ones show as &ldquo;not checked&rdquo;.</p>
+{% endif %}
+
+<p class="muted">
+  One team member who passes the Slack and demographics checks can submit for the whole team. This page doesn't ask
+  Slack or GitHub: a repository shows the last answer Krater got, when the team looked at its draft, or
+  &ldquo;not checked&rdquo;. Submitting checks everything again.
+</p>
+
+{% if rows %}
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Project</th>
+          <th scope="col">Last edited</th>
+          <th scope="col">Submit</th>
+          <th scope="col">Application</th>
+          <th scope="col">Team</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <td class="cell-title">
+              <a href="/projects/{{ row.project.id }}">{{ row.project.title or "Untitled proposal" }}</a>
+              <span class="cell-sub">{{ "Amendment" if row.draft.kind.value == "amendment" else "Changes requested" if row.project.status.value == "changes_requested" else "Proposal" }}, started {{ row.draft.created_at.strftime("%Y-%m-%d") }}</span>
+            </td>
+            <td class="nowrap">
+              {{ row.edited_at.strftime("%Y-%m-%d") }}
+              {% if not row.edit_recorded %}<span class="cell-sub">Or later: not recorded</span>{% endif %}
+            </td>
+            <td>
+              {% if row.state == "ready" %}<span class="badge badge--good">Nothing stops it</span>
+              {% elif row.state == "blocked" %}<span class="badge badge--bad">Blocked</span>
+              {% else %}<span class="badge badge--info">Not known</span>{% endif %}
+            </td>
+            <td>
+              <div>{{ row.answers.title }}</div>
+              {% if row.repository %}
+                <div>
+                  {% if row.repository_checked_at is none %}Repository not checked
+                  {% elif row.repository.done %}Repository readable on {{ row.repository_checked_at.strftime("%Y-%m-%d") }}
+                  {% else %}Repository not readable on {{ row.repository_checked_at.strftime("%Y-%m-%d") }}{% endif %}
+                </div>
+              {% endif %}
+            </td>
+            <td>
+              {% for member in row.members %}
+                <div>
+                  {{ member.name }}{% if member.name != member.user.weave_sub %} <span class="muted">({{ member.user.weave_sub }})</span>{% endif %}:
+                  {% if member.gone %}not active in Weave
+                  {% elif member.checklist is none %}not checked
+                  {% elif member.items %}{% for item in member.items %}{{ member_item(item) }}{{ ", " if not loop.last }}{% endfor %}
+                  {% else %}can submit{% endif %}
+                </div>
+              {% endfor %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if overview.pages > 1 %}
+    <nav class="pager" aria-label="Pages">
+      {% if overview.page > 1 %}<a href="/admin/drafts?page={{ overview.page - 1 }}">&larr; Previous</a>{% endif %}
+      <span class="muted">Page {{ overview.page }} of {{ overview.pages }}, {{ overview.total }} drafts</span>
+      {% if overview.page < overview.pages %}<a href="/admin/drafts?page={{ overview.page + 1 }}">Next &rarr;</a>{% endif %}
+    </nav>
+  {% endif %}
+{% else %}
+  <div class="empty-state"><p>No drafts are waiting.</p></div>
+{% endif %}
+{% endblock %}

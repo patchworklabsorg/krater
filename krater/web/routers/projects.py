@@ -179,6 +179,13 @@ def _checklist_access(stash_access: AccessChecker, url: str) -> repo_access.Acce
     return answer
 
 
+def _remember_access(db_session: Session, project: Project, url: str, answer: repo_access.AccessAnswer) -> None:
+    """Keep the answer on the draft for the admin list of drafts (`krater.services.drafts`), which never asks Stash."""
+    draft = project_service.waiting_application(project)
+    if draft is not None and repo_access.remember(draft, url, answer, now=datetime.now(UTC)):
+        db_session.commit()
+
+
 def _submit_checklist(
     db_session: Session, actor: Actor, project: Project, *, return_path: str
 ) -> submit_checks.Checklist | None:
@@ -1115,8 +1122,11 @@ async def submit_check_repository(
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team may see this.")
     url = _access_url(project, actor)
-    db_session.rollback()  # end the read before a slow call: nothing here writes
+    db_session.rollback()  # end the read before a slow call
     answer = await run_in_threadpool(_checklist_access, stash_access, url) if url is not None else None
+    if answer is not None:
+        # In the thread pool: the write may wait for a submit that holds the row, and mustn't hold the event loop.
+        await run_in_threadpool(_remember_access, db_session, project, url, answer)
     item = submit_checks.repository_item(project, answer) if answer is not None else None
     return templates.TemplateResponse(request, "projects/_submit_check_item.html", {"item": item})
 

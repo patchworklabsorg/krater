@@ -176,7 +176,8 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | **Public gallery** | How the gallery names members under 18: full name, first name only (the default), or not named |
 | **Delivery to Quilt** | Whether budget and submission events have reached Quilt, Patchwork's finance system, with retry and dismiss for any it refused |
 
-Its other pages: **Live compute** (`/admin/live`, every queued and running job and box), **Images**
+Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
+stop a submit now: missing answers, Slack, demographics, a repository Krater can't read), **Live compute** (`/admin/live`, every queued and running job and box), **Images**
 (`/admin/images`, every image members used, and inspecting one), the funder page (a
 button at the top of `/admin`) and **Compute settings** (`/admin/compute`).
 
