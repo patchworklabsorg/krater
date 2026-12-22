@@ -45,7 +45,7 @@ def write(folder: str, *, project: str | None = None, force: bool = False) -> li
     for name, target in FILES:
         text = read(name)
         if name == "job.toml" and project:
-            text = _PROJECT_LINE.sub(f"project = {_toml_string(project)}", text, count=1)
+            text = _PROJECT_LINE.sub(lambda _: f"project = {_toml_string(project)}", text, count=1)
         path = os.path.join(folder, *target.split("/"))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:

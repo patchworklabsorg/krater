@@ -96,8 +96,11 @@ class Krater:
         for pause in (*RETRY_PAUSES, None):
             try:
                 response = self._send(method, path, json)
-            except httpx.ConnectError:
-                if pause is None:
+            except httpx.TransportError as exc:
+                never_sent = isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+                # A read cut off half-way is safe to ask for again; one that timed out has waited long enough.
+                cut_off = isinstance(exc, httpx.NetworkError | httpx.RemoteProtocolError)
+                if pause is None or not (never_sent or (cut_off and _safe_to_repeat(method, path))):
                     raise
             else:
                 if pause is None or response.status_code not in RETRY_STATUSES or not _safe_to_repeat(method, path):

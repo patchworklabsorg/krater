@@ -208,7 +208,7 @@ such as `eval.acc`) and prints one column per job, under rows for its state, cos
 (started to ended, or now) and GPU. `--sweep NAME --project P` adds every job in the project named `NAME-<index>`,
 oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 
-`krater limits <job> --max-runtime MINUTES --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
+`krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
 job has cost, a runtime outside 1 to 10,080 minutes, and a smoke test's runtime (`compute_jobs.change_limits`).
 

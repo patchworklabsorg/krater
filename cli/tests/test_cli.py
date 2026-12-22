@@ -1171,11 +1171,12 @@ def test_download_gives_up_on_a_file_whose_fresh_url_is_refused_too(http, fake, 
     _login(http, [])
     fake.files_listed = _two_files(old=True)
     fake.files_after_expiry = _two_files(old=True)
+    said: list[str] = []
 
-    with pytest.raises(httpx.HTTPStatusError):
-        run(["download", JOB, str(tmp_path / "r")], http=http, say=lambda _: None)
+    assert run(["download", JOB, str(tmp_path / "r")], http=http, say=said.append) == 1
 
-    assert fake.files_calls == 2
+    assert "outputs/a.txt  failed: store.test answered 403." in said
+    assert "2 failed" in said[-1]
 
 
 @pytest.mark.parametrize("name", [".", "a/./b", "a//b", "a/../b", ""])
@@ -1919,7 +1920,7 @@ def test_a_job_file_without_a_name_says_so(http, fake, tmp_path) -> None:
     ("text", "message"),
     [
         ('name = "a"\nmax-runtim = 5\n', "The job file has 'max-runtim', which isn't an option of krater submit."),
-        ('name = "a"\nmax-runtime = "long"\n', "max-runtime: must be a whole number."),
+        ('name = "a"\nmax-runtime = "long"\n', "max-runtime: 'long' isn't a duration such as 90m, 12h or 2d."),
         ('name = "a"\non-demand = "yes"\n', "on-demand must be true or false."),
         (
             'name = "a"\non-max-wait = "panic"\n',
