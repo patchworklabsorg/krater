@@ -138,6 +138,12 @@ billed until it is deleted, also when it is off.
 
 Never on a laptop, on Krater's own server or on partner compute.
 
+**Measured once.** A smaller form of the sample file in the member guide (llama.cpp with CUDA, one GPU generation, only
+`llama-bench`, one compile job at a time) took 90 minutes and used up to 21 GB of disk under `/var/lib/krater-build`. It
+ran in an emulated amd64 container with 3 CPUs on a busy Mac, on 2026-12-21, so it doesn't show the time on a real
+amd64 machine.
+Not measured: the full sample, which compiles for every GPU generation, the size of the SIF, and any build on a VM.
+
 ## Later
 
 A finished SIF from a team's own computer (#147) needs another check, since there is no text to review. Deleting SIFs
