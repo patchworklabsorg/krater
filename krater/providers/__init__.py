@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -192,6 +192,9 @@ class ProviderInfo:
     #: It runs jobs only for projects an admin turned it on for: their allowed providers name it
     #: (`provider_settings.allowed_for`). A project with no list of its own may not use it.
     opt_in: bool = False
+    #: How long a machine may take from its create until it runs the job, while it says it's downloading the image
+    #: (`Instance.fetching`). Any other machine has the scheduler's `PROVISION_TIMEOUT`, which is also the default.
+    fetch_limit: timedelta = timedelta(minutes=30)
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -391,5 +394,7 @@ register(
         funding="credits",
         runs_sif=True,
         opt_in=True,
+        # A SIF is 5 to 10 GB, and many machines may download at once over one link.
+        fetch_limit=timedelta(hours=3),
     )
 )

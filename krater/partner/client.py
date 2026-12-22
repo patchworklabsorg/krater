@@ -41,7 +41,7 @@ from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
 from krater.providers.errors import ProviderError, ProviderRequestFailedError, ProviderUnavailableError
 from krater.providers.money import microusd_to_usd
-from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
+from krater.providers.types import NOT_TAKEN_UP, Charge, Instance, Offer, OfferQuery, SearchQuota
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,16 @@ TITLE = "Partner compute"
 
 #: What the agent may say about a job: `exited` and `interrupted` end it.
 AGENT_PHASES = ("starting", "running", "exited", "interrupted")
-ENDING_PHASES = ("exited", "interrupted")
+#: What Krater itself notes on a job that the agent had and no longer reports (`krater.partner.agent`): it's gone.
+LOST = "lost"
+ENDING_PHASES = ("exited", "interrupted", LOST)
+#: Why a job in an ending phase is gone. An agent says `interrupted` when the partner took the job back, and also when
+#: it couldn't start it (no image, or a damaged one).
+_ENDED_WHY = {
+    "exited": "the job's process ended",
+    "interrupted": "the machine gave the job back",
+    LOST: "the machine lost the job",
+}
 
 
 class PartnerError(ProviderError):
@@ -246,6 +255,10 @@ class PartnerClient:
                     "image": launch.image,
                     "bootstrap": launch.bootstrap,
                     "box": launch.box,
+                    "runner_sha256": launch.runner_sha256,
+                    "sif_key": launch.sif_key,
+                    "sif_sha256": launch.sif_sha256,
+                    "sif_bytes": launch.sif_bytes,
                 },
                 launch_env=dict(launch.env),
                 created_at=now,
@@ -266,18 +279,17 @@ class PartnerClient:
         elif not machine.available:
             phase, why = Phase.GONE, "the partner needs the machine"
         elif assignment.agent_phase in ENDING_PHASES:
-            phase = Phase.GONE
-            why = "the job's process ended" if assignment.agent_phase == "exited" else "the partner needs the machine"
+            phase, why = Phase.GONE, _ENDED_WHY[assignment.agent_phase]
         elif closes is None:
             phase, why = Phase.GONE, "the window closed"
-        elif assignment.agent_phase == "running":
+        elif assignment.running_at is not None:  # also when the agent says `starting` again
             phase = Phase.RUNNING
         return Instance(
             id=str(assignment.id),
             label=assignment.label,
             phase=phase,
             stopping=False,
-            status=assignment.agent_phase or "assigned",
+            status=assignment.agent_phase or NOT_TAKEN_UP,
             status_msg=why,
             machine_id=machine.name,
             ssh_host=None,
@@ -285,6 +297,7 @@ class PartnerClient:
             public_ipaddr=None,
             started_at=assignment.running_at,
             ends_at=closes,
+            fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
         )
 
     def show_instance(self, instance_id: str) -> Instance | None:

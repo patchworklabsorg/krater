@@ -17,7 +17,7 @@ from krater.partner.sites import BusyTimes, Sites
 from krater.providers import Launch
 from krater.providers.types import OfferQuery
 from krater.services.errors import NotAllowed
-from tests.partner.support import Clock, make_client, price
+from tests.partner.support import STORE, Clock, make_client, price
 
 #: Tuesday 2026-10-13, 12:00 UTC.
 NOW = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
@@ -65,7 +65,7 @@ def _poll(
         "jobs": list(jobs),
         **more,
     }
-    return agent.poll(db_session, found, _token(code), body, now=now)
+    return agent.poll(db_session, found, _token(code), body, store=STORE, now=now)
 
 
 def _codes(client, **query) -> list[str]:

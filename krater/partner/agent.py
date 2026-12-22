@@ -7,7 +7,8 @@ authenticates with its site's agent token (the sites file keeps only its hash), 
   partner lets Krater use it now (`available`; false takes back every job on it);
 - reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`;
 - gets back the work Krater gives the machine, and which jobs to stop. A job's environment, which holds its runner's
-  token, is sent until the agent first reports the job, and Krater drops its copy then.
+  token, is sent until the agent first reports the job, and Krater drops its copy then. Until the job runs, each answer
+  also has a fresh, short link to the job's SIF.
 
 `stop_by` is when the site's window closes (now, while it's closed): the agent stops its jobs by then even when Krater
 can't be reached. All machines of a site share its token, so one agent could speak for another machine of the same
@@ -28,16 +29,21 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_PHASES, ENDING_PHASES
+from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.partner.client import AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
+from krater.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
+#: How long after its last report a job that the agent leaves out of its polls counts as lost, at the earliest.
+LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
+#: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
+SIF_URL_SECONDS = 300
 #: The furthest `stop_by` while Krater doesn't know when the partner is busy (its portal just started, say). Each poll
 #: moves it on, so running jobs carry on; if Krater goes away too, they stop soon and not at the window's end.
 UNKNOWN_STOP = timedelta(minutes=30)
@@ -143,9 +149,19 @@ def parse(body: dict[str, Any]) -> Poll:
     )
 
 
-def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
-    """Record what the agent says and answer with the machine's work. Raises `NotAllowed` for a token of no live site,
-    `ValidationFailed` for a body Krater can't read."""
+def poll(
+    session: Session,
+    sites: Sites,
+    token: str,
+    body: dict[str, Any],
+    *,
+    store: ObjectStore,
+    now: datetime,
+    runner_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Record what the agent says and answer with the machine's work. `store` holds the jobs' SIF files, and
+    `runner_sha256` is the checksum of the runner Krater serves now (`None`: keep the assignment's). Raises
+    `NotAllowed` for a token of no live site, `ValidationFailed` for a body Krater can't read."""
     site = sites.for_token(token)
     if site is None:
         raise NotAllowed("No live partner site has this token.")
@@ -156,6 +172,7 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
     if closes is not None and not known:
         closes = min(closes, now + UNKNOWN_STOP)
     machine = _machine(session, site.code, report, now)
+    previous_poll = machine.last_seen_at
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
@@ -172,16 +189,20 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
         )
     }
     reported = {item.id for item in report.jobs}
-    # An ended job's GPUs are free once the agent stops reporting it.
+    # An ended job's GPUs are free once the agent stops reporting it, and held again if it reports the job after all
+    # (one it had lost track of): its processes still run on them.
+    stopping: set[int] = set()
     for row in session.scalars(
         sa.select(PartnerAssignment).where(
             PartnerAssignment.machine_id == machine.id,
             PartnerAssignment.ended_at.is_not(None),
-            PartnerAssignment.released_at.is_(None),
+            sa.or_(PartnerAssignment.released_at.is_(None), PartnerAssignment.id.in_(reported)),
         )
     ):
-        if row.id not in reported:
-            row.released_at = now
+        row.released_at = None if row.id in reported else now
+        if row.id in reported:
+            stopping.update(row.gpu_indexes)
+    started = _started(session, live)
     stop = []
     for item in report.jobs:
         row = live.get(item.id)
@@ -201,6 +222,10 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
             row.agent_phase = "interrupted"
         if item.detail and item.phase in ENDING_PHASES:
             logger.info("krater.partner: %s: %s %s: %s", site.code, row.label, item.phase, item.detail)
+    for row in live.values():
+        if row.id not in reported and row.agent_phase not in ENDING_PHASES and _lost(row, previous_poll, now):
+            row.agent_phase = LOST if report.available else "interrupted"
+            logger.warning("krater.partner: %s: the agent no longer reports %s", site.code, row.label)
     jobs = []
     for row in live.values():
         if not report.available or row.agent_phase in ENDING_PHASES:
@@ -208,12 +233,20 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
             if row.id in reported:
                 stop.append(str(row.id))
             continue
+        if row.agent_seen_at is None and stopping.intersection(row.gpu_indexes):
+            continue  # assigned while its GPUs looked free: the agent gets it once the old job is gone
+        ran = row.running_at is not None or row.id in started
+        if runner_sha256 is not None and not ran and row.launch.get("runner_sha256") != runner_sha256:
+            # A deploy since the assignment: only the new runner can be downloaded.
+            row.launch = {**row.launch, "runner_sha256": runner_sha256}
         job = {
             "id": str(row.id),
             "label": row.label,
             "gpu_indexes": row.gpu_indexes,
             "disk_gb": row.disk_gb,
-            **row.launch,
+            **{key: value for key, value in row.launch.items() if not key.startswith("sif_")},
+            "runner_sha256": row.launch.get("runner_sha256"),
+            "sif": _sif(row, store, now, link=not ran),
         }
         if row.launch_env is not None:
             job["env"] = row.launch_env
@@ -225,6 +258,48 @@ def poll(session: Session, sites: Sites, token: str, body: dict[str, Any], *, no
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
+    }
+
+
+def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> bool:
+    """Whether the agent had `row`'s job and lost it: this poll and the one before leave it out, and its last report is
+    `LOST_AFTER` old. One poll without it may be a mistake. The agent can't start it again, since the job's environment
+    was sent once."""
+    seen = row.agent_seen_at
+    return seen is not None and seen < previous_poll and now - seen >= LOST_AFTER
+
+
+def _started(session: Session, live: dict[uuid.UUID, PartnerAssignment]) -> set[uuid.UUID]:
+    """The assignments in `live` whose runner has reported to Krater, whatever the agent says of them."""
+    if not live:
+        return set()
+    stmt = sa.select(ComputeInstance.provider_instance_id).where(
+        ComputeInstance.provider == "partner",
+        ComputeInstance.provider_instance_id.in_([str(key) for key in live]),
+        ComputeInstance.runner_starts > 0,
+    )
+    return {uuid.UUID(key) for key in session.scalars(stmt)}
+
+
+def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: bool) -> dict[str, Any] | None:
+    """The job's image as the agent gets it: what to check the file against, and until the job runs a `link` to it.
+
+    The link is made for each answer and is nowhere else, neither in the database nor in the log: whoever has it can
+    read a private image until it expires. It reads that one file, and only a live job's own machine gets it."""
+    key = row.launch.get("sif_key")
+    if key is None:
+        return None
+    url = None
+    if link:
+        try:
+            url = store.presign_download(key, expires=SIF_URL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - the poll also says what to stop: storage must not break it
+            logger.error("krater.partner: %s: no link to the image (%s)", row.label, type(exc).__name__)
+    return {
+        "sha256": row.launch["sif_sha256"],
+        "bytes": row.launch["sif_bytes"],
+        "url": url,
+        "url_expires_at": (now + timedelta(seconds=SIF_URL_SECONDS)).isoformat() if url is not None else None,
     }
 
 

@@ -116,9 +116,10 @@ live site.
 - **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
   `partner` among its providers (`opt_in`). A project with no list of its own may not use it.
 - **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
-  [#132](https://github.com/patchworklabsorg/krater/issues/132). The plan for the network: a job gets internet access,
-  and the machine blocks the partner's network and every private, link-local and metadata address. Not built or
-  proven yet: no team's job may run on a partner machine before that block is tested there. While image imports are
+  [#132](https://github.com/patchworklabsorg/krater/issues/132). The plan for the network: a job gets internet access
+  only through a relay that Krater's operator owns, so a team never sees the site's public address, and the machine
+  blocks the partner's network and every private, link-local and metadata address. Not built or proven yet: no team's
+  job may run on a partner machine before the relay and that block are tested there. While image imports are
   off, submit refuses every partner compute job (`runs_sif`,
   [images.md](images.md#one-image-for-every-provider)).
 - **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
@@ -131,7 +132,7 @@ live site.
     (`Instance.ends_at`). A project whose box sync deadline is longer gets only these 30 minutes on partner compute;
     its checkpoints must upload in that time;
   - the partner takes the machine back (the agent says `available: false`, or reports the job `interrupted`);
-  - the agent stops polling for 5 minutes;
+  - the agent stops polling for 5 minutes, or no longer reports the job;
   - no site is live any more (every site ended, or the sites file can't be read when the worker starts).
 - **GPUs and disk.** An ended job's GPUs stay held until the agent's next poll no longer reports it, so a new job never
   shares a GPU with one still stopping. A job the agent hasn't picked up yet counts against
@@ -161,12 +162,18 @@ An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds 
 host-side runner of #132: it stages the job, runs the runner on the host and the job under `apptainer exec` with the
 fixed sandbox flags.
 
-**What a machine must reach.** Krater needs outbound HTTPS (port 443) and DNS from the machine, and nothing inbound:
+**What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
+inbound:
 
 - Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
-- Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): inputs, checkpoints and outputs, by presigned URL.
+- Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): the job's image, inputs, checkpoints and outputs, by
+  presigned URL.
 
-What a job itself opens on the internet comes on top.
+Neither host needs a public address. They may be names that only a private network such as Tailscale resolves, as long
+as the machine is on it. A presigned URL works only for the host name it was signed for, so the machine must reach
+storage by that same name. An agent takes both hosts from Krater's answers as they are, and must not refuse one
+because its address is private. What a job itself opens on the internet does not use this path: it goes through the
+relay (see "Images" above).
 
 The request:
 
@@ -188,10 +195,17 @@ The request:
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
-- A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took it back).
+- A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
+  it back, or the agent couldn't start it).
   The last two are final: Krater ignores a later `starting` or `running` for the same job.
 - Report a job until all its processes are gone, also after `stop` and after `exited`: its GPUs stay held until the
   first poll without it. An agent that stops reporting a job too soon lets another job start on the same GPUs.
+- When two polls in a row leave out a job that the agent has reported, 60 seconds or more after its last report, Krater
+  counts the job as lost: it ends it and queues it again. So the agent keeps its list of jobs on disk, and reads it
+  before the first poll after a restart. If the agent reports a lost job after all, Krater answers `stop` and holds its
+  GPUs again until a poll leaves it out. A new job for those GPUs comes in an answer only after that.
+- A job that was `running` stays running for Krater, also when the agent says `starting` again. The same goes for a
+  job whose runner has reported to Krater: the machine's word never holds off a job's runtime or spend cap.
 
 The answer:
 
@@ -199,7 +213,7 @@ The answer:
 {
   "poll_seconds": 30,
   "stop_by": "2027-01-05T12:00:00+00:00",
-  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}}],
+  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
   "stop": ["<assignment id>"]
 }
 ```
@@ -215,6 +229,38 @@ The answer:
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
   can't reach Krater. While Krater can't read the site's busy source, it is at most 30 minutes ahead and moves on with
   each poll. So start to stop jobs only shortly before it.
+
+### The job's image
+
+A partner machine runs a job from one SIF file, which Krater builds and keeps in its private compute bucket
+([images.md](images.md#one-image-for-every-provider)). Each poll answer names it in `sif`:
+
+- `sha256` and `bytes` describe exactly the stored file. The agent checks both before every run, also for a file it
+  already has, and may keep files between jobs by their `sha256`.
+- `url` is a presigned link that reads this one file. Krater makes a new one for each answer until the agent reports
+  the job `running` or the job's runner reports to Krater, and then sends `null`. It works for 5 minutes
+  (`url_expires_at`). A download that has started goes on after that; one that broke off continues with the link from
+  the latest answer.
+- Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
+  not either. Only the machine that has the live job gets it. No storage key ever goes to a machine.
+- `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
+- `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from `KRATER_RUNNER_URL`.
+  A deploy during the download changes it. So the agent gets the runner after the image, just before the job starts,
+  and checks it against the latest answer. If they differ, it polls again and gets the runner again.
+
+**Time to download.** The agent reports `starting` while it downloads, and the member sees "Downloading the image."
+A machine then has 3 hours from the assignment until the job runs (`ProviderInfo.fetch_limit`), not the usual 30
+minutes. After that Krater queues the job once more, and fails it when the second download is also too slow. An attempt
+that ran starts this count again. Neither the job's runtime nor its notional cost starts before it runs, but it holds
+its budget. A machine that stops polling is still lost after 5 minutes, and the end of the site's window still wins.
+
+- **A slow machine comes last.** For 6 hours after a download that was too slow, every job prefers another site, then
+  another machine of that site. It still gets the slow machine when nothing else is free.
+- **Other endings before the start.** Krater fails a job after 4 attempts in a row (`MAX_UNSTARTED_ENDS`) that ended
+  after the agent had reported the job but before the runner started: the window closed, the partner took the machine
+  back, the machine gave the job back or lost it, the download was too slow or the runner didn't start. The job's
+  reason names the last one. An attempt that the agent never reported doesn't count, and an attempt that ran starts the
+  count again.
 
 ## Usage
 

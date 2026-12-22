@@ -84,6 +84,10 @@ class Offer:
         return gpu + self.disk_hourly(disk_gb) + self.fixed_hourly
 
 
+#: `Instance.status` of a machine that hasn't begun on its job yet: a partner's agent hasn't reported it.
+NOT_TAKEN_UP = "assigned"
+
+
 @dataclass(frozen=True, kw_only=True)
 class Instance:
     """One of the account's machines, as the provider reports it now."""
@@ -111,6 +115,8 @@ class Instance:
     #: When the provider takes the machine back, if it says ahead (a partner's window closing). The scheduler saves a
     #: running job's checkpoints in time, then ends the machine and queues the job again.
     ends_at: datetime | None = None
+    #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
+    fetching: bool = False
 
     @property
     def is_running(self) -> bool:

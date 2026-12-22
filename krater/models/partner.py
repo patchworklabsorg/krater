@@ -61,7 +61,8 @@ class PartnerAssignment(UUIDPrimaryKeyMixin, Base):
     #: Which of the machine's GPUs it has, by index (the agent sets `CUDA_VISIBLE_DEVICES`).
     gpu_indexes: Mapped[list[int]] = mapped_column(JSONB, nullable=False)
     disk_gb: Mapped[int] = mapped_column(sa.Integer, nullable=False)
-    #: What to run (`krater.providers.Launch`): project, image, bootstrap, box. The environment, which holds the
+    #: What to run (`krater.providers.Launch`): project, image, bootstrap, box, the runner's checksum, and the SIF's
+    #: storage key, checksum and size (never a link to it: `krater.partner.agent`). The environment, which holds the
     #: runner's token, is kept apart in `launch_env` and dropped once the agent has it.
     launch: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     launch_env: Mapped[dict[str, str] | None] = mapped_column(JSONB, nullable=True)
