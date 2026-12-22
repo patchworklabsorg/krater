@@ -110,6 +110,8 @@ FAILURE_RULES = {
     "compute_storage_cleanup": FailureRule("Cleaning up unfinished uploads keeps failing", 2, timedelta(hours=3)),
     # Daily, so two failures in a row.
     "compute_metrics_cleanup": FailureRule("Deleting old machine metrics keeps failing", 2, timedelta(hours=49)),
+    # Daily, so two failures in a row.
+    "job_history_cleanup": FailureRule("Deleting old background jobs keeps failing", 2, timedelta(hours=49)),
     "price_history": FailureRule("Recording Vast's prices keeps failing", 3, timedelta(hours=4)),
     "grant_release": FailureRule("Releasing held budget grants keeps failing", 3, timedelta(hours=1)),
     # Admins' keys leave every box an hour after the last good sync (`box_access.ROSTER_STALE`), so alert well before.
