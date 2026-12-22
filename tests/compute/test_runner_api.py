@@ -145,6 +145,36 @@ def test_exit_finishes_the_job_once(http, machine) -> None:
     assert http.post("/runner/v1/exit", headers=_auth(token), json={"exit_code": "x"}).status_code == 422
 
 
+def test_a_job_that_could_not_be_set_up_says_why(http, machine) -> None:
+    job, row, token = machine
+
+    body = {"exit_code": 125, "setup_error": "copying the job's inputs failed:\n storage answered 503." + "x" * 900}
+    assert http.post("/runner/v1/exit", headers=_auth(token), json=body).json() == {"state": "failed"}
+
+    assert job.state_reason.startswith("It never started: copying the job's inputs failed: storage answered 503.")
+    assert len(job.state_reason) < 600 and "checkpoints" not in job.state_reason
+
+
+def test_a_resumed_job_that_could_not_be_set_up_says_its_checkpoints_are_kept(http, machine) -> None:
+    job, row, token = machine
+    row.attempt = 2
+
+    body = {"exit_code": 125, "setup_error": "restoring the job's checkpoints failed: timeout"}
+    http.post("/runner/v1/exit", headers=_auth(token), json=body)
+
+    assert job.state_reason == (
+        "It never started: restoring the job's checkpoints failed: timeout. Its checkpoints are kept: see its files."
+    )
+
+
+def test_a_setup_error_that_is_not_text_is_ignored(http, machine) -> None:
+    job, row, token = machine
+
+    http.post("/runner/v1/exit", headers=_auth(token), json={"exit_code": 125, "setup_error": ["x"]})
+
+    assert job.state_reason == "The command exited with code 125."
+
+
 def test_a_smoke_tests_runner_says_its_stop_was_the_tests_end(http, db_session, member, project, client, fake) -> None:  # noqa: F811
     job = _submit(db_session, member, project, smoke_minutes=5)
     _pass(db_session, client)

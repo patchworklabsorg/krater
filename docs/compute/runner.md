@@ -28,8 +28,10 @@ The runner then:
 1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume;
 2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start`
    says `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`)
-   from `files/inputs/list`. If that fails it reports exit code 125 and runs nothing: a job without its data would
-   bill for nothing. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
+   from `files/inputs/list`. A storage error is tried again (checkpoints for up to 30 minutes, inputs for 10). If the
+   inputs still can't be copied, or a **resumed** job's checkpoints can't, it reports exit code 125 with the reason
+   (`setup_error`) and runs nothing: a job without its data would bill for nothing, and one that started from zero
+   would write over its good checkpoints. A first run has no checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
    since the job was queued, and refuses a machine's upload to `inputs` (403);
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
@@ -51,7 +53,8 @@ The runner then:
 7. reports the exit code. The scheduler destroys the machine on its next pass. If the final upload still failed
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
-   carries only the code (and `smoke_stopped`), so the job still shows as finished.
+   carries only the code (with `smoke_stopped`, or `setup_error` when the command never ran, which the job's page then
+   shows), so the job still shows as finished.
 
 ### On a provider that runs SIF files
 

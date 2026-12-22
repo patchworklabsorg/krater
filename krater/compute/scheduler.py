@@ -649,7 +649,7 @@ class Scheduler:
                     now=self.now,
                     instance=row,
                 )
-                if job.state is ComputeJobState.STARTING:
+                if self._still_active(job, ComputeJobState.STARTING):
                     _requeue(
                         self.session, job, "The last machine never started; waiting for another offer.", now=self.now
                     )
@@ -712,13 +712,21 @@ class Scheduler:
             ComputeInstance.provider_instance_id.is_not(None),
             self._ours(),
         )
-        for row in list(self.session.scalars(stmt)):
+        self.session.commit()  # so that a rollback below undoes one machine's watch and nothing before it
+        for row, instance_id, job_id in [(r, r.provider_instance_id, r.job_id) for r in self.session.scalars(stmt)]:
             try:
-                self._watch_one(row, listing.get(row.provider_instance_id))
-            except ProviderError as exc:
-                logger.exception("krater.compute: watching instance %s failed", row.provider_instance_id)
-                self._note_error(f"watching instance {row.provider_instance_id} (job {row.job_id})", exc)
-            self.session.commit()
+                try:
+                    self._watch_one(row, listing.get(instance_id))
+                except ProviderError as exc:
+                    logger.exception("krater.compute: watching instance %s failed", instance_id)
+                    self._note_error(f"watching instance {instance_id} (job {job_id})", exc)
+                self.session.commit()
+            except Exception as exc:
+                # Something about this machine or its job. The others must still be watched: this pass is what ends
+                # them at their runtime and spend caps.
+                self.session.rollback()
+                logger.exception("krater.compute: watching instance %s failed", instance_id)
+                self._note_error(f"watching instance {instance_id} (job {job_id})", exc)
 
     def _destroy(self, row: ComputeInstance, reason: str) -> bool:
         if row.destroy_requested_at is None:
@@ -770,7 +778,7 @@ class Scheduler:
                 )
                 if job.state is ComputeJobState.PAUSED or row.destroy_reason in _REQUEUE_REASONS:
                     self._requeue_moved(job)
-            elif job.is_active:
+            elif self._still_active(job):
                 _event(
                     self.session,
                     job,
@@ -1172,7 +1180,7 @@ class Scheduler:
             self.session,
             job,
             "price_changed",
-            f"{self.provider.title}'s price for this machine moved from {_dollars(before)} to {_dollars(gpu)}/h.",
+            f"{self.provider.title}'s price for this machine moved from {_dollars(before)} to {_dollars(gpu)}.",
             now=self.now,
             instance=row,
             before_microusd=before,
@@ -1184,8 +1192,8 @@ class Scheduler:
             _requeue(
                 self.session,
                 job,
-                f"The machine's price rose to {_dollars(row.full_microusd)}/h, over the job's max of "
-                f"{_dollars(job.max_microusd)}/h. Waiting for another offer; it resumes from its last checkpoint.",
+                f"The machine's price rose to {_dollars(row.full_microusd)}, over the job's max of "
+                f"{_dollars(job.max_microusd)}. Waiting for another offer; it resumes from its last checkpoint.",
                 now=self.now,
             )
         return True
@@ -2079,6 +2087,8 @@ class Scheduler:
             ComputeJob.id.not_in(live),
         )
         for job in list(self.session.scalars(stmt)):
+            if not self._still_active(job, ComputeJobState.STARTING, ComputeJobState.RUNNING, ComputeJobState.PAUSED):
+                continue  # cancelled since this pass read it
             logger.warning("krater.compute: job %s was %s with no machine; requeued", job.id, job.state.value)
             last = max(job.instances, key=lambda row: row.attempt, default=None)
             if last is not None and last.destroy_reason == image_copy.COPY_REFUSED:
@@ -2200,7 +2210,14 @@ class Scheduler:
                     except ProviderError as exc:
                         logger.exception("krater.compute: starting job %s failed", job_id)
                         self._note_error(f"starting job {job_id}", exc)
-                        stop = True
+                        # A refusal is about this job's request, so the jobs behind it still get their turn. Refused
+                        # credentials, or no answer, would fail for every job.
+                        stop = not isinstance(exc, ProviderRequestFailedError) or exc.status_code in (401, 403)
+                        if not stop:
+                            job.state_reason = (
+                                f"Waiting: {self.provider.title} refused Krater's request for this job. Krater keeps "
+                                "trying, and an admin has been told."
+                            )
                     self.session.commit()
                 except Exception as exc:
                     # Something about this job, so the next one gets its turn. A machine already asked for isn't lost:
@@ -2364,6 +2381,7 @@ class Scheduler:
         """Re-read `job` under a row lock, and whether it is still active (in one of `states`, if given). The pass
         works from rows it loaded earlier (`expire_on_commit=False`), and a member's cancel may have landed since:
         writing to the stale row would overwrite it. The lock holds until this job's commit, so a cancel waits."""
+        self.session.flush()  # Krater's sessions don't autoflush, and the re-read would drop what isn't written yet
         self.session.refresh(job, with_for_update=True)
         return job.state in states if states else job.is_active
 

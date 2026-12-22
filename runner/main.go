@@ -219,8 +219,6 @@ func runAndFinish(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Cl
 	return code
 }
 
-// Run does the whole job and returns the command's exit code. `api` and `storage` are separate clients: storage
-// requests can take far longer than API calls.
 // storageClient is the HTTP client for presigned storage URLs: Go's default transport, keeping as many idle
 // connections to storage as files go up or down at once (the default keeps 2, so most transfers would open a new
 // TLS connection).
@@ -257,6 +255,51 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 	<-stopped
 }
 
+// How long a restore is tried again after a storage or network error. A resumed job without its checkpoints would start
+// from nothing and save over the good ones, so it waits longest; a box is usable meanwhile, and its saves go on trying
+// (pushWorkspace).
+var (
+	checkpointRestoreWindow = 30 * time.Minute
+	inputRestoreWindow      = 10 * time.Minute
+	workspaceRestoreWindow  = 2 * time.Minute
+)
+
+// restoreFully restores `s`, trying again for up to `window` where that can help: not when Krater refused the
+// request itself (the job's inputs were deleted), and not when this machine can't take the files (its disk is full).
+// What an earlier try brought back isn't downloaded again. It returns how many files came.
+func restoreFully(ctx context.Context, s *Syncer, window time.Duration) (int, error) {
+	total := 0
+	var final error
+	err := retry(ctx, window, func() error {
+		n, err := s.Restore(ctx)
+		total += n
+		var local *fs.PathError
+		if errors.Is(err, errRejected) || errors.Is(err, errOutsideJail) || errors.As(err, &local) {
+			final = err
+			return nil
+		}
+		return err
+	})
+	if final != nil {
+		err = final
+	}
+	return total, err
+}
+
+// setupFailed tells Krater the job couldn't start on this machine, and why. Nothing when Krater refused the token:
+// the job ended already.
+func setupFailed(ctx context.Context, api *API, what string, err error) (int, error) {
+	logf("%s failed: %v", what, err)
+	var denied *ErrDenied
+	if !errors.As(err, &denied) {
+		why := fmt.Sprintf("%s failed: %v", what, err)
+		_ = retry(ctx, 10*time.Minute, func() error { return api.ExitSetupFailed(ctx, why) })
+	}
+	return SetupFailed, fmt.Errorf("%s: %w", what, err)
+}
+
+// Run does the whole job and returns the command's exit code. `apiHTTP` and `storageHTTP` are separate clients:
+// storage requests can take far longer than API calls.
 func Run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, gpu func() (float64, bool)) (int, error) {
 	if cfg.Sandbox != nil {
 		scrubJournal() // for good: what this program logs after the job is about the job too
@@ -331,8 +374,7 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	for _, dir := range []*string{&cfg.CheckpointDir, &cfg.OutputDir} {
 		usable, err := usableDir(*dir, fallbacks...)
 		if err != nil {
-			_ = api.Exit(ctx, SetupFailed)
-			return SetupFailed, err
+			return setupFailed(ctx, api, "making the job's folders", err)
 		}
 		*dir = usable
 	}
@@ -345,13 +387,28 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 	outputs := NewSyncer(api, "outputs", cfg.OutputDir, storageHTTP)
 	outputs.Files = cfg.Files
 	beatEvery := seconds(info.HeartbeatSeconds, 60)
+	var restored int
+	var restoreErr error
 	whileRestoring(ctx, api, beatEvery, func() {
-		if n, err := checkpoints.Restore(ctx); err != nil {
-			logf("restoring checkpoints failed: %v", err)
-		} else if n > 0 {
-			logf("restored %d checkpoint files", n)
+		if info.Resumed {
+			restored, restoreErr = restoreFully(ctx, checkpoints, checkpointRestoreWindow)
+		} else {
+			restored, restoreErr = checkpoints.Restore(ctx) // a first run: nothing is stored yet
 		}
 	})
+	if code, err := stopped(); err != nil {
+		return code, err // the stop ended the restore: that isn't a failed one
+	}
+	switch {
+	case restoreErr != nil && info.Resumed && info.Kind != "box":
+		// Not started without them: the command would begin again from nothing, and its first save would replace the
+		// stored checkpoints. They stay as they are, on the job's page.
+		return setupFailed(ctx, api, "restoring the job's checkpoints", restoreErr)
+	case restoreErr != nil:
+		logf("restoring checkpoints failed: %v", restoreErr)
+	case restored > 0:
+		logf("restored %d checkpoint files", restored)
+	}
 	if info.Inputs {
 		// The job asked for project inputs: without them it would run (and bill) for nothing, so it fails instead.
 		var code int
@@ -390,14 +447,13 @@ func run(whole context.Context, cfg Config, apiHTTP, storageHTTP *http.Client, g
 		}
 		workspaceDir, err := usableDir(cfg.WorkspaceDir, fallbackBases()...)
 		if err != nil {
-			_ = api.Exit(ctx, SetupFailed)
-			return SetupFailed, err
+			return setupFailed(ctx, api, "making the workspace folder", err)
 		}
 		cfg.WorkspaceDir = workspaceDir
 		workspace := NewSyncer(api, "workspace", cfg.WorkspaceDir, storageHTTP)
 		workspace.Manifest = true
 		whileRestoring(ctx, api, beatEvery, func() {
-			if n, err := workspace.Restore(ctx); err != nil {
+			if n, err := restoreFully(ctx, workspace, workspaceRestoreWindow); err != nil {
 				logf("restoring /workspace failed: %v", err)
 			} else if n > 0 {
 				logf("restored %d workspace files", n)
@@ -908,15 +964,13 @@ func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Cli
 		var n int
 		inputs := NewSyncer(api, "inputs", cfg.InputDir, storage)
 		inputs.Files = cfg.Files
-		n, err = inputs.Restore(ctx)
+		n, err = restoreFully(ctx, inputs, inputRestoreWindow)
 		if err == nil {
 			logf("copied %d input files into %s", n, cfg.InputDir)
 			return 0, nil
 		}
 	}
-	logf("copying the job's inputs failed: %v", err)
-	_ = api.Exit(ctx, SetupFailed)
-	return SetupFailed, fmt.Errorf("copying inputs: %w", err)
+	return setupFailed(ctx, api, "copying the job's inputs", err)
 }
 
 // hasEnv says whether `env` (NAME=value entries) sets `name`.
