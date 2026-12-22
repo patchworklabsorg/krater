@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from krater.compute import definition_build, definition_text
+from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import DefinitionBuild, Project
@@ -21,7 +22,7 @@ from krater.services import definition_files, teams
 from krater.services import projects as project_service
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
-from krater.storage import StorageError, get_compute_store
+from krater.storage import StorageError, get_job_image_store
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
@@ -186,7 +187,8 @@ def start_build(
             actor,
             definition=definition,
             weave_client=weave_client,
-            store=get_compute_store(),
+            store=get_job_image_store(),
+            room=room_for(get_settings()),
             builder=definition_build.get_builder(),
             now=datetime.now(UTC),
         )

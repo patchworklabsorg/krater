@@ -42,6 +42,7 @@ def on(monkeypatch) -> None:
     monkeypatch.setattr(settings, "compute_mode", "off")
     monkeypatch.setattr(settings, "compute_providers", ["vast", "cloud"])
     monkeypatch.setattr(settings, "compute_definition_files", True)
+    monkeypatch.setattr(settings, "compute_store_capacity_gb", 100)
     monkeypatch.setattr(settings, "weave_cli_client_id", "krater-cli-app")
 
 
@@ -49,7 +50,10 @@ def on(monkeypatch) -> None:
 def store(monkeypatch) -> FakeObjectStore:
     store = FakeObjectStore()
     for module in ("krater.web.routers.definitions", "krater.web.routers.builds", "krater.worker.app"):
-        monkeypatch.setattr(f"{module}.get_compute_store", lambda: store)
+        monkeypatch.setattr(f"{module}.get_job_image_store", lambda: store)
+    monkeypatch.setattr("krater.web.routers.builds.get_compute_store", lambda: FakeObjectStore())
+    for name in ("get_object_store", "get_compute_store", "get_job_image_store"):
+        monkeypatch.setattr(f"krater.compute.image_room.{name}", lambda: store)
     return store
 
 
@@ -249,6 +253,17 @@ def test_every_bad_ticket_gets_the_same_answer_and_none_is_logged(
         ]
     assert {(each.status_code, each.text) for each in answers} == {(403, answers[0].text)}
     assert ticket not in caplog.text
+
+
+def test_no_build_starts_when_krater_doesnt_know_how_big_its_storage_is(
+    client: TestClient, login_as, definition, store, monkeypatch, db_session
+) -> None:
+    _approve(client, login_as, definition)
+    monkeypatch.setattr(get_settings(), "compute_store_capacity_gb", 0)
+    login_as(ADMIN_SUB)
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/start").status_code == 303
+    assert "know how big the storage for images is" in client.get(_url(definition)).text
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(DefinitionBuild)) == 0
 
 
 def test_a_bad_size_and_a_storage_outage(client: TestClient, login_as, definition, store, monkeypatch) -> None:
