@@ -592,10 +592,16 @@ def announce_archive(session: Session, slack_client: SlackClient, *, project: Pr
     if files_on is not None and compute_watch.has_compute_files(session, project):
         archived = result_archive.is_kept(session, project)
         copy = f"and {result_archive.TEAM_NOTICE}" if archived else "and keeps no copy"
+        # Said apart: the copy that admins keep, and the download, are of the results only.
+        images = (
+            " The images it built for the project's jobs go too."
+            if compute_watch.has_job_images(session, project)
+            else ""
+        )
         text += (
             f" Krater deletes the project's checkpoints and outputs on {files_on:%B} {files_on.day}, {files_on:%Y}, "
             f"{copy}: download what you want to keep before then (`krater download`, or each job's "
-            "page)."
+            f"page).{images}"
         )
         if archived and result_archive.needs_final_run(session, project):
             text += f" {result_archive.REMINDER}"

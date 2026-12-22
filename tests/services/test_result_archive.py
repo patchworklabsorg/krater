@@ -139,7 +139,7 @@ def test_results_are_moved_and_the_rest_is_deleted_without_any_run_being_marked(
     assert model["sha256"] == hashlib.sha256(b"weights").hexdigest()
     assert {job["final_run"] for job in manifest["jobs"]} == {False}
 
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == [project.id]
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == [project.id]
     assert store.list_prefix(f"projects/{project.id}/") == []
     assert len(names(store, target)) == 5
 
@@ -181,7 +181,7 @@ def test_nothing_moves_or_is_deleted_before_the_archive_is_done(db_session, memb
 
     early = project.files_delete_on - timedelta(minutes=1)
     assert result_archive.run_due(db_session, store, now=early, cap_bytes=CAP) == (0, [])
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == []
     assert names(store, f"projects/{project.id}/") == [f"jobs/{job.id}/outputs/a"]
 
 
@@ -207,7 +207,7 @@ def test_a_storage_error_loses_nothing_and_the_next_run_goes_on(
     archive = result_archive.for_project(db_session, project)
     assert archive.state is ResultArchiveState.PENDING and "down" in archive.last_error
     assert store.head(bad) is not None
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == []
 
     monkeypatch.setattr(store, "open_stream", real)
     assert run(db_session, store, project) == (1, [])
@@ -254,7 +254,7 @@ def test_over_the_cap_everything_waits_for_an_admin(db_session, member, admin, a
     archive = result_archive.for_project(db_session, project)
     assert archive.state is ResultArchiveState.NEEDS_DECISION and archive.measured_bytes == 10
     assert "1 project has more" in ops_alerts._result_archive_waiting(db_session)
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == []
     assert len(names(store, f"projects/{project.id}/")) == 2
 
     with pytest.raises(NotAllowed):
@@ -293,7 +293,7 @@ def test_a_withdrawn_project_is_not_archived(db_session, member, approved) -> No
     put(store, approved, f"jobs/{job.id}/outputs/a")
 
     assert result_archive.for_project(db_session, approved) is None
-    assert compute_watch.delete_due_files(db_session, store, now=approved.files_delete_on) == [approved.id]
+    assert compute_watch.delete_due_files(db_session, store, store, now=approved.files_delete_on) == [approved.id]
     assert names(store, "") == []
 
 
@@ -304,7 +304,7 @@ def test_with_the_archive_off_nothing_changes(db_session, member, approved, comp
     store = FakeObjectStore()
     put(store, project, f"jobs/{job.id}/outputs/a")
 
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == [project.id]
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == [project.id]
     assert names(store, "") == []
 
 
@@ -368,7 +368,7 @@ def test_removing_before_the_date_lets_the_files_be_deleted(db_session, member, 
     result_archive.remove(db_session, admin, archive=archive, reason="the team asked", now=NOW)
 
     assert run(db_session, store, project) == (0, [])
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == [project.id]
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == [project.id]
     assert names(store, "") == []
 
 
@@ -446,7 +446,7 @@ def test_keeping_only_final_runs_never_archives_nothing(db_session, member, admi
 
     assert run(db_session, store, project, cap=1) == (0, [])
     assert archive.state is ResultArchiveState.NEEDS_DECISION
-    assert compute_watch.delete_due_files(db_session, store, now=project.files_delete_on) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == []
 
 
 def test_switching_it_off_keeps_the_code_already_promised(db_session, member, approved, complete, monkeypatch) -> None:

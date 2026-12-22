@@ -340,6 +340,37 @@ def test_list_and_abort_multipart_uploads(clients) -> None:
     assert [(u.key, u.upload_id, u.initiated) for u in uploads] == [("projects/a/old", "u1", None)]
 
 
+def test_an_upload_that_is_gone_already_counts_as_aborted(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public)
+    with Stubber(internal) as stub:
+        stub.add_client_error("abort_multipart_upload", "NoSuchUpload", http_status_code=404)
+        store.abort_multipart_upload("k", upload_id="u")
+        stub.add_client_error("abort_multipart_upload", "NoSuchBucket", http_status_code=404)
+        with pytest.raises(StorageUnavailableError):
+            store.abort_multipart_upload("k", upload_id="u")
+
+
+def test_the_quick_store_gives_up_soon_and_changes_no_other_call() -> None:
+    settings = Settings(
+        s3_endpoint_url="http://internal-storage:8333",
+        s3_public_endpoint_url="http://localhost:8333",
+        s3_access_key_id="a",
+        s3_secret_access_key="b",
+    )
+    store = S3ObjectStore(settings, bucket="krater-compute")
+    before = store._internal.meta.config
+
+    quick = store.quick()
+
+    config = quick._internal.meta.config
+    assert (config.connect_timeout, config.read_timeout) == (3, 15)
+    assert config.retries["total_max_attempts"] == 2
+    assert (config.signature_version, config.s3["addressing_style"]) == ("s3v4", "path")
+    assert quick._bucket == "krater-compute" and quick._internal.meta.endpoint_url == settings.s3_endpoint_url
+    assert store._internal.meta.config is before and before.read_timeout == 60
+
+
 def test_a_connection_failure_is_a_storage_error(clients, monkeypatch) -> None:
     settings, internal, public = clients
     store = S3ObjectStore(settings, internal_client=internal, public_client=public)

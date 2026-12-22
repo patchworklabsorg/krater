@@ -172,6 +172,47 @@ def test_compute_storage_cleanup_is_hourly_and_only_with_vast(monkeypatch) -> No
         mock_cleanup.abort_abandoned_uploads.assert_not_called()
 
 
+def test_the_storage_cleanup_never_overlaps_itself() -> None:
+    from krater.worker.app import STORAGE_CLEANUP_LOCK, compute_storage_cleanup
+
+    assert compute_storage_cleanup.lock == compute_storage_cleanup.queueing_lock == STORAGE_CLEANUP_LOCK
+
+
+def test_unused_images_go_with_compute_off_and_an_error_still_leaves_the_storage_counted(monkeypatch) -> None:
+    from krater.compute.image_cleanup import Deleted
+    from krater.storage import StorageUnavailableError
+    from krater.worker.app import compute_storage_cleanup
+
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    broken = StorageUnavailableError("could not delete")
+    with (
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app.get_compute_store") as compute,
+        patch("krater.worker.app.get_job_image_store") as images,
+        patch("krater.worker.app.compute_watch") as watch,
+        patch("krater.worker.app.image_cleanup.delete_unused") as delete_unused,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        delete_unused.return_value = Deleted(objects=1)
+        compute_storage_cleanup.func(timestamp=1_791_700_000)
+        report.assert_not_called()
+        # The images' own store, when they have one.
+        assert watch.delete_due_files.call_args.args[1:] == (compute.return_value, images.return_value)
+        assert delete_unused.call_args.args[1] is images.return_value
+        assert watch.record_storage.call_args.args[3] is images.return_value
+        assert watch.record_storage.call_args.kwargs["job_images_apart"] is False
+
+        delete_unused.return_value = Deleted(error=broken)
+        compute_storage_cleanup.func(timestamp=1_791_700_000)
+        assert (watch.record_storage.call_count, report.call_count) == (2, 1)
+
+        delete_unused.return_value = Deleted()
+        watch.delete_due_files.side_effect = broken
+        compute_storage_cleanup.func(timestamp=1_791_700_000)
+    assert (delete_unused.call_count, watch.record_storage.call_count, report.call_count) == (3, 3, 2)
+    assert report.call_args.args[0] == "compute_storage_cleanup"
+
+
 def test_compute_reconcile_skips_a_provider_that_reports_no_charges(monkeypatch) -> None:
     from krater import providers
     from krater.worker.app import compute_reconcile

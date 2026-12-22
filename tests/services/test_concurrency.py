@@ -10,14 +10,21 @@ and cleans them up itself in a `finally` block. Adapted from the reviewer's `rac
 from __future__ import annotations
 
 import threading
+import time
 import uuid
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from krater.models import (
+    AuditEvent,
     BudgetEntry,
+    ComputeEvent,
+    ComputeJob,
+    ComputeJobState,
+    ImageImport,
     Project,
     ProjectRevision,
     ProjectStatus,
@@ -27,10 +34,13 @@ from krater.models import (
     ReviewSource,
     User,
 )
-from krater.services import projects
+from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
+from krater.services import compute_watch, projects
 from krater.services.actor import Actor
 from krater.services.errors import DomainError
+from krater.storage.fake import FakeObjectStore
 from tests.factories import new_project
+from tests.services.test_compute_watch import _job
 
 _MEMBER = frozenset({"ganymede:member"})
 _REVIEWER = frozenset({"ganymede:member", "ganymede:reviewer"})
@@ -136,3 +146,76 @@ def test_two_concurrent_approvals_do_not_double_apply_the_budget(engine: Engine,
             assert len(reviews) == 1
     finally:
         _cleanup(engine, project_id=project_id, user_ids=user_ids)
+
+
+def test_deleting_a_finished_projects_images_does_not_deadlock_with_an_import_that_ends(engine: Engine) -> None:
+    """The import holds its image's lock when it updates the jobs that wait for it (`image_import.run_one`). The
+    deletion cancels those jobs and then takes the image's lock, so it may not hold both."""
+    now = datetime.now(UTC)
+    with Session(engine) as setup:
+        user = _make_user(setup, "del")
+        project = Project(submitter_id=user.id, title="Race", status=ProjectStatus.COMPLETED, files_delete_on=now)
+        setup.add(project)
+        setup.flush()
+        image = ImageImport(
+            project_id=project.id,
+            source_digest="sha256:" + "d" * 64,
+            source_image="a/b:1",
+            state=IMPORT_PENDING,
+            attempts=1,
+            created_at=now,
+        )
+        setup.add(image)
+        setup.flush()
+        job = _job(setup, project, Actor(user, _MEMBER))
+        job.state, job.image_import_id = ComputeJobState.QUEUED, image.id
+        setup.commit()
+        project_id, image_id, job_id, user_id = project.id, image.id, job.id, user.id
+
+    outcome: list[object] = []
+
+    def delete() -> None:
+        store = FakeObjectStore()
+        with Session(engine, autoflush=False, expire_on_commit=False) as session:
+            try:
+                outcome.append(compute_watch.delete_due_files(session, store, store, now=now))
+            except sa.exc.OperationalError as exc:
+                outcome.append(exc)
+
+    deletion = threading.Thread(target=delete)
+    try:
+        with Session(engine) as importer:
+            importer.get(ImageImport, image_id, with_for_update=True)
+            deletion.start()
+            _wait_for_a_blocked_query(engine)
+            importer.execute(sa.update(ComputeJob).where(ComputeJob.id == job_id).values(queued_at=now))
+            importer.commit()
+        deletion.join(timeout=30)
+
+        assert outcome == [[project_id]]
+        with Session(engine) as check:
+            assert check.get(ComputeJob, job_id).state is ComputeJobState.CANCELLED
+            assert check.get(ImageImport, image_id).state == IMPORT_FAILED
+    finally:
+        deletion.join(timeout=30)
+        with Session(engine) as session:
+            session.execute(sa.delete(AuditEvent).where(AuditEvent.project_id == project_id))
+            session.execute(sa.delete(ComputeEvent).where(ComputeEvent.job_id == job_id))
+            session.execute(sa.delete(ComputeJob).where(ComputeJob.id == job_id))
+            session.execute(sa.delete(ImageImport).where(ImageImport.id == image_id))
+            session.commit()
+        _cleanup(engine, project_id=project_id, user_ids=[user_id])
+
+
+def _wait_for_a_blocked_query(engine: Engine) -> None:
+    """Until another connection to this database waits for a lock."""
+    waiting = sa.text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        with engine.connect() as connection:
+            if connection.scalar(waiting):
+                return
+        time.sleep(0.02)
+    raise AssertionError("the deletion never waited for the import")

@@ -28,8 +28,9 @@ class ProviderAccount(Base):
 
 class StorageUsage(Base):
     """Bytes stored for one scope as of the worker's last count (`krater.services.compute_watch.record_storage`):
-    `project:<id>` for a project's checkpoints and outputs, `compute-other` for compute keys of no project, and
-    `images` for the gallery's and proposals' images, which share the store."""
+    `project:<id>` for a project's checkpoints and outputs, `job-images:<id>` for the images its jobs run from,
+    `compute-other` for compute keys of no project, and `images` for the gallery's and proposals' images, which share
+    the store."""
 
     __tablename__ = "storage_usage"
 

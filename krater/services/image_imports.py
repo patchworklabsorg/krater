@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from krater.compute import image_import
 from krater.config import get_settings
 from krater.models import ComputeJob, ComputeJobState, ImageImport, Project
-from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY, IMPORT_STATES
+from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY, IMPORT_STATES
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound
@@ -23,11 +23,19 @@ from krater.services.launch_rules import LAUNCHABLE_STATUSES
 AUDIT_RETRIED = "image_import_retried"
 #: The most imports the page lists.
 SHOWN = 200
+#: What the page shows for an import that is "failed" only because its finished project's files were deleted.
+IMPORT_DELETED = "deleted"
+_STATE = sa.case(
+    (sa.and_(ImageImport.state == IMPORT_FAILED, ImageImport.error == FILES_DELETED), IMPORT_DELETED),
+    else_=ImageImport.state,
+)
 
 
 @dataclass(frozen=True)
 class ImportRow:
     row: ImageImport
+    #: The row's state, or `IMPORT_DELETED`.
+    state: str
     project: Project
     #: The queued jobs that can't start until this import is ready.
     waiting: list[ComputeJob]
@@ -43,21 +51,22 @@ def _require_admin(actor: Actor) -> None:
 def counts(session: Session, actor: Actor) -> dict[str, int]:
     """How many imports there are in each state."""
     _require_admin(actor)
-    found = dict(session.execute(sa.select(ImageImport.state, sa.func.count()).group_by(ImageImport.state)).all())
-    return {state: found.get(state, 0) for state in IMPORT_STATES}
+    state = _STATE.label("shown_state")
+    found = dict(session.execute(sa.select(state, sa.func.count()).group_by(state)).all())
+    return {each: found.get(each, 0) for each in (*IMPORT_STATES, IMPORT_DELETED)}
 
 
 def list_imports(session: Session, actor: Actor, *, state: str | None = None, limit: int = SHOWN) -> list[ImportRow]:
-    """The imports, or those in `state`: failed ones first, then those being built, then the ready ones, each newest
-    first."""
+    """The imports, or those in `state`: failed ones first, then those being built, the ready ones and the
+    deleted ones, each newest first."""
     _require_admin(actor)
-    order = sa.case({IMPORT_FAILED: 0, IMPORT_PENDING: 1, IMPORT_READY: 2}, value=ImageImport.state)
-    stmt = sa.select(ImageImport, Project).join(Project, Project.id == ImageImport.project_id)
+    order = sa.case({IMPORT_FAILED: 0, IMPORT_PENDING: 1, IMPORT_READY: 2}, value=_STATE, else_=3)
+    stmt = sa.select(ImageImport, _STATE, Project).join(Project, Project.id == ImageImport.project_id)
     if state is not None:
-        stmt = stmt.where(ImageImport.state == state)
+        stmt = stmt.where(state == _STATE)
     found = session.execute(stmt.order_by(order, ImageImport.created_at.desc(), ImageImport.id).limit(limit)).all()
     waiting: dict[uuid.UUID, list[ComputeJob]] = {}
-    unready = [row.id for row, _ in found if not row.ready]
+    unready = [row.id for row, _, _ in found if not row.ready]
     if unready:
         for job in session.scalars(
             sa.select(ComputeJob)
@@ -66,8 +75,14 @@ def list_imports(session: Session, actor: Actor, *, state: str | None = None, li
         ):
             waiting.setdefault(job.image_import_id, []).append(job)
     return [
-        ImportRow(row=row, project=project, waiting=waiting.get(row.id, []), refusal=_refusal(row, project))
-        for row, project in found
+        ImportRow(
+            row=row,
+            state=shown,
+            project=project,
+            waiting=waiting.get(row.id, []),
+            refusal=_refusal(row, project),
+        )
+        for row, shown, project in found
     ]
 
 

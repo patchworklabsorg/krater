@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 
 from krater.compute.image_room import NoRoom, Room, TooBig, room_for
 from krater.config import Settings
-from krater.models import ComputeJob, ComputeJobState, ImageCopy, ImageImport
+from krater.models import ComputeJob, ComputeJobState, ImageCopy, ImageImport, Project
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import Registry, RegistryError, parse_reference
@@ -99,10 +99,21 @@ def project_prefix(project_id: uuid.UUID) -> str:
     return f"{IMAGES_PREFIX}{hashlib.sha256(b'krater images ' + project_id.bytes).hexdigest()[:32]}/"
 
 
+def project_finder(session: Session) -> Callable[[str], uuid.UUID | None]:
+    """Which project a stored key under `images/` belongs to: the prefix is a hash, so it can't be read from the key."""
+    owners = {project_prefix(project_id): project_id for project_id in session.scalars(sa.select(Project.id))}
+    return lambda key: owners.get("/".join(key.split("/")[:2]) + "/")
+
+
+def sif_folder(project_id: uuid.UUID, digest: str) -> str:
+    """Where the SIFs built from `digest` are, whichever try built them."""
+    return f"{project_prefix(project_id)}{digest.removeprefix('sha256:')}/"
+
+
 def sif_key(project_id: uuid.UUID, digest: str, sif_sha256: str) -> str:
     """Named by its own checksum too: two builds of one image differ, and a later one never replaces the file that a
     ready import's `sif_sha256` describes."""
-    return f"{project_prefix(project_id)}{digest.removeprefix('sha256:')}/{sif_sha256}.sif"
+    return f"{sif_folder(project_id, digest)}{sif_sha256}.sif"
 
 
 def request(session: Session, project_id: uuid.UUID, image: str, digest: str, *, now: datetime) -> ImageImport:

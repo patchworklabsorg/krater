@@ -360,6 +360,7 @@ def compute_overview_page(
     in_period = compute_halt.spend_since(db_session, _period_start(chosen, now))
     all_time = compute_halt.spend_since(db_session, None)
     storage = compute_watch.storage_by_project(db_session)
+    job_images = compute_watch.job_images_by_project(db_session)
     machines = dict(
         db_session.execute(
             sa.select(ComputeJob.project_id, sa.func.count())
@@ -402,6 +403,7 @@ def compute_overview_page(
                 "max_machines": policy.max_machines,
                 "queued": queued.get(project.id, 0),
                 "storage_bytes": storage.get(project.id, 0),
+                "job_image_bytes": job_images.get(project.id, 0),
                 "quota_bytes": policy.storage_quota_gb * 1024**3,
                 "check": latest_checks.get(project.id),
             }
@@ -425,6 +427,7 @@ def compute_overview_page(
             "credit_alert_cents": compute_settings.org_limits(db_session).credit_alert_cents,
             "stored_bytes": stored,
             "image_bytes": images,
+            "job_images_apart": bool(settings.compute_image_s3_endpoint_url),
             "counted_at": counted_at,
             "capacity_bytes": settings.compute_store_capacity_gb * 1024**3,
             "store_alert_percent": compute_watch.STORE_ALERT_PERCENT,

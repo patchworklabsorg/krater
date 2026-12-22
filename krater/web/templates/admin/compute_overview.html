@@ -90,7 +90,10 @@
               <td class="num">{{ row.remaining_cents | dollars }}<div class="muted">of {{ row.ceiling_cents | dollars }}</div></td>
               <td class="num">{{ row.machines }}<div class="muted">limit {{ row.max_machines }}</div></td>
               <td class="num">{{ row.queued }}</td>
-              <td class="num">{{ row.storage_bytes | filesize }}<div class="muted">of {{ row.quota_bytes | filesize }}</div></td>
+              <td class="num">
+                {{ (row.storage_bytes - row.job_image_bytes) | filesize }}<div class="muted">of {{ row.quota_bytes | filesize }}</div>
+                {% if row.job_image_bytes %}<div class="muted">+ {{ row.job_image_bytes | filesize }} of job images</div>{% endif %}
+              </td>
               <td>
                 {% if row.check %}
                   Krater ${{ "%.2f" | format(row.check.estimate_microusd / 1000000) }},
@@ -130,8 +133,12 @@
   {% if counted_at %}
     <p>
       {{ stored_bytes | filesize }} stored as of {{ counted_at.strftime("%Y-%m-%d %H:%M UTC") }}, counted every hour:
-      checkpoints, outputs, logs and workspaces by project, plus {{ image_bytes | filesize }} of proposal and gallery
+      checkpoints, outputs, logs and workspaces by project,{% if not job_images_apart %} the images Krater keeps for its
+      jobs, which don't count against its quota,{% endif %} plus {{ image_bytes | filesize }} of proposal and gallery
       images, which share the store.
+      {% if job_images_apart %}
+        The images Krater keeps for jobs are in a store of their own, and not in this number.
+      {% endif %}
       {% if capacity_bytes %}
         The store holds {{ capacity_bytes | filesize }}; admins are alerted at {{ store_alert_percent }}%.
       {% else %}
