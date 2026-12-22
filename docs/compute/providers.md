@@ -169,6 +169,7 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   `price_changed`); over the job's max it destroys with `PRICE_OVER_MAX` and requeues.
 - **`ProviderInfo.machine_is_host`** (true for Vast): a cloud's machine id is a size in a region, not one host, so
   with it false the scheduler bans no machine for host failures; the short "can't rent this now" window still applies.
+  Each rental in a row that never started then counts towards `MAX_HOST_FAILURES`, rather than each different host.
 - **Funding (2026-11-26).** `ProviderInfo.funding` is `cash` (Vast), `credits` or `free`. Snapshots keep the cash
   part (`spend_snapshots.cash_spend_cents`, null when it is the whole), and Quilt hears only that
   (docs/quilt-integration.md); an unregistered provider's rows count as cash. A `free` provider's offers are priced

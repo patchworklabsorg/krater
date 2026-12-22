@@ -1174,16 +1174,20 @@ class Scheduler:
 
     def _failures(self, job: ComputeJob, row: ComputeInstance) -> int:
         """How many machines, `row` among them, never started `job`'s container or Krater's runner in it
-        (`MAX_HOST_FAILURES`). Where a machine id names no host, `_failed_machines` is empty and each rental counts."""
+        (`MAX_HOST_FAILURES`). Where a machine id names no host, `_failed_machines` is empty: then each rental counts,
+        in a row, so a machine whose runner did start (it may fail to start again) isn't one and starts the count
+        anew."""
         if self.provider.machine_is_host:
             return len(self._failed_machines(job) | {row.provider_machine_id or row.provider_instance_id or ""})
+        rentals = sa.and_(self._ours(), ComputeInstance.job_id == job.id)
+        started = sa.select(sa.func.max(ComputeInstance.attempt)).where(rentals, ComputeInstance.runner_starts > 0)
         earlier = sa.select(sa.func.count()).where(
-            self._ours(),
-            ComputeInstance.job_id == job.id,
+            rentals,
             ComputeInstance.destroy_reason.in_([HOST_FAILED, RUNNER_NOT_STARTED]),
+            ComputeInstance.attempt > (self.session.scalar(started) or 0),
             ComputeInstance.id != row.id,
         )
-        return self.session.scalar(earlier) + 1
+        return self.session.scalar(earlier) + (row.runner_starts == 0)
 
     def _bad_machines(self) -> set[str]:
         """The machines that failed any job in the last BAD_HOST_WINDOW: no job is rented onto them. Without this, each

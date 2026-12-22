@@ -240,6 +240,36 @@ def test_a_cloud_size_that_failed_isnt_banned(db_session, member, project, clien
     assert _instance(db_session, second).provider_offer_id == "c-1"
 
 
+@pytest.fixture
+def lambda_job(db_session, member, project, client, monkeypatch):  # noqa: F811
+    """A job on Lambda, its cloud, and `run(first, last, status)`: a pass each minute, with each new machine getting
+    `status`."""
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "lambda"])
+    settings = RUN_SETTINGS.model_copy(update={"compute_providers": ["vast", "lambda"]})
+    lambda_cloud = FakeLambda()
+    price = {"target_microusd": 5_000_000, "max_microusd": 5_000_000}
+    job = _submit(db_session, member, project, provider="lambda", gpu_names=("A10",), interruptible=False, **price)
+
+    def run(first: int, last: int, status: str = "active") -> None:
+        for minute in range(first, last):
+            scheduler.run_all(
+                db_session,
+                settings,
+                now=NOW + timedelta(minutes=minute),
+                runner_sha256=RUNNER_SHA,
+                weave_client=current_weave[0],
+                clients={"vast": client, "lambda": lambda_cloud.client()},
+            )
+            for machine in lambda_cloud.instances.values():
+                if machine.status == "booting":
+                    machine.status = status
+            lambda_cloud.settle()
+        db_session.refresh(job)
+
+    return job, lambda_cloud, run
+
+
 @pytest.mark.parametrize(
     ("status", "reason", "says"),
     [
@@ -247,32 +277,32 @@ def test_a_cloud_size_that_failed_isnt_banned(db_session, member, project, clien
         ("unhealthy", scheduler.HOST_FAILED, "couldn't start the container"),
     ],
 )
-def test_a_job_that_never_starts_on_lambda_fails_after_three_machines(
-    db_session, member, project, client, monkeypatch, status, reason, says
-) -> None:  # noqa: F811
-    monkeypatch.setattr(get_settings(), "compute_mode", "off")
-    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "lambda"])
-    settings = RUN_SETTINGS.model_copy(update={"compute_providers": ["vast", "lambda"]})
-    cloud = FakeLambda()
-    price = {"target_microusd": 5_000_000, "max_microusd": 5_000_000}
-    job = _submit(db_session, member, project, provider="lambda", gpu_names=("A10",), interruptible=False, **price)
-    for minute in range(120):  # time for more machines than it may have
-        scheduler.run_all(
-            db_session,
-            settings,
-            now=NOW + timedelta(minutes=minute),
-            runner_sha256=RUNNER_SHA,
-            weave_client=current_weave[0],
-            clients={"vast": client, "lambda": cloud.client()},
-        )
-        for machine in cloud.instances.values():
-            if machine.status == "booting":
-                machine.status = status
-        cloud.settle()
-
-    db_session.refresh(job)
+def test_a_job_that_never_starts_on_lambda_fails_after_three_machines(lambda_job, status, reason, says) -> None:
+    job, _, run = lambda_job
+    run(0, 120, status)  # time for more machines than it may have
     assert [row.destroy_reason for row in job.instances] == [reason] * scheduler.MAX_HOST_FAILURES
     assert job.state is ComputeJobState.FAILED and says in job.state_reason
+
+
+def test_a_lambda_machine_whose_runner_started_isnt_one_that_never_did(db_session, lambda_job) -> None:
+    job, lambda_cloud, run = lambda_job
+    minute = 0
+    while len(job.instances) < 3 or job.instances[-1].state is not ComputeInstanceState.RUNNING:
+        run(minute, minute + 1)
+        minute += 1
+    assert [row.destroy_reason for row in job.instances[:2]] == [scheduler.RUNNER_NOT_STARTED] * 2
+    trained = job.instances[-1]
+    trained.runner_starts = 1
+    trained.runner_started_at = trained.last_heartbeat_at = NOW + timedelta(minutes=minute)
+    db_session.commit()
+
+    lambda_cloud.set_status(trained.provider_instance_id, "booting")  # Lambda restarts it, and its runner stays silent
+    run(minute, minute + 13)
+    assert trained.destroy_reason == scheduler.RUNNER_NOT_STARTED
+    assert job.state in (ComputeJobState.QUEUED, ComputeJobState.STARTING, ComputeJobState.RUNNING)
+
+    run(minute + 13, minute + 120)  # and three more in a row that never start end it
+    assert len(job.instances) == 3 + scheduler.MAX_HOST_FAILURES and job.state is ComputeJobState.FAILED
 
 
 def test_on_vast_one_host_still_counts_once(db_session, member, project, client, fake, cloud) -> None:  # noqa: F811
