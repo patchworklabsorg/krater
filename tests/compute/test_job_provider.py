@@ -122,6 +122,17 @@ def test_capability_messages_name_the_jobs_provider(db_session, member, project,
     )
 
 
+def test_a_provider_that_runs_only_sif_files_takes_no_job_yet(db_session, member, project, two, monkeypatch) -> None:  # noqa: F811
+    cloud = providers.registered()["cloud"]
+    monkeypatch.setitem(providers._REGISTRY, "cloud", dataclasses.replace(cloud, runs_sif=True))
+    with pytest.raises(ValidationFailed) as refused:
+        _submit(db_session, member, project, provider="cloud", on_outbid=_move())
+    assert refused.value.errors["provider"] == "Test Cloud runs only Apptainer images, and Krater can't build them yet."
+    # Vast runs the Docker image.
+    assert not providers.registered()["vast"].runs_sif
+    assert _submit(db_session, member, project, provider="vast").provider == "vast"
+
+
 def test_a_project_limited_to_one_provider(db_session, admin, member, project, two) -> None:  # noqa: F811
     provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="Vast only for now")
 
