@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DataError, SQLAlchemyError
 from sqlalchemy.orm import object_session
@@ -22,6 +23,8 @@ from starlette.staticfiles import StaticFiles
 
 from krater.config import get_settings
 from krater.services.errors import NotAllowed, NotFound
+from krater.storage import StorageError
+from krater.web.body_limit import BodyLimitMiddleware
 from krater.web.logging_config import configure_logging, request_id_var
 from krater.web.rate_limit import RateLimitMiddleware
 from krater.web.request_id import RESPONSE_HEADER as REQUEST_ID_HEADER
@@ -73,7 +76,12 @@ class RevalidatedStaticFiles(StaticFiles):
 
 
 SESSION_COOKIE_NAME = "krater_session"
-_HTML_ERROR_PAGES = {403: "errors/403.html", 404: "errors/404.html", 503: "errors/503.html"}
+_HTML_ERROR_PAGES = {
+    403: "errors/403.html",
+    404: "errors/404.html",
+    413: "errors/400.html",
+    503: "errors/503.html",
+}
 
 
 def _recover_session(request: Request) -> None:
@@ -88,6 +96,8 @@ def _recover_session(request: Request) -> None:
             request.state.nav_user = None  # the database is gone: a page without the admin links
 
 
+_STORAGE_DOWN = "Krater's file storage didn't answer. Try again in a minute."
+_UNREADABLE = "Krater couldn't read part of what you sent."
 _UNSTORABLE = "Something you sent can't be saved: a number that's far too large, or a hidden character in some text."
 
 
@@ -146,7 +156,9 @@ def create_app() -> FastAPI:
     #    keys general POSTs by signed-in user id when there is one) ever needs it.
     #  - `SecurityHeadersMiddleware` stamps every response, including a 429 from the rate limiter below
     #    it or a 403/404/500 from the exception handlers further in.
-    #  - `RateLimitMiddleware` innermost, closest to the actual routes.
+    #  - `RateLimitMiddleware` close to the actual routes.
+    #  - `BodyLimitMiddleware` innermost: it raises where a route reads the body, inside the exception handlers.
+    app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(RateLimitMiddleware, settings=settings)
     app.add_middleware(SecurityHeadersMiddleware, settings=settings)
     app.add_middleware(
@@ -219,6 +231,29 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": exc.message}, status_code=404)
         return templates.TemplateResponse(request, "errors/404.html", status_code=404)
 
+    # Most routes answer this themselves, with the page still up; this is for a click that needs storage and nothing
+    # else, such as a file's download link.
+    @app.exception_handler(StorageError)
+    def _handle_storage_down(request: Request, exc: StorageError):
+        logger.warning("storage failed %s %s: %s", request.method, request.url.path, exc)
+        if "text/html" in request.headers.get("accept", "") and not _is_api(request):
+            return templates.TemplateResponse(request, "errors/503.html", {"message": _STORAGE_DOWN}, status_code=503)
+        return JSONResponse({"error": _STORAGE_DOWN}, status_code=503)
+
+    # FastAPI answers a parameter it can't read (a mangled link's id, a number that isn't one) with a list of its own
+    # terms, in JSON.
+    @app.exception_handler(RequestValidationError)
+    async def _handle_unreadable_request(request: Request, exc: RequestValidationError):
+        in_path = any(error["loc"][:1] == ("path",) for error in exc.errors())
+        if _is_api(request):
+            message = "There's no such thing: check the id." if in_path else _UNREADABLE
+            return JSONResponse({"error": message}, status_code=404 if in_path else 422)
+        if "text/html" not in request.headers.get("accept", ""):
+            return await request_validation_exception_handler(request, exc)
+        if in_path:
+            return templates.TemplateResponse(request, "errors/404.html", status_code=404)
+        return templates.TemplateResponse(request, "errors/400.html", {"reason": _UNREADABLE}, status_code=400)
+
     # Unknown URLs and the auth dependencies' 403s are plain `HTTPException`s, which FastAPI renders as
     # JSON. Browsers get the site's error pages instead; API callers (runners on rented machines, Slack,
     # the estimator's fetch) don't ask for HTML, so they keep the JSON body.
@@ -230,7 +265,7 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(
                 request,
                 _HTML_ERROR_PAGES[exc.status_code],
-                {"reason": exc.detail},
+                {"reason": exc.detail, "status": exc.status_code},
                 status_code=exc.status_code,
                 headers=exc.headers,
             )

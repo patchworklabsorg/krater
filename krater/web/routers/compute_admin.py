@@ -651,7 +651,7 @@ def update_provider_settings(
             raw = posted["max_concurrent"]
             if not raw:
                 concurrent = None
-            elif raw.isdigit():
+            elif raw.isdecimal():
                 concurrent = int(raw)
             else:
                 raise ValidationFailed({"max_concurrent": "Enter a whole number, or leave it blank for none."})

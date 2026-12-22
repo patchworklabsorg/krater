@@ -181,3 +181,21 @@ def test_an_unexpected_error_in_the_api_is_json_with_a_reference(client: TestCli
     assert response.status_code == 500
     assert response.headers["X-Request-ID"] in response.json()["error"]
     assert "boom" not in response.text
+
+
+def test_a_mangled_link_is_a_not_found_page_not_json(client: TestClient, login_as) -> None:
+    from tests.conftest import MEMBER_SUB
+
+    login_as(MEMBER_SUB)
+
+    response = client.get("/projects/not-an-id", headers={"accept": "text/html"})
+
+    assert response.status_code == 404
+    assert "There&#39;s nothing here" in response.text or "There's nothing here" in response.text
+
+
+def test_a_parameter_that_cannot_be_read_gets_a_page_too(client: TestClient) -> None:
+    response = client.get("/pricing/history?days=soon", headers={"accept": "text/html"})
+
+    assert response.status_code == 400
+    assert "read part of what you sent" in response.text

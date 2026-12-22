@@ -25,6 +25,7 @@ from krater.models import (
 from krater.registry import FakeRegistry, get_registry
 from krater.services import compute_jobs
 from krater.services.compute_jobs import JobSpec
+from krater.storage.errors import StorageUnavailableError
 from krater.weave import StubWeaveClient
 from krater.web.charts import PricePoint, price_chart_svg
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
@@ -140,11 +141,10 @@ def test_compute_is_held_until_the_team_is_verified(
         follow_redirects=False,
     )
 
-    assert response.status_code == 303
+    assert response.status_code == 409  # the form comes back filled in, saying why
     assert db_session.scalars(sa.select(ComputeJob).where(ComputeJob.project_id == project.id)).first() is None
-    assert (
-        "compute is held until every team member is cleared in Weave" in client.get(response.headers["location"]).text
-    )
+    assert "compute is held until every team member is cleared in Weave" in response.text
+    assert "python train.py" in response.text
     weave_stub.set_verification_status(MEMBER_SUB, "verified")
     assert "guardian-banner" not in client.get(f"/projects/{project.id}/compute/new").text
 
@@ -1015,3 +1015,28 @@ def test_optional_settings_are_folded_until_one_is_used(client: TestClient, logi
 def test_the_project_page_points_at_compute_only_once_approved(client: TestClient, login_as, submitted_project) -> None:
     project = submitted_project(login_as(MEMBER_SUB))
     assert f"/projects/{project.id}/compute" not in client.get(f"/projects/{project.id}").text
+
+
+@pytest.mark.parametrize("price", ["nan", "Infinity", "-1"])
+def test_a_price_that_is_no_price_is_said_on_the_field(client: TestClient, login_as, project, price: str) -> None:
+    login_as(MEMBER_SUB)
+    token = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+
+    response = client.post(f"/projects/{project.id}/compute", data={**FORM, "target": price, "csrf_token": token})
+
+    assert response.status_code == 422
+    assert "Enter a price above zero" in response.text
+
+
+def test_the_starter_job_says_so_when_storage_is_down(client: TestClient, login_as, project, monkeypatch) -> None:
+    login_as(MEMBER_SUB)
+
+    def down(*args, **kwargs):
+        raise StorageUnavailableError("no answer")
+
+    monkeypatch.setattr("krater.services.compute_inputs.ensure_starter", down)
+
+    response = client.get(f"/projects/{project.id}/compute/new?starter=true", headers={"accept": "text/html"})
+
+    assert response.status_code == 503
+    assert "file storage didn&#39;t answer" in response.text

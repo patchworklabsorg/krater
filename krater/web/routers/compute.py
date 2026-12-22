@@ -168,7 +168,7 @@ def _rate(raw: str, field: str) -> int:
         value = Decimal(raw.strip().lstrip("$"))
     except InvalidOperation:
         raise ValidationFailed({field: "Enter a price in dollars per hour, such as 0.12."}) from None
-    if not Decimal(0) < value <= Decimal(1000):
+    if not value.is_finite() or not Decimal(0) < value <= Decimal(1000):  # "nan" is a Decimal, and can't be compared
         raise ValidationFailed({field: "Enter a price above zero, in dollars per hour."})
     return usd_to_microusd(value)
 
@@ -645,9 +645,12 @@ def submit_job(
         errors = {"inputs": "Krater's storage didn't answer, so the inputs couldn't be checked. Try again in a minute."}
         return _form_page(request, db_session, project, weave_client, errors=errors, posted=posted, status_code=503)
     except InvalidState as exc:
+        # Something about the project, not a field (its budget, how many jobs it may queue): the form comes back
+        # filled in, since the same job may go through once that's sorted out.
         db_session.rollback()
-        flash(request, exc.message, "error")
-        return RedirectResponse(f"/projects/{project.id}/compute", status_code=303)
+        return _form_page(
+            request, db_session, project, weave_client, errors={"form": exc.message}, posted=posted, status_code=409
+        )
     db_session.commit()
     flash(request, "Queued. It starts when an offer at or under your price appears.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
