@@ -31,7 +31,12 @@ from krater.web.templates import templates
 router = APIRouter()
 
 #: The imports' filter, failed ones first as in the list.
-IMPORT_FILTERS = {IMPORT_FAILED: "Failed", IMPORT_PENDING: "Being built", IMPORT_READY: "Ready"}
+IMPORT_FILTERS = {
+    IMPORT_FAILED: "Failed",
+    IMPORT_PENDING: "Being built",
+    IMPORT_READY: "Ready",
+    image_imports.IMPORT_DELETED: "Deleted",
+}
 
 
 def _pinned(image: str, digest: str) -> str | None:

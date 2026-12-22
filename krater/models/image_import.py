@@ -22,6 +22,10 @@ IMPORT_PENDING = "pending"
 IMPORT_READY = "ready"
 IMPORT_FAILED = "failed"
 IMPORT_STATES = (IMPORT_PENDING, IMPORT_READY, IMPORT_FAILED)
+#: `error` of a failed `ImageImport` or `ImageCopy` that didn't fail: its project finished, and its files went with the
+#: project's (`krater.compute.image_cleanup`). Not a state of its own: the release before this one must read the row
+#: too, and make the image again for a new job.
+FILES_DELETED = "The project finished, so Krater deleted this image. A new job makes it again."
 
 
 class ImageImport(UUIDPrimaryKeyMixin, Base):
@@ -40,6 +44,7 @@ class ImageImport(UUIDPrimaryKeyMixin, Base):
     # A job on a provider that runs SIF files asked for it, so the import builds and stores a SIF. Every import today.
     needs_sif: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     # Set once ready: the SIF's key in the compute bucket, and the sha256 and size of exactly the file stored there.
+    # The key is empty again once the file is deleted.
     sif_key: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
     sif_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     sif_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)

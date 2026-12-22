@@ -259,7 +259,7 @@ stops no job that is running. It's a second SeaweedFS on Patchwork's own hardwar
 
 Images may then fill that store: the reserve is for the shared one. Any other S3 service works with the same settings.
 `KRATER_COMPUTE_IMAGE_S3_BUCKET` alone gives images their own bucket on the main storage, which still shares its space.
-Images stored before a change of store aren't moved, and nothing deletes images yet.
+Images stored before a change of store are neither moved nor deleted there: empty `images/` in the old store by hand.
 
 **When a stored image is gone.** Before it rents a machine for a ready image, the scheduler asks the storage for the
 image's file (the SIF, or the copy's first manifest), for 5 seconds at most. If the file is not there, because the store
@@ -343,10 +343,33 @@ Proof on 2026-12-21:
 - `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (4.2 GB compressed) became a 4.2 GB SIF in 17 minutes on 2 CPUs, and
   used 20.3 GB of work disk at its peak.
 
+### Deleting images
+
+A project's SIFs and copies are deleted with its other compute files, on the date it got when it finished
+(`compute_watch.delete_due_files`, `krater.compute.image_cleanup`), from whichever store holds the images. The finish
+message tells the team, and the audit event counts them (`image_objects`, `image_bytes`).
+
+- **The database goes first.** Each import and copy becomes `failed`, without its key or its list of layers and with a
+  fixed text as its `error`, and that is committed before any file is deleted. So a ready image never lacks its files,
+  and a later job makes it again. The scheduler doesn't: it makes only a ready image again whose file is gone. A stop in
+  between leaves files that no ready image uses, and the next hourly run deletes them. `/admin/images` shows such an
+  import as "Deleted".
+- **What keeps an image.** A job on it that hasn't ended. The project's other files go all the same, and it gets its
+  `files_deleted_at` only when the image is gone too, on a later run. After a storage error the next run tries again.
+- **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
+  point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
+  it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a
+  project with a copy that is still waiting, since a try may be storing files at that moment.
+
+The storage count keeps job images apart from the project's other files (`storage_usage`, scope
+`job-images:<project id>`), and they don't count against its quota: members can't delete them. Images on a storage
+service of their own aren't in the count.
+
 ### Before turning imports on
 
 - Turn digest pinning on first ([Before turning pinning on](#before-turning-pinning-on)).
-- Give images a store of their own, and set its size ([Room for images](#room-for-images)). Nothing deletes images yet.
+- Give images a store of their own, and set its size ([Room for images](#room-for-images)). An active project
+  keeps all of its images.
 - Measure the upload link and set `KRATER_COMPUTE_IMAGE_MAX_PULLS`.
 - Check the host names, and run the staging check ([Private pulls](#private-pulls)).
 - Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too.
@@ -367,7 +390,7 @@ off first:
 ### Not built yet (#132 follow-ups)
 
 Scanning each import (and blocking on fixable high or critical findings), signing, uploading a SIF instead of naming an
-image, archiving SIFs to Stash, deleting a project's images after it ends, Patchwork's base images, and the runner's
+image, archiving SIFs to Stash, Patchwork's base images, and the runner's
 host mode for SIF providers ([runner.md](runner.md#on-a-provider-that-runs-sif-files)).
 
 ## Admin review (`/admin/images`)
@@ -382,8 +405,8 @@ The same page lists the imports (`krater.services.image_imports`), failed ones f
 digest, the state, the tries, the error, the SIF's size and sha256, the times, and the queued jobs that wait for it.
 **Try again** gives a failed import all its tries again, once however often it's clicked, and writes an `AuditEvent`
 (`image_import_retried`). The worker then builds it with no job waiting for it (`image_imports.retried_at`, until the
-import is ready or fails again). The button is there only while the project can run jobs and imports are on. The jobs that failed with
-the import stay failed. The page has no download: a SIF can hold a project's private data.
+import is ready or fails again). The button is there only while the project can run jobs and imports are on. The jobs
+that failed with the import stay failed. The page has no download: a SIF can hold a project's private data.
 
 Members' images are public only: Krater has no logins for their registries, so a private image can't be inspected,
 copied, or pulled by a machine.

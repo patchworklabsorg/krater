@@ -61,10 +61,10 @@ FAULT_WINDOW = timedelta(hours=24)
 
 
 def blob_key(project_id: uuid.UUID, digest: str) -> str:
-    return f"{_blobs_prefix(project_id)}{digest.removeprefix('sha256:')}"
+    return f"{blobs_prefix(project_id)}{digest.removeprefix('sha256:')}"
 
 
-def _blobs_prefix(project_id: uuid.UUID) -> str:
+def blobs_prefix(project_id: uuid.UUID) -> str:
     return f"{image_import.project_prefix(project_id)}blobs/"
 
 
@@ -177,23 +177,31 @@ def _lock_blobs(session: Session, project_id: uuid.UUID) -> None:
     session.execute(sa.select(sa.func.pg_advisory_xact_lock(key)))
 
 
+def used_blobs(session: Session, project_id: uuid.UUID) -> set[str]:
+    """The keys that the project's ready copies use. No other copy of it becomes ready until the caller commits."""
+    _lock_blobs(session, project_id)
+    ready = sa.select(ImageCopy.manifests, ImageCopy.blobs).where(
+        ImageCopy.project_id == project_id, ImageCopy.state == IMPORT_READY
+    )
+    return {
+        blob_key(project_id, digest) for manifests, blobs in session.execute(ready) for digest in [*manifests, *blobs]
+    }
+
+
 def delete_leftovers(session: Session, store: ObjectStore) -> None:
     """Delete what copies that failed, or that no job needs any more, stored, except what a ready copy of the same
     project uses: else a few big ones would fill the images' share of the storage for every project. Such a copy has no
-    `blobs` until this is done. Commits."""
+    `blobs` until this is done. For right before a copy, to make room; `krater.compute.image_cleanup` does the rest.
+    Commits."""
     abandoned = sa.and_(
         ImageCopy.state == IMPORT_PENDING,
         ~sa.exists().where(ComputeJob.image_copy_id == ImageCopy.id, ComputeJob.state.not_in(FINISHED_JOB_STATES)),
     )
     failed = sa.select(ImageCopy).where(sa.or_(ImageCopy.state == IMPORT_FAILED, abandoned), ImageCopy.blobs.is_(None))
     for row in session.scalars(failed).all():
-        _lock_blobs(session, row.project_id)
-        ready = session.scalars(
-            sa.select(ImageCopy).where(ImageCopy.project_id == row.project_id, ImageCopy.state == IMPORT_READY)
-        ).all()
-        used = {blob_key(row.project_id, digest) for each in ready for digest in [*each.manifests, *each.blobs]}
+        used = used_blobs(session, row.project_id)
         try:
-            for item in store.list_prefix(_blobs_prefix(row.project_id)):
+            for item in store.list_prefix(blobs_prefix(row.project_id)):
                 if item.key not in used:
                     store.delete(item.key)
         except StorageError:

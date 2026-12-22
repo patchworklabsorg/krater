@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from krater.compute import image_import
 from krater.config import Settings, get_settings
 from krater.models import AuditEvent, ComputeJobState, ImageImport, ProjectStatus
-from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
+from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import FakeRegistry, ImageDetails
 from krater.services import image_imports
 from krater.services.errors import InvalidState, NotAllowed, NotFound
@@ -67,7 +67,20 @@ def test_failed_imports_come_first_then_the_newest(db_session, admin, project) -
     assert [item.refusal is None for item in listed] == [True, True, False, False]
     assert [item.row for item in image_imports.list_imports(db_session, admin, state=IMPORT_READY)] == [ready]
     assert [item.row for item in image_imports.list_imports(db_session, admin, limit=1)] == [new]
-    assert image_imports.counts(db_session, admin) == {"failed": 2, "pending": 1, "ready": 1}
+    assert image_imports.counts(db_session, admin) == {"failed": 2, "pending": 1, "ready": 1, "deleted": 0}
+
+
+def test_a_deleted_sif_is_not_a_failure(db_session, admin, project) -> None:
+    deleted = _import(db_session, project, IMPORT_FAILED, digit="1", error=FILES_DELETED, at=NOW + timedelta(hours=1))
+    ready = _import(db_session, project, IMPORT_READY, digit="2")
+    failed = _failed(db_session, project, digit="3")
+
+    listed = image_imports.list_imports(db_session, admin)
+
+    assert [(item.row, item.state) for item in listed] == [(failed, "failed"), (ready, "ready"), (deleted, "deleted")]
+    assert [item.row for item in image_imports.list_imports(db_session, admin, state="failed")] == [failed]
+    assert [item.row for item in image_imports.list_imports(db_session, admin, state="deleted")] == [deleted]
+    assert image_imports.counts(db_session, admin) == {"failed": 1, "pending": 0, "ready": 1, "deleted": 1}
 
 
 def test_an_import_names_the_queued_jobs_that_wait_for_it(db_session, admin, member, project) -> None:

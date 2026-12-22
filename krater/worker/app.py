@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, egress_guard
+from krater.compute import checkpoint_watch, egress_guard, image_cleanup
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -388,16 +388,27 @@ def _reconcile_one(provider: providers.ProviderInfo, client, settings: Settings)
 @app.task(name="compute_storage_cleanup")
 def compute_storage_cleanup(timestamp: int) -> None:
     """Hourly: delete the files of finished projects whose date has come, count what's stored per project
-    (`krater.services.compute_watch`), and, with compute on, abort unfinished multipart uploads of jobs that have
-    ended (`krater.compute.storage_cleanup`). The first two run with compute off too: finished projects keep files
-    from when it was on, and the images share the store."""
+    (`krater.services.compute_watch`), delete image files that no ready image uses (`krater.compute.image_cleanup`),
+    and, with compute on, abort unfinished multipart uploads of jobs that have ended (`krater.compute.storage_cleanup`).
+    The first three run with compute off too: finished projects keep files from when it was on, and the images share the
+    store."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
     session = get_sessionmaker()()
     try:
         store = get_compute_store()
-        deleted = compute_watch.delete_due_files(session, store, now=now)
-        if deleted:
-            logger.info("krater compute_storage_cleanup: deleted the files of %d finished projects", len(deleted))
+        images = get_job_image_store()
+        # Raised after the rest is done: with the images on a service of their own, only that one may be down.
+        failed: StorageError | None = None
+        try:
+            deleted = compute_watch.delete_due_files(session, store, images, now=now)
+            if deleted:
+                logger.info("krater compute_storage_cleanup: deleted the files of %d finished projects", len(deleted))
+        except StorageError as exc:
+            failed = exc
+        unused = image_cleanup.delete_unused(session, images)
+        failed = failed or unused.error
+        if unused.objects:
+            logger.info("krater compute_storage_cleanup: deleted %d unused image files", unused.objects)
         if providers.active(get_settings()) is not None:
             aborted = compute_storage.abort_abandoned_uploads(session, store, now=now)
             if aborted:
@@ -406,10 +417,11 @@ def compute_storage_cleanup(timestamp: int) -> None:
             if pruned:
                 logger.info("krater compute_storage_cleanup: deleted %d unused code folders", pruned)
         # Images on a service of their own take no space from this store.
-        images = get_job_image_store()
         shared = images is not store and not get_settings().compute_image_s3_endpoint_url
         compute_watch.record_storage(session, store, get_object_store(), images if shared else None, now=now)
         session.commit()
+        if failed is not None:
+            raise failed
     except StorageError as exc:
         logger.exception("krater.compute_storage_cleanup failed")
         session.rollback()

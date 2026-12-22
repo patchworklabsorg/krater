@@ -553,9 +553,9 @@ Krater keeps no backup of them, so download what you need to keep. When the quot
 jobs' uploads fail: delete workspaces you no longer need.
 
 **After the project ends** (completed or withdrawn), its checkpoints, outputs, logs and workspaces are deleted 30 days
-later by default. The exact date is posted in the project's channel when it finishes. Download everything you want to
-keep before then: `krater download <job> results/` for each job, and `krater workspaces download <project> <name>`
-for each workspace.
+later by default, and so are the images Krater built for its jobs. The exact date is posted in the project's channel
+when it finishes. Download everything you want to keep before then: `krater download <job> results/` for each job, and
+`krater workspaces download <project> <name>` for each workspace.
 
 <a id="archive"></a>
 **The result archive.** When the project's **Stored files** page and the finish message say so, Krater's admins keep a

@@ -7,6 +7,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -18,8 +19,11 @@ from krater.models import (
     ComputeJobKind,
     ComputeJobState,
     ComputeSettings,
+    ImageCopy,
+    ImageImport,
     StorageUsage,
 )
+from krater.models.image_import import IMPORT_READY
 from krater.services import compute_halt, compute_watch, ops_alerts, projects, slack_notify
 from krater.services.actor import Actor
 from krater.services.compute_jobs import AUDIT_JOB_ENDED, AUDIT_JOB_IDLE
@@ -124,10 +128,10 @@ def test_files_are_deleted_on_the_date_and_not_before(db_session: Session, membe
     _put(store, f"projects/{other.id}/jobs/k/outputs/keep.txt", 5)
     due = project.files_delete_on
 
-    assert compute_watch.delete_due_files(db_session, store, now=due - timedelta(minutes=1)) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=due - timedelta(minutes=1)) == []
     assert len(store.list_prefix(f"projects/{project.id}/")) == 2
 
-    assert compute_watch.delete_due_files(db_session, store, now=due) == [project.id]
+    assert compute_watch.delete_due_files(db_session, store, store, now=due) == [project.id]
     assert store.list_prefix(f"projects/{project.id}/") == []
     assert len(store.list_prefix(f"projects/{other.id}/")) == 1
     assert project.files_deleted_at == due
@@ -135,7 +139,7 @@ def test_files_are_deleted_on_the_date_and_not_before(db_session: Session, membe
     assert event.payload["objects"] == 2 and event.payload["bytes"] == 30
 
     # Once only.
-    assert compute_watch.delete_due_files(db_session, store, now=due + timedelta(days=1)) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=due + timedelta(days=1)) == []
 
 
 def test_a_project_that_finished_before_dates_existed_is_never_deleted(db_session: Session, member: Actor) -> None:
@@ -144,7 +148,7 @@ def test_a_project_that_finished_before_dates_existed_is_never_deleted(db_sessio
     store = FakeObjectStore()
     _put(store, f"projects/{project.id}/jobs/j/outputs/a.txt", 10)
 
-    assert compute_watch.delete_due_files(db_session, store, now=NOW + timedelta(days=3650)) == []
+    assert compute_watch.delete_due_files(db_session, store, store, now=NOW + timedelta(days=3650)) == []
     assert len(store.list_prefix(f"projects/{project.id}/")) == 1
 
 
@@ -162,6 +166,29 @@ def test_the_finish_notice_gives_the_file_deletion_date_when_the_project_ran_com
     due = project.files_delete_on
     assert f"deletes the project's checkpoints and outputs on {due:%B} {due.day}, {due:%Y}" in message["text"]
     assert "krater download" in message["text"]
+    assert "images it built" not in message["text"]
+
+
+@pytest.mark.parametrize("model", [ImageImport, ImageCopy])
+def test_the_finish_notice_says_the_built_images_go_too(db_session: Session, member: Actor, model) -> None:
+    project = _withdrawn(db_session, member)
+    _job(db_session, project, member)
+    db_session.add(
+        model(
+            project_id=project.id,
+            source_digest="sha256:" + "d" * 64,
+            source_image="ghcr.io/a/b:1",
+            state=IMPORT_READY,
+            created_at=NOW,
+        )
+    )
+    slack_client = FakeSlackClient()
+    project.slack_channel_id = slack_client.create_channel("ganymede-rover")
+
+    slack_notify.announce_archive(db_session, slack_client, project=project)
+
+    (message,) = slack_client.messages.values()
+    assert "The images it built for the project's jobs go too." in message["text"]
 
 
 def test_the_finish_notice_says_nothing_about_files_without_compute(db_session: Session, member: Actor) -> None:
