@@ -65,8 +65,8 @@ TOOL_TIMEOUT_SECONDS = 3 * 60 * 60
 DISK_CHECK_SECONDS = 2.0
 #: How much of a tool's error output an import keeps.
 ERROR_CHARS = 500
-#: The work folders of an import: its SIF, what the tool unpacks, and a layer that is being copied.
-WORK_PREFIXES = ("krater-sif-", "krater-apptainer-", "krater-copy-")
+#: The work folders of an import: its SIF, what the tool unpacks, a layer that is being copied, and a scan's files.
+WORK_PREFIXES = ("krater-sif-", "krater-apptainer-", "krater-copy-", "krater-scan-")
 #: The file in the work folder that a run holds locked (`work_folder`).
 WORK_LOCK = ".krater-lock"
 #: What a tool sees of the worker's environment, which holds its secrets.
@@ -423,12 +423,17 @@ def _clear_leftovers(work_dir: str) -> None:
 
 
 def tool_versions() -> list[str]:
-    """What builds a SIF here. `mksquashfs` and `proot` come with `apptainer`."""
+    """What builds a SIF here, and scans images. `mksquashfs` and `proot` come with `apptainer`."""
     said = []
-    for command in (["apptainer", "--version"], ["/usr/libexec/apptainer/bin/mksquashfs", "-version"]):
+    for command in (
+        ["apptainer", "--version"],
+        ["/usr/libexec/apptainer/bin/mksquashfs", "-version"],
+        ["trivy", "--version"],
+    ):
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
-            said.append((done.stdout or done.stderr).strip().splitlines()[0])
+            line = (done.stdout or done.stderr).strip().splitlines()[0]
+            said.append(line.replace("Version:", "trivy"))
         except (OSError, subprocess.TimeoutExpired, IndexError):
             said.append(f"no {os.path.basename(command[0])}")
     return said
@@ -454,17 +459,21 @@ class ApptainerBuilder:
 
     def build_sif(self, source: str, path: str) -> None:
         with tempfile.TemporaryDirectory(prefix="krater-apptainer-", dir=self.work_dir) as scratch:
-            env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
-            if self.proxy:
-                env = {name: value for name, value in env.items() if name.upper() != "NO_PROXY"}
-                env |= dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), self.proxy)
-            env |= {"HOME": scratch, "APPTAINER_CACHEDIR": scratch, "APPTAINER_TMPDIR": scratch}
+            env = self.env(scratch) | {"APPTAINER_CACHEDIR": scratch, "APPTAINER_TMPDIR": scratch}
             # The architecture of Krater's machines, not of the host that builds: a multi-platform image's digest
             # names every platform.
-            self._run(["apptainer", "build", "--force", "--arch", "amd64", path, f"docker://{source}"], env)
+            self.run(["apptainer", "build", "--force", "--arch", "amd64", path, f"docker://{source}"], env)
 
-    def _run(self, command: list[str], env: dict[str, str]) -> None:
-        name = " ".join(command[:2])
+    def env(self, home: str) -> dict[str, str]:
+        env = {name: os.environ[name] for name in PASSED_ENV if name in os.environ}
+        if self.proxy:
+            env = {name: value for name, value in env.items() if name.upper() != "NO_PROXY"}
+            env |= dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), self.proxy)
+        return env | {"HOME": home}
+
+    def run(self, command: list[str], env: dict[str, str], *, hidden_as: str = "") -> None:
+        """`hidden_as` names a tool whose output must not get into an error: it can quote what is in the image."""
+        name = hidden_as or " ".join(command[:2])
         free_before = self._free()
         self._check_disk(free_before)
         try:
@@ -497,6 +506,8 @@ class ApptainerBuilder:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(tool.pid, signal.SIGKILL)
             tool.wait()
+        if tool.returncode != 0 and hidden_as:
+            raise ImportFailed(f"{name} failed with exit code {tool.returncode}.")
         if tool.returncode != 0:
             said = (err or out).strip()[-ERROR_CHARS:]
             raise ImportFailed(f"{name} failed: {said}")

@@ -19,6 +19,16 @@ ADD --checksum=sha256:7269d5c3648ba28e3712530bea9b7ce64eee6c026fbe939804d8c579ae
     https://github.com/apptainer/apptainer/releases/download/v1.6.1/apptainer_1.6.1-trixie+_arm64.deb /apptainer.deb
 FROM apptainer-${TARGETARCH} AS apptainer
 
+# Trivy, for the same target (krater/compute/image_scanner.py). Its releases were compromised in March 2026, so only ever
+# a file by its checksum, a few weeks old, whose release passes `gh release verify` (docs/compute/images.md, "Scanning").
+FROM scratch AS trivy-amd64
+ADD --checksum=sha256:c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 \
+    https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz /trivy.tar.gz
+FROM scratch AS trivy-arm64
+ADD --checksum=sha256:fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 \
+    https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz /trivy.tar.gz
+FROM trivy-${TARGETARCH} AS trivy
+
 FROM python:3.12-slim AS app
 
 # Copy the `uv` and `uvx` binaries from Astral's official image rather than installing via pip.
@@ -60,15 +70,18 @@ EXPOSE 8000
 # The portal is the default; docker-compose.yml overrides `command` for `migrate` and `worker`.
 CMD ["uvicorn", "krater.web.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
 
-# `docker build --target import-worker`: the app plus Apptainer, for the `images` queue
-# (krater/compute/image_import.py, docs/compute/images.md). mksquashfs is held to the import worker's CPUs and memory;
-# by default it takes every CPU and a quarter of the host's memory. /work is where docker-compose.yml mounts the volume.
+# `docker build --target import-worker`: the app plus Apptainer, Trivy and `sqfs2tar` (squashfs-tools-ng), for the
+# `images` queue (krater/compute/image_import.py, docs/compute/images.md). mksquashfs is held to the import worker's CPUs
+# and memory; by default it takes every CPU and a quarter of the host's memory. /work is where docker-compose.yml mounts
+# the volume.
 FROM app AS import-worker
 USER root
 COPY --from=apptainer /apptainer.deb /tmp/apptainer.deb
+COPY --from=trivy /trivy.tar.gz /tmp/trivy.tar.gz
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends /tmp/apptainer.deb \
-    && rm -rf /tmp/apptainer.deb /var/lib/apt/lists/* \
+    && apt-get install -y --no-install-recommends /tmp/apptainer.deb squashfs-tools-ng \
+    && tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin --no-same-owner trivy \
+    && rm -rf /tmp/apptainer.deb /tmp/trivy.tar.gz /var/lib/apt/lists/* \
     && sed -i -e 's/^mksquashfs procs = .*/mksquashfs procs = 2/' -e 's/^# mksquashfs mem = .*/mksquashfs mem = 1G/' \
         /etc/apptainer/apptainer.conf \
     && grep -qx 'mksquashfs procs = 2' /etc/apptainer/apptainer.conf \

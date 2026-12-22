@@ -3,18 +3,23 @@
     docker compose exec import-worker python -m krater.compute.check_imports
 
 It has no way out but the egress proxy, the proxy refuses inside addresses, the database and the storage answer through
-their two ports, the bucket is private, and `apptainer` builds a small image from each of three registries. It leaves
-nothing behind. Exits 1 if anything is wrong.
+their two ports, the bucket is private, `apptainer` builds a small image from each of three registries, and `trivy`
+gets its database and finds a private key. It leaves nothing behind. Exits 1 if anything is wrong.
 """
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import hashlib
+import io
 import os
 import sys
+import tarfile
 import tempfile
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
 
@@ -27,6 +32,7 @@ from krater.compute.egress_guard import (
     proxy_refuses,
 )
 from krater.compute.image_import import IMAGES_PREFIX, PRIVACY_CHECK_KEY, builder_for, tool_versions
+from krater.compute.image_scanner import PRIVATE_KEY, TrivyScanner, blob_path
 from krater.config import get_settings
 from krater.db import get_sessionmaker
 from krater.storage import get_job_image_store
@@ -70,6 +76,33 @@ def builds(image: str) -> None:
         builder.build_sif(image, os.path.join(work, "image.sif"))
 
 
+def scans() -> None:
+    settings = get_settings()
+    with tempfile.TemporaryDirectory(prefix="krater-check-", dir=settings.compute_image_work_dir or None) as work:
+        builder = dataclasses.replace(builder_for(settings), work_dir=work)
+        scanner = TrivyScanner(builder)
+        scanner.prepare(datetime.now(UTC))
+        fake = f"-----BEGIN PRIVATE KEY-----\n{base64.b64encode(os.urandom(48)).decode()}\n-----END PRIVATE KEY-----\n"
+        image = os.path.join(work, "layers")
+        os.makedirs(os.path.dirname(blob_path(image, "")))
+        layer = io.BytesIO()
+        with tarfile.open(fileobj=layer, mode="w:gz") as tar:
+            info = tarfile.TarInfo("app/key")
+            info.size = len(fake)
+            tar.addfile(info, io.BytesIO(fake.encode()))
+        blobs = []
+        for body in (b"{}", layer.getvalue()):
+            blobs.append({"digest": f"sha256:{hashlib.sha256(body).hexdigest()}", "size": len(body)})
+            with open(blob_path(image, blobs[-1]["digest"]), "wb") as file:
+                file.write(body)
+        layers = [blobs[1] | {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip"}]
+        found = scanner.scan_layers(image, {"config": blobs[0], "layers": layers}).secrets
+        if [(each["type"], each["path"]) for each in found] != [(PRIVATE_KEY, "/app/key")]:
+            raise AssertionError("it didn't find the private key")
+        builder.build_sif(IMAGES[0], os.path.join(work, "image.sif"))
+        scanner.scan_sif(os.path.join(work, "image.sif"))
+
+
 def main() -> int:
     print(f"tools   {', '.join(tool_versions())}", flush=True)
     proxy = get_settings().compute_image_egress_proxy
@@ -82,6 +115,7 @@ def main() -> int:
         ("the bucket for images is private", bucket_is_private),
         ("the bucket for images stores a file", stores_a_file),
         *((f"builds {image}", lambda i=image: builds(i)) for image in IMAGES),
+        ("the scanner gets its database, finds a private key and reads a SIF", scans),
     ]
     failed = 0
     for name, check in checks:
