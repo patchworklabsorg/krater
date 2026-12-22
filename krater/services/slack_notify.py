@@ -259,8 +259,8 @@ def _sync_review_channel_members(
     only team members who could be in it (or one taken off `slack_extra_member_ids`, whom an admin removes by hand).
 
     A reviewer Slack won't take out fails the call, after the others are out, so no review is posted where they'd read
-    it. An extra member it won't take out is only logged: an admin listed that account as one that may see reviews, and
-    Slack may refuse one that was never in the channel."""
+    it. An extra member it refuses to take out is only logged, as asking again won't help: an admin listed that account
+    as one that may see reviews, and Slack may refuse one that was never in the channel."""
     conflicts = _conflict_slack_ids(session, slack_client, project)
     _invite(slack_client, project.slack_review_channel_id, reviewer_ids - conflicts, keep_out=conflicts)
     failure: SlackRequestFailedError | None = None
@@ -270,7 +270,7 @@ def _sync_review_channel_members(
         except SlackChannelMissingError:
             raise
         except SlackRequestFailedError as exc:
-            if slack_id in reviewer_ids:
+            if slack_id in reviewer_ids or not exc.refused or exc.code == "ratelimited":
                 failure = failure or exc
             else:
                 logger.error(
