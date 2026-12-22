@@ -1335,6 +1335,11 @@ form {
   color: var(--info);
 }
 
+.badge--warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .badge--bad {
   background: var(--bad-soft);
   color: var(--bad);

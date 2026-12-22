@@ -121,6 +121,30 @@ def test_admins_see_use_by_site_and_machines(client: TestClient, login_as, db_se
     assert "PTN-4821/m-1" in page.text and "2 &times; RTX 3090" in page.text
 
 
+def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    machine = PartnerMachine(
+        site_code="PTN-4821",
+        machine_key="m-1",
+        gpu_name="RTX 3090",
+        num_gpus=2,
+        gpu_ram_mb=24_576,
+        available=True,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    db_session.add(machine)
+    db_session.flush()
+    page = client.get("/admin/compute/partner").text
+    assert "<td>Yes</td>" in page and "Not polling" not in page
+
+    machine.last_seen_at = now - timedelta(minutes=6)
+    db_session.flush()
+    page = client.get("/admin/compute/partner").text
+    assert "Not polling" in page and "<td>Yes</td>" not in page
+
+
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:
     login_as(ADMIN_SUB)
 
