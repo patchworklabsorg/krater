@@ -13,7 +13,8 @@
     if (!svg || !tip || !cross) return;
     var points = (svg.getAttribute("data-points") || "").split("|").map(function (row) {
       var f = row.split(",");
-      return { x: parseFloat(f[0]), when: f[1], min: f[2], p10: f[3], median: f[4] };
+      var when = window.kraterTime ? window.kraterTime.format(f[1], "point") : f[1]; // local-time.js loads first
+      return { x: parseFloat(f[0]), when: when, min: f[2], p10: f[3], median: f[4] };
     });
     if (!points.length) return;
     var viewWidth = svg.viewBox.baseVal.width;

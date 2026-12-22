@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -343,13 +344,18 @@ def _box(db_session, project, member, state: ComputeInstanceState) -> ComputeJob
     return job
 
 
+def _text_with_times(html: str) -> str:
+    """The page on one line, with each `<time>` as its words."""
+    return " ".join(re.sub(r"</?time[^>]*>", "", html).split())
+
+
 def test_a_stopped_box_page_says_what_it_costs_now_and_when_it_is_destroyed(
     client: TestClient, login_as, project, db_session
 ) -> None:
     member = login_as(MEMBER_SUB)
     job = _box(db_session, project, member, ComputeInstanceState.STOPPED)
 
-    page = " ".join(client.get(f"/projects/{project.id}/compute/{job.id}").text.split())
+    page = _text_with_times(client.get(f"/projects/{project.id}/compute/{job.id}").text)
 
     assert "$0.0088/h while stopped" in page and "about $0.22 a day" in page  # 8,767 µ$/h × 24, rounded up
     assert "Running, it's $0.0638/h" in page
@@ -365,7 +371,7 @@ def test_a_running_box_page_says_end_now_loses_work_since_the_last_save(
     member = login_as(MEMBER_SUB)
     job = _box(db_session, project, member, ComputeInstanceState.RUNNING)
 
-    page = " ".join(client.get(f"/projects/{project.id}/compute/{job.id}").text.split())
+    page = _text_with_times(client.get(f"/projects/{project.id}/compute/{job.id}").text)
 
     assert "while stopped" not in page and "unless you resume it" not in page
     assert "<strong>End now</strong> destroys it at once, without a save: work since the last one (09:29 UTC)" in page
@@ -456,7 +462,7 @@ def test_the_forms_prices_say_when_krater_checked_them(client: TestClient, login
     )
     db_session.flush()
 
-    page = client.get(f"/projects/{project.id}/compute/new").text
+    page = _text_with_times(client.get(f"/projects/{project.id}/compute/new").text)
 
     assert f"Prices at {sampled.strftime('%H:%M UTC')}" in page and "Prices right now" not in page
     assert "Checked 41 minutes ago." in page

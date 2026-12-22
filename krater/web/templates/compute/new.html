@@ -77,7 +77,7 @@
           {% for ws in workspaces %}
             <label>
               <input type="radio" name="workspace" value="{{ ws.id }}" {% if chosen == ws.id | string %}checked{% endif %}> <span>Continue <strong>{{ ws.name }}</strong>:
-              {% if ws.last_saved_at %}last saved {{ ws.last_saved_at.strftime("%Y-%m-%d %H:%M UTC") }}{% if ws.files is not none %}, {{ "{:,}".format(ws.files) }} files ({{ (ws.bytes or 0) | filesize }}){% endif %}{% else %}never saved{% endif %}{% if ws.holder %};
+              {% if ws.last_saved_at %}last saved {{ ws.last_saved_at | when }}{% if ws.files is not none %}, {{ "{:,}".format(ws.files) }} files ({{ (ws.bytes or 0) | filesize }}){% endif %}{% else %}never saved{% endif %}{% if ws.holder %};
                 in use by the box <a href="/projects/{{ project.id }}/compute/{{ ws.holder.id }}">{{ ws.holder.name }}</a> ({{ ws.holder.state.value }}){% endif %}</span></label>
           {% endfor %}
         </div>
@@ -348,7 +348,7 @@
         {% endif %}
         {% if quote %}
           <p data-role="live-quote" data-status="{{ quote.status }}"
-             data-url="/projects/{{ project.id }}/compute/quotes/{{ quote.key }}"><strong>{{ quote.text }}</strong></p>
+             data-url="/projects/{{ project.id }}/compute/quotes/{{ quote.key }}"><strong data-local-sentence="{{ quote.checked_at or '' }}">{{ quote.text }}</strong></p>
         {% endif %}
       </div>
     {% endif %}
@@ -363,7 +363,7 @@
 
 <section class="card">
   <div class="card-head">
-    <h2>{% if prices_sampled_at %}Prices at {{ prices_sampled_at.strftime("%H:%M UTC") }}{% else %}Recent prices{% endif %}</h2>
+    <h2>{% if prices_sampled_at %}Prices at {{ prices_sampled_at | clock }}{% else %}Recent prices{% endif %}</h2>
     <a class="muted" href="/pricing/history">Price history</a>
   </div>
   {% if latest %}
@@ -402,7 +402,8 @@
                 {% set now = live_table.rows.get(sample.gpu_name ~ "|" ~ sample.rental_type) %}
                 <td class="num" data-live="{{ sample.gpu_name }}|{{ sample.rental_type }}">
                   <span data-part="text">{{ now.text if now else "" }}</span><br>
-                  <small class="muted" data-part="at">{{ now.at if now else "" }}</small>
+                  <small class="muted" data-part="at" data-local-sentence="{{ now.checked_at if now else '' }}">{{ now.at if now else "" }}</small>
+
                 </td>
               {% endif %}
               <td class="num">{% if sample.p10_microusd is not none %}{{ sample.p10_microusd | rate }} to {{ sample.median_microusd | rate }}{% endif %}</td>

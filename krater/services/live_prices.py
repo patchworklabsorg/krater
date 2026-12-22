@@ -335,19 +335,19 @@ def _give_up(rows: list[LivePrice], why: str, *, now: datetime) -> None:
 
 def view_table(session: Session) -> dict:
     """The "Cheapest now" column as the form shows and polls it: `rows` by `"gpu|rental"`, each with `status`
-    (`checking`, `ready` or `unavailable`), `text` and `at` (its check time), plus `note` (why rows weren't
-    searched, if any) and `done`."""
+    (`checking`, `ready` or `unavailable`), `text`, `at` (its check time) and `checked_at` (the same, ISO), plus `note`
+    (why rows weren't searched, if any) and `done`."""
     rows = {}
     note = None
     for row in session.scalars(sa.select(LivePrice)):
         if _waiting(row):
-            shown = {"status": "checking", "text": "checking…", "at": ""}
+            shown = {"status": "checking", "text": "checking…", "at": "", "checked_at": ""}
         elif row.error:
             note = note or row.error
-            shown = {"status": "unavailable", "text": "not checked", "at": row.checked_at.strftime("%H:%M:%S UTC")}
+            shown = {"status": "unavailable", "text": "not checked", **_checked(row.checked_at)}
         else:
             text = "none" if row.cheapest_microusd is None else _rate(row.cheapest_microusd)
-            shown = {"status": "ready", "text": text, "at": row.checked_at.strftime("%H:%M:%S UTC")}
+            shown = {"status": "ready", "text": text, **_checked(row.checked_at)}
         rows[f"{row.gpu_name}|{row.rental_type}"] = shown
     return {
         "rows": rows,
@@ -356,7 +356,12 @@ def view_table(session: Session) -> dict:
     }
 
 
+def _checked(at: datetime) -> dict:
+    return {"at": at.strftime("%H:%M:%S UTC"), "checked_at": at.isoformat()}
+
+
 def _rate(microusd: int) -> str:
+
     return f"${microusd_to_usd(microusd):.4f}/h"
 
 

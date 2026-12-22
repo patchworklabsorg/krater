@@ -75,7 +75,7 @@
           {% for row, name in invites %}
             <tr>
               <td>{{ name }}</td>
-              <td class="nowrap">{{ row.created_at.strftime("%Y-%m-%d") }}</td>
+              <td class="nowrap">{{ row.created_at | day }}</td>
               <td class="num">
                 <form method="post" action="/admin/gallery/invites/{{ row.id }}/withdraw"
                       data-confirm="Withdraw {{ name }}'s invitation? What they already added stays.">

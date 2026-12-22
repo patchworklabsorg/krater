@@ -57,7 +57,7 @@
               <td class="num">{{ row.held.amount_cents | dollars }}</td>
               <td>{{ row.kind }}</td>
               <td>{{ row.approver }}</td>
-              <td class="nowrap">{{ row.held.created_at.strftime("%Y-%m-%d") }}</td>
+              <td class="nowrap">{{ row.held.created_at | day }}</td>
               <td>
                 {% if row.held.project.funding_hold %}
                   <span class="badge badge--funding-hold">{{ funding_hold_label(row.held.project.funding_hold) | capitalize }}</span>
@@ -108,7 +108,7 @@
             <td class="num">{{ "{:,.1f}".format(totals.core_hours) }}</td>
             <td class="num">{{ totals.value_cents | dollars }}</td>
             <td class="nowrap">
-              {{ grant.last_imported_at.strftime("%Y-%m-%d") if grant.last_imported_at else "Not yet" }}
+              {{ grant.last_imported_at | day if grant.last_imported_at else "Not yet" }}
               {% if grant.last_import_error %}<div class="field-error">Last import failed</div>{% endif %}
             </td>
           </tr>

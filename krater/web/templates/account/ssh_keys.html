@@ -34,7 +34,7 @@
             <tr>
               <td class="cell-title">{{ key.name }}<span class="cell-sub"><code>{{ key.key_type }}</code></span></td>
               <td><code>{{ key.fingerprint }}</code></td>
-              <td class="nowrap">{{ key.created_at.strftime("%Y-%m-%d") }}</td>
+              <td class="nowrap">{{ key.created_at | day }}</td>
               <td class="num">
                 <form method="post" action="/account/ssh-keys/{{ key.id }}/delete">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

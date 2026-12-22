@@ -72,14 +72,14 @@ def price_chart_svg(points: list[PricePoint], *, title: str) -> str:
         if label not in seen:
             seen.add(label)
             days.append(
-                f'<text class="chart__tick" x="{x(p.at.timestamp()):.1f}" y="{HEIGHT - 8}" text-anchor="middle">'
-                f"{escape(label)}</text>"
+                f'<text class="chart__tick" x="{x(p.at.timestamp()):.1f}" y="{HEIGHT - 8}" text-anchor="middle" '
+                f'data-local="weekday" data-at="{p.at.isoformat()}">{escape(label)}</text>'
             )
     band_top = " ".join(f"{x(p.at.timestamp()):.1f},{y(p.median_microusd):.1f}" for p in points)
     band_bottom = " ".join(f"{x(p.at.timestamp()):.1f},{y(p.p10_microusd):.1f}" for p in reversed(points))
     line = " ".join(f"{x(p.at.timestamp()):.1f},{y(p.min_microusd):.1f}" for p in points)
     data = "|".join(
-        f"{x(p.at.timestamp()):.1f},{p.at.strftime('%a %d %b %H:%M UTC')},{_dollars(p.min_microusd)},"
+        f"{x(p.at.timestamp()):.1f},{p.at.isoformat()},{_dollars(p.min_microusd)},"
         f"{_dollars(p.p10_microusd)},{_dollars(p.median_microusd)}"
         for p in points
     )
@@ -151,7 +151,7 @@ def metric_chart_svg(
         if tick.timestamp() >= t0 and tick.hour % hours == 0:
             ticks.append(
                 f'<text class="chart__tick" x="{x(tick.timestamp()):.1f}" y="{METRIC_HEIGHT - 6}" '
-                f'text-anchor="middle">{tick:%H:%M}</text>'
+                f'text-anchor="middle" data-local="tick" data-at="{tick.isoformat()}">{tick:%H:%M}</text>'
             )
         tick += timedelta(hours=1)
     segments: list[list[tuple[float, float, float, float]]] = []

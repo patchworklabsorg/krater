@@ -115,7 +115,7 @@
           {% for secret in secrets %}
             <tr>
               <td><code>{{ secret.name }}</code></td>
-              <td class="nowrap">{{ secret.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+              <td class="nowrap">{{ secret.updated_at | when }}</td>
               {% if can_manage_secrets %}
                 <td class="num">
                   <form method="post" action="/projects/{{ project.id }}/compute/secrets/{{ secret.name }}/delete"

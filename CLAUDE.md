@@ -123,7 +123,8 @@ tests/             mirrors krater/ layout
   database. Remove an old column in a later release, once no deployed code reads it, in a migration with the line
   `# krater: contract-migration (<why it is safe now>)`. A new NOT NULL column needs a server default.
   `tests/test_migrations_additive.py` checks most of this. Details: `docs/dev/production.md` section 0.3.
-- Timestamps are timezone-aware UTC (`DateTime(timezone=True)`).
+- Timestamps are timezone-aware UTC (`DateTime(timezone=True)`). Pages show them with the `when`, `clock` and `day`
+  filters, which `static/js/local-time.js` turns into the reader's own time zone; never `strftime` one in a template.
 - Tests: every service rule gets a unit test; every route gets at least a happy-path and an authz test.
 - Keep comments for the *why*; match the surrounding style.
 

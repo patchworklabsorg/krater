@@ -8,7 +8,7 @@
     <a class="back-link" href="/admin/archives">&larr; Result archive</a>
     <h1>{{ project.title or "Untitled proposal" }}</h1>
     <p class="page-subtitle">
-      {{ archive.state.value.replace('_', ' ') | capitalize }}{% if archive.archived_at %} on {{ archive.archived_at.strftime("%Y-%m-%d") }}{% elif archive.state.value == "pending" and project.files_delete_on %}: its results are moved here on {{ project.files_delete_on.strftime("%Y-%m-%d") }}{% endif %}.
+      {{ archive.state.value.replace('_', ' ') | capitalize }}{% if archive.archived_at %} on {{ archive.archived_at | day }}{% elif archive.state.value == "pending" and project.files_delete_on %}: its results are moved here on {{ project.files_delete_on | day }}{% endif %}.
       <a href="/projects/{{ project.id }}">Project page</a>
     </p>
   </div>

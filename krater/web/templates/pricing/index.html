@@ -7,7 +7,7 @@
   <div>
     <h1>GPU pricing</h1>
     <p class="page-subtitle">
-      {% if refreshed_at %}Last updated {{ refreshed_at.strftime("%b") }} {{ refreshed_at.day }}, {{ refreshed_at.strftime("%Y %H:%M UTC") }}.{% else %}Prices haven't been refreshed yet.{% endif %}
+      {% if refreshed_at %}Last updated {{ refreshed_at | when }}.{% else %}Prices haven't been refreshed yet.{% endif %}
     </p>
   </div>
   {% if show_history %}

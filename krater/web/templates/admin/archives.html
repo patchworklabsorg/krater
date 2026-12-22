@@ -29,7 +29,7 @@
             <tr>
               <td class="cell-title"><a href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a></td>
               <td>{{ project.status.value.replace('_', ' ') | capitalize }}</td>
-              <td class="nowrap">{{ project.files_delete_on.strftime("%Y-%m-%d") if project.files_delete_on else "No date" }}</td>
+              <td class="nowrap">{{ project.files_delete_on | day if project.files_delete_on else "No date" }}</td>
             </tr>
           {% endfor %}
         </tbody>
@@ -64,8 +64,8 @@
               </td>
               <td class="num">{{ archive.measured_bytes | filesize if archive.measured_bytes is not none else "Not measured" }}</td>
               <td class="nowrap">
-                {% if archive.archived_at %}{{ archive.archived_at.strftime("%Y-%m-%d") }}
-                {% elif archive.project.files_delete_on %}Due {{ archive.project.files_delete_on.strftime("%Y-%m-%d") }}{% endif %}
+                {% if archive.archived_at %}{{ archive.archived_at | day }}
+                {% elif archive.project.files_delete_on %}Due {{ archive.project.files_delete_on | day }}{% endif %}
               </td>
             </tr>
           {% endfor %}
