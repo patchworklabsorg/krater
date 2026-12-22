@@ -66,14 +66,15 @@
   {% if definition.note %}<h3>Note from the team</h3><p class="write-up">{{ definition.note | nl2br }}</p>{% endif %}
   <h3>Look at these lines</h3>
   {% if definition.hints %}
-    <ul>{% for hint in definition.hints %}<li>Line {{ hint.line }} {{ hint.message }}.</li>{% endfor %}</ul>
+    <ul>{% for hint in definition.hints %}<li><a href="#line-{{ hint.line }}">Line {{ hint.line }}</a> {{ hint.message }}.</li>{% endfor %}</ul>
   {% else %}
     <p>Krater's check points at nothing.</p>
   {% endif %}
   <p class="muted">The check finds common patterns only. A script can do the same in other words, so read all of it.
     What it downloads can change later: approving covers this text, and each build of it can differ.</p>
+  {% set hinted = definition.hints | map(attribute="line") | list %}
   {# Each line in its own row, with a number the text can't imitate: a line that wraps has one number and one band. #}
-  <ol class="log code-lines" tabindex="0" aria-label="The definition file">{% for line, right_to_left in lines %}<li{% if right_to_left %} class="right-to-left"{% endif %}>{{ line }}</li>{% endfor %}</ol>
+  <ol class="log code-lines" tabindex="0" aria-label="The definition file">{% for line, right_to_left in lines %}<li{% if right_to_left %} class="right-to-left"{% elif loop.index in hinted %} class="hinted"{% endif %}{% if loop.index in hinted %} id="line-{{ loop.index }}"{% endif %}>{{ line }}</li>{% endfor %}</ol>
 </section>
 
 {% if can_decide or can_revoke %}
@@ -87,8 +88,10 @@
       {% if errors.reason %}<p class="field-error" role="alert">{{ errors.reason }}</p>{% endif %}
     </div>
     {% if can_decide %}
-      <button type="submit" class="button button--primary">Approve</button>
-      <button type="submit" class="button" formaction="{{ here }}/refuse">Refuse</button>
+      <div class="action-row">
+        <button type="submit" class="button button--primary">Approve</button>
+        <button type="submit" class="button" formaction="{{ here }}/refuse">Refuse</button>
+      </div>
     {% else %}
       <p class="field-hint">It ends an open build, and no job starts on this version any more.</p>
       <button type="submit" class="button">Revoke</button>

@@ -2424,6 +2424,17 @@ h1 .badge {
   direction: ltr;
   unicode-bidi: bidi-override;
 }
+/* A line the check points at. It keeps its band and its text: only its edge changes. */
+.code-lines li.hinted {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.code-lines li[id] {
+  scroll-margin-top: 6rem;
+}
+.code-lines li:target {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
 .code-lines li.right-to-left {
   box-shadow: inset 3px 0 0 var(--bad);
 }

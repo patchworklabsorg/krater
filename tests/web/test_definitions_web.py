@@ -186,7 +186,8 @@ def test_the_page_shows_the_hints_from_the_submit_and_marks_right_to_left_text(
     login_as(REVIEWER_SUB)
     page = client.get(_url(found)).text
     assert "runs a script straight from the internet." in page
-    assert page.count('<li class="right-to-left">') == 1
+    assert '<a href="#line-5">Line 5</a>' in page and '<li class="hinted" id="line-5">' in page
+    assert page.count('<li class="right-to-left"') == 1
 
 
 def test_a_stranger_sees_nothing(client: TestClient, login_as, definition) -> None:
