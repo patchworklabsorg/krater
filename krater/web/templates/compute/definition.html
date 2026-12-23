@@ -104,6 +104,10 @@
 {% if definition.builds or definition.approved %}
 <section class="card" id="builds">
   <h2>Builds</h2>
+  {% if open_build and describe_build(open_build) %}
+    <p class="notice" role="status"><strong>{{ describe_build(open_build) }}</strong>{% if open_build.stage_at %}
+      Since {{ open_build.stage_at | clock }}.{% endif %}</p>
+  {% endif %}
   {% if definition.builds %}
     <div class="table-scroll">
       <table class="table">
@@ -113,7 +117,7 @@
             <tr>
               <td class="nowrap">{{ build.created_at | when }}</td>
               <td><span class="badge badge--definition-{{ build.state }}">{{ build.state | capitalize }}</span>{% if build.error %}<span class="cell-sub">{{ build.error }}</span>{% endif %}</td>
-              <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open and build.auto %}{{ describe_build(build) }}{% if build.stage_at %}<span class="cell-sub">since {{ build.stage_at | clock }}</span>{% endif %}{% elif build.open %}ticket ends {{ build.expires_at | clock }}{% endif %}</td>
+              <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open and not build.auto %}ticket ends {{ build.expires_at | clock }}{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
