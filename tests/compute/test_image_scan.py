@@ -282,10 +282,14 @@ def test_the_setting_counts_at_once_for_an_image_that_was_scanned(
     assert job.state is ComputeJobState.STARTING, job.state_reason
 
 
+@pytest.mark.parametrize("scanned", ["for this import", "earlier, when they only warned"])
 def test_an_import_that_vulnerabilities_blocked_goes_on_once_they_only_warn(
-    db_session, submit, worker, registry, fake, monkeypatch
+    db_session, submit, worker, registry, fake, monkeypatch, scanned
 ) -> None:
     publish(registry, [layer(packages=b"torch")])
+    if scanned != "for this import":
+        submit()
+        assert worker.copy().ready
     monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
     waiting = submit("cloud")
     assert worker.build().state == IMPORT_FAILED

@@ -83,6 +83,8 @@ RESCAN_AFTER = timedelta(days=7)
 RESCAN_PAUSE = timedelta(hours=1)
 #: After its last try, a stored image that can't be scanned is tried again this often.
 FAILED_RETRY = timedelta(days=1)
+#: How a refusal for vulnerabilities starts, in a job's reason and in the error of its import.
+VULNERABLE = "The image has packages with known high or critical vulnerabilities that an update fixes"
 #: How many findings a job's reason names.
 NAMED = 3
 #: How many findings a page lists: of those that stop jobs, of those that only warn but have a fix, and of the others.
@@ -190,10 +192,7 @@ def refusal(scan: ImageScan) -> str | None:
             f"{each['package']} {each['installed']} (fixed in {each['fixed']}, {each['id']})"
             for each in packages.values()
         ]
-        return (
-            f"The image has packages with known high or critical vulnerabilities that an update fixes: {_named(said)}. "
-            "Update them and push the image again, or ask an admin to allow this one."
-        )
+        return f"{VULNERABLE}: {_named(said)}. Update them and push the image again, or ask an admin to allow this one."
     return None
 
 
