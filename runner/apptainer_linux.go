@@ -92,7 +92,9 @@ type apptainerBox struct {
 	mu       sync.Mutex
 	starting bool
 	aborted  bool
-	link     *tunnel
+	links    *jobLinks
+	peers    peerLinks       // of links, while the command runs
+	team     *clusterPlan    // the other machines of a cluster job; nil: none
 	copied   <-chan struct{} // closed when all output has been passed on
 	keeper   *keeper
 }
@@ -196,7 +198,11 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		return nil, false, errAborted
 	}
 	b.starting = true
+	team := b.team
 	b.mu.Unlock()
+	if command == "" {
+		team = nil // only the sandbox itself is tried
+	}
 	defer func() {
 		b.mu.Lock()
 		b.starting = false
@@ -234,11 +240,12 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return nil, false, err
 	}
+	plan.Cluster = team != nil
 	root, err := sifRoot(sif)
 	if err != nil {
 		return nil, true, err // Start looks if it is the right file
 	}
-	devices, argv, err := b.prepare(sif, root, command != "", plan)
+	devices, argv, err := b.prepare(sif, root, command != "", plan, team)
 	if err != nil {
 		return nil, false, err
 	}
@@ -255,6 +262,9 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	order := guardOrder{Nonce: hex.EncodeToString(nonce), Command: command, Env: slices.Concat(env, b.SharedEnv),
 		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != "",
 		Escape: b.escape}
+	if team != nil {
+		order.Cluster = clusterAddress(team.Number).String()
+	}
 	if b.alterOrder != nil {
 		b.alterOrder(&order)
 	}
@@ -280,7 +290,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		_, _ = io.Copy(verdict, outR)
 		outR.Close()
 	}()
-	cmd, link, err := b.startNetStage(plan, argv, b.hostEnv(), stdinR, outW)
+	cmd, links, err := b.startNetStage(plan, team, argv, b.hostEnv(), stdinR, outW)
 	stdinR.Close()
 	outW.Close()
 	if err != nil {
@@ -291,7 +301,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		return nil, false, fmt.Errorf("%w%s", err, after(verdict.soFar()))
 	}
 	b.mu.Lock()
-	b.copied, b.link = copied, link
+	b.copied, b.links = copied, links
 	b.mu.Unlock()
 	refuse := func(err error) (*exec.Cmd, bool, error) {
 		if errors.Is(err, errEnded) {
@@ -331,6 +341,9 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return refuse(err)
 	}
+	b.mu.Lock()
+	b.peers = links.peers
+	b.mu.Unlock()
 	return cmd, false, nil
 }
 
@@ -404,7 +417,7 @@ func isGuard(pid int) bool {
 }
 
 // prepare writes the files for one start and returns the GPU device files and Apptainer's command line.
-func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan) ([]string, []string, error) {
+func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan, team *clusterPlan) ([]string, []string, error) {
 	profile, err := seccompProfile(runtime.GOARCH)
 	if err != nil {
 		return nil, nil, err
@@ -416,6 +429,9 @@ func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan)
 	files := map[string][]byte{
 		"apptainer.conf": []byte(apptainerConf), "seccomp.json": profile, "resolv.conf": []byte(resolv.String()),
 		"hosts": []byte("127.0.0.1 localhost " + boxHostname + "\n"),
+	}
+	if team != nil {
+		files["hosts"] = []byte(team.hosts())
 	}
 	args := []string{apptainerPath, "--quiet", "--config", filepath.Join(b.Run, "apptainer.conf"), "exec",
 		"--userns", "--containall", "--no-home", "--cleanenv", "--no-eval", "--uts", "--hostname", boxHostname, "--no-privs",
@@ -508,12 +524,12 @@ func (b *apptainerBox) Kill(*exec.Cmd) {
 // end ends everything in the sandbox and then its link. It fails when something is left.
 func (b *apptainerBox) end() error {
 	b.mu.Lock()
-	copied, link := b.copied, b.link
-	b.link = nil
+	copied, links := b.copied, b.links
+	b.links, b.peers = nil, nil
 	b.mu.Unlock()
 	err := b.Cgroup.child("box").kill(20 * time.Second)
-	if link != nil {
-		link.Close()
+	if links != nil {
+		links.Close()
 	}
 	if copied != nil {
 		select {

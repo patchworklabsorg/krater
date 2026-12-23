@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -299,13 +301,31 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	if len(names) > 0 && ctx.Err() != nil { // with nothing left to save, a cut-off changes nothing
 		return 0, ctx.Err()
 	}
-	sort.Strings(names)
-	todo := make([]pendingUpload, 0, len(names))
-	for _, name := range names {
-		local, _ := s.localPath(name) // from the walk: always inside the directory
-		todo = append(todo, pendingUpload{name, local, stamps[name].size})
+	// A DONE says that the rest of its folder is there. So these go up last, and only when all others did.
+	sort.Slice(names, func(i, j int) bool {
+		if a, b := path.Base(names[i]) == stepDone, path.Base(names[j]) == stepDone; a != b {
+			return b
+		}
+		return names[i] < names[j]
+	})
+	last := slices.IndexFunc(names, func(name string) bool { return path.Base(name) == stepDone })
+	if last < 0 {
+		last = len(names)
 	}
-	errs, _ := s.uploadAll(ctx, todo, nil)
+	upload := func(names []string) []error {
+		todo := make([]pendingUpload, 0, len(names))
+		for _, name := range names {
+			local, _ := s.localPath(name) // from the walk: always inside the directory
+			todo = append(todo, pendingUpload{name, local, stamps[name].size})
+		}
+		errs, _ := s.uploadAll(ctx, todo, nil)
+		return errs
+	}
+	errs := upload(names[:last])
+	if last < len(names) && !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !vanished(err) }) {
+		errs = append(errs, upload(names[last:])...)
+	}
+	names = names[:len(errs)]
 	pushed, failed := 0, 0
 	var firstErr error
 	for i, name := range names {
