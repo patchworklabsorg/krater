@@ -79,15 +79,17 @@ notional rates follow each machine's own GPU model, count, memory, CUDA version 
 **To add a partner**, no code changes:
 
 1. Run the command above, add the entry to the sites file, and give the site's agents their token.
-2. Set up each machine and start its agent. A machine appears in Krater on its first poll with a live site's token: no
-   admin adds it, and a poll without such a token is refused. It gets jobs from then on, while its site is open.
-3. See that `/admin/compute/partner` lists the machines, and that none says "No price".
+2. Set up each machine and start its agent. A machine appears in Krater on its first poll with a live site's token, and
+   waits there: it gets no jobs yet.
+3. Approve each machine on `/admin/compute/partner` ("Tokens" below). It gets jobs from then on, while its site is open.
+4. See that no machine there says "No price".
 
-To end a partner, set `"ended": true`. Its token stops working and its jobs move. Leave the entry in the file.
+To end a partner, set `"ended": true`. Its token and those of its machines stop working, and its jobs move. Leave the
+entry in the file.
 
 **Before a second partner goes live, build a choice of sites per project.** There is none yet. An admin turns on
 partner compute for a project as a whole, so every project that already has it may run at a new site too, as soon as
-the site's entry is in the file and its first machine polls. No further step asks anyone. Until that choice exists,
+the site's entry is in the file and an admin has approved its first machine. No further step asks anyone. Until that choice exists,
 keep one live site: leave a second one out of the sites file, or give it no `windows`, so that it gets no jobs.
 
 **To add a new type of partner** (machines that run Docker, a batch scheduler, a cloud account): register another
@@ -157,8 +159,8 @@ compute and grant reports can say what it was worth.
 
 ## The agent
 
-An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds with its site's token in
-`Authorization: Bearer`. Nothing connects into the partner's network. This section is the contract between Krater and
+An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds with its machine's own token in
+`Authorization: Bearer` ("Tokens" below). Nothing connects into the partner's network. This section is the contract between Krater and
 an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
@@ -194,8 +196,7 @@ The request:
 - Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
   its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
-- A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
-  machine of its site: that stays inside the partner's own trust.
+- A site registers 256 machines at most, with those that wait for an admin.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
   it back, or the agent couldn't start it).
   The last two are final: Krater ignores a later `starting` or `running` for the same job.
@@ -230,6 +231,45 @@ The answer:
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
   can't reach Krater. While Krater can't read the site's busy source, it is at most 30 minutes ahead and moves on with
   each poll. So start to stop jobs only shortly before it.
+
+### Tokens
+
+Each machine has a token of its own, which works for that machine only. The site's token only lets an agent ask for one.
+So nobody can act as another machine, or get its jobs and their secrets, with the site's token or with one machine's.
+
+The agent makes the token (32 random bytes as 64 hex digits) and keeps it on its disk first. Then it asks: `POST
+/partner/v1/token` with the site's token in `Authorization: Bearer`, and a poll's body with one more field,
+`token_sha256`. Krater never sends a token and stores only the sha256. An answer that gets lost does no harm: the agent
+asks again with the same one. The answer is `{"state": "..."}`:
+
+| State | Meaning | What the agent does |
+| --- | --- | --- |
+| `assigned` | the token works from now on, and the site's no longer does for this machine | polls with it, in the same turn |
+| `waiting` | an admin must approve it | polls with the site's token, and gets no jobs. It asks again before each poll |
+| `cancelled` | an admin cancelled this very token | makes another one and asks again |
+| `taken` | Krater knows the machine with another token | says so in the journal. An admin must cancel the other one |
+
+A poll with a token that isn't the machine's gets a 403. The agent then asks at once and doesn't wait for its next turn:
+after 5 minutes without a poll a machine loses its jobs. A 404 to the question is a Krater from before these tokens, and
+the agent polls with the site's.
+
+**A machine that Krater knew before** gets its token by itself: at the first question of its agent, with no admin, and
+its jobs go on. Until its agent is updated (version 1.2.0) it goes on with the site's token. During that time whoever
+has the site's token can still act as that machine, and could also ask for its token first. The real agent would then
+say `taken` in its journal, and the machine would lose its jobs. `/admin/compute/partner` counts the machines that still
+use the site's token. **The protection is complete when it counts none.**
+
+**A new machine** waits on `/admin/compute/partner` with the fingerprint of its token: the first 16 digits of the
+sha256. The agent writes the same fingerprint to the machine's journal (`journalctl -u krater-agent | grep
+fingerprint`). Compare the two before you approve it. If they differ, somebody else asks in that machine's name.
+
+**To cancel one machine's token**, use the same page. The machine gets no more jobs, and its running ones move. Its
+agent asks with a new token, which waits for an admin, also on a machine that got its first one by itself. "Site's token
+refused" on the page says when somebody last used the site's token for a machine that has its own. Each decision needs a
+reason and writes an `AuditEvent`. No token or sha256 is in an audit event or a log line.
+
+**Deploy Krater first, then update the agents.** Each works with the older other one. If Krater goes back to a release
+without machine tokens, the agents go back to the site's by themselves, and to their own when Krater is updated again.
 
 ### The job's image
 
@@ -337,7 +377,9 @@ no job needs until all of that is free.
 | `shared_keep_days` | 14 | after so many days without a job, a project's files go |
 
 No field makes the sandbox weaker. The site's token is in a file of its own that only root can read. systemd gives it to
-the service, and it is never in an argument, the environment or the log.
+the service. Each machine's own token is in `tokens` in the agent's folder, which only the agent's account can read. No
+token is ever in an argument, the environment or the log. If the file is lost, the agent makes a new token, and an admin
+must cancel the old one and approve that. If the file is there and can't be read, the agent doesn't start.
 
 **GPUs.** The GPUs of one model are one machine for Krater. A host with two models reports two machines, and the free
 disk is split between them. The agent keeps the order of the GPUs in `machines.json`, because Krater names a GPU by its
@@ -424,9 +466,11 @@ or `pkexec` in its image give it no rights.
 
 **What stays open.** All jobs use the machine's kernel, and Apptainer starts them. With a fault in one of these, a job
 could get out of the sandbox. It would then have the rights of the account `krater-agent`, which owns nothing but the
-agent's folder. It could read and change that folder, with the relay keys and the files of other jobs, take the site's
-token from the agent, use the GPUs, and read what every local user can read, also in home folders that are open to
-everyone. It would not have the rights of the person who installed it, or root. A second fault, or a fault in the kernel
+agent's folder. It could read and change that folder, with the relay keys and the files of other jobs, take the
+machine's own token and the site's from the agent, use the GPUs, and read what every local user can read, also in home folders that are open to
+everyone. With the tokens it could act as this
+machine until an admin cancels its token, and ask for others that no admin approved. It could not get the jobs of another
+machine that has its own token. It would not have the rights of the person who installed it, or root. A second fault, or a fault in the kernel
 that gives root directly, would give it more. Keep the machine's kernel up to date.
 
 ### Daily work
@@ -451,7 +495,7 @@ the rental accrued at its stored rate.
 - **The project page** shows "Partner compute" with the project's GPU-hours and their notional value, once the
   project has used it. Members never see a site code: the machine id is on no page they can open.
 - **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
-  jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
+  jobs, token and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
   started, all of it. A machine marked "No price" has a GPU model that Krater's price history doesn't know, so it gets
   no jobs.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
@@ -473,7 +517,7 @@ No partner machine has run this yet, and no real GPU has been tested in the sand
 | 6. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |
 | 7. Agree the windows, then set up each machine as root, once ("Setting up a machine"), and give its public keys to the relay | the site's admin, or Jasper with their approval |
 | 8. Start the agent on one machine, and see in its journal that the escape test passes. Test CUDA with a small job | Jasper, with the site's admin |
-| 9. Start the agents, and check `/admin/compute/partner` | Jasper |
+| 9. Start the agents, compare each machine's fingerprint, and approve it on `/admin/compute/partner` | Jasper, and a Krater admin (Jasper or Adam) |
 | 10. Allow `partner` for one test project (`/admin/compute/projects/{id}`), and run one job through a stop and a resume | a Krater admin (Jasper or Adam) |
 | 11. Allow `partner` for the real project. It must be approved, and its team verified | a Krater admin (Jasper or Adam) |
 | 12. Set the real project's limits on `/admin/compute/projects/{id}`: "Machines at once" (4 by default) to at least the number of jobs that must run together, for example 15, and the storage quota (50 GB by default) to what their checkpoints need. The checkpoints of all its jobs share the quota, and past it uploads are refused | a Krater admin who is not on the project's team |

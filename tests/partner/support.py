@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import GpuPriceSample
-from krater.partner import agent
+from krater.models import GpuPriceSample, PartnerMachine
+from krater.partner import agent, machine_tokens
 from krater.partner.client import PartnerClient
 from krater.partner.sites import BusyTimes, Sites, parse
 from krater.storage import FakeObjectStore
@@ -95,6 +95,37 @@ def price(db_session: Session, at: datetime, gpu_name: str = "RTX 3090", median:
     db_session.flush()
 
 
+def poll_body(machine: str = "m-1", *, gpus: int = 2, available: bool = True, jobs: list[dict] | None = None) -> dict:
+    """A report on `machine`: two 24 GB RTX 3090s unless told otherwise."""
+    return {
+        "machine": machine,
+        "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24_576}] * gpus,
+        "cuda": "12.4",
+        "disk_free_gb": 380,
+        "available": available,
+        "agent_version": "0.1.0",
+        "jobs": jobs or [],
+    }
+
+
+def own_token(machine: str = "m-1", site_token: str = TOKEN) -> str:
+    """The token that `machine`'s agent made for it."""
+    return f"own-{machine}-{site_token}"
+
+
+def give_token(db_session: Session, sites: Sites, body: dict, now: datetime, site_token: str = TOKEN) -> str:
+    """The machine asks for its token, and is let in without an admin, whose part has its own tests."""
+    token = own_token(body["machine"], site_token)
+    sum_ = machine_tokens.digest(token)
+    if agent.ask_for_token(db_session, sites, site_token, {**body, "token_sha256": sum_}, now=now) != {
+        "state": machine_tokens.ASSIGNED
+    }:
+        machine = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.asked_sha256 == sum_)).one()
+        machine.token_sha256, machine.asked_sha256 = sum_, None
+        db_session.flush()
+    return token
+
+
 def poll(
     db_session: Session,
     sites: Sites,
@@ -107,17 +138,13 @@ def poll(
     token: str = TOKEN,
     runner_sha256: str | None = None,
 ) -> dict:
-    """One poll from the agent on `machine`: two 24 GB RTX 3090s unless told otherwise."""
-    body = {
-        "machine": machine,
-        "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24_576}] * gpus,
-        "cuda": "12.4",
-        "disk_free_gb": 380,
-        "available": available,
-        "agent_version": "0.1.0",
-        "jobs": jobs or [],
-    }
-    return agent.poll(db_session, sites, token, body, store=STORE, now=now, runner_sha256=runner_sha256)
+    """One poll from the agent on `machine` of the site with this `token`, signed in with the machine's own."""
+    body = poll_body(machine, gpus=gpus, available=available, jobs=jobs)
+    if sites.for_token(token) is not None:
+        give_token(db_session, sites, body, now, token)
+    return agent.poll(
+        db_session, sites, own_token(machine, token), body, store=STORE, now=now, runner_sha256=runner_sha256
+    )
 
 
 def report(answer: dict, phase: str, detail: str | None = None) -> list[dict]:
@@ -134,7 +161,10 @@ __all__ = [
     "Lever",
     "make_client",
     "make_sites",
+    "give_token",
+    "own_token",
     "poll",
+    "poll_body",
     "price",
     "report",
     "sessions",

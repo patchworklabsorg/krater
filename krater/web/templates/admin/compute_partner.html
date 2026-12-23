@@ -67,11 +67,44 @@
   {% endif %}
 </section>
 
-<section aria-labelledby="partner-machines">
+<section aria-labelledby="partner-machines" class="stack">
   <div class="section-head">
     <h2 id="partner-machines">Machines</h2>
-    <p>Every machine whose agent has polled Krater. An agent that hasn't polled for 5 minutes loses its jobs.</p>
+    <p>Every machine whose agent has polled Krater. An agent that hasn't polled for 5 minutes loses its jobs. Each
+      machine signs in with a token of its own. New ones wait here for an admin.</p>
   </div>
+  {% if on_site_token %}
+    <p class="budget-banner budget-banner--warn" role="status">
+      <strong>{{ on_site_token }} machine{{ "" if on_site_token == 1 else "s" }} still use{{ "s" if on_site_token == 1 else "" }} the site's shared token.</strong>
+      Whoever has that token can act as {{ "it" if on_site_token == 1 else "any of them" }}. Each gets its own token
+      by itself once its agent is updated.
+    </p>
+  {% endif %}
+  {% for line in machines if line.fingerprint %}
+    {% set machine = line.machine %}
+    <div class="card">
+      <h2><code>{{ machine.name }}</code> asks to join</h2>
+      <dl class="decision__facts">
+        <dt>GPUs</dt><dd>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}</dd>
+        <dt>Asked</dt><dd>{{ machine.asked_at | when }}</dd>
+        <dt>Fingerprint</dt><dd><code>{{ line.fingerprint }}</code></dd>
+      </dl>
+      <form method="post" action="/admin/compute/partner/machines" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="machine_id" value="{{ machine.id }}">
+        <input type="hidden" name="asked" value="{{ machine.asked_sha256 }}">
+        <div class="field">
+          <label for="approve-{{ machine.id }}">Reason (required)</label>
+          <input type="text" id="approve-{{ machine.id }}" name="reason" required>
+          <p class="field-hint">First compare the fingerprint with the one in the machine's own journal:
+            <code>journalctl -u krater-agent | grep fingerprint</code>. If they differ, somebody else is asking.</p>
+        </div>
+        <div class="form-actions">
+          <button type="submit" name="decision" value="approve" class="button button--primary">Approve this machine</button>
+        </div>
+      </form>
+    </div>
+  {% endfor %}
   {% if machines %}
     <div class="table-scroll">
       <table class="table">
@@ -81,6 +114,7 @@
             <th scope="col">GPUs</th>
             <th scope="col" class="num">Jobs</th>
             <th scope="col">Free for Krater</th>
+            <th scope="col">Token</th>
             <th scope="col">Last poll</th>
           </tr>
         </thead>
@@ -91,13 +125,39 @@
               <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
               <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--warn">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
               <td class="num">{{ line.jobs }}</td>
-              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+              <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+              <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refused_at %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refused_at | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
               <td>{{ machine.last_seen_at | when }}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    <details class="estimator__more">
+      <summary>Cancel a machine's token, or take a machine off the list</summary>
+      <p class="field-hint">After a cancel the machine gets no jobs, its running jobs move to other machines, and its
+        agent asks for a new token, which waits here. "Site's token refused" above means that somebody used the site's
+        token for a machine that has its own. If the machine itself has lost its token, cancel the old one here. Only a
+        machine without a token that never had a job can go off the list.</p>
+      <form method="post" action="/admin/compute/partner/machines" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="field">
+          <label for="machine-id">Machine</label>
+          <select id="machine-id" name="machine_id" required>
+            <option value="">Choose a machine</option>
+            {% for line in machines %}<option value="{{ line.machine.id }}">{{ line.machine.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="machine-reason">Reason (required)</label>
+          <input type="text" id="machine-reason" name="reason" required>
+        </div>
+        <div class="form-actions">
+          <button type="submit" name="decision" value="cancel" class="button button--danger" data-confirm="Cancel this machine's token? Its running jobs move to other machines.">Cancel its token</button>
+          <button type="submit" name="decision" value="remove" class="button">Take it off the list</button>
+        </div>
+      </form>
+    </details>
   {% else %}
     <p class="muted">No partner machine has polled Krater yet.</p>
   {% endif %}

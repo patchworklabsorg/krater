@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
 from krater.partner.agent import polling
+from krater.partner.machine_tokens import fingerprint
 from krater.partner.notional import rate_microusd
 
 PROVIDER = "partner"
@@ -114,6 +115,13 @@ class MachineLine:
     rate_microusd: int | None
     #: Whether its agent reported so lately that the scheduler gives it new jobs.
     polling: bool
+    #: Whether it has had a job: `krater.partner.machine_tokens.remove` keeps such a machine.
+    had_jobs: bool
+
+    @property
+    def fingerprint(self) -> str | None:
+        """Of the token it asks for, for the admin who compares it with the machine's journal."""
+        return fingerprint(self.machine.asked_sha256) if self.machine.asked_sha256 is not None else None
 
 
 def machines(session: Session, *, now: datetime) -> list[MachineLine]:
@@ -134,8 +142,12 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     rows = session.scalars(
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
+    used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
     rates = {name: rate_microusd(session, name, now) for name in {row.gpu_name for row in rows}}
-    return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], polling(row, now)) for row in rows]
+    return [
+        MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], polling(row, now), row.id in used)
+        for row in rows
+    ]
 
 
 __all__ = [
