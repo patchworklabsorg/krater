@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -32,6 +33,9 @@ const (
 	// Where the command of machine 1 listens by convention; Krater only passes it on.
 	clusterPort = 29500
 )
+
+// errNoRelay: nothing is wrong with this machine or the job, but a job started now would have no internet.
+var errNoRelay = errors.New("the relay doesn't answer, so this machine can't run jobs now")
 
 func clusterAddress(number int) netip.Addr {
 	a := clusterRange.Addr().As4()
@@ -163,11 +167,10 @@ func (e errPeers) Error() string {
 
 // clusterTeam is this machine's side of the cluster.
 type clusterTeam struct {
-	api   *API
-	info  ClusterInfo
-	box   clusterSandbox
-	files tree
-	dir   string // the checkpoints
+	api         *API
+	info        ClusterInfo
+	box         clusterSandbox
+	checkpoints *Syncer
 
 	mu      sync.Mutex
 	round   int   // the one that this machine joined
@@ -295,7 +298,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 		}
 		var answer joinAnswer
 		err := t.api.post(ctx, "/cluster/join",
-			map[string]any{"public_key": public, "addresses": addresses, "steps": finishedSteps(t.files, t.dir)}, &answer)
+			map[string]any{"public_key": public, "addresses": addresses, "steps": finishedSteps(t.checkpoints.files(), t.checkpoints.Dir)}, &answer)
 		pause := joinPause
 		var denied *ErrDenied
 		switch {
@@ -342,6 +345,9 @@ func runRounds(ctx context.Context, team *clusterTeam, stops *stopWatch, env []s
 	code := 0
 	for {
 		joined, err := team.join(ctx)
+		if err == nil {
+			err = team.rewind(ctx, joined)
+		}
 		var denied *ErrDenied
 		switch {
 		case errors.Is(err, errOver) || errors.As(err, &denied):
@@ -463,33 +469,92 @@ func (t *clusterTeam) env(env []string, joined *joinAnswer) []string {
 
 const stepsMost = 1000 // as many as Krater takes
 
-// finishedSteps are the numbers of the folders step-<n> in the checkpoints that have a file DONE, which a job writes when
-// the rest of the folder is written. After a loss, machines have different ones; Krater finds the newest that all have.
-func finishedSteps(files tree, dir string) []int64 {
-	steps := []int64{}
+// stepOf is the number of the folder step-<n> that a checkpoint's file is in.
+func stepOf(name string) (step int64, file string, ok bool) {
+	folder, file, inside := strings.Cut(name, "/")
+	number, named := strings.CutPrefix(folder, "step-")
+	n, err := strconv.ParseInt(number, 10, 64)
+	return n, file, inside && named && err == nil && n >= 0 && n < 1<<62
+}
+
+// doneFiles are the files step-<n>/DONE in the checkpoints, by name, with their step. A job writes one when the rest of
+// its folder is written.
+func doneFiles(files tree, dir string) map[string]int64 {
+	found := map[string]int64{}
 	_ = files.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // one that can't be read isn't finished
 		}
 		rel, _ := filepath.Rel(dir, path)
-		folder, name, inside := strings.Cut(filepath.ToSlash(rel), "/")
-		if !inside && d.IsDir() && rel != "." && !strings.HasPrefix(rel, "step-") {
-			return fs.SkipDir
-		}
-		if inside && d.IsDir() {
-			return fs.SkipDir
-		}
-		if inside && name == stepDone && d.Type().IsRegular() {
-			number := strings.TrimPrefix(folder, "step-")
-			if n, err := strconv.ParseInt(number, 10, 64); err == nil && n >= 0 && number != folder && n < 1<<62 {
-				steps = append(steps, n)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel != "." && (strings.Contains(rel, "/") || !strings.HasPrefix(rel, "step-")) {
+				return fs.SkipDir
 			}
+			return nil
+		}
+		if n, file, ok := stepOf(rel); ok && file == stepDone && d.Type().IsRegular() {
+			found[rel] = n
 		}
 		return nil
 	})
+	return found
+}
+
+// finishedSteps are the steps with a DONE. After a loss, machines have different ones; Krater finds the newest that all
+// have.
+func finishedSteps(files tree, dir string) []int64 {
+	steps := []int64{}
+	for _, n := range doneFiles(files, dir) {
+		steps = append(steps, n)
+	}
 	slices.Sort(steps)
 	steps = slices.Compact(steps)
 	return steps[max(len(steps)-stepsMost, 0):]
+}
+
+// rewind takes the DONE from every step after the one that the machines go on from, here and in storage, before the
+// command starts. Such a step is of a run that was given up. The command writes it again, and until all machines have,
+// the old one of one machine and the new one of another would pass for the same checkpoint.
+func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
+	given := func(n int64) bool { return joined.ResumeStep == nil || n > *joined.ResumeStep }
+	s := t.checkpoints
+	for name, n := range doneFiles(s.files(), s.Dir) {
+		if !given(n) {
+			continue
+		}
+		if err := s.files().Remove(filepath.Join(s.Dir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("setting an old checkpoint aside: %w", err)
+		}
+	}
+	s.dones.Lock() // one that was going up is up now, and the list below has it
+	s.dones.Unlock()
+	for !t.past() {
+		stored, err := s.API.List(ctx, s.Area)
+		if err == nil {
+			var names []string
+			for _, f := range stored {
+				if n, file, ok := stepOf(f.Name); ok && file == stepDone && given(n) {
+					names = append(names, f.Name)
+				}
+			}
+			err = s.deleteStored(ctx, names)
+		}
+		var denied *ErrDenied
+		switch {
+		case err == nil:
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.As(err, &denied) || errors.Is(err, errRejected):
+			return err
+		}
+		logf("can't set old checkpoints aside in storage: %v", oneLine(err))
+		if !waitFor(ctx, clusterRetry) {
+			return ctx.Err()
+		}
+	}
+	return nil // the next round does it
 }
 
 // stepDone is uploaded after the rest of its folder (Syncer.Push), so that what is stored is finished too.

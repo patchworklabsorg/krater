@@ -45,6 +45,11 @@ type Syncer struct {
 	// Files is how the runner reaches Dir; nil means plain file calls. It is a jailTree when untrusted code outside
 	// the runner's own container can write there (tree.go).
 	Files tree
+	// Steps: this is a cluster's machine, whose checkpoints are folders step-<n>. One that the job deleted here, when a
+	// later one is stored, goes from storage too: with a folder for each step nothing is ever written over.
+	Steps bool
+	// Held while files DONE go up (clusterTeam.rewind).
+	dones sync.Mutex
 	// One push at a time: the timed sync and a save Krater asks for can overlap.
 	mu sync.Mutex
 }
@@ -292,6 +297,13 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		stamps[name] = stamp
 		return nil
 	})
+	var given []string
+	if s.Steps && walkErr == nil {
+		given = s.stepsGiven(still, stamps)
+		for _, name := range given {
+			still[name] = s.uploaded[name] // until it is gone from storage
+		}
+	}
 	if walkErr != nil && !errors.Is(walkErr, errPartWalked) {
 		return 0, walkErr
 	}
@@ -323,7 +335,19 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	errs := upload(names[:last])
 	if last < len(names) && !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !vanished(err) }) {
-		errs = append(errs, upload(names[last:])...)
+		s.dones.Lock()
+		// One that was written again meanwhile speaks for files that aren't up yet.
+		same := slices.DeleteFunc(slices.Clone(names[last:]), func(name string) bool {
+			local, _ := s.localPath(name)
+			info, err := s.files().Stat(local)
+			return err != nil || stampOf(info) != stamps[name]
+		})
+		if len(same) < len(names)-last {
+			given = nil // the newest step may not be stored yet
+		}
+		names = append(names[:last:last], same...)
+		errs = append(errs, upload(same)...)
+		s.dones.Unlock()
 	}
 	names = names[:len(errs)]
 	pushed, failed := 0, 0
@@ -350,6 +374,16 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	if failed > maxFailureLines {
 		logf("uploading %d more %s files failed", failed-maxFailureLines, s.Area)
 	}
+	if firstErr == nil && len(given) > 0 {
+		if err := s.deleteStored(ctx, given); err == nil {
+			for _, name := range given {
+				delete(s.uploaded, name)
+			}
+			s.saveStamps()
+		} else if ctx.Err() == nil {
+			logf("deleting old checkpoints from storage failed: %v", oneLine(err)) // the next push tries again
+		}
+	}
 	if pushed > 0 {
 		s.saveStamps()
 	}
@@ -357,6 +391,48 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		firstErr = walkErr // what the walk left out stays unsaved; the rest is up
 	}
 	return pushed, firstErr
+}
+
+// stepsGiven are the stored files of the steps whose folder the job deleted, before the newest step that is here and
+// whole. `still` are the uploaded files that are here, `changed` those that go up now.
+func (s *Syncer) stepsGiven(still, changed map[string]fileStamp) []string {
+	here, newest := map[int64]bool{}, int64(-1)
+	for _, files := range []map[string]fileStamp{still, changed} {
+		for name := range files {
+			if n, file, ok := stepOf(name); ok {
+				here[n] = true
+				if file == stepDone {
+					newest = max(newest, n)
+				}
+			}
+		}
+	}
+	var given []string
+	for name := range s.uploaded {
+		if n, _, ok := stepOf(name); ok && n < newest && !here[n] {
+			given = append(given, name)
+		}
+	}
+	return given
+}
+
+func (s *Syncer) deleteStored(ctx context.Context, names []string) error {
+	// A folder's DONE goes first, so that what is left of it never passes for a whole step.
+	slices.SortFunc(names, func(a, b string) int {
+		if x, y := path.Base(a) == stepDone, path.Base(b) == stepDone; x != y {
+			if x {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	for batch := range slices.Chunk(names, deleteBatch) {
+		if err := s.API.Delete(ctx, s.Area, batch); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // maxFailureLines bounds what one push writes to the log about files that failed.

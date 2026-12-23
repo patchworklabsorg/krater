@@ -515,7 +515,8 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		if !ok {
 			return setupFailed(ctx, api, "starting with the other machines", errors.New("this machine runs jobs on their own only"))
 		}
-		team = &clusterTeam{api: api, info: *info.Cluster, box: box, files: checkpoints.files(), dir: cfg.CheckpointDir}
+		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints}
+		checkpoints.Steps = true
 		api.Cluster = team
 	}
 	secrets := secretEnv(info.Secrets)

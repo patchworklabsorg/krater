@@ -155,7 +155,8 @@ while got < 300 << 20:
     got += len(d)
 print("got", got >> 20, "MB at", int(got * 8 / 1e6 / (time.time() - began)), "Mb/s", flush=True)
 c.sendall(b"thanks")
-print("waiting", flush=True)
+back = socket.create_connection((who[0], int(c.recv(100))), 10)
+print("connected back to", back.recv(100).decode(), flush=True)
 time.sleep(100)
 P`
 
@@ -188,17 +189,24 @@ print("internet", tries("44.30.0.3", 443, 5), flush=True)
 P
 [ "$KRATER_RESUME_STEP" = 7 ] || sleep 100`
 
-// The transfer has a connection of its own, after the checks.
+// The transfer has a connection of its own, after the checks. Then it listens as Gloo and NCCL do, on any port of the
+// address that the link they are told to use has, which is also what this machine's own name leads to.
 const clusterSender = `[ "$KRATER_RESUME_STEP" = 7 ] && echo resumed at 7 && exit
 python3 -c '
-import socket, time
+import fcntl, os, socket, struct, time
 for _ in range(100):
     try: s = socket.create_connection(("machine-1", 29500), 5); break
     except OSError: time.sleep(0.1)
 s.settimeout(60)
 b = b"x" * (1 << 20)
 for _ in range(300): s.sendall(b)
-print("answer", s.recv(100).decode(), "by", s.getsockname()[0], flush=True)'
+link = struct.pack("256s", os.environ["GLOO_SOCKET_IFNAME"].encode())
+own = socket.inet_ntoa(fcntl.ioctl(s.fileno(), 0x8915, link)[20:24])
+back = socket.create_server((own, 0))
+answer = s.recv(100).decode()
+s.sendall(str(back.getsockname()[1]).encode())
+back.accept()[0].sendall(b"%s, %s" % (own.encode(), socket.gethostbyname(socket.gethostname()).encode()))
+print("answer", answer, "by", s.getsockname()[0], flush=True)'
 sleep 100`
 
 func TestSandboxTheMachinesOfAClusterReachEachOther(t *testing.T) {
@@ -220,7 +228,7 @@ func TestSandboxTheMachinesOfAClusterReachEachOther(t *testing.T) {
 	if codes[0] != 0 || codes[1] != 0 {
 		t.Errorf("they ended with %v", codes)
 	}
-	for i, wants := range [][]string{{"from 198.19.0.2\n", "got 300 MB", "resumed at 7"}, {"answer thanks by 198.19.0.2", "resumed at 7"}} {
+	for i, wants := range [][]string{{"from 198.19.0.2\n", "got 300 MB", "connected back to 198.19.0.2, 198.19.0.2\n", "resumed at 7"}, {"answer thanks by 198.19.0.2", "resumed at 7"}} {
 		for _, want := range wants {
 			if !strings.Contains(logs[i], want) {
 				t.Errorf("machine %d's log lacks %q:\n%s", i+1, want, logs[i])

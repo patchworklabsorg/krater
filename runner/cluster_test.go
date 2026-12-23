@@ -167,6 +167,12 @@ func (s *linkedSandbox) Kill(cmd *exec.Cmd) {
 	s.plainSandbox.Kill(cmd)
 }
 
+func (s *linkedSandbox) starts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.envs)
+}
+
 func quickRounds(t *testing.T) {
 	join, again := joinPause, clusterRetry
 	joinPause, clusterRetry = 20*time.Millisecond, 100*time.Millisecond
@@ -222,7 +228,7 @@ func TestTheMachinesOfAClusterStartTogetherAndEndTogether(t *testing.T) {
 	c := newFakeCluster(2)
 	one := c.start(t, 1, "env > $DIR/env", nil)
 	time.Sleep(200 * time.Millisecond)
-	if len(one.box.envs) != 0 {
+	if one.box.starts() != 0 {
 		t.Fatal("machine 1 started without machine 2")
 	}
 	two := c.start(t, 2, "sleep 0.5; exit 0", nil)
@@ -334,7 +340,7 @@ func TestAClustersMachineThatIsTakenBackSavesAndReportsNoExit(t *testing.T) {
 		one := c.start(t, 1, command, nil)
 		if when != "while it waits for the others" {
 			two := c.start(t, 2, "sleep 60", nil)
-			eventually(t, "it runs", func() bool { return one.f.object("checkpoints/x") != nil || len(one.box.envs) > 0 })
+			eventually(t, "it runs", func() bool { return one.box.starts() > 0 })
 			time.Sleep(300 * time.Millisecond)
 			defer func() { c.end(); two.wait(t) }()
 		} else {
@@ -478,5 +484,89 @@ func TestAStepsDoneIsStoredAfterItsFiles(t *testing.T) {
 	f.mu.Unlock()
 	if n, err := s.Push(context.Background()); n != 2 || err != nil || stored[len(stored)-1] != "checkpoints/step-1/DONE" {
 		t.Errorf("Push = %d, %v, and stored %v", n, err, stored)
+	}
+}
+
+// Machine 2 saved step 8 in a run that was given up, and machine 1 didn't: all go on from step 7. The old step 8 must not
+// count when machine 1 has written its new one.
+func TestAStepOfARunThatWasGivenUpNoLongerCounts(t *testing.T) {
+	quickRounds(t)
+	c := newFakeCluster(2)
+	from := int64(7)
+	c.resume = &from
+	stored := func(m *memberRun) {
+		for _, name := range []string{"step-7/model", "step-7/DONE", "step-8/model", "step-8/DONE"} {
+			m.f.objects["checkpoints/"+name] = []byte("x")
+		}
+	}
+	const command = `ls $DIR/step-7 $DIR/step-8 | grep DONE >> $DIR/seen; echo new > $DIR/step-8/DONE; echo >> $DIR/runs
+[ "$KRATER_RESUMED" = 1 ] || sleep 60`
+	one, two := c.start(t, 1, command, stored), c.start(t, 2, command, stored)
+	eventually(t, "both run", func() bool {
+		for _, m := range []*memberRun{one, two} {
+			if data, _ := os.ReadFile(filepath.Join(m.cfg.CheckpointDir, "runs")); len(data) != 1 {
+				return false
+			}
+		}
+		return true
+	})
+	if one.f.object("checkpoints/step-8/DONE") != nil || one.f.object("checkpoints/step-8/model") == nil || one.f.object("checkpoints/step-7/DONE") == nil {
+		t.Errorf("a machine that comes in would restore %v", keys(one.f.objects))
+	}
+	c.nextRound(7)
+	one.wait(t)
+	two.wait(t)
+	for _, m := range []*memberRun{one, two} {
+		if seen := string(m.f.object("checkpoints/seen")); m.code != 0 || seen != "DONE\nDONE\n" {
+			t.Errorf("it ended with %d; each run should see the DONE of step 7 alone: %q", m.code, seen)
+		}
+		if done := string(m.f.object("checkpoints/step-8/DONE")); done != "new\n" {
+			t.Errorf("the step 8 of the last run isn't stored: %q", done)
+		}
+	}
+}
+
+func TestAStepThatTheJobDeletedLeavesStorageOnceALaterOneIsThere(t *testing.T) {
+	for _, cluster := range []bool{true, false} {
+		f := newFakeKrater(t)
+		s := NewSyncer(&API{BaseURL: f.server.URL, Token: f.token, HTTP: http.DefaultClient}, "checkpoints", t.TempDir(), http.DefaultClient)
+		s.Steps = cluster
+		write := func(names ...string) {
+			for _, name := range names {
+				must(t, os.MkdirAll(filepath.Dir(filepath.Join(s.Dir, name)), 0o755))
+				must(t, os.WriteFile(filepath.Join(s.Dir, name), []byte("x"), 0o644))
+			}
+		}
+		push := func() {
+			t.Helper()
+			if _, err := s.Push(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("best.pt", "step-1/model", "step-1/DONE", "step-2/model", "step-2/DONE")
+		push()
+		must(t, os.RemoveAll(filepath.Join(s.Dir, "step-1")))
+		must(t, os.RemoveAll(filepath.Join(s.Dir, "step-2")))
+		must(t, os.Remove(filepath.Join(s.Dir, "best.pt")))
+		write("step-3/model")
+		push()
+		if len(f.deleted) != 0 {
+			t.Errorf("no later step is whole, and %v went", f.deleted)
+		}
+		write("step-3/DONE")
+		push()
+		want := []string{"best.pt", "step-3/DONE", "step-3/model"}
+		if !cluster {
+			want = append(want, "step-1/DONE", "step-1/model", "step-2/DONE", "step-2/model")
+		}
+		slices.Sort(want)
+		var got []string
+		for name := range f.objects {
+			got = append(got, strings.TrimPrefix(name, "checkpoints/"))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("cluster %v: stored are %v, not %v", cluster, got, want)
+		}
 	}
 }
