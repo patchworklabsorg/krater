@@ -362,11 +362,25 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 | A private key, in any layer, or in the image's settings and build steps | Blocks. Nobody can allow it: the machine's host would read it |
 | A private key in a folder of tests, examples, documentation or installed packages (`is_sample`) | Warns. Many base images have such keys. Only the folder counts: `/root/.ssh/deploy-test.pem` blocks |
 | Another secret (a token, a password) | Warns |
-| A high or critical vulnerability that an update fixes | Blocks, until an admin allows it |
+| A high or critical vulnerability that an update fixes | Warns. With `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE=true` it blocks, until an admin allows it |
 | The same in a package with only the kernel's headers (`linux-libc-dev`, `KERNEL_HEADERS`) | Warns. Nothing runs them, and the machine has a kernel of its own |
 | A high or critical vulnerability with no fix | Warns |
 
-`image_scan.blocks` is the one place that decides between the two.
+`image_scan.blocks` is the one place that decides between the two. Vulnerabilities with a fix only warn for now, because
+9 of the 10 common images below have some and Patchwork has no base images of its own yet (issue #149). Once it has,
+turn the setting on.
+
+**Changing `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE`.** Set the same value for the portal and both workers, and restart
+them. It counts at once for every image that was scanned already, with no new scan: Krater decides from the stored
+findings each time (`image_scan.why_blocked`), and not from `ImageScan.blocked`, which holds what the last scan came to.
+
+- **Turned on**, no job starts on an image whose last scan has a vulnerability with a fix that no admin allowed. A job
+  that has a machine goes on. One that is queued, or that loses its machine, fails. No alert says so on that day: the
+  alert below opens as the rescan reaches each image. Until then the image can be on a later page of `/admin/images`,
+  since the page's order follows the last scan, but it says "Blocked" and has the form. What an admin allowed earlier
+  stays allowed.
+- **Turned off**, images that only their vulnerabilities blocked run again. A job that failed stays failed: submit it
+  again. An import that was blocked then starts again too.
 
 - **What is scanned.** The layers of a Docker image, each on its own, so a key that a later layer deletes is found. A SIF
   has only the last state, so the layers are scanned before the SIF is built, and the SIF is built from exactly the
@@ -378,14 +392,15 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   copies and SIFs apart: a private copy starts no job, and is not made, on a result from a SIF alone, since its machine
   gets the deleted files too (`layers_at`). The result holds the kind and the path of each secret, never the secret,
   with the scanner's version and the date of its database. The job's page shows it to everyone who can see the job, and
-  `/admin/images` shows all of them, with those that stop jobs first. With scans off, neither shows any.
+  `/admin/images` shows all of them. Each lists what stops jobs first, then up to 500 vulnerabilities that have a fix and
+  only warn, with the installed and the fixed version, and then 50 of the others. With scans off, neither shows any.
 - **A blocked image** fails its import after one try, and its jobs, with a message that names the paths or packages. No
   admin is alerted.
 - **A scan that doesn't finish is a failed try**, never a clean scan. The import tries again as after any error.
-- **An override** is on `/admin/images`: an admin who isn't on the project's team gives a reason, and it writes an
-  `AuditEvent` (`image_vulnerabilities_allowed`). It covers the vulnerabilities of that scan, and the button says how many
-  that is. One that a later scan finds
-  blocks the image again. The team then submits the job again.
+- **An override** is only for vulnerabilities that block, so with the setting above on. It is on
+  `/admin/images`: an admin who isn't on the project's team gives a reason, and it writes an `AuditEvent`
+  (`image_vulnerabilities_allowed`). It covers the vulnerabilities of that scan, and the button says how many that is. One
+  that a later scan finds blocks the image again. The team then submits the job again.
 - **Images stored before scans were turned on**, new SIFs from definition files and uploaded SIFs get their first scan from the same
   worker. A job on one waits ("Krater is scanning its image"), and that image goes first. The others follow, one an
   hour. When the fifth try has failed, jobs on the image fail and the alert "Scanning a stored job image failed" opens
@@ -400,7 +415,8 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
   last try is the oldest, at most one image an hour, and only when no import waits. If a scan blocks an image that jobs
   ran or could run, or finds a private key in a blocked one, the alert "Stored job images have new findings that block
   jobs" opens for 7 days, or until an admin allows the image. A job that has a machine goes on. One that is queued, or
-  that loses its machine, fails. So 168 images are the most that get a scan every week.
+  that loses its machine, fails. A new vulnerability that only warns opens no
+  alert. So 168 images are the most that get a scan every week.
 - **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay. Uploaded SIFs
   then don't run at all.
 
@@ -441,7 +457,8 @@ the scanner, and `krater.compute.image_scan` decides what a finding means.
 form than PEM, PGP or PuTTY text, such as DER or a Java key store. Anything a job downloads when it runs.
 
 **Measured** on 2026-12-22, in the import worker's container on an arm64 Mac, with 2 GB of memory and 1 CPU. "Blocks"
-is the number of vulnerabilities that would block the image. No image has a private key that blocks:
+is the number of vulnerabilities that would block the image with `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` on. No image
+has a private key that blocks:
 
 | Image | Compressed | Time | With a fix | In kernel headers | Blocks | No fix | Private keys (all samples) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -462,9 +479,9 @@ The container reached its 2 GB with the page cache, which the kernel gives back.
 of memory to fetch, and 2 GB of disk, or 4 GB while a new one replaces it. All layers of an image are on the work disk at
 once during its scan, and an image for a SIF is downloaded twice: for the scan, and by `apptainer`.
 
-**Before turning scans on.** Expect many images to be blocked: 9 of these 10 were on that day, with the current tags,
-and one of them is the image that the job form suggests. Decide first whether a vulnerability with a fix blocks or only
-warns (`image_scan.blocks`).
+**Before turning scans on.** Expect warnings on most images, and none of these 10 blocked. Before
+`KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` goes on, expect many images to be blocked: 9 of these 10 would have been on that
+day, with the current tags, and one of them is the image that the job form suggests.
 
 ### Deleting images
 
@@ -547,7 +564,7 @@ digest, the state, the tries, the error, the SIF's size and sha256, the times, a
 import is ready or fails again). The button is there only while the project can run jobs and imports are on. The jobs
 that failed with the import stay failed. The page has no download: a SIF can hold a project's private data.
 
-The scans are there too ([Scanning](#scanning)), blocked images first, with a form to allow an image that its
+The scans are there too ([Scanning](#scanning)), images that a scan blocked first, with a form to allow an image that its
 vulnerabilities block.
 
 Members' images are public only: Krater has no logins for their registries, so a private image can't be inspected,

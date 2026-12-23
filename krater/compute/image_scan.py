@@ -56,7 +56,7 @@ from krater.compute.image_scanner import (
     require_config_size,
     scratch_bytes,
 )
-from krater.config import Settings
+from krater.config import Settings, get_settings
 from krater.models import (
     ComputeJob,
     DefinitionBuild,
@@ -85,8 +85,8 @@ RESCAN_PAUSE = timedelta(hours=1)
 FAILED_RETRY = timedelta(days=1)
 #: How many findings a job's reason names.
 NAMED = 3
-#: How many findings a page lists: of those that stop jobs, and of the others.
-LISTED_BLOCKING, LISTED_OTHERS = 500, 50
+#: How many findings a page lists: of those that stop jobs, of those that only warn but have a fix, and of the others.
+LISTED_BLOCKING, LISTED_FIXABLE, LISTED_OTHERS = 500, 500, 50
 #: Packages with nothing but the kernel's headers. Nothing runs them, and the machine has a kernel of its own.
 KERNEL_HEADERS = re.compile(r"linux-libc-dev(-.*)?|linux(-\w+)*-headers(-.*)?|kernel(-\w+)*-(headers|devel)(-.*)?")
 
@@ -126,6 +126,11 @@ def blocks(found: dict) -> bool:
     """Whether a finding stops every job on its image. All others only warn. This is the one place that decides."""
     if "path" in found:  # a secret
         return found["type"] == PRIVATE_KEY  # not a `SAMPLE_KEY`
+    return has_fix(found) and get_settings().compute_image_scans_block_fixable
+
+
+def has_fix(found: dict) -> bool:
+    """Whether an update of the image's packages would take the vulnerability away."""
     return bool(found["fixed"]) and not KERNEL_HEADERS.fullmatch(found["package"])
 
 
@@ -143,11 +148,16 @@ def vulnerability_key(found: dict) -> str:
     return f"{found['id']} {found['package']}"
 
 
-def judge(scan: ImageScan) -> None:
+def why_blocked(scan: ImageScan) -> str | None:
+    """One of `BLOCKED_REASONS`, or `None` if jobs may run. From the findings, not from `scan.blocked`: that is what the
+    settings said when it was written."""
     if keys(scan):
-        scan.blocked = BLOCKED_PRIVATE_KEY
-    else:
-        scan.blocked = BLOCKED_VULNERABILITY if fixable(scan) else None
+        return BLOCKED_PRIVATE_KEY
+    return BLOCKED_VULNERABILITY if fixable(scan) else None
+
+
+def judge(scan: ImageScan) -> None:
+    scan.blocked = why_blocked(scan)
 
 
 def try_again(session: Session, image: Image) -> None:
@@ -163,14 +173,15 @@ def try_again(session: Session, image: Image) -> None:
 
 def refusal(scan: ImageScan) -> str | None:
     """Why no job may start on the image, for its team; `None` if one may."""
-    if scan.blocked == BLOCKED_PRIVATE_KEY:
+    blocked = why_blocked(scan)
+    if blocked == BLOCKED_PRIVATE_KEY:
         paths = [each["path"] for each in keys(scan)]
         return (
             f"The image holds {'a private key' if len(paths) == 1 else 'private keys'}: {_named(paths)}. A later build "
             "step that deletes the file isn't enough, since the layer before it still has it: build the image without "
             "the key. Make a new key, and give it to the job as a project secret (krater secrets set)."
         )
-    if scan.blocked == BLOCKED_VULNERABILITY:
+    if blocked == BLOCKED_VULNERABILITY:
         # One line for each package, since one update often fixes many.
         packages: dict[str, dict] = {}
         for each in fixable(scan):
@@ -187,18 +198,22 @@ def refusal(scan: ImageScan) -> str | None:
 
 
 def for_page(scan: ImageScan) -> dict:
-    """What a page shows of `scan`: what stops jobs first, and how much it leaves out."""
-    stopping, others = fixable(scan), [each for each in scan.vulnerabilities if not blocks(each)]
+    """What a page shows of `scan`: what stops jobs first, then what has a fix, and how much it leaves out."""
+    stopping, warned = fixable(scan), [each for each in scan.vulnerabilities if not blocks(each)]
+    with_fix, others = [each for each in warned if has_fix(each)], [each for each in warned if not has_fix(each)]
     allowed = [each for each in scan.vulnerabilities if blocks(each) and vulnerability_key(each) in scan.allowed]
     rows = [(each, "yes") for each in stopping[:LISTED_BLOCKING]]
+    rows += [(each, "no") for each in with_fix[:LISTED_FIXABLE]]
     rows += ([(each, "allowed") for each in allowed] + [(each, "no") for each in others])[:LISTED_OTHERS]
     secrets = [each for each in scan.secrets if not blocks(each)]
     return {
+        "blocked": why_blocked(scan),
         "private_keys": keys(scan)[:LISTED_BLOCKING],
         "secrets": secrets[:LISTED_OTHERS],
         "more_secrets": len(keys(scan)[LISTED_BLOCKING:]) + len(secrets[LISTED_OTHERS:]),
         "rows": rows,
         "stopping": len(stopping),
+        "with_fix": len(with_fix),
         "more_rows": len(scan.vulnerabilities) - len(rows),
         "more_stopping": len(stopping[LISTED_BLOCKING:]),
         "left_out": scan.left_out,
@@ -256,7 +271,7 @@ class ImageScans:
 
     def blocks(self, row: ImageCopy | ImageImport) -> bool:
         scan = find(self.session, row)
-        return scan is not None and scan.blocked is not None
+        return scan is not None and why_blocked(scan) is not None
 
     # -- What is stored already ------------------------------------------------------------------------------------
 

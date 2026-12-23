@@ -104,10 +104,13 @@ class Settings(BaseSettings):
     # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
     # apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
-    # Scan every image Krater stores for a job, and start no job on one with a private key or a fixable high or critical
-    # vulnerability (krater.compute.image_scan). Needs image imports: without them Krater never holds the image. The
-    # worker that runs the `images` queue needs trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
+    # Scan every image Krater stores for a job, and start no job on one with a private key (krater.compute.image_scan).
+    # Needs image imports: without them Krater never holds the image. The worker that runs the `images` queue needs
+    # trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
     compute_image_scans: bool = False
+    # With scans on, start no job on an image with a high or critical vulnerability that an update fixes either, until
+    # an admin allows it. Off: these only warn. A change counts at once for every image that was scanned already.
+    compute_image_scans_block_fixable: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.

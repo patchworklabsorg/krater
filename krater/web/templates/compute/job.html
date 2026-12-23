@@ -99,12 +99,12 @@
   <div class="card-head">
     <h2 id="image-scan-head">Image scan</h2>
     {% set found = image_scan.secrets or image_scan.vulnerabilities %}
-    <span class="badge badge--{{ 'bad' if image_scan.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_scan.blocked else "Warnings" if found else "Nothing found" }}</span>
+    <span class="badge badge--{{ 'bad' if image_findings.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_findings.blocked else "Warnings" if found else "Nothing found" }}</span>
   </div>
   <p class="muted">
     {{ image_scan.scanned_at | when }}, with {{ image_scan.scanner }}.
     {% if image_scan.allowed %}An admin allowed vulnerabilities of this image.{% endif %}
-    {% if found and not image_scan.blocked %}None of this stops a job.{% endif %}
+    {% if found and not image_findings.blocked %}None of this stops a job.{% endif %}
   </p>
   {{ scan_view.findings(image_findings) }}
 </section>
