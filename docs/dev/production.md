@@ -133,6 +133,8 @@ its own first. A deployment that already has imports on needs new settings befor
 
 **Image scans** (`KRATER_COMPUTE_IMAGE_SCANS`, the same for the portal and both workers) need imports, 4 GB more of work
 disk and a way through the egress proxy to `ghcr.io` and `mirror.gcr.io`: [images.md](../compute/images.md#scanning).
+Vulnerabilities with a fix only warn, unless `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` is on, also the same for all
+three.
 
 #### Turning image imports off, or rolling back
 
