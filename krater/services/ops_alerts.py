@@ -137,6 +137,7 @@ FAILURE_RULES = {
     "ospool_accounting": FailureRule("Importing OSPool usage from OSG keeps failing", 2, timedelta(hours=49)),
     "quilt": FailureRule("Sending events to Quilt keeps failing", 5, timedelta(minutes=15)),
     # Every five minutes, so about ten minutes of failures: a restart of the storage or a short network fault is less.
+    # A run that works in between doesn't start the count again, so storage that comes and goes alerts too.
     "storage_writes": FailureRule(
         "Krater's storage doesn't take writes", 3, timedelta(minutes=15), clears_on_success=True
     ),
@@ -193,7 +194,9 @@ def record_failure(session: Session, key: str, message: str, *, now: datetime) -
     """Count one failure of the task `key` (one of `FAILURE_RULES`). The caller commits."""
     rule = FAILURE_RULES[key]
     row = _row(session, key)
-    if row.last_failed_at is None or now - row.last_failed_at > rule.window:
+    # An alert that stays open through a silence (`clears_on_success`) keeps its count and its start.
+    still_open = rule.clears_on_success and row.opened_at is not None
+    if row.last_failed_at is None or (now - row.last_failed_at > rule.window and not still_open):
         row.failures, row.first_failed_at = 0, now
     row.failures += 1
     row.last_failed_at = now

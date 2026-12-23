@@ -35,11 +35,14 @@ Outside Compose, run it yourself with `uv run python -m krater.storage.ensure_bu
 ## Watching that it takes writes
 
 The worker's `storage_write_check` writes a 74-byte object, `write-check`, to each bucket every five minutes and
-deletes it. Three failures in a row open an admin alert (what to do:
+deletes it. Three failures, each within 15 minutes of the one before, open an admin alert (what to do:
 [compute-runbook.md](../guides/compute-runbook.md#kraters-storage-doesnt-take-writes)). It exists because stored bytes
 don't show that SeaweedFS is out of volumes: each bucket gets volumes of its own out of one limit (`-volume.max`).
 Krater can't read the volumes themselves: SeaweedFS tells them on its master's port, and Krater has the address and
 login of the S3 port only.
+
+The first check of a bucket makes SeaweedFS give it volumes, seven at once if it has them (4.47). So a small volume limit
+needs room for every bucket that Krater is set up with, also one that nothing uses yet.
 
 Leave SeaweedFS's `-filer.saveToFilerLimit` at 0, its default. Above that, small objects go into the filer and not
 into a volume, and the check would pass on a full store.
