@@ -541,23 +541,24 @@ def _waiting_for_room(waiting: int) -> str:
 
 def _images_blocked(session: Session, settings: Settings, now: datetime) -> str | None:
     """Images that jobs could run or had run, until a scan found something in them (`krater.compute.image_scan`)."""
+    from krater.compute import image_scan
+
     if not settings.compute_image_scans:
         return None
-    blocked = session.scalar(
-        sa.select(sa.func.count())
-        .select_from(ImageScan)
+    later = session.scalars(
+        sa.select(ImageScan)
         .join(Project, Project.id == ImageScan.project_id)
         .where(
-            ImageScan.blocked.is_not(None),
             ImageScan.blocked_later_at >= now - BLOCKED_LATER_WINDOW,
             Project.status.in_(LAUNCHABLE_STATUSES),
         )
     )
+    blocked = sum(image_scan.why_blocked(scan) is not None for scan in later)
     if not blocked:
         return None
     return (
         f"{blocked} image(s) that jobs ran, or could run, before. Running jobs go on, and new ones fail. What was "
-        f"found, and allowing it: {settings.base_url.rstrip('/')}/admin/images#scans"
+        f"found: {settings.base_url.rstrip('/')}/admin/images#scans"
     )
 
 

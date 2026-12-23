@@ -1,7 +1,7 @@
 """`krater.providers`: where Krater Compute runs members' work, and what each place can do.
 
-Krater Compute rents machines from a provider and runs its runner on them. Vast.ai is the only provider so far; this
-package is the seam a second one plugs into (docs/compute/providers.md says how, and what each kind of provider
+Krater Compute gets machines from a provider and runs its runner on them: Vast.ai, Lambda and partner compute so far.
+This package is the seam another one plugs into (docs/compute/providers.md says how, and what each kind of provider
 needs). It holds:
 
 - `Capabilities`: what a provider can do. Krater branches on these, never on a provider's name: a provider without

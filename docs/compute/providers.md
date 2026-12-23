@@ -214,15 +214,19 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
 
 - `ProviderInfo.runs_sif` (false for Vast and Lambda): the provider runs Apptainer SIF files, not Docker images (the
   OSPool, a self-hosted provider with rootless Apptainer). A `ProviderInfo` flag for the same reason as `cpu_only`.
-- Submit refuses every job on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and, with it on, a job whose
-  image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF only for a job on such a
-  provider, and the scheduler starts that job only once its import has one.
-- With imports on, the scheduler launches the job with `Launch.sif_key`, the SIF's key in the bucket for images
+- Submit refuses a job that names a Docker image on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and,
+  with it on, a job whose image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF
+  only for a job on such a provider, and the scheduler starts that job only once its import has one. A job on a
+  SIF built from the team's definition file ([definition-files.md](definition-files.md)) needs no import. An uploaded
+  SIF ([sif-uploads.md](sif-uploads.md)) needs image scans, and scans need imports.
+- The scheduler launches the job with `Launch.sif_key`, the SIF's key in the bucket for images
   (`krater.storage.get_job_image_store`), and its `sif_sha256` and `sif_bytes`. How the provider gets the SIF onto its
   machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
   flags) is the provider's own launch code. Partner compute sends its agents a presigned download
-  ([partner.md](partner.md#the-jobs-image)); running it is not built yet. See
-  [images.md](images.md#one-image-for-every-provider).
+  ([partner.md](partner.md#the-jobs-image)), and the runner starts it there with Apptainer
+  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and on
+  staging a real partner machine has run a test job from a SIF on its GPUs. What is still untested there is in
+  [partner.md](partner.md#the-provider). See [images.md](images.md#one-image-for-every-provider).
 - A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
   is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it
   ([images.md](images.md#private-pulls)).
