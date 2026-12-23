@@ -6,6 +6,7 @@ scheduler went unseen until someone read the logs. Two kinds of problem open an 
 
 - **A task that keeps failing**: the worker counts each failure (`record_failure`). An alert opens once a task has
   failed `threshold` times with no gap longer than its `window`, and clears after a whole window without a failure.
+  One with `clears_on_success` also needs a run that worked (`record_success`): silence isn't health.
 - **A condition** the periodic `ops_watch` task checks (`check`): Quilt's outbox backing up, prices not refreshed,
   background jobs ending in error, compute stopped (by the switch or a spending cap), charges for machines Krater
   never rented, the provider's credit running low or out, storage nearly full. It opens while the condition holds and
@@ -103,6 +104,8 @@ class FailureRule:
     title: str
     threshold: int
     window: timedelta
+    #: Stay open until a run after the window works (`record_success`), not just until failures stop coming in.
+    clears_on_success: bool = False
 
 
 #: How long a destroy may go unconfirmed, and a rented machine unseen, before admins are told.
@@ -133,6 +136,10 @@ FAILURE_RULES = {
     # Daily, so two failures in a row.
     "ospool_accounting": FailureRule("Importing OSPool usage from OSG keeps failing", 2, timedelta(hours=49)),
     "quilt": FailureRule("Sending events to Quilt keeps failing", 5, timedelta(minutes=15)),
+    # Every five minutes, so about ten minutes of failures: a restart of the storage or a short network fault is less.
+    "storage_writes": FailureRule(
+        "Krater's storage doesn't take writes", 3, timedelta(minutes=15), clears_on_success=True
+    ),
     "result_archive": FailureRule("Archiving a completed project's results keeps failing", 2, timedelta(hours=3)),
     "stash": FailureRule("Archiving submission links in Stash keeps failing", 5, timedelta(minutes=15)),
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
@@ -194,6 +201,15 @@ def record_failure(session: Session, key: str, message: str, *, now: datetime) -
     if row.failures >= rule.threshold and row.opened_at is None:
         row.opened_at = now
     session.add(OpsAlertFailure(key=key, at=now, message=row.message))
+    session.flush()
+
+
+def record_success(session: Session, key: str, *, now: datetime) -> None:
+    """A run of the task `key` worked: clear its alert once a whole window has passed since the last failure, so a
+    problem that comes and goes stays one alert. For rules with `clears_on_success`. The caller commits."""
+    row = session.get(OpsAlert, key, with_for_update=True)
+    if row is not None and row.last_failed_at is not None and now - row.last_failed_at > FAILURE_RULES[key].window:
+        row.opened_at = None
     session.flush()
 
 
@@ -570,8 +586,8 @@ def _image_registry(session: Session, settings: Settings, now: datetime) -> str 
 
 
 def check(session: Session, settings: Settings, *, now: datetime) -> None:
-    """Open or clear every condition, and clear task alerts that have gone a whole window without a failure. The
-    caller commits."""
+    """Open or clear every condition, and clear task alerts that have gone a whole window without a failure, except
+    those that only a run that works clears (`record_success`). The caller commits."""
     _set_condition(session, "quilt_backlog", _quilt_backlog(session, settings, now), now=now)
     _set_condition(session, "stash_backlog", _stash_backlog(session, settings, now), now=now)
     _set_condition(session, "prices_stale", _prices_stale(session, now), now=now)
@@ -590,6 +606,8 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
     for key, rule in FAILURE_RULES.items():
+        if rule.clears_on_success:
+            continue
         row = session.get(OpsAlert, key, with_for_update=True)
         if row is not None and row.last_failed_at is not None and now - row.last_failed_at > rule.window:
             # `failures` and `first_failed_at` stay, for the cleared message and the admin page; the next failure,

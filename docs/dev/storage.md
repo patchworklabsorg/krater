@@ -32,6 +32,18 @@ Outside Compose, run it yourself with `uv run python -m krater.storage.ensure_bu
 | `KRATER_S3_REGION` | Default `us-east-1` -- SeaweedFS doesn't care, but SigV4 needs some value. |
 | `KRATER_S3_ACCESS_KEY_ID` / `KRATER_S3_SECRET_ACCESS_KEY` | Match whatever `storage`'s generated identity file was given. |
 
+## Watching that it takes writes
+
+The worker's `storage_write_check` writes a 74-byte object, `write-check`, to each bucket every five minutes and
+deletes it. Three failures in a row open an admin alert (what to do:
+[compute-runbook.md](../guides/compute-runbook.md#kraters-storage-doesnt-take-writes)). It exists because stored bytes
+don't show that SeaweedFS is out of volumes: each bucket gets volumes of its own out of one limit (`-volume.max`).
+Krater can't read the volumes themselves: SeaweedFS tells them on its master's port, and Krater has the address and
+login of the S3 port only.
+
+Leave SeaweedFS's `-filer.saveToFilerLimit` at 0, its default. Above that, small objects go into the filer and not
+into a volume, and the check would pass on a full store.
+
 ## CORS: verified, not assumed
 
 A presigned upload and a thumbnail `<img src>` are both cross-origin browser requests once

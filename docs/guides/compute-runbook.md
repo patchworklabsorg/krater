@@ -105,8 +105,22 @@ saving, and jobs that end lose their last outputs.
 4. If the store is simply too small, it's grown in the infra repo (`storage.maxVolumes` for the deployment, and the
    host's disk), then `KRATER_COMPUTE_STORE_CAPACITY_GB` updated to match.
 
-The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
+This alert can stay closed while the store is full: see the next one. The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
 it compacts a volume.
+
+## "Krater's storage doesn't take writes"
+
+Every five minutes the worker writes a small file to each bucket and deletes it. This alert opens after three failures
+in a row, and says which bucket failed and why. Uploads to that bucket fail now: checkpoints stop saving, and jobs that end
+lose their last outputs. It clears 15 to 20 minutes after the writes work again.
+
+1. **"InternalError"** from the storage: it is probably out of volumes or disk, even if **Spend and storage** shows room.
+   SeaweedFS gives each bucket its own volumes out of one limit, and the page counts only stored bytes. On the
+   storage's host, `curl -s http://localhost:9333/dir/status` (its master port, which Krater doesn't use) shows `Free`
+   volumes and each bucket's `writables`. With `Free` at 0 and no `writables` for the bucket, raise the limit in the
+   infra repo, as in step 4 above. Deleting files helps only once the store has compacted its volumes.
+2. **A connection error or a timeout**: the storage is down, or the worker can't reach it.
+3. **"AccessDenied", "SignatureDoesNotMatch" or "InvalidAccessKeyId"**: its login changed.
 
 ## "Job images wait for room in the storage"
 

@@ -94,6 +94,25 @@ def test_failures_spread_wider_than_the_window_never_open_an_alert(db_session: S
     assert db_session.get(OpsAlert, "slack").opened_at is None
 
 
+def test_an_alert_that_clears_on_success_ignores_silence(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    slack = FakeSlackClient()
+    for minutes in (0, 5, 10):
+        ops_alerts.record_failure(db_session, "storage_writes", "refused", now=NOW + timedelta(minutes=minutes))
+    assert _watch(db_session, slack, NOW + timedelta(minutes=11)) == ["storage_writes"]
+
+    # The check stopped running: no news isn't good news.
+    assert _watch(db_session, slack, NOW + timedelta(hours=2)) == []
+    # It works, but failed minutes ago: still open.
+    ops_alerts.record_failure(db_session, "storage_writes", "refused", now=NOW + timedelta(hours=2))
+    ops_alerts.record_success(db_session, "storage_writes", now=NOW + timedelta(hours=2, minutes=5))
+    assert _watch(db_session, slack, NOW + timedelta(hours=2, minutes=5)) == []
+
+    ops_alerts.record_success(db_session, "storage_writes", now=NOW + timedelta(hours=2, minutes=20))
+    assert _watch(db_session, slack, NOW + timedelta(hours=2, minutes=20)) == ["storage_writes"]
+    assert "cleared" in _texts(slack)[-1]
+
+
 def test_quilts_backlog_and_refused_events_open_an_alert(db_session: Session) -> None:
     _fresh_prices(db_session)
     slack = FakeSlackClient()
