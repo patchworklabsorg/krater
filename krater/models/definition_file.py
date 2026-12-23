@@ -135,6 +135,7 @@ class DefinitionBuild(UUIDPrimaryKeyMixin, Base):
     # Krater's own estimate of the bill, for the monthly limit: the machine's price, until when it is counted (blank
     # with no machine), and the total of every attempt.
     hourly_microusd: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    transfer_microusd_per_gb: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     accrued_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     cost_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
     # The upload in progress: storage's id for it, and the size the build machine said the file has.

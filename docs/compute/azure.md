@@ -62,6 +62,7 @@ There are no GPU sizes here, and no boxes.
        "Microsoft.Compute/virtualMachines/write",
        "Microsoft.Compute/virtualMachines/delete",
        "Microsoft.Compute/virtualMachines/instanceView/read",
+       "Microsoft.Compute/virtualMachines/start/action",
        "Microsoft.Compute/disks/read",
        "Microsoft.Compute/disks/write",
        "Microsoft.Compute/disks/delete",
@@ -71,7 +72,17 @@ There are no GPU sizes here, and no boxes.
    ```
 
    The list is from Microsoft's permission reference and is **unverified** as a whole: a missing action shows as
-   `AuthorizationFailed` with the action's name, in the job's events and the worker's log.
+   `AuthorizationFailed` with the action's name, in the job's events and the worker's log. `start` is for a machine that
+   shut itself down: the scheduler starts it again. Nothing here deallocates one, so the role can't.
+
+   The role can't register resource providers either, which a deployment does by itself for whoever may
+   ([registration](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/resource-providers-and-types)).
+   So the subscription's owner does it once, in each of the two:
+
+   ```bash
+   az provider register --namespace Microsoft.Compute
+   az provider register --namespace Microsoft.Network
+   ```
 5. **The credentials**, one JSON file for each service principal, that only the worker can read:
    `{"tenant_id": "...", "client_id": "...", "client_secret": "...", "subscription_id": "..."}`. Name the jobs' one in
    `KRATER_AZURE_CREDENTIALS_FILE`, with `KRATER_AZURE_MODE=live`. A changed file counts from the next pass, with no
@@ -128,8 +139,8 @@ else (**unverified**).
 - **Spot VMs** have eviction policy Delete and max price -1: never evicted for the price, and never above the on-demand
   price. When Azure takes one back, it deletes the VM; Krater deletes the group and the job goes on from its last
   checkpoint on another machine. Krater doesn't use the 30-second notice.
-- **No capacity.** Azure can accept a create and fail it a minute later (`AllocationFailed`, `SkuNotAvailable`), or
-  refuse it at once (`QuotaExceeded`). Either way the job keeps its place in the queue and that size in that region is
+- **No capacity.** Azure can refuse a create at once, or accept it and fail it a minute later, with the same codes:
+  `AllocationFailed`, `SkuNotAvailable`, `QuotaExceeded`, or `OperationNotAllowed` with a message about a quota. Either way the job keeps its place in the queue and that size in that region is
   left out for an hour. A create that fails for another reason counts as a host failure, and the third ends the job.
 
 ## The client (`krater/azure/`)
@@ -172,7 +183,8 @@ belongs to Azure (`krater/azure/builder.py`).
 1. Set up the **second subscription** with its own service principal and the custom role, as in steps 1 to 5 above. A
    build runs code that a team wrote, so nothing else may be in it. Krater refuses the jobs' subscription there.
 2. Give the worker `KRATER_AZURE_BUILD_CREDENTIALS_FILE`. `KRATER_AZURE_BUILD_REGIONS` is `KRATER_AZURE_REGIONS` when
-   blank. Builds don't need `azure` in `KRATER_COMPUTE_PROVIDERS`, or a transfer cap.
+   blank. Builds don't need `azure` in `KRATER_COMPUTE_PROVIDERS`, or a transfer cap: the upload of a SIF costs $0.087
+   a GB, and counts towards the builds' monthly limit.
 3. Quota for 16 vCPUs in one region is enough for two builds at once: 8 vCPUs each, Spot for the first try and on demand
    after it.
 4. Set `KRATER_COMPUTE_DEFINITION_BUILDER=azure` on the portal and the worker, and
@@ -184,11 +196,12 @@ prefix. The build's firewall also refuses 168.63.129.16, Azure's own address for
 show the agent as not ready. That this disturbs nothing else is **unverified**.
 
 **To stop:** set the builder back to `by_hand`. No new build starts, and open ones finish. Keep the credentials until no
-`build-…` group is left: without them, Krater can't delete any.
+`build-…` group is left: without them, Krater can't delete any. It then alerts the admins, if it knows of one.
 
 ## The first paid run
 
-First a definition build of a small file (`From: alpine`, one line in `%post`), then a CPU-only job of a few minutes on staging, on demand and then on Spot. Look at:
+First a definition build of a small file (`From: alpine`, one line in `%post`), then a CPU-only job of a few minutes on
+staging, on demand and then on Spot. Look at:
 
 1. That the VM boots from NVMe, and that Docker is installed and the runner starts in time (`/var/log/krater-launch.log`
    on the machine isn't reachable: the job's events and log are what there is).

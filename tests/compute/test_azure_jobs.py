@@ -237,6 +237,18 @@ def test_a_used_up_quota_leaves_the_region_out_too(db_session, member, project, 
     assert list(azure.groups) == [second.provider_instance_id]
 
 
+def test_a_quota_found_used_up_later_moves_the_job_on(db_session, member, project, azure, cloud) -> None:
+    job = _cpu(db_session, member, project)
+    azure.fail_next_deployment("OperationNotAllowed", "Operation results in exceeding quota limits of Core.")
+
+    for minute in range(0, 4):
+        _run(db_session, cloud, NOW + minute * MINUTE)
+        azure.settle()
+
+    assert [row.provider_offer_id for row in job.instances] == [D4, D4_WEST]
+    assert job.instances[0].destroy_reason == scheduler.UNAVAILABLE
+
+
 def test_having_no_capacity_anywhere_never_fails_the_job(db_session, member, project, azure, cloud) -> None:
     job = _cpu(db_session, member, project)
 

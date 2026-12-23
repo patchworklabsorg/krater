@@ -547,6 +547,29 @@ def test_a_create_that_finds_no_capacity_later_costs_no_attempt(db_session, worl
     assert world.refs() == [build.builder_ref]
 
 
+def test_a_quota_found_used_up_later_costs_no_attempt(db_session, world, approved) -> None:
+    world.azure.fail_next_deployment("OperationNotAllowed", "Operation results in exceeding quota limits of Core.")
+    build = _started(db_session, world, approved)
+    first, offer = build.builder_ref, build.offer
+    world.azure.settle()
+    result = world.run()
+
+    assert build.builder_ref != first and build.offer != offer and build.attempt == 1 and result.problems == []
+
+
+def test_admins_hear_why_a_machine_never_started(db_session, world, approved, caplog) -> None:
+    problems = []
+    for _ in range(4):
+        world.azure.fail_next_deployment("ImageNotFound", "The image isn't there.")
+        problems += world.run().problems
+        world.azure.settle()
+
+    build = _build(db_session, approved)
+    assert build.state == BUILD_FAILED and world.refs() == []
+    assert len(problems) == 3 and all("never started" in each and "ImageNotFound" in each for each in problems)
+    assert "The image isn't there" not in build.error
+
+
 def test_with_no_machine_anywhere_the_build_waits_and_says_so(db_session, world, approved) -> None:
     for _ in range(20):  # more passes than there are offers
         world.azure.fail_next_deployment("AllocationFailed")
@@ -599,19 +622,37 @@ def test_the_cost_counts_every_machine_until_it_is_gone(db_session, world, appro
     assert build.cost_microusd <= total + second / 6 + 1 and build.accrued_until is None
 
 
+def test_each_upload_costs_its_transfer(db_session, world, approved) -> None:
+    build = _started(db_session, world, approved)
+    before = build.cost_microusd
+    opened = definition_build.authenticate(db_session, world.ticket(build), now=world.now)
+    for _ in range(2):  # the second one after a connection that broke
+        definition_build.begin_upload(
+            db_session, world.store, opened, 10 * 10**9, files=world.store, room=_room(world.store), now=world.now
+        )
+    db_session.commit()
+
+    assert build.cost_microusd - before == 2 * 870_000  # $0.087 a GB
+
+
+def test_a_build_by_hand_costs_krater_nothing(db_session) -> None:
+    assert definition_build.transfer_microusd(10**9, None) == 0
+    assert definition_build.transfer_microusd(1, 87_000) == 1
+
+
 def test_the_monthly_limit_holds_new_builds_and_new_machines(db_session, admin, world, approved) -> None:
-    # A Spot machine for 6 hours could cost $0.47.
-    world.run(compute_build_monthly_limit_cents=40)
+    # A Spot machine for 6 hours could cost $0.47, and the upload of 20 GiB $1.87.
+    world.run(compute_build_monthly_limit_cents=230)
     build = _build(db_session, approved)
     assert build.builder_ref is None and "This month's limit" in auto_build.describe(build)
     assert world.azure.groups == {}
 
-    world.run(compute_build_monthly_limit_cents=50)
+    world.run(compute_build_monthly_limit_cents=240)
     assert build.builder_ref is not None
     world.azure.settle()
-    # The next one, on demand, could cost $2.04.
+    # The next one, on demand, could cost $2.04 and the upload.
     world.azure.evict(build.builder_ref)
-    world.run(compute_build_monthly_limit_cents=50)
+    world.run(compute_build_monthly_limit_cents=240)
     assert build.builder_ref is None and build.attempt == 2 and "limit" in auto_build.describe(build)
     assert world.refs() == []
 

@@ -14,7 +14,13 @@ import pytest
 
 from krater.azure import skus
 from krater.azure.client import AzureClient
-from krater.azure.errors import AzureRateLimitedError, AzureRequestFailedError, AzureUnavailableError
+from krater.azure.errors import (
+    AzureRateLimitedError,
+    AzureRequestFailedError,
+    AzureUnavailableError,
+    no_capacity,
+    reason,
+)
 from krater.azure.fake import FAKE_CREDENTIALS, FakeAzure
 from krater.azure.prices import SizePrice, StaticPrices
 from krater.azure.types import CreateVm, Credentials, phase_for
@@ -343,6 +349,50 @@ def test_a_group_without_a_deployment_is_gone(fake: FakeAzure, client: AzureClie
     assert shown.phase is Phase.GONE and not shown.no_capacity and shown.status_msg == "the VM was never made"
 
 
+QUOTA = "Operation results in exceeding quota limits of Core. Maximum allowed: 4, Current in use: 4."
+
+
+@pytest.mark.parametrize("as_text", [False, True], ids=["nested", "as JSON text"])
+@pytest.mark.parametrize("vm", ["absent", "failed"])
+def test_a_quota_found_used_up_after_the_create_is_no_capacity_too(fake, client, vm, as_text) -> None:
+    fake.fail_next_deployment("OperationNotAllowed", QUOTA, vm=vm, as_text=as_text)
+    instance_id = client.create_instance(D4, _request())
+    fake.settle()
+
+    for shown in (client.show_instance(instance_id), client.list_instances()[0]):
+        assert shown.phase is Phase.GONE and shown.no_capacity
+        assert "OperationNotAllowed" in shown.status_msg and "Maximum allowed: 4" in shown.status_msg
+
+
+@pytest.mark.parametrize("vm", ["absent", "failed"])
+def test_the_same_code_for_another_reason_is_stopped(fake, client, vm) -> None:
+    ids = "11111111-2222-3333-4444-555555555555"
+    fake.fail_next_deployment("OperationNotAllowed", f"The size isn't allowed in subscription {ids}.", vm=vm)
+    instance_id = client.create_instance(D4, _request())
+    fake.settle()
+
+    shown = client.show_instance(instance_id)
+    assert shown.phase is Phase.STOPPED and not shown.no_capacity
+    assert "isn't allowed in subscription ..." in shown.status_msg and ids not in shown.status_msg
+
+
+def test_the_reason_in_an_error() -> None:
+    def nested(*details):
+        return {"code": "DeploymentFailed", "message": "See details.", "details": list(details)}
+
+    network, full = {"code": "Conflict", "message": "a"}, {"code": "AllocationFailed", "message": "b"}
+    assert reason(nested(network, full)) == ("AllocationFailed", "b")  # wherever it stands
+    assert reason(nested(nested(network), {"code": "Other", "message": "c"})) == ("Conflict", "a")
+    assert reason({"code": "Conflict", "message": '{"status": "Failed", "error": {"code": "X", "message": "d"}}'}) == (
+        "X",
+        "d",
+    )
+    assert reason({"code": "Conflict", "message": "{not json"}) == ("Conflict", "{not json")
+    assert reason(nested("text", None, {"message": "no code"})) == ("DeploymentFailed", "See details.")
+    for nothing in (None, "text", {}, []):
+        assert reason(nothing) == (None, "")
+
+
 def test_phase_for_every_case() -> None:
     cases = {
         (None, None, None, None): (Phase.GONE, False),
@@ -361,7 +411,13 @@ def test_phase_for_every_case() -> None:
         ("Succeeded", "warping", None, None): (Phase.PROVISIONING, False),
     }
     for (provisioning, power, deployment, failure), expected in cases.items():
-        found = phase_for(vm_provisioning=provisioning, power=power, deployment_state=deployment, failure=failure)
+        found = phase_for(
+            vm_provisioning=provisioning,
+            power=power,
+            deployment_state=deployment,
+            failed=failure is not None,
+            no_capacity=no_capacity(failure, ""),
+        )
         assert found == expected, (provisioning, power, deployment, failure)
 
 

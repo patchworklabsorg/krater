@@ -250,6 +250,11 @@ def authenticate(session: Session, ticket: str, *, now: datetime) -> DefinitionB
     return build
 
 
+def transfer_microusd(size: int, microusd_per_gb: int | None) -> int:
+    """What `size` bytes out of a rented machine cost, rounded up."""
+    return -(-size * (microusd_per_gb or 0) // 10**9)
+
+
 def begin_upload(
     session: Session,
     store: ObjectStore,
@@ -295,6 +300,8 @@ def begin_upload(
             raise
         raise ValidationFailed({"size": str(exc)}) from None
     build.upload_id, build.upload_bytes = upload_id, size
+    if build.auto:  # each try leaves the machine again, and Krater pays its provider for that
+        build.cost_microusd += transfer_microusd(size, build.transfer_microusd_per_gb)
     session.flush()
     return runner_api.part_urls(store, key, upload_id, size, expires=build.expires_at - now)
 

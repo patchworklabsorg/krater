@@ -662,7 +662,15 @@ def definition_build_machines(timestamp: int) -> None:
     try:
         machines = providers.build_machines(settings)
         if machines is None:
-            if auto_build.on() and auto_build.not_set_up(session):
+            left = auto_build.machines_left(session)
+            if left:
+                # Whatever the builder is set to now: nothing else deletes them.
+                _report_failure(
+                    "build_machines",
+                    f"Krater has no usable credentials to delete {left} build machine(s), which may still cost money. "
+                    "Delete them at the provider, or give the credentials back (docs/compute/azure.md).",
+                )
+            elif auto_build.on() and auto_build.not_set_up(session):
                 _report_failure("build_machines", "No usable credentials for build machines (docs/compute/azure.md).")
             return
         result = auto_build.run(

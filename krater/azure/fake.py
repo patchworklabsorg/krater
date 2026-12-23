@@ -102,6 +102,9 @@ class _Group:
     deployment_state: str | None = None
     deployment: _Operation | None = None
     deployment_error: dict[str, Any] | None = None
+    #: Why the deployment under way will fail, and whether ARM gives that as JSON text.
+    failure: dict[str, Any] | None = None
+    failure_as_text: bool = False
     #: How a failing deployment leaves the VM: absent, or present and `Failed`.
     vm_on_failure: str = "absent"
     pending_vm: dict[str, Any] | None = None
@@ -138,7 +141,7 @@ class FakeAzure:
         self._throttle: list[float | None] = []
         self._busy = 0
         self._refuse: tuple[int, str, str] | None = None
-        self._fail_deployment: tuple[str, str] | None = None
+        self._fail_deployment: tuple[str, str, str, bool] | None = None
         self._fail_delete = False
         #: What Azure Resource Graph says of evictions: `{(size, region): "5-10"}`.
         self.eviction_rates: dict[tuple[str, str], str] = {}
@@ -196,10 +199,18 @@ class FakeAzure:
         assert vm is not None, f"{group} has no VM"
         vm.power, vm.operation, vm.target = power, None, None
 
-    def fail_next_deployment(self, code: str = "AllocationFailed", *, vm: str = "absent") -> None:
-        """The next create is accepted, then fails: the VM never comes (`vm="absent"`) or comes up `Failed`."""
+    def fail_next_deployment(
+        self,
+        code: str = "AllocationFailed",
+        message: str = "Allocation failed.",
+        *,
+        vm: str = "absent",
+        as_text: bool = False,
+    ) -> None:
+        """The next create is accepted, then fails: the VM never comes (`vm="absent"`) or comes up `Failed`. With
+        `as_text`, the reason is JSON text in the message of a `Conflict`."""
         assert vm in ("absent", "failed")
-        self._fail_deployment = (code, vm)
+        self._fail_deployment = (code, vm, message, as_text)
 
     def refuse_next_deployment(
         self,
@@ -395,6 +406,8 @@ class FakeAzure:
             self._fail_deployment = None
             group.vm_on_failure = fail[1] if fail else "absent"
             group.deployment = _Operation(self.create_ticks, fail_code=fail[0] if fail else None)
+            group.failure = {"code": fail[0], "message": fail[2]} if fail else None
+            group.failure_as_text = bool(fail and fail[3])
         return httpx.Response(201, json=self._deployment_json(group))
 
     def _deployment_json(self, group: _Group) -> dict[str, Any]:
@@ -409,7 +422,8 @@ class FakeAzure:
     def _vm_json(self, group: _Group, vm: _Vm, *, status_only: bool = False) -> dict[str, Any]:
         statuses = [{"code": f"ProvisioningState/{vm.provisioning.lower()}"}]
         if vm.provisioning == "Failed":
-            statuses = [{"code": "ProvisioningState/failed/AllocationFailed"}]
+            why = group.failure or {"code": "AllocationFailed", "message": "Allocation failed."}
+            statuses = [{"code": f"ProvisioningState/failed/{why['code']}", "message": why["message"]}]
         if vm.power is not None:
             statuses.append({"code": f"PowerState/{vm.power}"})
         view = {"statuses": statuses}
@@ -489,10 +503,13 @@ class FakeAzure:
                 group.pending_vm = None
                 if operation.fail_code is not None:
                     group.deployment_state = "Failed"
+                    detail = group.failure
+                    if group.failure_as_text:
+                        detail = {"code": "Conflict", "message": json.dumps({"error": group.failure}, indent=2)}
                     group.deployment_error = {
                         "code": "DeploymentFailed",
                         "message": "At least one resource deployment operation failed.",
-                        "details": [{"code": operation.fail_code, "message": "Allocation failed."}],
+                        "details": [detail],
                     }
                     if group.vm_on_failure == "failed":
                         if group.vm is None:

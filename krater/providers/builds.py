@@ -24,6 +24,8 @@ class BuildOffer:
     interruptible: bool
     #: All of its price: the machine, its disk and its address.
     hourly_microusd: int
+    #: What the provider charges for a GB that leaves the machine: the SIF's upload.
+    transfer_microusd_per_gb: int = 0
 
 
 class BuildMachines(Protocol):

@@ -172,11 +172,14 @@ read that list, it rents nothing. While the worker is down, nothing deletes them
 text of a build could say anything, so Krater keeps none of it. **So nobody sees Apptainer's output.** To find out why a
 file doesn't build, build it on another computer.
 
-**Money.** Krater counts each machine's price by the minute, on the build's row (`cost_microusd`). A machine is rented only
-if the month's total, and what every running machine could still cost in its 6 hours, stay under the limit. It is an
-estimate, and no project pays for it.
+**Money.** Krater counts each machine's price by the minute, and the provider's price for the bytes of each upload, on the
+build's row (`cost_microusd`). A machine is rented only if the month's total, and what every running machine could still
+cost, stay under the limit: the rest of its 6 hours and an upload of the biggest SIF. It is an estimate, and no project
+pays for it. **It doesn't count what `%post` itself sends to the internet**, which Krater can't see. A budget alert at the
+provider is what catches that.
 
-**Alerts.** Admins hear when Krater can't list, rent or delete machines three times in 30 minutes, and at once when a build
+**Alerts.** Admins hear when Krater can't list, rent or delete machines three times in 30 minutes (also because its
+credentials are gone while one may still run), and at once when a build
 changed its machine's firewall: that `%post` got root there. Revoke that file's approval.
 
 ## Building by hand

@@ -52,6 +52,7 @@ class AzureBuildMachines:
                 id=f"{_SPOT if spot else ''}{offer.id}",
                 interruptible=spot,
                 hourly_microusd=usd_to_microusd(offer.full_hourly(rental_type, DISK_GB)),
+                transfer_microusd_per_gb=offer.transfer_out_microusd_per_gb,
             )
             for offer in self._client.search_offers(query)
         ]

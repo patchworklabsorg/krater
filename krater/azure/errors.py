@@ -7,6 +7,9 @@ own `error.code` and `error.message`, never a raw body, a token or the client se
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from krater.providers.errors import (
     ProviderError,
     ProviderRateLimitedError,
@@ -28,6 +31,45 @@ NO_CAPACITY_CODES = frozenset(
 )
 #: Compute's own code for "this would exceed the vCPU quota", and for refusals of other kinds.
 NOT_ALLOWED = "OperationNotAllowed"
+#: How deep an error may nest before Krater stops reading.
+MAX_DEPTH = 8
+
+
+def no_capacity(code: str | None, message: str) -> bool:
+    """Whether Azure's `code` and `message` say "no machine of this size here now". The same answer for a create that
+    is refused at once and for one that fails a minute later."""
+    return code in NO_CAPACITY_CODES or (code == NOT_ALLOWED and "quota" in message.lower())
+
+
+def reason(error: Any) -> tuple[str | None, str]:
+    """The code and message in Azure's `error` object that say most: a lack of capacity wherever it stands, else the
+    first innermost one. An outer error's `details` hold the inner ones, and an inner error may also come as JSON text
+    in `message`."""
+    leaves: list[tuple[str | None, str]] = []
+
+    def read(error: Any, depth: int) -> bool:
+        if not isinstance(error, dict) or depth > MAX_DEPTH:
+            return False
+        code = error["code"] if isinstance(error.get("code"), str) else None
+        message = error["message"] if isinstance(error.get("message"), str) else ""
+        details = error.get("details")
+        inner = list(details) if isinstance(details, list) else []
+        if message.lstrip().startswith("{"):
+            try:
+                text = json.loads(message)
+            except ValueError:
+                text = None
+            if isinstance(text, dict):
+                inner.append(text.get("error", text))
+        # A list, so that every one is read.
+        if not any([read(each, depth + 1) for each in inner]):
+            if code is None:
+                return False
+            leaves.append((code, message))
+        return True
+
+    read(error, 0)
+    return next((leaf for leaf in leaves if no_capacity(*leaf)), leaves[0] if leaves else (None, ""))
 
 
 class AzureError(ProviderError):
@@ -62,4 +104,4 @@ class AzureRequestFailedError(AzureError, ProviderRequestFailedError):
 
     @property
     def unavailable(self) -> bool:
-        return self.error in NO_CAPACITY_CODES or (self.error == NOT_ALLOWED and "quota" in str(self).lower())
+        return no_capacity(self.error, str(self))

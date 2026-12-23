@@ -632,6 +632,28 @@ def test_the_task_without_build_machines_tells_the_page_and_the_admins(
     assert db_session.get(OpsAlert, "build_machines").failures == 1
 
 
+@pytest.mark.parametrize("builder", ["azure", "by_hand"])
+@pytest.mark.parametrize("ended", [False, True], ids=["still building", "already failed"])
+def test_admins_hear_of_a_machine_that_krater_can_no_longer_delete(
+    client: TestClient, login_as, definition, store, db_session, auto, azure, monkeypatch, builder, ended
+) -> None:
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it")
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+    if ended:
+        definition_build.fail(definition.builds[0], "x", builder=definition_build.get_builder(), now=datetime.now(UTC))
+        db_session.commit()
+    assert db_session.get(OpsAlert, "build_machines") is None
+
+    monkeypatch.setattr(get_settings(), "compute_definition_builder", builder)
+    monkeypatch.setattr("krater.worker.app.providers.build_machines", lambda settings: None)  # the credentials went
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+    alert = db_session.get(OpsAlert, "build_machines")
+    assert alert.failures == 1 and "delete 1 build machine(s)" in alert.message
+
+
 def test_the_task_reports_a_provider_that_doesnt_answer(
     client: TestClient, login_as, definition, store, db_session, auto, azure
 ) -> None:

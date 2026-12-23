@@ -13,7 +13,6 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from krater.azure.errors import NO_CAPACITY_CODES
 from krater.azure.skus import Size
 from krater.providers.phase import Phase
 from krater.providers.types import Instance
@@ -280,9 +279,14 @@ DEPLOYMENT_UNDER_WAY = frozenset({"Accepted", "Running", "Created", "Creating", 
 
 
 def phase_for(
-    *, vm_provisioning: str | None, power: str | None, deployment_state: str | None, failure: str | None = None
+    *,
+    vm_provisioning: str | None,
+    power: str | None,
+    deployment_state: str | None,
+    failed: bool = False,
+    no_capacity: bool = False,
 ) -> tuple[Phase, bool]:
-    """A machine's `(phase, stopping)`. `failure` is Azure's code for why the VM or its deployment failed.
+    """A machine's `(phase, stopping)`. `failed`: Azure couldn't make the VM, and `no_capacity` says it had no room.
 
     - Failed for want of capacity: GONE, and the caller says so (`Instance.no_capacity`).
     - Failed for another reason: STOPPED. The scheduler counts it as a machine that never started, so a request that
@@ -293,8 +297,8 @@ def phase_for(
     - Otherwise by power state. One Krater has never seen is PROVISIONING: neither running nor ended, and the
       scheduler's start timeout ends it if it never runs.
     """
-    if failure is not None:
-        return (Phase.GONE if failure in NO_CAPACITY_CODES else Phase.STOPPED), False
+    if failed:
+        return (Phase.GONE if no_capacity else Phase.STOPPED), False
     if vm_provisioning is None:
         return (Phase.PROVISIONING if deployment_state in DEPLOYMENT_UNDER_WAY else Phase.GONE), False
     if power is None:
@@ -316,3 +320,12 @@ def instance_view_states(view: dict[str, Any] | None) -> tuple[str | None, str |
         elif kind == "PowerState":
             power = value
     return provisioning, power
+
+
+def failure_message(view: dict[str, Any] | None) -> str:
+    """What a VM's instance view says about its failed provisioning."""
+    for status in (view or {}).get("statuses") or ():
+        code = status.get("code") if isinstance(status, dict) else None
+        if isinstance(code, str) and code.startswith("ProvisioningState/") and isinstance(status.get("message"), str):
+            return status["message"]
+    return ""

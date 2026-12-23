@@ -340,7 +340,10 @@ class _Pass:
                 DefinitionBuild.auto, DefinitionBuild.state == BUILD_WAITING, DefinitionBuild.builder_ref.is_not(None)
             )
         )
-        return int(spent) + sum(_worst(build.hourly_microusd or 0, build.expires_at - now) for build in running)
+        return int(spent) + sum(
+            _worst(build.hourly_microusd or 0, build.transfer_microusd_per_gb, build.expires_at - now)
+            for build in running
+        )
 
     # -- Watching
 
@@ -368,6 +371,13 @@ class _Pass:
                 return
             if not came:
                 build.accrued_until = build.stage_at or now  # the create's answer was lost
+            ended = machine.phase in (Phase.GONE, Phase.STOPPED)
+            if ended or machine.no_capacity:
+                why = machine.status_msg or machine.phase.value
+                logger.info("krater.auto_build: the machine %s of build %s ended: %s", machine.id, build.id, why)
+                if machine.phase is Phase.STOPPED and build.stage is None:
+                    # It never ran Krater's script, so the build's page can't say why.
+                    self.result.problems.append(f"the machine {machine.id} never started: {why}")
             if machine.no_capacity:
                 _leave_out(build, now)
                 replace.append((machine.id, False))
@@ -417,7 +427,8 @@ class _Pass:
     @staticmethod
     def _forget_machine(build: DefinitionBuild) -> None:
         """The build has no machine and no ticket."""
-        build.builder_ref = build.ticket_hash = build.accrued_until = build.hourly_microusd = None
+        build.builder_ref = build.ticket_hash = build.accrued_until = None
+        build.hourly_microusd = build.transfer_microusd_per_gb = None
         build.stage = build.stage_at = None
 
     # -- Deleting
@@ -580,11 +591,13 @@ class _Pass:
             if build.builder_ref is not None:
                 return
             life = definition_build.TICKET_LIFE
-            if self._month_microusd(now) + _worst(offer.hourly_microusd, life) > self._limit_microusd:
+            worst = _worst(offer.hourly_microusd, offer.transfer_microusd_per_gb, life)
+            if self._month_microusd(now) + worst > self._limit_microusd:
                 self._no_machine(build, OVER_LIMIT)
                 return
             build.builder_ref, build.ticket_hash = ref, definition_build.hash_ticket(ticket)
             build.offer, build.hourly_microusd = offer.id, offer.hourly_microusd
+            build.transfer_microusd_per_gb = offer.transfer_microusd_per_gb
             build.expires_at, build.stage, build.stage_at = now + life, None, now
             rented.append(ref)
 
@@ -626,8 +639,10 @@ class _Pass:
             self._lost(build, self.clock())
 
 
-def _worst(hourly_microusd: int, left: timedelta) -> int:
-    return int(hourly_microusd * max(0.0, left.total_seconds()) / 3600)
+def _worst(hourly_microusd: int, transfer_microusd_per_gb: int | None, left: timedelta) -> int:
+    """What a machine could still cost: all the time its ticket has left, and one upload of the biggest SIF."""
+    upload = definition_build.transfer_microusd(definition_build.MAX_SIF_BYTES, transfer_microusd_per_gb)
+    return int(hourly_microusd * max(0.0, left.total_seconds()) / 3600) + upload
 
 
 def _left_out(build: DefinitionBuild, now: datetime) -> set[str]:
@@ -658,6 +673,21 @@ def run(
     return _Pass(
         session, settings, machines, weave_client=weave_client, store=store, files=files, room=room, clock=clock
     ).run()
+
+
+def machines_left(session: Session) -> int:
+    """How many build machines may still cost money, as far as Krater knows without asking the provider."""
+    return session.scalar(
+        sa.select(sa.func.count())
+        .select_from(DefinitionBuild)
+        .where(
+            DefinitionBuild.auto,
+            sa.or_(
+                DefinitionBuild.accrued_until.is_not(None),
+                sa.and_(DefinitionBuild.state == BUILD_WAITING, DefinitionBuild.builder_ref.is_not(None)),
+            ),
+        )
+    )
 
 
 def not_set_up(session: Session) -> bool:

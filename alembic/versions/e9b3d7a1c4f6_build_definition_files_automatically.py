@@ -41,6 +41,7 @@ def upgrade() -> None:
         sa.Column("unavailable", postgresql.JSONB(astext_type=sa.Text()), server_default="[]", nullable=False),
     )
     op.add_column("definition_builds", sa.Column("hourly_microusd", sa.BigInteger(), nullable=True))
+    op.add_column("definition_builds", sa.Column("transfer_microusd_per_gb", sa.BigInteger(), nullable=True))
     op.add_column("definition_builds", sa.Column("accrued_until", sa.DateTime(timezone=True), nullable=True))
     op.add_column("definition_builds", sa.Column("cost_microusd", sa.BigInteger(), server_default="0", nullable=False))
 
@@ -48,7 +49,16 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     for name in (
-        *("cost_microusd", "accrued_until", "hourly_microusd", "unavailable", "offer", "stage_at", "stage"),
+        *(
+            "cost_microusd",
+            "accrued_until",
+            "transfer_microusd_per_gb",
+            "hourly_microusd",
+            "unavailable",
+            "offer",
+            "stage_at",
+            "stage",
+        ),
         *("attempt", "auto"),
     ):
         op.drop_column("definition_builds", name)

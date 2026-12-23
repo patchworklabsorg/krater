@@ -34,7 +34,14 @@ from typing import Any
 import httpx
 
 from krater.azure import skus
-from krater.azure.errors import AzureError, AzureRateLimitedError, AzureRequestFailedError, AzureUnavailableError
+from krater.azure.errors import (
+    AzureError,
+    AzureRateLimitedError,
+    AzureRequestFailedError,
+    AzureUnavailableError,
+    no_capacity,
+    reason,
+)
 from krater.azure.prices import EGRESS_MICROUSD_PER_GB, PUBLIC_IP_HOURLY, PriceBook, SizePrice, disk_tier
 from krater.azure.types import (
     COMPUTE_API,
@@ -48,6 +55,7 @@ from krater.azure.types import (
     AzureInstance,
     CreateVm,
     Credentials,
+    failure_message,
     group_name,
     instance_view_states,
     is_group_name,
@@ -358,6 +366,7 @@ class AzureClient:
         name, tags = str(group.get("name")), _tags(group)
         region = str(group.get("location") or "")
         deployment_state = vm_state = power = failure = status_msg = None
+        message = ""
         if vm is not None:
             properties = vm.get("properties") or {}
             view_state, power = instance_view_states(properties.get("instanceView"))
@@ -365,16 +374,22 @@ class AzureClient:
             if str(vm_state).lower().startswith("failed"):
                 # The instance view has the reason: `failed/AllocationFailed`.
                 failure = (view_state or "").partition("/")[2] or "Failed"
-                status_msg = f"Azure couldn't start the VM ({failure})"
+                message = failure_message(properties.get("instanceView"))
+                status_msg = f"Azure couldn't start the VM {_why(failure, message)}"
         elif deployment is not None:
             properties = deployment.get("properties") or {}
             deployment_state = str(properties.get("provisioningState"))
-            codes = _failure_codes(properties.get("error"))
             if deployment_state in ("Failed", "Canceled"):
-                failure = codes[-1] if codes else deployment_state
-                status_msg = f"Azure couldn't create the VM ({' / '.join(codes) or deployment_state})"
+                code, message = reason(properties.get("error"))
+                failure = code or deployment_state
+                status_msg = f"Azure couldn't create the VM {_why(failure, message)}"
+        full = failure is not None and no_capacity(failure, message)
         phase, stopping = phase_for(
-            vm_provisioning=vm_state, power=power, deployment_state=deployment_state, failure=failure
+            vm_provisioning=vm_state,
+            power=power,
+            deployment_state=deployment_state,
+            failed=failure is not None,
+            no_capacity=full,
         )
         if phase is Phase.GONE and status_msg is None:
             status_msg = "Azure took the Spot VM back" if deployment is not None else "the VM was never made"
@@ -386,7 +401,7 @@ class AzureClient:
             stopping=stopping,
             status=power or (deployment_state.lower() if deployment_state else None),
             status_msg=status_msg,
-            no_capacity=phase is Phase.GONE and failure is not None,
+            no_capacity=full,
             machine_id=None,
             ssh_host=None,
             ssh_port=None,
@@ -547,24 +562,8 @@ def _json(response: httpx.Response) -> dict[str, Any] | None:
 
 
 def _error(response: httpx.Response) -> tuple[str | None, str]:
-    """Azure's most specific error code, and its message. A deployment's preflight refusal nests the reason:
-    `{"error": {"code": "InvalidTemplateDeployment", "details": [{"code": "QuotaExceeded", ...}]}}`."""
-    data = _json(response) or {}
-    error = data.get("error")
-    if not isinstance(error, dict):
-        return None, "no message"
-    code = error.get("code") if isinstance(error.get("code"), str) else None
-    message = error.get("message") if isinstance(error.get("message"), str) else ""
-    inner = error
-    while True:
-        details = inner.get("details")
-        first = details[0] if isinstance(details, list) and details and isinstance(details[0], dict) else None
-        if first is None or not isinstance(first.get("code"), str):
-            break
-        inner = first
-        code = first["code"]
-        if isinstance(first.get("message"), str):
-            message = first["message"]
+    """Azure's most specific error code, and its message (`krater.azure.errors.reason`)."""
+    code, message = reason((_json(response) or {}).get("error"))
     return code, message or "no message"
 
 
@@ -595,15 +594,14 @@ def _group_of(resource_id: Any) -> str | None:
     return None
 
 
-def _failure_codes(error: Any) -> list[str]:
-    """The codes of a failed deployment's error, from the outer one to the reason."""
-    codes = []
-    while isinstance(error, dict):
-        if isinstance(error.get("code"), str):
-            codes.append(error["code"])
-        details = error.get("details")
-        error = details[0] if isinstance(details, list) and details else None
-    return codes
+#: Subscription and object ids, which Azure's messages quote. A machine's status can reach the job's page.
+_IDS = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def _why(code: str, message: str) -> str:
+    """Azure's reason for a failure, for a machine's status."""
+    text = _IDS.sub("...", hide_logins(" ".join(message.split())))[:300]
+    return f"({code}): {text}" if text else f"({code})"
 
 
 def _eviction_rate(text: Any) -> float | None:
