@@ -26,13 +26,14 @@ three).
 The runner then:
 
 1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume;
-2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start`
-   says `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`)
-   from `files/inputs/list`. A storage error is tried again (checkpoints for up to 30 minutes, inputs for 10). If the
-   inputs still can't be copied, or a **resumed** job's checkpoints can't, it reports exit code 125 with the reason
-   (`setup_error`) and runs nothing: a job without its data would bill for nothing, and one that started from zero
-   would write over its good checkpoints. A first run has no checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
-   since the job was queued, and refuses a machine's upload to `inputs` (403);
+2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
+   `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
+   `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is
+   tried again (checkpoints for up to 30 minutes, inputs for 10). If the inputs still can't be copied, or a **resumed**
+   job's checkpoints can't, it reports exit code 125 with the reason (`setup_error`) and runs nothing: a job without its
+   data would bill for nothing, and one that started from zero would write over its good checkpoints. A first run has no
+   checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when
+   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403);
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
@@ -235,6 +236,24 @@ if [ ! -e "$model" ]; then
   curl -fL --retry 5 -o "$part" "$MODEL_URL" && echo "$MODEL_SHA256  $part" | sha256sum -c && mv "$part" "$model"
 fi
 ```
+
+### A cluster's copies
+
+For a job of a [cluster](clusters.md) the agent also names the cluster's folder for checkpoint copies in `job.json`
+(`copies`, and its limit `limits.copies_bytes`). The runner writes it and no sandbox has it. In it, `<number>/step-<n>/`
+holds the files that the machine with that number saved, `step-<n>.r<round>` their list once all are there, and
+`step-<n>.new` the list of a copy that isn't complete (`runner/copies.go`).
+
+- **Limits.** The folder holds at most `copies_bytes`, which is at most the job's own disk, and no copy is added that
+  would leave less free disk than twice the disk reserve. Without at least 1 GB the job gets no folder. A copy must be
+  of a finished step, with `DONE`, and every file has a name below the step's folder and the size that was said.
+- **A round** ([clusters.md](clusters.md#rounds)). The join answer's `fetch` says for each machine which step it gets
+  and from where: 0 is storage, its own number is its own copy, which is moved back, and another number is that machine.
+  The answer `restore` comes when another machine has a runner from before copies: the runner downloads its steps from
+  storage, and joins again.
+- **Tests.** `copies_test.go`, `agentcopies_test.go`, `cluster_test.go`, and in the sandbox
+  `TestSandboxAStepIsCopiedAndComesBack`: two real sandboxes save a step, copy it to each other, one loses it, and gets
+  it back from the other. Neither job sees the folder.
 
 ### Testing the sandbox
 
