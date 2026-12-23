@@ -15,6 +15,7 @@ from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, Par
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import price
+from tests.web.conftest import actor_for
 from tests.web.test_compute_pages import _job
 
 
@@ -253,7 +254,7 @@ def test_an_admin_names_a_partner_on_its_page_only(client: TestClient, login_as,
 
     page = save("  Example   <Lab> ")
     assert "Example &lt;Lab&gt; <code>PTN-4821</code></h3>" in page
-    assert "<td>Example &lt;Lab&gt; <code>PTN-4821</code></td>" in page
+    assert '<td class="break">Example &lt;Lab&gt; <code>PTN-4821</code></td>' in page
     save("Example <Lab>")  # no change, no entry
 
     for other in (f"{url}?format=csv&by=site", "/admin/activity", f"/projects/{used.id}"):
@@ -281,3 +282,27 @@ def test_only_a_partner_with_machines_can_be_named_and_only_by_an_admin(
         data["csrf_token"] = get_csrf_token(client.get("/account/ssh-keys").text)
         assert client.post("/admin/compute/partner/PTN-4821/name", data=data).status_code == 403
     assert partner_usage.names(db_session) == {}
+
+
+def test_two_admins_who_name_a_partner_at_once_both_succeed(db_session, login_as, monkeypatch) -> None:
+    _machine(db_session)
+    admin = actor_for(login_as(ADMIN_SUB))
+    monkeypatch.setattr(partner_usage, "names", lambda session: {})  # neither sees the other's name yet
+    partner_usage.set_name(db_session, admin, "PTN-4821", "First")
+    partner_usage.set_name(db_session, admin, "PTN-4821", "Second")
+    monkeypatch.undo()
+    assert partner_usage.names(db_session) == {"PTN-4821": "Second"}
+
+
+def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_session, caplog) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    db_session.commit()  # the failed save rolls back
+
+    page = client.post(  # Postgres takes no NUL in a text
+        "/admin/compute/partner/PTN-4821/name", data={"name": "Example\x00Lab", "csrf_token": token}
+    )
+
+    assert "save the name. Try again." in page.text
+    assert "Example" not in caplog.text and "Example" not in page.text

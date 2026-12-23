@@ -54,7 +54,7 @@
             {% for code, usage in period.by_site.items() %}
               <tr>
                 <td></td>
-                <td>{% if names[code] %}{{ names[code] }} {% endif %}<code>{{ code }}</code></td>
+                <td class="break">{% if names[code] %}{{ names[code] }} {% endif %}<code>{{ code }}</code></td>
                 <td class="num">{{ usage.gpu_hours }}</td>
                 <td class="num">{{ usage.notional_cents | dollars }}</td>
               </tr>
@@ -76,7 +76,7 @@
   {% if sites %}
     {% for site in sites %}
       <div class="section-head">
-        <h3 id="partner-{{ site.code }}">{{ names[site.code] or "Partner" }} <code>{{ site.code }}</code></h3>
+        <h3 class="break" id="partner-{{ site.code }}">{{ names[site.code] or "Partner" }} <code>{{ site.code }}</code></h3>
         <p>{{ site.machines | length }} machine{{ "" if site.machines | length == 1 else "s" }} · {{ site.gpus }} GPU{{ "" if site.gpus == 1 else "s" }}, {{ site.gpus_in_use }} in use{% if site.not_polling %} · {{ site.not_polling }} not polling{% endif %}</p>
       </div>
       <form method="post" action="/admin/compute/partner/{{ site.code }}/name" class="filter-bar">

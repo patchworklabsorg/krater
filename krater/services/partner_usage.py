@@ -17,6 +17,8 @@ from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, PartnerName, Project
@@ -24,7 +26,7 @@ from krater.partner.agent import polling
 from krater.partner.notional import rate_microusd
 from krater.services import audit
 from krater.services.actor import Actor
-from krater.services.errors import NotAllowed, NotFound, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 
 PROVIDER = "partner"
 TITLE = "Partner compute"
@@ -187,15 +189,18 @@ def set_name(session: Session, actor: Actor, code: str, name: str) -> None:
     name = " ".join(name.split())
     if len(name) > NAME_MAX:
         raise ValidationFailed({"name": f"Use at most {NAME_MAX} characters."})
-    row = session.get(PartnerName, code)
-    if (row.name if row else "") == name:
+    if names(session).get(code, "") == name:
         return
-    if not name:
-        session.delete(row)
-    elif row:
-        row.name = name
+    if name:
+        write = insert(PartnerName).values(site_code=code, name=name)
+        write = write.on_conflict_do_update(index_elements=[PartnerName.site_code], set_={"name": name})
     else:
-        session.add(PartnerName(site_code=code, name=name))
+        write = sa.delete(PartnerName).where(PartnerName.site_code == code)
+    try:
+        session.execute(write)
+    except SQLAlchemyError:
+        # Not the error itself: its text has the statement's values, so the name would go to the log.
+        raise InvalidState("Krater couldn't save the name. Try again.") from None
     audit.record(session, actor, AUDIT_NAMED, payload={"site": code, "named": bool(name)})
 
 

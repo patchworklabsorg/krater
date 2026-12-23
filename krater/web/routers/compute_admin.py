@@ -505,6 +505,9 @@ def name_partner(
     except ValidationFailed as exc:
         db_session.rollback()
         flash(request, " ".join(exc.errors.values()), "error")
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
     else:
         db_session.commit()
         flash(request, f"Name of {code} saved.", "success")
