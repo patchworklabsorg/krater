@@ -103,6 +103,13 @@
         {{ job.disk_gb }} GB disk
       </dd>
     {% endif %}
+    {% if partner_sites %}
+      <dt>Partner site</dt>
+      <dd>
+        {% for site in partner_sites.values() | unique %}<code>{{ site }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
+        <div class="muted">Only admins see this. Don't pass it on to the team.</div>
+      </dd>
+    {% endif %}
     <dt>Price</dt>
     <dd>
       {% if estimate.fixed %}
@@ -136,12 +143,12 @@
   <div class="card-head">
     <h2 id="image-scan-head">Image scan</h2>
     {% set found = image_scan.secrets or image_scan.vulnerabilities %}
-    <span class="badge badge--{{ 'bad' if image_scan.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_scan.blocked else "Warnings" if found else "Nothing found" }}</span>
+    <span class="badge badge--{{ 'bad' if image_findings.blocked else 'info' if found else 'good' }}">{{ "Blocked" if image_findings.blocked else "Warnings" if found else "Nothing found" }}</span>
   </div>
   <p class="muted">
     {{ image_scan.scanned_at | when }}, with {{ image_scan.scanner }}.
     {% if image_scan.allowed %}An admin allowed vulnerabilities of this image.{% endif %}
-    {% if found and not image_scan.blocked %}None of this stops a job.{% endif %}
+    {% if found and not image_findings.blocked %}None of this stops a job.{% endif %}
   </p>
   {{ scan_view.findings(image_findings) }}
 </section>
@@ -360,7 +367,7 @@
         <thead><tr><th scope="col">When</th><th scope="col">Event</th></tr></thead>
         <tbody>
           {% for event in events %}
-            <tr><td class="nowrap">{{ event.at | when }}</td><td>{{ event.message }}</td></tr>
+            <tr><td class="nowrap">{{ event.at | when }}</td><td>{{ event.message }}{% if event.instance_id in partner_sites %} <span class="muted nowrap">({{ partner_sites[event.instance_id] }})</span>{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table>

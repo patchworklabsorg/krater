@@ -1001,6 +1001,8 @@ def job_page(
             "access_runner_ok": box_access.runner_takes_key_updates(live[-1] if live else None),
             "admin_has_keys": actor.is_admin and bool(ssh_keys.authorized_keys_for(db_session, actor.user.id)),
             "is_admin": actor.is_admin,
+            # Members and reviewers see only "Partner compute" (docs/compute/partner.md), so they never get these.
+            "partner_sites": partner_usage.codes_for_job(job) if actor.is_admin else {},
             "image_reference": _pinned_reference(job.image, live[-1].image_digest if live else None),
             "machine_use": _machine_use(db_session, job, now=now) if can_read_files else None,
         },
