@@ -18,7 +18,7 @@ from krater.services import stash_archives, stash_follows
 from krater.services.actor import Actor
 from krater.stash import StashClient
 from krater.stash.follows import LEASE
-from krater.stash.sender import REFRESH_MIN_AGE, deliver
+from krater.stash.sender import REFRESH_MIN_AGE, deliver, next_unfinished
 from krater.weave import StubWeaveClient
 from tests.factories import new_project
 
@@ -36,6 +36,7 @@ class FakeStash:
         self.head = "first"
         self.archives: dict[tuple[str, str], dict] = {}  # by submission and URL
         self.follow: dict | None = None
+        self.refuse_follows = False
         self.requests: list[tuple[str, str]] = []
         #: Runs after Stash did the work and before Krater hears of it.
         self.after: Callable[[httpx.Request], httpx.Response | None] = lambda request: None
@@ -69,8 +70,12 @@ class FakeStash:
 
     def _follow(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
+            if self.refuse_follows:
+                return httpx.Response(503)
             self.follow = {"id": "fol_1", "state": "active", "stop_reason": None, "archives_count": 0}
             return httpx.Response(201, json=self.follow)
+        if request.url.path.endswith("/follows"):
+            return httpx.Response(200, json={"follows": [self.follow] if self.follow else []})
         assert self.follow is not None
         if request.method == "DELETE" and self.follow["state"] == "active":
             self.follow.update(state="stopped", stop_reason="requested")
@@ -266,3 +271,34 @@ def test_a_stop_overruled_by_a_renewal_makes_no_archive(
 
     assert stash.follow is not None and stash.follow["state"] == "active"
     assert stash.heads() == ["first"]
+
+
+def test_a_follow_whose_start_failed_gets_its_last_archive_too(
+    db_session: Session, stash: FakeStash, run, member: Actor
+) -> None:
+    project = new_project(db_session, member, title="Rover", write_up="A rover.", repo_url=REPO)
+    project.current_revision.submitted_at = NOW - timedelta(days=1)
+    project.status = ProjectStatus.APPROVED
+    stash.refuse_follows = True
+    _sync(db_session, project)
+    run(NOW)
+    stash.head = "last push"
+
+    _set(db_session, project, ProjectStatus.COMPLETED)  # Stash may have the follow, so the stop looks it up
+    run(NOW + timedelta(hours=1))
+    run(NOW + timedelta(days=1))
+
+    assert stash.follow is None
+    assert stash.heads() == ["last push"]
+
+
+def test_unfinished_last_archives_do_not_hold_up_the_submitted_links(
+    db_session: Session, stash: FakeStash, run, project: Project
+) -> None:
+    [submitted] = stash_archives.for_project(db_session, project)
+    _set(db_session, project, ProjectStatus.COMPLETED)
+    run(NOW + timedelta(seconds=30))
+    [last] = stash_archives.last_for_project(db_session, project)
+    assert (submitted.archive_status, last.archive_status) == ("queued", "queued")
+
+    assert next_unfinished(db_session, set(), now=NOW + timedelta(hours=1)) is submitted  # looked at longest ago

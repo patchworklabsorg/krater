@@ -361,8 +361,9 @@ archive yet. So after each stop Krater asks Stash for one more archive of the sa
 
 A follow that ended in Stash (its 90 days passed, or it reached the archive limit) gets its last archive when Krater
 stops it, when the project ends or its repository link changes. A project that is withdrawn gets one too: Stash has
-followed its repository, and the last push would otherwise be lost. No archive is made when `sync` starts the follow
-again while the stop is on its way, or when Stash never had the follow.
+followed its repository, and the last push would otherwise be lost. So does one whose start got no answer from Stash,
+even when the stop then finds no follow ("A stop without a follow id"). No archive is made when `sync` starts the
+follow again while the stop is on its way, or when Krater dropped the follow before it asked Stash.
 
 The row has its own table because `stash_archives` keeps one row per project and URL, and that row is the copy of what
 the team submitted.

@@ -56,8 +56,8 @@ PATCH = "ganymede"
 #: A row the sender asks Stash about: a submitted link, or the last archive after a stopped follow.
 type Row = StashArchive | StashLastArchive
 
-#: The tables it reads, in this order. The last archives go first: there are few of them, and what they keep can change
-#: while they wait.
+#: The tables it reads. It sends the last archives first: there are few of them, and what they keep can change while
+#: they wait.
 TABLES = (StashLastArchive, StashArchive)
 
 
@@ -168,7 +168,9 @@ def next_row(session: Session, now: datetime) -> Row | None:
 
 def next_unfinished(session: Session, exclude: set, *, now: datetime) -> Row | None:
     """Lock and return an archived row to read back, least recently updated first: one whose archive Stash hasn't
-    finished and that nothing touched for `REFRESH_MIN_AGE`, or one an event from Stash made due."""
+    finished and that nothing touched for `REFRESH_MIN_AGE`, or one an event from Stash made due. Every table
+    gets its turn: an archive can stay unfinished for a long time."""
+    due: list[Row] = []
     for table in TABLES:
         stmt = (
             sa.select(table)
@@ -190,10 +192,8 @@ def next_unfinished(session: Session, exclude: set, *, now: datetime) -> Row | N
             .limit(1)
             .with_for_update(skip_locked=True, of=table)
         )
-        row = session.scalars(stmt).first()
-        if row is not None:
-            return row
-    return None
+        due.extend(session.scalars(stmt))
+    return min(due, key=lambda row: row.updated_at, default=None)
 
 
 def _reread(session: Session, table: type[Row], row_id: uuid.UUID) -> Row:
