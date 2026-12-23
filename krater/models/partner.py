@@ -46,6 +46,8 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: When an admin last cleared it: losses before that no longer count.
     cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The clusters whose checkpoint copies are on it, by id, as the agent said.
+    clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
 
     @property
     def name(self) -> str:

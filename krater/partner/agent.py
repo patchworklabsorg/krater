@@ -53,6 +53,7 @@ UNKNOWN_STOP = timedelta(minutes=30)
 MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_GPUS = 16
 MAX_JOBS = 16
+MAX_CLUSTERS = 64
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
 #: The largest GPU memory (MB) and free disk (GB) Krater records; past them a figure is surely wrong.
@@ -83,6 +84,8 @@ class Poll:
     available: bool
     agent_version: str | None
     jobs: tuple[Report, ...]
+    #: The clusters whose checkpoint copies are on it. An older agent has none.
+    clusters: tuple[uuid.UUID, ...] = ()
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -100,6 +103,16 @@ def _text(value: object, limit: int) -> str | None:
 
 def _whole(value: object, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _ids(value: object, most: int) -> tuple[uuid.UUID, ...]:
+    found = []
+    for item in value[:most] if isinstance(value, list) else []:
+        try:
+            found.append(uuid.UUID(item))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return tuple(found)
 
 
 def parse(body: dict[str, Any]) -> Poll:
@@ -154,6 +167,7 @@ def parse(body: dict[str, Any]) -> Poll:
         available=available,
         agent_version=_text(body.get("agent_version"), 32),
         jobs=tuple(reports),
+        clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
     )
 
 
@@ -184,6 +198,8 @@ def poll(
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
+    over = clusters.over_ones(session, report.clusters)
+    machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
     session.flush()
 
     live = {
@@ -266,6 +282,7 @@ def poll(
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
+        "forget_clusters": sorted(str(each) for each in over),
     }
 
 

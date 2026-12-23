@@ -118,7 +118,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         stop_after=timedelta(0) if replacing else STOP_AFTER,
         spare=frozenset() if replacing else _stopped_often(session, now=now),
     )
-    machines = [_machine(each, work) for each in found.values()]
+    machines = [_machine(each, work, cluster) for each in found.values()]
     lost = clusters.lost_by(session, cluster, now=now)
     placement = place((machine for machine in machines if machine.id not in lost), need, now=now)
     if not placement.start and lost:
@@ -130,7 +130,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         return wait(_waiting(cluster, need, placement, replacing=replacing))
 
     choices = []
-    for name in placement.start:
+    for name in _by_number(missing, placement.start, clusters.last_machines(session, cluster)):
         offer = sched.budget_offer(found[name].offer)
         choice = offers.choose(
             [offer],
@@ -171,6 +171,13 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     return stop
 
 
+def _by_number(missing: list, machines: tuple[str, ...], last: dict[int, str]) -> list[str]:
+    """The machines in the order of the numbers that they get: each number goes where it was, if it can, because its
+    checkpoints may still be there."""
+    left = [name for name in machines if name not in {last.get(job.cluster_number) for job in missing}]
+    return [last[job.cluster_number] if last.get(job.cluster_number) in machines else left.pop(0) for job in missing]
+
+
 def _site(rows: list[ComputeInstance]) -> str | None:
     """The site of the machines that the cluster has. A machine's id is `<site>/<machine>`."""
     return next((row.provider_machine_id.partition("/")[0] for row in rows if row.provider_machine_id), None)
@@ -208,7 +215,7 @@ def _work(session: Session, machines, *, now: datetime) -> dict[str, tuple[Compu
     return out
 
 
-def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]]) -> Machine:
+def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]], cluster: ComputeCluster) -> Machine:
     known = [work[label] for label in found.labels if label in work]
     leaving = [
         row.make_room_at is not None or row.destroy_requested_at is not None or row.job.state in FINISHED_JOB_STATES
@@ -217,7 +224,13 @@ def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]
     stays = tuple(each for (_, each), leaves in zip(known, leaving, strict=True) if not leaves)
     # A rental Krater has no row for is swept in the next pass.
     clearing = found.clearing or any(leaving) or len(known) < len(found.labels)
-    return Machine(id=found.offer.machine_id or found.offer.id, site=found.site, work=stays, clearing=clearing)
+    return Machine(
+        id=found.offer.machine_id or found.offer.id,
+        site=found.site,
+        work=stays,
+        clearing=clearing,
+        rank=0 if str(cluster.id) in found.clusters else 1,
+    )
 
 
 def _stopped_often(session: Session, *, now: datetime) -> frozenset[uuid.UUID]:

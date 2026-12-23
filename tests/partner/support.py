@@ -86,6 +86,7 @@ def poll(
     jobs: list[dict] | None = None,
     token: str = TOKEN,
     runner_sha256: str | None = None,
+    **more,
 ) -> dict:
     """One poll from the agent on `machine`: two 24 GB RTX 3090s unless told otherwise."""
     body = {
@@ -96,6 +97,7 @@ def poll(
         "available": available,
         "agent_version": "0.1.0",
         "jobs": jobs or [],
+        **more,
     }
     return agent.poll(db_session, sites, token, body, store=STORE, now=now, runner_sha256=runner_sha256)
 

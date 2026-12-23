@@ -57,6 +57,15 @@ class ComputeCluster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     round_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # The newest step that every machine had a finished checkpoint of when this round began (`KRATER_RESUME_STEP`).
     resume_step: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    # What each round that started went on from, `[round, step]` (`krater.compute.cluster_copies.note_resume`): it says
+    # which copies are of a run that was given up.
+    resumes: Mapped[list[list[int]]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # Which machines get this round's step from where before it starts, and the copies that couldn't be had.
+    fetch: Mapped[list[dict[str, int]]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    failed_copies: Mapped[list[list[int]]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # The step that its machines copy to each other now, and since when.
+    copy_step: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    copy_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Since when it is short of a machine that it had. It goes before everything else in the queue then.
     degraded_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # While it waits: how many machines Krater keeps free for it, and when the last of them is free at the latest.
@@ -120,6 +129,13 @@ class ComputeClusterLink(Base):
     addresses: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     # The steps it has a finished checkpoint of.
     steps: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # Those of its number in Krater's storage, and the copies that it has of any number's: {"2": {"100": 1}} is machine
+    # 2's step 100, taken in round 1.
+    stored: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    copies: Mapped[dict[str, dict[str, int]]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    # Its runner can get a step from another machine, and it has room for others' copies.
+    fetches: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default="false")
+    keeps: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default="false")
     joined_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     # The numbers of the machines that it doesn't hear, since when there are any, and when it last said.
     silent: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")

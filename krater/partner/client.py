@@ -233,6 +233,7 @@ class PartnerClient:
                         site=machine.site_code,
                         labels=tuple(sorted(row.label for row in rows if row.ended_at is None)),
                         clearing=any(row.ended_at is not None for row in rows),
+                        clusters=frozenset(machine.clusters),
                     )
                 )
             return found
@@ -287,6 +288,7 @@ class PartnerClient:
             disk_gb=launch.disk_gb,
             launch={
                 "project": launch.project_id,
+                "cluster": launch.cluster_id,
                 "image": launch.image,
                 "bootstrap": launch.bootstrap,
                 "box": launch.box,

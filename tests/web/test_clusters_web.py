@@ -93,6 +93,25 @@ def test_the_form_asks_for_machines_only_where_a_job_can_have_several(client, lo
     assert 'name="machines"' not in page and "cluster" not in _shapes(page)["partner"]["has"]
 
 
+@pytest.mark.parametrize(
+    ("protection", "says"),
+    [
+        ({"step": None, "newest": 300}, "Not protected yet."),
+        ({"step": 200, "newest": 300}, "it goes on from step 200. The newest, step 300, isn&#39;t copied yet"),
+        ({"step": 300, "newest": 300}, "it goes on from step 300.</p>"),
+        ({"step": None, "newest": None}, None),
+        (None, None),
+    ],
+)
+def test_the_page_says_what_a_lost_machine_would_cost(
+    client, login_as, project, cluster, monkeypatch, protection, says
+):
+    login_as(MEMBER_SUB)
+    monkeypatch.setattr("krater.compute.clusters.protection", lambda session, cluster: protection)
+    page = client.get(f"/projects/{project.id}/compute/{cluster.members[0].id}").text.replace("isn't", "isn&#39;t")
+    assert says in page if says else "If a machine is lost" not in page and "Not protected" not in page
+
+
 def test_a_cluster_from_the_form(client: TestClient, login_as, project, db_session, on) -> None:
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new").text

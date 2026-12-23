@@ -42,6 +42,8 @@ class Machine:
     work: tuple[Work, ...] = ()
     #: It has no work any more, or its jobs were told to make room, but it isn't free yet.
     clearing: bool = False
+    #: Of machines that do as well, those with a lower one go first: they have files that the cluster needs.
+    rank: int = 0
 
     @property
     def free(self) -> bool:
@@ -93,7 +95,7 @@ def place(machines: Iterable[Machine], need: Need, *, now: datetime) -> Placemen
 
 
 def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
-    free = sorted(machine.id for machine in machines if machine.free)
+    free = [machine.id for machine in sorted(machines, key=lambda m: (m.rank, m.id)) if machine.free]
     if len(free) >= need.machines:
         chosen = tuple(free[: need.machines])
         return Placement(start=chosen, starts_by=now, possible=len(machines), ready=len(free))
@@ -106,7 +108,7 @@ def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
         ends = [now if machine.clearing and not machine.work else max(work.ends_by, now) for work in machine.work]
         return max(ends, default=now) + CLEARING
 
-    by_end = sorted(machines, key=lambda machine: (frees_by(machine), machine.id))
+    by_end = sorted(machines, key=lambda machine: (frees_by(machine), machine.rank, machine.id))
     held = by_end[: need.machines]
     stop: list[uuid.UUID] = []
     if need.stop_jobs:
@@ -121,6 +123,7 @@ def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
             key=lambda machine: (
                 max(work.priority for work in machine.work),
                 sum((now - work.running_since for work in machine.work), timedelta()),
+                machine.rank,
                 machine.id,
             ),
         )
@@ -128,7 +131,7 @@ def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
             held = leaving + could[:short]
             stop = [work.job_id for machine in could[:short] for work in machine.work]
         elif short <= 0:
-            held = sorted(leaving, key=lambda machine: (not machine.free, machine.id))[: need.machines]
+            held = sorted(leaving, key=lambda machine: (not machine.free, machine.rank, machine.id))[: need.machines]
     stopped = set(stop)
     starts_by = max(
         now + CLEARING if any(work.job_id in stopped for work in machine.work) else frees_by(machine)

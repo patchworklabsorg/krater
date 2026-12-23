@@ -31,6 +31,13 @@
   {% if cluster.restarts %}
     <p class="muted">Its commands started again {{ "once" if cluster.restarts == 1 else cluster.restarts ~ " times" }}{% if cluster.resume_step is not none %}, last from step {{ cluster.resume_step }}{% endif %}.</p>
   {% endif %}
+  {% if protection and protection.newest is not none %}
+    {% if protection.step is none %}
+      <p class="muted"><strong>Not protected yet.</strong> The machines copy their checkpoints to each other or to Krater. Until one is copied, losing a machine means starting from the beginning.</p>
+    {% else %}
+      <p class="muted">If a machine is lost now, it goes on from step {{ protection.step }}{% if protection.newest > protection.step %}. The newest, step {{ protection.newest }}, isn't copied yet{% endif %}.</p>
+    {% endif %}
+  {% endif %}
   {% if cluster.saving %}<p class="muted">It is over. Some of its machines still store their results.</p>{% endif %}
   <div class="table-scroll">
     <table class="table">

@@ -141,6 +141,8 @@ class ClusterMachine:
     labels: tuple[str, ...]
     #: Something that was ended is still stopping there.
     clearing: bool
+    #: The clusters whose checkpoint copies are on it, by id.
+    clusters: frozenset[str] = frozenset()
 
     @property
     def free(self) -> bool:

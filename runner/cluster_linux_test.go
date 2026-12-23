@@ -442,3 +442,67 @@ s.sendall(b"hello")'`}
 		t.Errorf("machine 1: %s", logs[0].String())
 	}
 }
+
+func TestSandboxAStepIsCopiedAndComesBack(t *testing.T) {
+	c, jobs := clusterJobs(t)
+	c.fetches = true
+	var folders []string
+	for _, j := range jobs {
+		j.spec.Copies, j.spec.Limits.CopiesBytes = j.folder+"-copies", 2<<30
+		must(t, os.Mkdir(j.spec.Copies, 0o700))
+		folders = append(folders, j.spec.Copies)
+	}
+	command := `cd $KRATER_CHECKPOINT_DIR
+[ -n "$KRATER_RESUME_STEP" ] && sha256sum step-7/deep/weights && exit
+mkdir -p step-7/deep; dd if=/dev/urandom of=step-7/deep/weights bs=1M count=200; sha256sum step-7/deep/weights; touch step-7/DONE
+ls -d /krater/* | tr '\n' ' '; sleep 100`
+	go func() {
+		deadline := time.Now().Add(70 * time.Second)
+		saved := func(j *hostJob) bool {
+			_, err := os.Stat(filepath.Join(j.folder, "data", "checkpoints", "step-7", stepDone))
+			return err == nil
+		}
+		for !(saved(jobs[0]) && saved(jobs[1])) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		c.mu.Lock()
+		c.copies = map[int]map[string]any{1: {"step": 7, "to": 2}, 2: {"step": 7, "to": 1}}
+		c.mu.Unlock()
+		whole := func(i, number int) bool {
+			_, err := os.Stat(filepath.Join(folders[i], fmt.Sprint(number), "step-7.r1"))
+			return err == nil
+		}
+		for !(whole(0, 2) && whole(1, 1)) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		// Another machine takes the second one's place: it has nothing.
+		err := os.RemoveAll(filepath.Join(jobs[1].folder, "data", "checkpoints", "step-7"))
+		c.mu.Lock()
+		c.copies, c.fetch = nil, []map[string]any{{"machine": 2, "step": 7, "from": 1}}
+		c.mu.Unlock()
+		c.nextRound(7)
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	codes := runCluster(jobs, command, command)
+	for i, j := range jobs {
+		log := j.log()
+		t.Logf("machine %d (%d):\n%s", i+1, codes[i], log)
+		var sums []string
+		for _, line := range strings.Split(log, "\n") {
+			if f := strings.Fields(line); len(f) > 1 && f[len(f)-1] == "step-7/deep/weights" {
+				sums = append(sums, f[len(f)-2])
+			}
+		}
+		if len(sums) != 2 || sums[0] != sums[1] || codes[i] != 0 {
+			t.Errorf("machine %d has %v", i+1, sums)
+		}
+		if strings.Contains(log, "copies") {
+			t.Errorf("machine %d's job sees the folder for copies", i+1)
+		}
+	}
+	if !strings.Contains(jobs[1].log(), "got step 7: 200 MB") {
+		t.Error("the second machine didn't get its step from the first")
+	}
+}
