@@ -28,7 +28,7 @@ import (
 
 // agentVersion goes with each poll, for Krater's own staff. Krater compares nothing with it: an agent that is too old for
 // Krater's runner finds that out when the runner doesn't take its job (Agent.misfit).
-const agentVersion = "1.0.0"
+const agentVersion = "1.1.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -45,6 +45,8 @@ type agentHost interface {
 	InUse() bool                 // someone sits at the machine
 	// Start runs `<runner> sif-job <folder>`. The folder is ready but for job.json.
 	Start(id, folder, runner string, spec JobSpec) (jobProcess, error)
+	// Verify says if an image has a signature of a key in the configuration (verifyImage).
+	Verify(ctx context.Context, image string) error
 	// Prove runs the escape test in the folder with the agent's own program, and returns its exit code.
 	Prove(ctx context.Context, folder string, spec JobSpec) int
 	// Leftovers ends what an earlier agent left running, and returns the ids of jobs whose processes don't end.
@@ -132,6 +134,8 @@ type pollJob struct {
 	ID     string  `json:"id"`
 	Phase  string  `json:"phase"`
 	Detail *string `json:"detail"`
+	// The job is over because its image isn't the one that Krater signed. Krater fails it and tells an admin.
+	ImageUnverified bool `json:"image_unverified,omitempty"`
 }
 
 type pollRequest struct {
@@ -141,6 +145,7 @@ type pollRequest struct {
 	DiskFreeGB   int64     `json:"disk_free_gb"`
 	Available    bool      `json:"available"`
 	AgentVersion string    `json:"agent_version"`
+	ImageKeys    []string  `json:"image_keys,omitempty"` // the ids of the keys that images are checked with
 	Jobs         []pollJob `json:"jobs"`
 }
 
@@ -513,7 +518,8 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	jobs := a.held(m)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m)}
+	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
+		ImageKeys: imageKeyIDs(a.Config.ImageKeys)}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
@@ -537,7 +543,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	slices.SortStableFunc(jobs, func(x, y agentJob) int { return btoi(x.gone) - btoi(y.gone) })
 	var ended []string
 	for _, j := range jobs[:min(len(jobs), maxPollJobs)] {
-		p := pollJob{ID: j.ID, Phase: j.phase}
+		p := pollJob{ID: j.ID, Phase: j.phase, ImageUnverified: j.unverified}
 		if j.detail != "" {
 			p.Detail = &j.detail
 		}

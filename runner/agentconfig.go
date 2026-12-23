@@ -26,6 +26,9 @@ type AgentConfig struct {
 	// An https address that answers with the caller's address. The escape test asks it, to see that the internet sees the
 	// relay and not this machine.
 	EchoURL string `json:"echo_url"`
+	// The keys that Patchwork signs images with. With one or more, no image runs without a signature of one of them
+	// (imageverify.go). Empty: signatures aren't checked, and Krater gives this machine no job once it signs its images.
+	ImageKeys []imageKey `json:"image_keys"`
 	// The GPUs Krater may use, by UUID (nvidia-smi -L); empty: all.
 	GPUs []string `json:"gpus"`
 	// Left for the machine itself.
@@ -103,6 +106,9 @@ func parseAgentConfig(data []byte) (*AgentConfig, error) {
 	}
 	if u, err := url.Parse(c.EchoURL); err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("echo_url must be an https address that answers with the caller's address")
+	}
+	if err := checkImageKeys(c.ImageKeys); err != nil {
+		return nil, err
 	}
 	if c.ReserveMemoryGB < 1 || c.ReserveCPUs < 0 || c.ReserveDiskGB < 5 || c.ProcessesPerGPU < 64 || c.ImageCacheGB < 1 {
 		return nil, errors.New("a reserve or limit is too small: reserve_memory_gb 1, reserve_disk_gb 5, processes_per_gpu 64 " +
