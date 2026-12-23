@@ -116,16 +116,23 @@ live site.
 - **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
   `partner` among its providers (`opt_in`). A project with no list of its own may not use it.
 - **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
-  [#132](https://github.com/patchworklabsorg/krater/issues/132). The plan for the network: a job gets internet access
-  only through a relay that Krater's operator owns, so a team never sees the site's public address, and the machine
-  blocks the partner's network and every private, link-local and metadata address. Not built or proven yet: no team's
-  job may run on a partner machine before the relay and that block are tested there. While image imports are
-  off, submit refuses every partner compute job (`runs_sif`,
-  [images.md](images.md#one-image-for-every-provider)).
+  [#132](https://github.com/patchworklabsorg/krater/issues/132). A job gets internet access only through a relay
+  that Krater's operator owns ([relay.md](relay.md)), so a team never sees the site's public address, and the sandbox
+  blocks the partner's network and every private, link-local and metadata address
+  ([runner.md](runner.md#the-network-of-a-sandboxed-job)). **Built, not proven:** CI tests the relay and the sandbox on
+  virtual machines without a GPU, and no real partner machine has run them. No team's job may run on a partner machine
+  before the escape test ([runner.md](runner.md#the-escape-test)) passes there.
+- **Which images need imports.** Submit refuses a job that names a Docker image while image imports are off: Krater
+  must first build a SIF from it ([images.md](images.md#one-image-for-every-provider)). A job on the team's own
+  definition file ([definition-files.md](definition-files.md)) needs no imports, only
+  `KRATER_COMPUTE_DEFINITION_FILES=true`. An uploaded SIF ([sif-uploads.md](sif-uploads.md)) needs image scans, and scans
+  need imports.
 - **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
   enough free GPUs of the job's model, at a site whose window stays open for at least 60 more minutes. A machine runs
   several jobs when it has the GPUs: each job gets its own GPUs (`gpu_indexes`). Its machine id is
-  `PTN-1234/<machine key>`, so admins see the site code on every instance row and event.
+  `PTN-1234/<machine key>`. From it, a job's page and `/admin/live` show the site code, to admins only: on the job, and
+  beside each event of one of its partner machines. The event's own text, which the team and the API also get, never
+  has the code.
 - **Moving a job.** A job moves to another machine, and resumes from its last checkpoint, when:
   - the site's window is about to close: from the box sync deadline before the end (30 minutes at most, so less than
     the hour a new job needs), the scheduler asks the runner to upload its checkpoints, then ends the machine
@@ -465,9 +472,9 @@ No partner machine has run this yet, and no real GPU has been tested in the sand
 
 | Step | Who |
 | --- | --- |
-| 1. Merge and deploy the provider, the SIF delivery, the runner's host mode and the agent | Jasper or Adam |
+| 1. Deploy a release that has the provider, the SIF delivery, the runner's host mode and the agent, and set up the relay ([relay.md](relay.md)) | Jasper or Adam |
 | 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. Production's is capped at 50 GB for all projects together, on a disk with 36 GB free (2026-12-21) | Jasper decides |
-| 3. Turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)) | Jasper |
+| 3. Turn on what the jobs run from. For a team's own definition file: `KRATER_COMPUTE_DEFINITION_FILES=true` and a worker for the `images` queue ([definition-files.md](definition-files.md#building-by-hand)); imports can stay off. For Docker images and uploaded SIFs, turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)) | Jasper |
 | 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
 | 6. Add `partner` to `KRATER_COMPUTE_PROVIDERS`, and keep the providers already in use | Jasper |

@@ -85,7 +85,8 @@ With `KRATER_COMPUTE_IMAGE_IMPORTS=true` (off by default), every job runs from P
   (`krater.compute.image_copy`, [Private pulls](#private-pulls)).
 
 Imports need `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`: Krater refuses to start without it. With imports off, Vast and
-Lambda run the member's own image as described above, and a SIF provider takes no jobs.
+Lambda run the member's own image as described above, and a SIF provider takes no job that names a Docker image. It still
+takes one on a SIF built from the team's [definition file](definition-files.md).
 
 **Nothing Krater stores is public.** An image can hold a project's private keys, and some projects stay private until
 they end. So SIFs and copies go only to the compute bucket, never to a container registry. An import belongs

@@ -53,6 +53,12 @@ def site_code(machine_id: str | None) -> str:
     return (machine_id or "").partition("/")[0] or "unknown"
 
 
+def sites_of(job: ComputeJob) -> dict[uuid.UUID, str]:
+    """The site code of each partner machine `job` had, by its instance, in the order Krater rented them. For admins
+    only: a page members can open must not get this for them."""
+    return {row.id: site_code(row.provider_machine_id) for row in job.instances if row.provider == PROVIDER}
+
+
 def _rows(session: Session, *where):
     return session.execute(
         sa.select(
@@ -148,4 +154,5 @@ __all__ = [
     "for_project",
     "machines",
     "site_code",
+    "sites_of",
 ]

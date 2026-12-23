@@ -3019,9 +3019,9 @@ class Scheduler:
             created_at=self.now,
         )
         self.session.add(row)
+        self.session.flush()  # the "renting" event and the login name the row's id
         login = None
         if self._runs_copy(job):
-            self.session.flush()  # the login names the row's id
             login = pull_login.issue(row, image_copy.registry_host(self.settings), now=self.now)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
