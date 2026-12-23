@@ -473,17 +473,32 @@ the rental accrued at its stored rate.
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
   add up exactly to its total. The totals report has the right total.
 
+## After an upgrade from a release before #229
+
+Releases before [#229](https://github.com/patchworklabsorg/krater/pull/229) put the machine's full id in the text of
+a refused rental (`partner compute: PTN-1234/m-1 has no 1 free GPUs now`, and `partner compute: no machine <id>`).
+The scheduler keeps that text in the job's events, and a job's page and `/api/v1/jobs` give it to the team. The fix
+changes new events only, so each host that has already run partner compute keeps the old rows.
+
+Run this **after** the release with the fix is live on the portal and the worker, or the old code writes more of
+them. The pattern needs the leading `%`: the stored message starts with the provider's title.
+
+```sql
+UPDATE compute_events
+SET message = regexp_replace(
+      regexp_replace(message, 'partner compute: PTN-[0-9]+/[^ ]+ has no', 'partner compute: the machine has no'),
+      'partner compute: no machine [0-9a-f-]+$', 'partner compute: the machine is gone')
+WHERE message LIKE '%partner compute: PTN-%'
+   OR message LIKE '%partner compute: no machine %';
+```
+
+Read the rows first with the same `WHERE` and a `SELECT`, to see how many there are.
+
 ## Turning it on
 
 Staging has been through these steps, up to a first test job on a machine's GPUs. Production has not, and parts of
 partner compute are still untested on a real machine ([The provider](#the-provider)). Do these in order, on staging
 first.
-
-**First, correct the events that are already stored.** Releases before
-[#229](https://github.com/patchworklabsorg/krater/pull/229) put the machine's full id in the text of a refused
-rental, and a job's page and `/api/v1/jobs` give that text to the team. On each host that has run partner compute,
-find the `compute_events` rows whose `message` is like `partner compute: PTN-%` and rewrite them. The code fix
-changes new events only.
 
 | Step | Who |
 | --- | --- |
