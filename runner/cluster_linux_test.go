@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -193,7 +194,8 @@ func TestSandboxTheBytesOfAClustersLinksAreCounted(t *testing.T) {
 				return
 			}
 			defer c.Close()
-			n, _ := io.Copy(io.Discard, c)
+			n, _ := io.CopyN(io.Discard, c, size)
+			_, _ = c.Write([]byte("k"))
 			got <- n
 		}()
 		return nil
@@ -204,7 +206,11 @@ func TestSandboxTheBytesOfAClustersLinksAreCounted(t *testing.T) {
 			return err
 		}
 		defer c.Close()
-		_, err = c.Write(make([]byte, size))
+		if _, err = c.Write(make([]byte, size)); err != nil {
+			return err
+		}
+		// As every request does: the socket is used again, and closing it drops what isn't there yet.
+		_, err = io.ReadFull(c, make([]byte, 1))
 		return err
 	})
 	var all sync.WaitGroup
@@ -212,7 +218,7 @@ func TestSandboxTheBytesOfAClustersLinksAreCounted(t *testing.T) {
 		all.Add(1)
 		go func() {
 			defer all.Done()
-			cmd, err := box.Start("sleep 100", nil, io.Discard)
+			cmd, err := startLinked(box, "sleep 100", io.Discard)
 			if err != nil {
 				t.Error(err)
 				return
@@ -444,6 +450,17 @@ func linkedBoxes(t *testing.T) []*apptainerBox {
 	return boxes
 }
 
+// startLinked starts one of the linked boxes. Two machines that ask each other for a handshake at the same instant both
+// throw the answer away, and ask again 5 s later. On one computer they have one clock, so that can go on until the wait is
+// over. The runners then begin another round, and this does the same.
+func startLinked(box *apptainerBox, command string, out io.Writer) (*exec.Cmd, error) {
+	cmd, err := box.Start(command, nil, out)
+	if missing := (errPeers{}); errors.As(err, &missing) {
+		return box.Start(command, nil, out)
+	}
+	return cmd, err
+}
+
 func TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches(t *testing.T) {
 	boxes := linkedBoxes(t)
 	boxes[0].Linked(func(_ context.Context, network peerNetwork) error {
@@ -554,7 +571,7 @@ s.sendall(b"hello")'`}
 		all.Add(1)
 		go func() {
 			defer all.Done()
-			cmd, err := box.Start(commands[i], nil, &logs[i])
+			cmd, err := startLinked(box, commands[i], &logs[i])
 			if err != nil {
 				t.Errorf("machine %d: %v", i+1, err)
 				return
