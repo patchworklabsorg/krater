@@ -1,0 +1,66 @@
+/* Krater's values for the tokens needle.css reads.
+ *
+ * needle (static/vendor/needle/needle.css) is written against the shared Patchwork token names
+ * (internal-docs design/tokens.md): --color-paper, --color-seam, --radius-card and so on. Krater's own
+ * tokens use the older role names (--surface, --border, --radius). Rather than rename every token in
+ * main.css, this file maps one onto the other, so the bar comes out wearing Krater.
+ *
+ * Load it after needle.css. Delete it if Krater ever adopts the shared names.
+ *
+ * The patch hues are the only values written out here: the bar paints one patch per app, so Krater has to
+ * know every app's hue, not only its own. Values are from internal-docs design/tokens.md. light-dark()
+ * follows the `color-scheme` main.css sets for each of its three states (explicit light, explicit dark,
+ * and the OS preference), so the dark values need no second block.
+ */
+
+:root {
+  /* Ground and lines. */
+  --color-paper: var(--surface);
+  --color-panel: var(--surface-sunken);
+  --color-seam: var(--border);
+  --color-hairline: var(--border);
+
+  /* Type. */
+  --color-ink: var(--text);
+  --color-ink-soft: var(--text-muted);
+  --color-ink-faint: var(--neutral);
+
+  /* Shape and depth. */
+  --radius-card: var(--radius-lg);
+  --radius-control: var(--radius);
+  --shadow-overlay: var(--shadow-md);
+
+  /* Motion. */
+  --duration-base: 150ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  /* The patch hues, one per app in the registry. */
+  --color-grape: light-dark(#6c3ec1, #a988e9);
+  --color-grape-soft: light-dark(#ebe3f9, #322557);
+  --color-violet: light-dark(#9b7fd4, #b8a1e4);
+  --color-orchid: light-dark(#a44fc8, #cd8ce6);
+  --color-sky: light-dark(#2f7cd6, #74a9eb);
+  --color-teal: light-dark(#2aa187, #4fc4a9);
+
+  /* Krater's lead patch, which the bar uses for the selected row and the focus ring. */
+  --cmdk-accent: var(--accent);
+  --cmdk-accent-soft: var(--accent-soft);
+}
+
+/* The key hint. needle.css styles `.cmdk-trigger .kbd` but leaves the look of a key to the app, because
+   every app already has one; Krater did not, so here it is. */
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.25rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-sunken);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1;
+}

@@ -23,6 +23,7 @@ from starlette.responses import Response
 
 from krater.compute.sif_upload import scans_on
 from krater.config import Settings
+from krater.web import command_bar
 
 #: Locked down to nothing: this app embeds nothing and needs none of these.
 _PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
@@ -50,6 +51,11 @@ def build_csp(settings: Settings) -> str:
         images_origin = _origin(images or "")
         if images_origin and images_origin != s3_origin:
             connect_src += f" {images_origin}"
+    # The ⌘K command bar asks each peer Patchwork app for its own rows, from the browser, with the person's
+    # cookie for that app. Only the origins in the vendored registry for this environment, so staging never
+    # reaches production (see krater.web.command_bar.environment).
+    for peer in command_bar.peer_origins(settings):
+        connect_src += f" {peer}"
     form_action = "'self'" + (f" {s3_origin}" if s3_origin else "")
 
     directives = [

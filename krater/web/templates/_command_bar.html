@@ -1,0 +1,108 @@
+{#- The ⌘K command bar. Included once per page for signed-in people by base.html. Open it with ⌘K / Ctrl+K or
+    any element carrying data-command-bar-trigger.
+
+    The behaviour is needle (static/vendor/needle), shared with every Patchwork app. This file only says what
+    Krater puts in it: its own pages, the registry for the environment, and a row shape per result type.
+
+    The static rows below are what this person may open. They are rendered by the server, so the bar never
+    shows a page that would refuse them. Krater's navigation flags are display-only (`nav_is_admin`), which is
+    right here: the page behind each link checks Weave fresh. #}
+{% set is_admin = nav_is_admin(request) %}
+{% set is_reviewer = nav_is_reviewer(request) %}
+<pw-command-bar app-name="Krater" app-hue="sky" local-search="/search.json">
+  {#- Which apps this bar may ask, and which origins a result may point at. Written by the server for the
+      environment it is running in, so the browser never chooses its own peers. A JSON data block is not a
+      script, so `default-src 'self'` does not block it. #}
+  <script type="application/json" data-command-bar-registry>{{ command_bar_registry() | safe }}</script>
+
+  <dialog class="cmdk" data-command-bar-dialog closedby="any" aria-label="Search and commands">
+    <div class="cmdk-input-row">
+      <input type="text" class="cmdk-input" placeholder="Search Patchwork, paste an ID or jump to&hellip;"
+             autocomplete="off" spellcheck="false"
+             id="command_bar_input" aria-label="Search or jump to"
+             role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="command_bar_list"
+             data-command-bar-input>
+      <span class="kbd">esc</span>
+    </div>
+
+    <div class="cmdk-list" id="command_bar_list" data-command-bar-list role="listbox" aria-label="Results">
+      <div data-command-bar-static>
+        <div class="cmdk-section" data-command-bar-recent hidden></div>
+        <div class="cmdk-section">
+          <div class="cmdk-section-title">Pages</div>
+          <button type="button" class="cmdk-item" role="option" data-href="/" data-keywords="home start my projects">
+            <span class="cmdk-item-label">My projects</span>
+          </button>
+          <button type="button" class="cmdk-item" role="option" data-href="/projects/new" data-keywords="create add apply application proposal">
+            <span class="cmdk-item-label">New project</span>
+          </button>
+          {% if is_reviewer %}
+            <button type="button" class="cmdk-item" role="option" data-href="/reviews" data-keywords="review queue decide">
+              <span class="cmdk-item-label">Reviews</span>
+            </button>
+          {% endif %}
+          {% if is_admin %}
+            <button type="button" class="cmdk-item" role="option" data-href="/admin" data-keywords="administration staff">
+              <span class="cmdk-item-label">Admin</span>
+            </button>
+            <button type="button" class="cmdk-item" role="option" data-href="/admin/compute" data-keywords="gpu machines jobs boxes">
+              <span class="cmdk-item-label">Compute</span>
+            </button>
+          {% endif %}
+          <button type="button" class="cmdk-item" role="option" data-href="/gallery" data-keywords="showcase published finished">
+            <span class="cmdk-item-label">Gallery</span>
+          </button>
+          <button type="button" class="cmdk-item" role="option" data-href="/pricing" data-keywords="gpu cost per hour providers">
+            <span class="cmdk-item-label">GPU pricing</span>
+          </button>
+          <button type="button" class="cmdk-item" role="option" data-href="/account/ssh-keys" data-keywords="account ssh key box access">
+            <span class="cmdk-item-label">SSH keys</span>
+          </button>
+          <button type="button" class="cmdk-item" role="option" data-href="/help" data-keywords="docs guide how to">
+            <span class="cmdk-item-label">Help</span>
+          </button>
+        </div>
+        <div class="cmdk-section">
+          <div class="cmdk-section-title">Preferences</div>
+          <button type="button" class="cmdk-item" role="option" data-command="theme" data-keywords="dark light mode appearance">
+            <span class="cmdk-item-label">Theme: device, light or dark</span>
+          </button>
+          <button type="button" class="cmdk-item" role="option" data-command="signout" data-keywords="log out exit">
+            <span class="cmdk-item-label">Sign out</span>
+          </button>
+        </div>
+      </div>
+      <div data-command-bar-results></div>
+      <p class="cmdk-empty" data-command-bar-empty hidden>Nothing matches.</p>
+    </div>
+
+    <div class="cmdk-foot">
+      <span><span class="kbd">&uarr;</span><span class="kbd">&darr;</span> move</span>
+      <span><span class="kbd">&crarr;</span> open</span>
+      <span><span class="kbd">esc</span> close</span>
+    </div>
+  </dialog>
+
+  {#- The shape of a live result row, one per type a search returns. needle clones the matching template, so a
+      type with no template still draws as a plain row. data-result-title names the group. #}
+  <template data-result-type="project" data-result-title="Projects">
+    <button type="button" class="cmdk-item" role="option">
+      <span class="cmdk-item-label" data-label></span><span class="cmdk-item-hint" data-hint></span>
+    </button>
+  </template>
+  <template data-result-type="user" data-result-title="People">
+    <button type="button" class="cmdk-item" role="option">
+      <span class="cmdk-item-label" data-label></span><span class="cmdk-item-hint" data-hint></span>
+    </button>
+  </template>
+  <template data-result-type="public-id" data-result-title="Public ID">
+    <button type="button" class="cmdk-item" role="option">
+      <span class="cmdk-item-label" data-label></span><span class="cmdk-item-hint" data-hint></span>
+    </button>
+  </template>
+
+  {#- Sign out is a POST with Krater's CSRF token, so the bar submits this form rather than following a link. #}
+  <form action="/logout" method="post" data-command-bar-signout hidden>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  </form>
+</pw-command-bar>
