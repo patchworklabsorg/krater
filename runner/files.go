@@ -413,12 +413,14 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		return 0, walkErr
 	}
 	if s.Files != nil {
-		s.uploaded = still // a job could otherwise fill the runner's memory with names it used once
+		s.uploaded = still // else a job fills the memory with names it used once; a step's stay while they are stored
 	}
 	if len(names) > 0 && ctx.Err() != nil { // with nothing left to save, a cut-off changes nothing
 		return 0, ctx.Err()
 	}
-	// A DONE says that the rest of its folder is there. So these go up last, and only when all others did.
+	// A DONE says that the rest of its folder is there. So these go up last, and each only when all of its folder did.
+	// Another folder's failure doesn't count: with a full quota the newest step fails each time, and an older one that is
+	// up must still be finished, so that the steps before it can go.
 	sort.Slice(names, func(i, j int) bool {
 		if a, b := path.Base(names[i]) == stepDone, path.Base(names[j]) == stepDone; a != b {
 			return b
@@ -439,10 +441,20 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		return errs
 	}
 	errs := upload(names[:last])
-	if last < len(names) && !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !vanished(err) }) {
+	if last < len(names) && ctx.Err() == nil {
+		var missing []string
+		for i, err := range errs {
+			if err != nil && !vanished(err) {
+				missing = append(missing, names[i])
+			}
+		}
 		s.dones.Lock()
-		// One that was written again meanwhile speaks for files that aren't up yet.
 		same := slices.DeleteFunc(slices.Clone(names[last:]), func(name string) bool {
+			folder := strings.TrimSuffix(name, stepDone)
+			if slices.ContainsFunc(missing, func(other string) bool { return strings.HasPrefix(other, folder) }) {
+				return true
+			}
+			// One that was written again meanwhile speaks for files that aren't up yet.
 			local, _ := s.localPath(name)
 			info, err := s.files().Stat(local)
 			return err != nil || stampOf(info) != stamps[name]
@@ -480,8 +492,8 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		s.uploaded[name] = stamps[name]
 		pushed++
 	}
-	for i, name := range names {
-		if n, _, ok := stepOf(name); ok && errs[i] != nil {
+	for name, stamp := range stamps { // failed, or held back
+		if n, _, ok := stepOf(name); ok && s.uploaded[name] != stamp {
 			here[n] = false // not all of it is stored
 		}
 	}
@@ -489,14 +501,16 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		logf("uploading %d more %s files failed", failed-maxFailureLines, s.Area)
 	}
 	// Also when something didn't go up: these make room for it.
-	if given := s.stepsGiven(here); s.Steps && walkErr == nil && ctx.Err() == nil && len(given) > 0 {
-		if err := s.deleteStored(ctx, given); err == nil {
-			for _, name := range given {
-				delete(s.uploaded, name)
+	if s.Steps && walkErr == nil && ctx.Err() == nil {
+		if given := s.stepsGiven(here); len(given) > 0 {
+			if err := s.deleteStored(ctx, given); err == nil {
+				for _, name := range given {
+					delete(s.uploaded, name)
+				}
+				s.saveStamps()
+			} else if ctx.Err() == nil {
+				logf("deleting old checkpoints from storage failed: %v", oneLine(err)) // the next push tries again
 			}
-			s.saveStamps()
-		} else if ctx.Err() == nil {
-			logf("deleting old checkpoints from storage failed: %v", oneLine(err)) // the next push tries again
 		}
 	}
 	if pushed > 0 {
@@ -508,8 +522,8 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	return pushed, firstErr
 }
 
-// stepsGiven are the stored files of the steps whose folder isn't here, before the newest step that is here and stored as
-// it is. `here` has the steps with a folder, and says for each if all of it is stored.
+// stepsGiven are the stored files of the steps whose folder isn't here, before the newest step that is here and stored
+// as it is. `here` has the steps with a folder, and says for each if all of it is stored.
 func (s *Syncer) stepsGiven(here map[int64]bool) []string {
 	newest := int64(-1)
 	for n, stored := range here {
