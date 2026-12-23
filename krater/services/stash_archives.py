@@ -33,6 +33,8 @@ from krater.models import (
     RevisionKind,
     StashArchive,
     StashArchiveState,
+    StashFollow,
+    StashLastArchive,
 )
 from krater.services import repo_access
 
@@ -59,6 +61,9 @@ SOURCE_LABELS = {
     "training_data": "Training data",
     "open_source_obstacles": "Open-source obstacles",
 }
+
+#: What the page calls the archive made after a follow stopped: the repository as the team left it.
+LAST_LABEL = "Repo, last copy"
 
 #: The most links Krater takes from the text of one revision or update, so a write-up full of citations can't flood
 #: Stash. The fields (repo, demo, other links) are always archived.
@@ -262,6 +267,19 @@ def _reset_for_new_request(row: StashArchive, revision: ProjectRevision) -> None
     row.last_error = None
 
 
+def add_last(session: Session, follow: StashFollow) -> None:
+    """Ask Stash for one last archive of the repository whose `follow` Stash has just stopped. A follow waits for the
+    pushes to stop before it archives, so a push shortly before the stop is in no archive yet. Call it once for each
+    stop, in the transaction that records it."""
+    session.add(StashLastArchive(project_id=follow.project_id, url=follow.url))
+
+
+def last_for_project(session: Session, project: Project) -> list[StashLastArchive]:
+    """The project's last archives, one for each stopped follow, oldest first."""
+    stmt = sa.select(StashLastArchive).where(StashLastArchive.project_id == project.id).order_by(StashLastArchive.seq)
+    return list(session.scalars(stmt))
+
+
 def for_project(session: Session, project: Project) -> list[StashArchive]:
     """The project's archive rows, oldest first."""
     stmt = sa.select(StashArchive).where(StashArchive.project_id == project.id).order_by(StashArchive.seq)
@@ -317,7 +335,7 @@ _PROBLEM_LABELS = {
 }
 
 
-def display(row: StashArchive) -> ArchiveDisplay:
+def display(row: StashArchive | StashLastArchive) -> ArchiveDisplay:
     """How the project page shows one row."""
     detail = problem_code = None
     if row.state is StashArchiveState.PENDING:
@@ -333,7 +351,7 @@ def display(row: StashArchive) -> ArchiveDisplay:
         label, tone = _STATUS_LABELS.get(row.archive_status, ("Archiving", "info"))
     return ArchiveDisplay(
         url=row.url,
-        source=SOURCE_LABELS.get(row.source, row.source),
+        source=LAST_LABEL if isinstance(row, StashLastArchive) else SOURCE_LABELS.get(row.source, row.source),
         page_url=row.page_url,
         label=label,
         tone=tone,
@@ -383,6 +401,7 @@ def _team_hint(row: StashArchive) -> str:
 
 
 __all__ = [
+    "LAST_LABEL",
     "MAX_TEXT_LINKS",
     "SOURCE_DEMO",
     "SOURCE_LABELS",
@@ -392,10 +411,12 @@ __all__ = [
     "TEXT_SOURCES",
     "archivable",
     "ArchiveDisplay",
+    "add_last",
     "backfill",
     "cancel_pending",
     "display",
     "for_project",
+    "last_for_project",
     "latest_submitted_revision",
     "submission_urls",
     "sync_project",

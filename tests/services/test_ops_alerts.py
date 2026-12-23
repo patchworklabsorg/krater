@@ -24,6 +24,7 @@ from krater.models import (
     QuiltOutboxState,
     StashArchive,
     StashArchiveState,
+    StashLastArchive,
 )
 from krater.services import ops_alerts
 from krater.slack.errors import SlackRequestFailedError
@@ -147,11 +148,23 @@ def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
     db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == ["stash_backlog"]
-    assert "trying to archive a submitted link" in _texts(slack)[-1]
+    assert "trying to archive a project's link" in _texts(slack)[-1]
     row.state = StashArchiveState.ARCHIVED
     db_session.flush()
     assert _watch(db_session, slack, NOW + timedelta(minutes=5), settings) == ["stash_backlog"]
     assert "cleared" in _texts(slack)[-1]
+
+
+def test_a_last_archive_that_waits_counts_for_stashs_backlog(db_session: Session, member) -> None:
+    from tests.factories import new_project
+
+    _fresh_prices(db_session)
+    project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
+    at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
+    db_session.add(StashLastArchive(project_id=project.id, url="https://example.com/repo", first_attempted_at=at))
+    db_session.flush()
+
+    assert _watch(db_session, FakeSlackClient(), NOW, Settings(stash_url="https://stash.example")) == ["stash_backlog"]
 
 
 def test_stale_prices_open_an_alert(db_session: Session) -> None:
