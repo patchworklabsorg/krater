@@ -66,7 +66,7 @@ func TestTheSpeedOfAClustersLinks(t *testing.T) {
 		must(t, inside(b, stage.enter))
 		outer, err := p.connectPeers()
 		must(t, err)
-		link := startPeerLink(p.Peers[0].Number, inner, outer[0])
+		link := startPeerLink(p.Peers[0].Number, inner, outer[0], &linkBytes{})
 		t.Cleanup(link.Close)
 	}
 	time.Sleep(2 * time.Second)
@@ -139,7 +139,7 @@ func TestTheSpeedOfTheRunnersCopying(t *testing.T) {
 	source, in := pair(23001, 23002)
 	between, across := pair(23003, 23004)
 	out, sink := pair(23005, 23006)
-	first, second := startPeerLink(1, in, between), startPeerLink(2, across, out)
+	first, second := startPeerLink(1, in, between, &linkBytes{}), startPeerLink(2, across, out, &linkBytes{})
 	defer first.Close()
 	defer second.Close()
 	_ = syscall.SetsockoptTimeval(sink, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Usec: 300_000})

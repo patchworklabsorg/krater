@@ -158,3 +158,21 @@ def test_a_nul_in_the_agents_text_is_dropped_not_a_server_error(client, db_sessi
 
     machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
     assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        '"busy"',
+        "[1]",
+        '{"age_seconds": NaN, "cpu_percent": 1}',
+        '{"age_seconds": 1e400}',
+        '{"age_seconds": 1, "cpu_percent": Infinity, "mem_bytes": 1' + "0" * 400 + "}",
+        '{"age_seconds": 1, "gpus": [{"index": 0, "util": 1' + "0" * 400 + "}]}",
+    ],
+)
+def test_a_use_that_makes_no_sense_never_fails_a_poll(client, sites_file, use) -> None:
+    body = json.dumps(BODY)[:-1] + f', "use": {use}}}'
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+
+    assert client.post("/partner/v1/poll", content=body, headers=headers).status_code == 200

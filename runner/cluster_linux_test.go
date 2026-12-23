@@ -75,7 +75,8 @@ func TestPacketsArriveAsTheyWereSent(t *testing.T) {
 	source, in := pair(23101, 23102)
 	between, across := pair(23103, 23104)
 	out, sink := pair(23105, 23106)
-	first, second := startPeerLink(1, in, between), startPeerLink(2, across, out)
+	var counts [2]linkBytes
+	first, second := startPeerLink(1, in, between, &counts[0]), startPeerLink(2, across, out, &counts[1])
 	defer peerLinks{first, second}.Close()
 	defer syscall.Close(source)
 	defer syscall.Close(sink)
@@ -109,9 +110,138 @@ func TestPacketsArriveAsTheyWereSent(t *testing.T) {
 			}
 		}
 	}
+	// Every byte once: both links took it from their own namespace's side, which is out.
+	want := linkTotals{}
+	for _, size := range sizes {
+		want.Out += 40 * uint64(size)
+	}
+	for i := range counts {
+		if got := counts[i].totals(); got != want {
+			t.Errorf("link %d counted %+v, not %+v", i+1, got, want)
+		}
+	}
 	second.last.Store(1)
 	if silent, _ := (peerLinks{second}).silent(); !slices.Equal(silent, []int{2}) {
 		t.Errorf("silent: %v", silent)
+	}
+}
+
+// A job's totals are of the relay's link and the others together, and a new round's links go on from them.
+func TestAJobsNetworkIsCountedAndDoesntGoDownWithNewLinks(t *testing.T) {
+	box := &apptainerBox{}
+	// sockets are a link's two and the far end of each.
+	sockets := func() (inner, outer, job, far int) {
+		ends := [2][2]int{}
+		for i := range ends {
+			pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+			must(t, err)
+			ends[i] = pair
+		}
+		return ends[0][0], ends[1][0], ends[0][1], ends[1][1]
+	}
+	move := func(from, to, size int) {
+		t.Helper()
+		_ = syscall.SetsockoptTimeval(to, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5})
+		_, err := syscall.Write(from, make([]byte, size))
+		must(t, err)
+		if n, err := syscall.Read(to, make([]byte, 2000)); err != nil || n != size {
+			t.Fatalf("%d bytes arrived of %d: %v", n, size, err)
+		}
+	}
+	totals := func(in, out uint64) {
+		t.Helper()
+		eventually(t, fmt.Sprintf("%d in and %d out", in, out), func() bool {
+			gotIn, gotOut, ok := box.netTotals()
+			return ok && gotIn == in && gotOut == out
+		})
+	}
+	totals(0, 0)
+	for round := range uint64(2) {
+		inner, outer, job, relay := sockets()
+		tunnel := startTunnel(inner, outer, func(string) {}, &box.traffic.relay)
+		move(job, relay, 100)
+		move(relay, job, 30)
+		inner, outer, peerJob, peer := sockets()
+		link := startPeerLink(2, inner, outer, &box.traffic.peers[2])
+		move(peerJob, peer, 1000)
+		move(peer, peerJob, 500)
+		totals(round*530+530, round*1100+1100)
+		box.peers = peerLinks{link}
+		if got := box.Carried()[2]; got != (linkTotals{In: (round + 1) * 500, Out: (round + 1) * 1000}) {
+			t.Errorf("machine 2 in round %d: %+v", round+1, got)
+		}
+		box.peers = nil
+		tunnel.Close()
+		link.Close()
+		for _, fd := range []int{job, relay, peerJob, peer} {
+			syscall.Close(fd)
+		}
+		totals(round*530+530, round*1100+1100) // the links are gone, and what they carried stays
+	}
+}
+
+// The same through the sandbox: what one machine's job sends the other is counted on both.
+func TestSandboxTheBytesOfAClustersLinksAreCounted(t *testing.T) {
+	boxes := linkedBoxes(t)
+	const size = 20 << 20
+	got := make(chan int64, 1)
+	boxes[0].Linked(func(_ context.Context, network peerNetwork) error {
+		go func() {
+			c, err := network.Accept()
+			if err != nil {
+				got <- 0
+				return
+			}
+			defer c.Close()
+			n, _ := io.Copy(io.Discard, c)
+			got <- n
+		}()
+		return nil
+	})
+	boxes[1].Linked(func(ctx context.Context, network peerNetwork) error {
+		c, err := network.Dial(ctx, 1)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		_, err = c.Write(make([]byte, size))
+		return err
+	})
+	var all sync.WaitGroup
+	for _, box := range boxes {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			cmd, err := box.Start("sleep 100", nil, io.Discard)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			t.Cleanup(func() { box.Kill(cmd) })
+		}()
+	}
+	all.Wait()
+	if t.Failed() {
+		return
+	}
+	select {
+	case n := <-got:
+		if n != size {
+			t.Fatalf("%d bytes arrived", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing arrived")
+	}
+	sent, received := boxes[1].Carried()[1], boxes[0].Carried()[2]
+	if sent.Out < size || received.In < size || sent.Out > 2*size || received.In > 2*size {
+		t.Errorf("sent %+v, received %+v, of %d", sent, received, size)
+	}
+	if in, _, _ := boxes[0].netTotals(); in < received.In {
+		t.Errorf("the job's total %d is less than the link's %d", in, received.In)
+	}
+	boxes[0].Kill(nil)
+	if in, _, _ := boxes[0].netTotals(); in < received.In {
+		t.Errorf("the total went down to %d", in)
 	}
 }
 

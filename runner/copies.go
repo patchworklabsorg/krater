@@ -28,7 +28,7 @@ type copyStore struct {
 	spare func() int64 // what the disk has left for it
 
 	mu     sync.Mutex
-	keep   []int64              // the steps that Krater wants kept
+	keep   []int64               // the steps that Krater wants kept
 	coming map[int]*comingCopies // by number
 }
 

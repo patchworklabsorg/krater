@@ -879,7 +879,7 @@ func TestTheJobsLogSaysWhenTheInternetIsAway(t *testing.T) {
 	defer syscall.Close(job)
 	defer syscall.Close(relay)
 	said := make(chan string, 10)
-	link := startTunnel(inner, outer, func(s string) { said <- s })
+	link := startTunnel(inner, outer, func(s string) { said <- s }, nil)
 	defer link.Close()
 	expect := func(want string) {
 		t.Helper()
@@ -914,7 +914,7 @@ func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := startTunnel(inner[0], outer[0], func(string) {})
+	link := startTunnel(inner[0], outer[0], func(string) {}, nil)
 	go func() {
 		for {
 			if _, err := syscall.Write(inner[1], []byte{4}); err != nil && !errors.Is(err, syscall.EINTR) {

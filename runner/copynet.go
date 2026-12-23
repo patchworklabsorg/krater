@@ -452,7 +452,7 @@ func (t *clusterTeam) meet(outer context.Context, network peerNetwork) error {
 		}
 		return err
 	}
-	go t.copySteps(up, port, round, rate)
+	go t.copySteps(up, port, round, rate, copyLook, copyAgain)
 	return nil
 }
 
@@ -540,12 +540,12 @@ var (
 )
 
 // copySteps copies the steps that Krater names to the machine that it names, until the links are down.
-func (t *clusterTeam) copySteps(ctx context.Context, port *runnersPort, round int, rate int64) {
+func (t *clusterTeam) copySteps(ctx context.Context, port *runnersPort, round int, rate int64, look, again time.Duration) {
 	var done copyOrder
 	var said string
-	pause := copyLook
+	pause := look
 	for waitFor(ctx, pause) {
-		pause = copyLook
+		pause = look
 		t.mu.Lock()
 		order, keep, same := t.copy, t.keep, t.round == round
 		t.mu.Unlock()
@@ -569,7 +569,7 @@ func (t *clusterTeam) copySteps(ctx context.Context, port *runnersPort, round in
 				logf("copied step %d to machine %d: %d MB in %s", order.Step, order.To, sent>>20, time.Since(began).Round(time.Second))
 			}
 		default:
-			pause = copyAgain
+			pause = again
 			if why := fmt.Sprintf("step %d isn't copied to machine %d: %v", order.Step, order.To, oneLine(err)); why != said {
 				said = why
 				logf("%s", why)

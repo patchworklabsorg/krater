@@ -79,6 +79,27 @@ func (b *apptainerBox) Silent() ([]int, bool) {
 
 func (b *apptainerBox) Addresses() ([]localAddress, error) { return localAddresses("/sys/class/net") }
 
+func (b *apptainerBox) Carried() map[int]linkTotals {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[int]linkTotals{}
+	for _, p := range b.peers {
+		out[p.number] = b.traffic.peers[p.number].totals()
+	}
+	return out
+}
+
+// netTotals are the bytes that the job received and sent over all its links, in all rounds: the relay's, which is its
+// way to the internet, and the other machines' (Metrics.Net).
+func (b *apptainerBox) netTotals() (in, out uint64, ok bool) {
+	all := b.traffic.relay.totals()
+	for i := range b.traffic.peers {
+		t := b.traffic.peers[i].totals()
+		all.In, all.Out = all.In+t.In, all.Out+t.Out
+	}
+	return all.In, all.Out, true
+}
+
 // localAddresses are the machine's own IPv4 addresses on its network cards, the fastest first. Not those of virtual
 // links such as a container bridge or a VPN: they have the same address on every machine, or lead elsewhere.
 func localAddresses(sys string) ([]localAddress, error) {
@@ -177,8 +198,8 @@ func (l peerLinks) Close() {
 
 const transportData = 4 // WireGuard's kind of message for packets and keepalives
 
-func startPeerLink(number, inner, outer int) *peerLink {
-	p := &peerLink{number: number, tunnel: &tunnel{inner: inner, outer: outer, watching: make(chan struct{})}}
+func startPeerLink(number, inner, outer int, carried *linkBytes) *peerLink {
+	p := &peerLink{number: number, tunnel: &tunnel{inner: inner, outer: outer, watching: make(chan struct{}), carried: carried}}
 	p.last.Store(time.Now().UnixNano())
 	p.prepare()
 	p.copying.Add(2)
@@ -260,12 +281,13 @@ func (t *tunnel) pumpMany(from, to int, saw func(kind byte)) {
 			}
 			continue
 		}
-		n := 0 // rows to send
+		n, bytes := 0, uint64(0) // rows to send, and what is in them
 		for i := range int(got) {
 			length := int(messages[i].length)
 			if length == 0 {
 				continue
 			}
+			bytes += uint64(length)
 			saw(data[i*room])
 			size := packetSize(&messages[i].header, control[i*32:(i+1)*32], length)
 			part := syscall.Iovec{Base: &data[i*room], Len: uint64(length)}
@@ -276,6 +298,7 @@ func (t *tunnel) pumpMany(from, to int, saw func(kind byte)) {
 			rows[n].parts, rows[n].bytes, rows[n].size = append(rows[n].parts[:0], part), length, size
 			n++
 		}
+		t.count(from, bytes)
 		if inRows {
 			for i := range n {
 				rows[i].message(&out[i].header)

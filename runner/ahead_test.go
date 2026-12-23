@@ -15,7 +15,9 @@ func TestAnImageComesBeforeAJobNeedsIt(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
 	a := newAgent(t, k, h)
 	image := *k.job(job1).SIF
-	k.set(func() { k.answer.Prefetch = []SIF{{SHA256: "../x", Bytes: 1, URL: k.URL}, {SHA256: image.SHA256, Bytes: 0}, image} })
+	k.set(func() {
+		k.answer.Prefetch = []SIF{{SHA256: "../x", Bytes: 1, URL: k.URL}, {SHA256: image.SHA256, Bytes: 0}, image}
+	})
 	a.pollAll()
 	until(t, "the image is here", func() bool { return slices.Equal(a.images.Names(9), []string{image.SHA256}) })
 	a.pollAll()

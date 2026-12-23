@@ -962,6 +962,10 @@ def job_page(
             "project": project,
             "job": job,
             "protection": clusters.protection(db_session, job.cluster) if job.cluster is not None else None,
+            # Admins only: not passed to anyone else's page at all.
+            "link_speeds": clusters.link_speeds(db_session, job.cluster, now=now)
+            if job.cluster is not None and actor.is_admin
+            else None,
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
             "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,

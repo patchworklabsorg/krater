@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -22,6 +23,10 @@ type diskWatch struct {
 	box    cgroup
 	stop   func(StopRequest)
 	kill   func()
+
+	// What the last count of the job's own files found, for its metrics (use).
+	used    atomic.Int64
+	counted atomic.Bool
 }
 
 var (
@@ -95,6 +100,10 @@ func (w *diskWatch) ownFault() string {
 		deleted, err = deletedButOpen(w.box, w.folder)
 		used += deleted
 	}
+	if err == nil {
+		w.used.Store(used)
+		w.counted.Store(true)
+	}
 	switch {
 	case errors.Is(err, errHidden):
 		return "stopping the command: " + errHidden.Error()
@@ -105,6 +114,11 @@ func (w *diskWatch) ownFault() string {
 		return fmt.Sprintf("stopping the command: its files take %d GB, and it asked for %d GB of disk", used>>30, w.limits.DiskBytes>>30)
 	}
 	return ""
+}
+
+// use is the job's disk by the last count, and what it may take. It counts nothing itself.
+func (w *diskWatch) use() (used, total int64, ok bool) {
+	return w.used.Load(), w.limits.DiskBytes, w.counted.Load()
 }
 
 // checkShared: the shared folder has one limit for all jobs of the project together.

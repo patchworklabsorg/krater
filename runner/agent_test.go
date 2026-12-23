@@ -151,6 +151,29 @@ type fakeHost struct {
 	proof    int
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
+
+	counters func() hostCounters
+	gpuUse   func() map[string]gpuReading
+}
+
+func (h *fakeHost) Counters(string) hostCounters {
+	h.mu.Lock()
+	read := h.counters
+	h.mu.Unlock()
+	if read == nil {
+		return hostCounters{}
+	}
+	return read()
+}
+
+func (h *fakeHost) GPUUse() map[string]gpuReading {
+	h.mu.Lock()
+	read := h.gpuUse
+	h.mu.Unlock()
+	if read == nil {
+		return nil
+	}
+	return read()
 }
 
 func (h *fakeHost) set(change func()) { h.mu.Lock(); defer h.mu.Unlock(); change() }

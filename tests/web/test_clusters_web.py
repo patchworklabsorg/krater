@@ -357,3 +357,51 @@ def test_an_admin_lets_clusters_use_a_machine_again(client: TestClient, login_as
     assert "Not for clusters" not in client.get("/admin/compute/partner").text
     [event] = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == "partner_machine_cleared"))
     assert event.reason == "New cable"
+
+
+def test_only_admins_see_how_fast_a_clusters_links_are(client, login_as, project, cluster, db_session) -> None:
+    cluster.state = ComputeClusterState.RUNNING
+    now = datetime.now(UTC)
+    for job in cluster.members[:2]:
+        number = job.cluster_number
+        row = ComputeInstance(
+            job_id=job.id,
+            attempt=1,
+            provider="partner",
+            label=f"krater-job-partner-x-{number}",
+            interruptible=True,
+            state=ComputeInstanceState.RUNNING,
+            provider_offer_id="m",
+            gpu_name="RTX 3090",
+            gpu_microusd=150_000,
+            disk_microusd=0,
+        )
+        db_session.add(row)
+        db_session.flush()
+        peer = {"machine": 3 - number, "in_bps": number * 100 * 2**20, "out_bps": number * 50 * 2**20}
+        other = {"machine": 3, "in_bps": number * 10 * 2**20, "out_bps": 0}
+        db_session.add(
+            ComputeClusterLink(
+                instance_id=row.id,
+                cluster_id=cluster.id,
+                round=cluster.round,
+                public_key="k" * 44,
+                addresses=[{"address": f"10.77.1.{number}", "prefix": 24, "mbps": 1000}],
+                speeds=[peer, other],
+                reported_at=now,
+                joined_at=now,
+            )
+        )
+    db_session.flush()
+    page = f"/projects/{project.id}/compute/{cluster.members[0].id}"
+
+    login_as(ADMIN_SUB)
+    seen = client.get(page).text
+    assert "Links in" in seen and "110.0 MB/s" in seen and "220.0 MB/s" in seen
+    assert "Slowest link: machines 1 and 3, 10.0 MB/s" in seen and "10.77." not in seen
+    for sub in (MEMBER_SUB, REVIEWER_SUB):
+        login_as(sub)
+        answer = client.get(page)
+        assert answer.status_code == 200
+        assert "Links in" not in answer.text and "Slowest link" not in answer.text and "MB/s" not in answer.text
+    assert "speeds" not in client.get(f"/api/v1/jobs/{cluster.members[0].id}", headers=_as(MEMBER_SUB)).text

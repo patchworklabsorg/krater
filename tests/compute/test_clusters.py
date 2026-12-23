@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.compute import clusters
+from krater.compute import clusters, runner_api
 from krater.compute.sif import Sif
 from krater.db import get_session
 from krater.models import (
@@ -827,3 +827,71 @@ def test_a_final_run_is_all_of_its_machines(db_session, member, project, fleet) 
     second.state = ComputeJobState.SUCCEEDED
     result_archive.mark_final(db_session, member, job=first, now=NOW)
     assert first.final_run_at == second.final_run_at == NOW
+
+
+# -- Link speeds ---------------------------------------------------------------------------------------------------
+
+
+def _beat(db_session, site: Fleet, number: int, **said) -> ComputeClusterLink:
+    runner = site.runner(number)
+    payload = {"cluster": {"round": runner.round, "silent": [], **said}}
+    runner_api.heartbeat(db_session, runner._instance(), payload, now=site.now)
+    link = db_session.get(ComputeClusterLink, runner._instance().id)
+    db_session.refresh(link)
+    return link
+
+
+def test_a_runner_says_how_fast_its_links_are(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    links = [
+        {"machine": 2, "in_bps": 4.0, "out_bps": 2.0, "address": "10.9.0.2"},
+        {"machine": 3, "in_bps": float("nan"), "out_bps": 1.0},
+        # Itself, no machine of this cluster, twice, or nonsense.
+        {"machine": 1, "in_bps": 1.0},
+        {"machine": 4, "in_bps": 1.0},
+        {"machine": 0, "in_bps": 1.0},
+    ]
+    link = _beat(db_session, site, 1, links=links)
+
+    assert link.speeds == [{"machine": 2, "in_bps": 4.0, "out_bps": 2.0}, {"machine": 3, "out_bps": 1.0}]
+    found = clusters.link_speeds(db_session, cluster, now=site.now)
+    assert found.machines == {1: (4.0, 3.0)} and found.slowest == (1, 3, 1.0)
+    # Old ones aren't shown, and a heartbeat without any has none.
+    assert clusters.link_speeds(db_session, cluster, now=site.now + timedelta(minutes=2)) is None
+    assert _beat(db_session, site, 1).speeds is None
+
+
+@pytest.mark.parametrize(
+    "links",
+    [None, "fast", {}, [1], [{"machine": "2", "in_bps": 1}], [{"machine": True, "in_bps": 1}], [{"machine": 2}]],
+)
+def test_speeds_that_make_no_sense_are_dropped(db_session, member, project, fleet, links) -> None:
+    site = fleet(3)
+    _cluster(db_session, member, project, 3)
+    site.run(3)
+    _beat(db_session, site, 1, links=[{"machine": 2, "in_bps": 1.0}])
+
+    assert _beat(db_session, site, 1, links=links).speeds is None
+
+
+def test_speeds_are_gone_when_a_round_ends(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    speeds = [{"machine": 2, "in_bps": 1.0, "out_bps": 1.0}]
+    first = _beat(db_session, site, 1, links=speeds)
+    clusters._next_round(db_session, cluster, "Again.", now=site.now)
+    assert clusters.link_speeds(db_session, cluster, now=site.now) is None
+    # Its next heartbeat, still of the old round, clears what is stored.
+    assert _beat(db_session, site, 1, links=speeds).speeds is None
+    db_session.refresh(first)
+
+    site.run(2)
+    assert cluster.state is RUNNING
+    second = _beat(db_session, site, 1, links=speeds)
+    assert second.speeds == speeds
+    clusters.end(db_session, cluster, ComputeClusterState.FAILED, "Over.", now=site.now)
+    assert clusters.link_speeds(db_session, cluster, now=site.now) is None
+    assert _beat(db_session, site, 1, links=speeds).speeds is None and second.speeds is None

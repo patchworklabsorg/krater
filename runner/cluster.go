@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -171,8 +172,39 @@ type clusterSandbox interface {
 	Join(*clusterPlan)
 	// Silent are the machines that nothing comes from. `up` is false while there are no links.
 	Silent() (numbers []int, up bool)
+	// Carried is what went over the links that there are now, by the other machine's number.
+	Carried() map[int]linkTotals
 	// Linked is done at each start, when the links are up and before the command runs. Its error is the start's.
 	Linked(func(context.Context, peerNetwork) error)
+}
+
+// linkTotals are the bytes that went over a link since the job's first start on this machine.
+type linkTotals struct{ In, Out uint64 }
+
+// linkSpeed is one link in a heartbeat: bytes per second since the last one. By the machine's number only, never by an
+// address.
+type linkSpeed struct {
+	Machine int     `json:"machine"`
+	InBps   float64 `json:"in_bps"`
+	OutBps  float64 `json:"out_bps"`
+}
+
+// speeds says how fast each link was since the last call. A link that had no reading then is left out. t.mu is held.
+func (t *clusterTeam) speeds(now map[int]linkTotals, at time.Time) []linkSpeed {
+	seconds := at.Sub(t.carriedAt).Seconds()
+	// Two beats close together say little: the next one measures from the same reading. Links that are down drop it.
+	if len(t.carried) > 0 && len(now) > 0 && seconds < 1 {
+		return nil
+	}
+	var out []linkSpeed
+	for _, number := range slices.Sorted(maps.Keys(now)) {
+		was, known := t.carried[number]
+		if is := now[number]; known && seconds > 0 && is.In >= was.In && is.Out >= was.Out {
+			out = append(out, linkSpeed{number, float64(is.In-was.In) / seconds, float64(is.Out-was.Out) / seconds})
+		}
+	}
+	t.carried, t.carriedAt = now, at
+	return out
 }
 
 // errPeers: the links to these machines didn't come up.
@@ -206,6 +238,9 @@ type clusterTeam struct {
 	mbps    int         // of the slowest of this machine's networks with others
 	copy    *copyOrder
 	keep    []int64
+
+	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
+	carriedAt time.Time
 }
 
 var (
@@ -222,14 +257,23 @@ func (t *clusterTeam) beat() map[string]any {
 		return nil
 	}
 	silent, up := t.box.Silent()
+	carried := map[int]linkTotals{}
+	if up {
+		carried = t.box.Carried()
+	}
+	at := time.Now() // here: the look at the checkpoints below can take a while
 	have := t.have(stepsSaid)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !up {
 		silent = t.missing
 	}
+	links := t.speeds(carried, at)
 	if t.round == 0 || (!up && len(silent) == 0) {
 		return nil
+	}
+	if len(links) > 0 {
+		have["links"] = links
 	}
 	have["round"], have["silent"] = t.round, append([]int{}, silent...)
 	return have

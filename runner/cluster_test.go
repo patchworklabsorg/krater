@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -35,9 +38,9 @@ type fakeCluster struct {
 	fetch    []map[string]any
 	copies   map[int]map[string]any // each machine's order
 	keep     []int64
-	failed   []map[string]any    // what the machines couldn't fetch
-	ports    map[int]string      // where each one's runner listens now
-	address  string // what a machine's number is put after for its own; blank: 10.0.0.
+	failed   []map[string]any // what the machines couldn't fetch
+	ports    map[int]string   // where each one's runner listens now
+	address  string           // what a machine's number is put after for its own; blank: 10.0.0.
 }
 
 func newFakeCluster(machines int) *fakeCluster {
@@ -139,12 +142,13 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 // linkedSandbox is a plainSandbox that says that it has links.
 type linkedSandbox struct {
 	plainSandbox
-	mu     sync.Mutex
-	plans  []*clusterPlan
-	up     bool
-	quiet  []int
-	refuse []error // of the next starts
-	envs   [][]string
+	mu      sync.Mutex
+	plans   []*clusterPlan
+	up      bool
+	quiet   []int
+	traffic map[int]linkTotals
+	refuse  []error // of the next starts
+	envs    [][]string
 
 	number  int
 	cluster *fakeCluster
@@ -231,6 +235,12 @@ func (s *linkedSandbox) Silent() ([]int, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.quiet, s.up
+}
+
+func (s *linkedSandbox) Carried() map[int]linkTotals {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.traffic)
 }
 
 func (s *linkedSandbox) Start(command string, env []string, out io.Writer) (*exec.Cmd, error) {
@@ -660,5 +670,37 @@ func TestAStepThatTheJobDeletedLeavesStorageOnceALaterOneIsThere(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("cluster %v: stored are %v, not %v", cluster, got, want)
 		}
+	}
+}
+
+// A heartbeat says how fast each link was since the one before, by the machine's number only.
+func TestABeatSaysHowFastEachLinkWas(t *testing.T) {
+	box := &linkedSandbox{up: true, traffic: map[int]linkTotals{2: {1000, 2000}, 3: {0, 0}}}
+	team := &clusterTeam{box: box, round: 1, checkpoints: &Syncer{Dir: t.TempDir()}}
+	if _, has := team.beat()["links"]; has {
+		t.Error("speeds with nothing to measure them from")
+	}
+	team.carriedAt = time.Now().Add(-10 * time.Second)
+	box.traffic = map[int]linkTotals{2: {51000, 22000}, 3: {0, 100}, 4: {9, 9}} // 4 is new: it has no reading before
+	beat := team.beat()
+	links := beat["links"].([]linkSpeed)
+	if len(links) != 2 || links[0].Machine != 2 || links[1].Machine != 3 || math.Abs(links[0].InBps-5000) > 50 ||
+		math.Abs(links[0].OutBps-2000) > 20 || links[1].InBps != 0 || math.Abs(links[1].OutBps-10) > 1 {
+		t.Errorf("links: %+v", links)
+	}
+	said, err := json.Marshal(map[string]any{"cluster": beat})
+	must(t, err)
+	t.Log("beat", string(said))
+	if regexp.MustCompile(`\d+\.\d+\.\d+\.\d+`).Match(said) {
+		t.Errorf("an address: %s", said)
+	}
+	box.up = false
+	team.missing = []int{2}
+	if _, has := team.beat()["links"]; has {
+		t.Error("speeds of links that are down")
+	}
+	box.up = true
+	if _, has := team.beat()["links"]; has {
+		t.Error("speeds from before the links were down")
 	}
 }

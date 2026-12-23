@@ -146,6 +146,9 @@ class ComputeClusterLink(Base):
     # How its command ended in this round.
     exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     exited_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # How fast data went over its links to the others, as it last said this round:
+    # [{"machine": 2, "in_bps": 1.0, "out_bps": 1.0}], bytes per second. Only admins see it.
+    speeds: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     instance: Mapped[ComputeInstance] = relationship()
 

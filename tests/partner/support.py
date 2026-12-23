@@ -39,6 +39,13 @@ def make_sites(**overrides) -> Sites:
     return parse({"sites": [site_entry(**overrides)]})
 
 
+def always_open() -> Sites:
+    """For a test at the real time, whatever that is."""
+    days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    halves = [("00:00", "12:00"), ("12:00", "00:00")]
+    return make_sites(windows=[{"days": days, "start": start, "end": end} for start, end in halves])
+
+
 class Clock:
     def __init__(self, now: datetime) -> None:
         self.now = now

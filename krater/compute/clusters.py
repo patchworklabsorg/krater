@@ -27,13 +27,14 @@ import ipaddress
 import uuid
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies
+from krater.compute import cluster_copies, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -221,6 +222,20 @@ def _have(link: ComputeClusterLink, payload: dict[str, Any], cluster: ComputeClu
     link.fetches, link.keeps = payload.get("fetches") is True, payload.get("keeps") is True
 
 
+def _speeds(value: Any, machines: int, own: int) -> list[dict[str, Any]] | None:
+    """The speeds of a machine's links: one for each other machine of the cluster, and nothing else that it sent."""
+    found: dict[int, dict[str, Any]] = {}
+    for item in value[:machines] if isinstance(value, list) else []:
+        peer = item.get("machine") if isinstance(item, dict) else None
+        if not isinstance(peer, int) or isinstance(peer, bool) or not 1 <= peer <= machines or peer == own:
+            continue
+        figures = {key: metrics.number(item.get(key), 0, metrics.MAX_BPS) for key in ("in_bps", "out_bps")}
+        kept = {key: each for key, each in figures.items() if each is not None}
+        if kept:
+            found[peer] = {"machine": peer, **kept}
+    return [found[peer] for peer in sorted(found)] or None
+
+
 def _held(links: dict[int, ComputeClusterLink]) -> dict[int, cluster_copies.Held]:
     return {
         number: cluster_copies.Held(
@@ -295,7 +310,7 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     if link.round != cluster.round or link.public_key != key:
         link.joined_at = now
         link.silent, link.silent_since, link.reported_at = [], None, None
-        link.exit_code = link.exited_at = None
+        link.exit_code = link.exited_at = link.speeds = None
     link.round, link.public_key, link.addresses = cluster.round, key, addresses
     _have(link, payload, cluster)
     instance.last_heartbeat_at = now
@@ -432,8 +447,8 @@ def _next_round(session: Session, cluster: ComputeCluster, reason: str, *, now: 
 
 
 def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: datetime) -> dict[str, Any]:
-    """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers]}`, and what it gets back:
-    the round it should be in, and whether the cluster is over."""
+    """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers], "links": [speeds]}`, and
+    what it gets back: the round it should be in, and whether the cluster is over."""
     cluster = instance.job.cluster
     session.refresh(cluster)
     said = payload if isinstance(payload, dict) else {}
@@ -443,6 +458,7 @@ def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: date
         silent = _numbers(said.get("silent"), cluster.machines, cluster.machines)
         link.silent, link.reported_at = silent, now
         link.silent_since = (link.silent_since or now) if silent else None
+        link.speeds = _speeds(said.get("links"), cluster.machines, instance.job.cluster_number)
         if link.fetches and "steps" in said:
             _have(link, said, cluster)
             copying = _copying(session, cluster, instance.job.cluster_number, now=now)
@@ -450,6 +466,10 @@ def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: date
         if silent or _crashed(_links(session, cluster)):
             cluster = lock(session, cluster.id)
             _judge(session, cluster, now=now)
+    elif link is not None and link.speeds is not None:
+        # Its round is over. Only its own row: the others' heartbeats lock theirs before the cluster's.
+        link.speeds = None
+        session.flush()
     return {"round": cluster.round, "state": "over" if cluster.is_final else "going", **copying}
 
 
@@ -490,6 +510,42 @@ def protection(session: Session, cluster: ComputeCluster) -> dict[str, Any] | No
     held = _held(links)
     newest = max(frozenset.intersection(*(has.steps for has in held.values())), default=None)
     return {"step": next(iter(cluster_copies.safe_steps(held, cluster.resumes)), None), "newest": newest}
+
+
+@dataclass(frozen=True)
+class LinkSpeeds:
+    """What goes over a running cluster's links, in bytes per second since the heartbeat before. For admins."""
+
+    #: By machine number: (in, out), each summed over its links; None without a figure.
+    machines: dict[int, tuple[float | None, float | None]]
+    #: The two machines whose link moves the least, in and out together as one of them says, and how much that is.
+    slowest: tuple[int, int, float]
+
+
+def link_speeds(session: Session, cluster: ComputeCluster, *, now: datetime) -> LinkSpeeds | None:
+    """What the machines said lately of their links. None when nobody did, or the cluster doesn't run."""
+    if not _running(cluster):
+        return None
+    machines: dict[int, tuple[float | None, float | None]] = {}
+    links_seen: list[tuple[float, int, int]] = []
+    for own, link in _links(session, cluster).items():
+        if not link.speeds or link.exited_at is not None or link.reported_at is None:
+            continue
+        if now - link.reported_at >= LOST_AFTER:
+            continue
+        sums: list[float | None] = []
+        for key in ("in_bps", "out_bps"):
+            known = [each[key] for each in link.speeds if key in each]
+            sums.append(sum(known) if known else None)
+        machines[own] = (sums[0], sums[1])
+        for each in link.speeds:
+            peer = each["machine"]
+            total = each.get("in_bps", 0) + each.get("out_bps", 0)
+            links_seen.append((total, min(own, peer), max(own, peer)))
+    if not links_seen:
+        return None
+    total, first, second = min(links_seen)
+    return LinkSpeeds(machines=machines, slowest=(first, second, total))
 
 
 def over_ones(session: Session, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:

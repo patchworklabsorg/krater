@@ -50,11 +50,44 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     #: The clusters whose checkpoint copies are on it, by id, as the agent said.
     clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: The newest reading of the machine's own use and when it was taken (`krater.compute.machine_use`); both null while
+    #: the partner uses the machine and outside the site's hours.
+    use: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    use_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     @property
     def name(self) -> str:
         """`PTN-1234/m-7f3a`: what admins see, and the offer's machine id."""
         return f"{self.site_code}/{self.machine_key}"
+
+
+class PartnerMachineMetric(UUIDPrimaryKeyMixin, Base):
+    """A machine's own use at one time, as its agent said (`krater.compute.machine_use`). Any figure may be missing."""
+
+    __tablename__ = "partner_machine_metrics"
+    __table_args__ = (
+        sa.Index("ix_partner_machine_metrics_machine_id_sampled_at", "machine_id", "sampled_at"),
+        sa.Index("ix_partner_machine_metrics_sampled_at", "sampled_at"),
+    )
+
+    machine_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="CASCADE"), nullable=False
+    )
+    sampled_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    #: How long the reading's means cover.
+    seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_percent: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_peak_percent: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_cores: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    mem_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    mem_total_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    disk_used_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    disk_total_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    #: Bytes per second, and the network card's own speed.
+    net_in_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_out_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_speed_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    gpus: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
 
 
 class PartnerAssignment(UUIDPrimaryKeyMixin, Base):

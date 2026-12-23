@@ -5,6 +5,8 @@ authenticates with its site's agent token (the sites file keeps only its hash), 
 
 - says what the machine is (an opaque machine key, never a host name; its GPUs, CUDA and free disk) and whether the
   partner lets Krater use it now (`available`; false takes back every job on it);
+- may say what the machine's own use is (`use`, `krater.compute.machine_use`), never while the partner uses it or
+  outside the site's hours;
 - reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`;
 - gets back the work Krater gives the machine, and which jobs to stop. A job's environment, which holds its runner's
   token, is sent until the agent first reports the job, and Krater drops its copy then. Until the job runs, each answer
@@ -29,7 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, sif
+from krater.compute import clusters, machine_use, sif
 from krater.models import ComputeCluster, ComputeInstance, PartnerAssignment, PartnerMachine
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
@@ -91,6 +93,8 @@ class Poll:
     clusters: tuple[uuid.UUID, ...] = ()
     #: The images on its disk. `None`: an older agent, which also gets none in advance.
     images: tuple[str, ...] | None = None
+    #: The machine's own use. `None`: not said, or nothing usable.
+    use: machine_use.Reading | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -178,6 +182,7 @@ def parse(body: dict[str, Any]) -> Poll:
         jobs=tuple(reports),
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
+        use=machine_use.parse(body.get("use")),
     )
 
 
@@ -211,6 +216,7 @@ def poll(
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
     machine.images = list(report.images or ())
+    machine_use.record(session, machine, report.use, hours=closes is not None, now=now)
     session.flush()
 
     live = {

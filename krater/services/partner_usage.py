@@ -12,13 +12,21 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
+from krater.compute import machine_use
+from krater.models import (
+    ComputeInstance,
+    ComputeJob,
+    PartnerAssignment,
+    PartnerMachine,
+    PartnerMachineMetric,
+    Project,
+)
 from krater.partner.agent import polling
 from krater.services import audit
 from krater.services.actor import Actor
@@ -28,6 +36,11 @@ AUDIT_CLEARED = "partner_machine_cleared"
 PROVIDER = "partner"
 TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
+#: A machine's newest reading counts as "now" for this long.
+USE_FRESH = timedelta(minutes=5)
+#: How far back a machine's page charts its use.
+USE_HOURS = 24
+_MB = 1024**2
 
 
 @dataclass(frozen=True)
@@ -115,6 +128,31 @@ class MachineLine:
     gpus_in_use: int
     #: Whether its agent reported so lately that the scheduler gives it new jobs.
     polling: bool
+    #: Its newest use in one short line; None without a reading from now.
+    use: str | None = None
+
+
+def fresh(machine: PartnerMachine, now: datetime) -> bool:
+    """Whether `machine`'s newest reading says how it is now."""
+    return machine.available and machine.use_at is not None and now - machine.use_at <= USE_FRESH
+
+
+def gpu_util(gpus: list) -> float | None:
+    """The mean use of the GPUs that said one."""
+    known = [gpu["util"] for gpu in gpus if "util" in gpu]
+    return sum(known) / len(known) if known else None
+
+
+def _use_line(use: dict) -> str | None:
+    parts = []
+    if "cpu_percent" in use:
+        parts.append(f"CPU {use['cpu_percent']:.0f}%")
+    util = gpu_util(use.get("gpus") or [])
+    if util is not None:
+        parts.append(f"GPU {util:.0f}%")
+    if "net_in_bps" in use:
+        parts.append(f"network {use['net_in_bps'] / _MB:.0f} MB/s in")
+    return ", ".join(parts) or None
 
 
 def machines(session: Session, *, now: datetime) -> list[MachineLine]:
@@ -134,7 +172,40 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     rows = session.scalars(
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
-    return [MachineLine(row, *live.get(row.id, (0, 0)), polling(row, now)) for row in rows]
+    return [
+        MachineLine(
+            row,
+            *live.get(row.id, (0, 0)),
+            polling(row, now),
+            _use_line(row.use) if row.use and fresh(row, now) else None,
+        )
+        for row in rows
+    ]
+
+
+@dataclass(frozen=True)
+class MachineUse:
+    machine: PartnerMachine
+    polling: bool
+    #: The newest reading, None while the partner uses the machine and for one that never sent any.
+    latest: dict | None
+    fresh: bool
+    #: The last USE_HOURS, oldest first. It has no times when the partner used the machine.
+    rows: list[PartnerMachineMetric]
+
+
+def use_of(session: Session, machine_id: uuid.UUID, *, now: datetime) -> MachineUse:
+    """What a partner machine's page shows of its use."""
+    machine = session.get(PartnerMachine, machine_id)
+    if machine is None:
+        raise NotFound("No such machine.")
+    return MachineUse(
+        machine=machine,
+        polling=polling(machine, now),
+        latest=machine.use if machine.available else None,
+        fresh=fresh(machine, now),
+        rows=machine_use.history(session, machine, since=now - timedelta(hours=USE_HOURS)),
+    )
 
 
 def clear_for_clusters(
@@ -165,13 +236,18 @@ def gpu_models(session: Session) -> list[str]:
 __all__ = [
     "PROVIDER",
     "TITLE",
+    "USE_HOURS",
     "MachineLine",
+    "MachineUse",
     "Period",
     "Usage",
     "by_month",
     "clear_for_clusters",
+    "fresh",
     "for_project",
     "gpu_models",
+    "gpu_util",
     "machines",
     "site_code",
+    "use_of",
 ]

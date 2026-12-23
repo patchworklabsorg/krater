@@ -93,11 +93,12 @@ type apptainerBox struct {
 	starting bool
 	aborted  bool
 	links    *jobLinks
-	peers    peerLinks       // of links, while the command runs
+	peers    peerLinks  // of links, while the command runs
+	traffic  jobTraffic // over all the links that the job had
 	linked   func(context.Context, peerNetwork) error
 	cancel   context.CancelFunc // of what `linked` does now
 	team     *clusterPlan       // the other machines of a cluster job; nil: none
-	copied   <-chan struct{} // closed when all output has been passed on
+	copied   <-chan struct{}    // closed when all output has been passed on
 	keeper   *keeper
 }
 

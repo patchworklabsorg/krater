@@ -29,8 +29,8 @@ type agentJob struct {
 	stopping      time.Time
 	why           string // it was asked to stop
 	killing       bool
-	sharesFolder  bool // it has the project's shared folder, or had it
-	sharedFull    bool // the runner didn't start it for that
+	sharesFolder  bool  // it has the project's shared folder, or had it
+	sharedFull    bool  // the runner didn't start it for that
 	copies        int64 // bytes that its cluster's checkpoint copies may take here
 
 	cancel context.CancelFunc
