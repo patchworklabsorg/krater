@@ -11,6 +11,8 @@ Rules (see `docs/stash-integration.md`, "Following the repository"):
 - A `renew` is `POST /api/v1/follows`: 201 and 200 mean done. A `stop` is `DELETE /api/v1/follows/{id}`: 200 means
   done, and so do 403 `not_owner` and 404 `not_found`. A `stop` without a follow id (Krater never heard back from its
   `renew`) looks the follow up by URL first. A stop is never sent for a follow a wanted row of the project holds.
+- A `stop` that is done adds one row for a last archive of the URL (`stash_archives.add_last`), which the same run asks
+  for: the follow may not have archived the last push yet. A stop that `sync` overruled meanwhile adds none.
 - 5xx and network errors are retried with backoff. 429 waits `Retry-After`, counts no attempt and stops the whole
   run (the limit is per token). 401 stops the whole run. A bare 404 (Stash without follows) and other 4xx are
   retried with backoff and stop only the follow part of the run: the archives still go. 422 and 413 on a `renew`
@@ -31,7 +33,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import StashFollow, StashFollowAction
-from krater.services import stash_events
+from krater.services import stash_archives, stash_events
 from krater.services.stash_follows import normalized
 from krater.stash.client import StashClient, StashResponse
 
@@ -406,6 +408,9 @@ def _settle(
             logger.warning("stash: follow %s of %s is not Krater's; it ends by itself", row.follow_id, row.url)
         if action is StashFollowAction.RENEW:
             row.requested_at = current
+        else:
+            # With the stop, or not at all: a run that dies before this commit sends the stop again, and Stash takes it.
+            stash_archives.add_last(session, row)
         session.commit()
         return "done", None
 

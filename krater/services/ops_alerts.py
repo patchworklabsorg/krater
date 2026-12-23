@@ -52,6 +52,7 @@ from krater.models import (
     ResultArchiveState,
     StashArchive,
     StashArchiveState,
+    StashLastArchive,
     WorkerHeartbeat,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
@@ -216,12 +217,14 @@ def _stash_backlog(session: Session, settings: Settings, now: datetime) -> str |
     if not settings.stash_url:
         return None  # not archiving yet: the rows keep every link until it's set
     # As `_quilt_backlog`: measured from the first attempt. A run that never gets to try opens the "stash" task alert.
-    oldest = session.scalar(
-        sa.select(sa.func.min(StashArchive.first_attempted_at)).where(StashArchive.state == StashArchiveState.PENDING)
+    waiting = (
+        session.scalar(sa.select(sa.func.min(table.first_attempted_at)).where(table.state == StashArchiveState.PENDING))
+        for table in (StashArchive, StashLastArchive)
     )
+    oldest = min((at for at in waiting if at is not None), default=None)
     if oldest is None or now - oldest < QUILT_BACKLOG_AGE:
         return None
-    return f"Krater has been trying to archive a submitted link in Stash since {oldest:%Y-%m-%d %H:%M} UTC."
+    return f"Krater has been trying to archive a project's link in Stash since {oldest:%Y-%m-%d %H:%M} UTC."
 
 
 def _quilt_backlog(session: Session, settings: Settings, now: datetime) -> str | None:

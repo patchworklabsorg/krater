@@ -60,7 +60,7 @@ from krater.models.site_settings import SiteSettings
 from krater.models.slack_notification import SlackDirectMessage, SlackNotification
 from krater.models.spend_snapshot import SpendSnapshot
 from krater.models.ssh_key import UserSshKey
-from krater.models.stash_archive import StashArchive
+from krater.models.stash_archive import StashArchive, StashLastArchive
 from krater.models.stash_event import StashEvent
 from krater.models.stash_follow import StashFollow
 from krater.models.storage_reservation import StorageReservation
@@ -144,6 +144,7 @@ __all__ = [
     "StashArchiveState",
     "StashEvent",
     "StashFollow",
+    "StashLastArchive",
     "StashFollowAction",
     "StorageReservation",
     "StorageUsage",
