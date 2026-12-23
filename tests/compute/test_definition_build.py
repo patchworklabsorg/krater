@@ -1083,7 +1083,7 @@ def test_a_test_part_gives_way_to_the_real_upload(db_session, admin, approved, s
     assert build.state == BUILD_UPLOADED and store.multipart_uploads == {}
 
 
-def test_the_script_gives_its_own_name_and_says_when_the_answer_isnt_kraters(monkeypatch) -> None:
+def test_the_script_gives_its_own_name_and_says_when_an_answer_has_no_reason(monkeypatch) -> None:
     """Cloudflare refuses urllib's own name with a 403 that isn't JSON."""
     names = []
 
@@ -1094,7 +1094,7 @@ def test_the_script_gives_its_own_name_and_says_when_the_answer_isnt_kraters(mon
         raise urllib.error.HTTPError(request.full_url, 403, "no", {}, io.BytesIO(b"error code: 1010"))
 
     monkeypatch.setattr(build_machine.urllib.request, "urlopen", urlopen)
-    with pytest.raises(build_machine.Stop, match="answered 403. The answer isn't from Krater itself"):
+    with pytest.raises(build_machine.Stop, match="answered 403. It gave no reason"):
         build_machine.call("https://k/build/v1/definition", "ticket")
     build_machine.put("https://s/1", b"part")
     assert names == ["krater-build"] * 2

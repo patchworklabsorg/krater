@@ -288,7 +288,7 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
             except (OSError, http.client.HTTPException, ValueError, AttributeError):
                 said = ""
             if exc.code < 500 or wait is None:
-                said = said or "The answer isn't from Krater itself: something in front of it may have refused."
+                said = said or "It gave no reason, so something in front of Krater may have refused."
                 raise Stop(f"Krater answered {exc.code}. {said}") from None
         except (OSError, http.client.HTTPException, ValueError) as exc:
             if wait is None:
