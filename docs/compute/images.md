@@ -29,6 +29,7 @@ form, the submit and estimate answers (`warnings`) and the CLI show, and which a
 `image_warning` events. None of them refuses the job:
 
 - an RTX 50-series (Blackwell) GPU among the job's GPUs, with an image older than CUDA 12.8;
+- a GPU older than Turing (V100, P100, GTX 10 series) among them, with an image for CUDA 13;
 - an image that may not fit unpacked (`UNPACKED_FACTOR` 2.5 times its compressed size) in the disk;
 - an image over 10 GB (`BIG_IMAGE_BYTES`): slow starts. The scheduler's "didn't start in time" message names the
   size too;
@@ -50,8 +51,9 @@ Hub doesn't count). A registry that can't say still gets the tag-based checks.
 The form lists Patchwork's own images first (`krater.services.base_images`), built in
 [base-images](https://github.com/patchworklabsorg/base-images) (a private repository), and starts with the PyTorch one
 (`compute_jobs.DEFAULT_IMAGE`). They are public, with a shell and Python, so the example on the form works as it is.
-They have CUDA 13, so `min_cuda_major` is 13 for a job on the PyTorch or JAX one. Lambda takes no such job while
-`krater.lambda_cloud.types.IMAGE_CUDA` is 12.8.
+The PyTorch and JAX ones have CUDA 13, so `min_cuda_major` is 13 for a job on them: a host or a partner machine whose
+driver says CUDA 12 gets none of these jobs, and neither does Lambda while `krater.lambda_cloud.types.IMAGE_CUDA` is
+12.8.
 
 ## The digest each machine got
 

@@ -67,6 +67,14 @@ def test_blackwell_gpus_with_an_older_cuda_are_warned_of() -> None:
     assert _warn(_details(env=CONDA), "pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime", gpus=("RTX 5090",)) == []
 
 
+def test_gpus_that_cuda_13_dropped_are_warned_of() -> None:
+    cuda_13 = _details(env=(*CONDA, "CUDA_VERSION=13.2"))
+    (said,) = _warn(cuda_13, gpus=("Tesla V100", "RTX 3090"))
+    assert said.startswith("This image is built for CUDA 13.2, which has no support for Tesla V100:")
+    assert _warn(cuda_13, gpus=("Tesla T4", "Q RTX 6000", "A100", "RTX 5090")) == []
+    assert _warn(_details(env=(*CONDA, "CUDA_VERSION=12.6")), gpus=("Tesla V100",)) == []
+
+
 def test_a_big_image_and_one_that_may_not_fit_are_warned_of() -> None:
     said = _warn(_details(env=CONDA, size=14 * GB), disk=32)
     assert any("may not fit in 32 GB" in s for s in said)

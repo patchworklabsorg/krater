@@ -114,7 +114,7 @@ Build your own image when installing your packages takes long enough to matter o
 ### Patchwork's images
 
 Three images that Patchwork builds, for when you need only a framework. The job form starts with the first one. Each has
-`sh`, `curl`, Python and a `pip install` that works. None has the CUDA compiler (`nvcc`).
+`sh`, `curl`, Python and a `pip install` that works. None has the CUDA compiler (`nvcc`) on its path.
 
 | Image | What it has |
 | --- | --- |
@@ -125,7 +125,8 @@ Three images that Patchwork builds, for when you need only a framework. The job 
 - `latest` moves every week to a build with that week's security updates, and to a new version of PyTorch or JAX after
   Patchwork tried it on a GPU.
 - Each build also has a fixed tag that never moves, such as `pytorch:2.16.0-cuda13.2-20270104-12`. Use one when a later
-  run must have the same software. The [package's page](https://github.com/orgs/patchworklabsorg/packages) lists them.
+  run must have the same software, and for a long job: one that moves to another machine gets the `latest` of that
+  moment. The [package's page](https://github.com/orgs/patchworklabsorg/packages) lists them.
 - Patchwork supports a fixed tag for **six months** from the date in it. During that time it stays available, with the
   same content. Security updates come only in newer tags. After that it can be deleted.
 
@@ -151,20 +152,21 @@ Things to know:
   vulnerability that an update fixes. The job page says what was found.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from. Patchwork's own images have fixed tags too
-  ([below](#patchworks-images)).
+  ([above](#patchworks-images)).
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed
   (see [Data transfer](#data-transfer)). A 15 GB image pulled on every move adds up.
 - **Non-root images work.** If your image's user can't create `/krater/...`, Krater uses `/tmp/krater/...` instead,
   and the environment variables point there.
 - **Use a CUDA build that matches your framework.** Hosts provide recent NVIDIA drivers. Newer GPUs (the RTX 50
   series) need CUDA 12.8 or later: older CUDA builds fail on those cards with *no kernel image is available*. CUDA 13
-  needs driver 580 or later, and doesn't run on GPUs older than Turing (GTX 10 series, P100, V100). Krater reads your image's CUDA version and only rents hosts whose driver supports
+  needs driver 580 or later, and doesn't run on GPUs older than Turing (GTX 10 series, P100, V100). A job for "any
+  GPU" with enough memory can still get one of those: name the GPUs to be sure. Krater reads your image's CUDA version and only rents hosts whose driver supports
   it.
 - **Build it for `linux/amd64`.** Rented machines are x86. An image built on an Apple Silicon Mac is `linux/arm64`
   unless you say otherwise, and Krater refuses it: `docker buildx build --platform linux/amd64 ...`.
 
 When you queue a job (or estimate it), Krater looks at the image and warns you, on the form and in `krater submit`,
-about things that usually make a job fail: an RTX 50-series GPU with a CUDA build older than 12.8, an image too big
+about things that usually make a job fail: an RTX 50-series GPU with a CUDA build older than 12.8, a V100 with CUDA 13, an image too big
 for the disk you asked for (refused if it can't fit at all), a very big image (every new machine downloads it, so
 starts are slow), `pip install` into a system Python that refuses it (add `PIP_BREAK_SYSTEM_PACKAGES=1` or use a
 venv), building CUDA code (flash-attn, `load_inline`) on a `-runtime` image with no compiler (use a `-devel` image),
