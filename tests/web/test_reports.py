@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import UTC, date, datetime
 
 import pytest
@@ -18,6 +19,7 @@ from krater.models import (
     PartnerContact,
     PartnerReport,
     PartnerReportState,
+    ReportSend,
 )
 from krater.services import site_settings
 from krater.web import report_pdf
@@ -105,6 +107,9 @@ def test_only_admins_open_the_admin_pages(client: TestClient, login_as, db_sessi
         assert client.get(path).status_code == 403
     for path in (
         "/admin/reports/settings",
+        "/admin/reports/send",
+        f"/admin/reports/send/{contact.id}/stop",
+        f"{PAGE}/send-again",
         f"{PAGE}/contacts",
         f"{PAGE}/save",
         f"{PAGE}/approve",
@@ -126,6 +131,29 @@ def test_an_admin_turns_reports_on(client: TestClient, login_as, db_session: Ses
     settings = site_settings.current(db_session)
     on = [field for field in site_settings.REPORT_SETTINGS if getattr(settings, field)]
     assert on == chosen
+
+
+def test_an_admin_sends_by_hand_and_stops_it(client: TestClient, login_as, db_session: Session) -> None:
+    login_as(ADMIN_SUB)
+    january = {"audience": "member", "month": "2027-01"}
+    _post(client, "/admin/reports/send", "/admin/reports", **january)
+    assert "A reason is required." in _text(client.get("/admin/reports"))
+
+    _post(client, "/admin/reports/send", "/admin/reports", **january, reason="Missed it.")
+    text = _text(client.get("/admin/reports"))
+    assert "The reports for January 2027 start to go out within a minute." in text and "Going out" in text
+
+    send = db_session.scalars(sa.select(ReportSend)).one()
+    stop = f"/admin/reports/send/{send.id}/stop"
+    _post(client, stop, "/admin/reports")
+    assert "Stopped. The reports that" in _text(client.get("/admin/reports")).replace("&#39;", "'")
+    _post(client, stop, "/admin/reports")
+    assert "gone out already" in _text(client.get("/admin/reports"))
+
+    for bad in ({"audience": "partner"}, {"audience": ""}, {"month": "nope"}):
+        data = {**january, "reason": "x", **bad}
+        assert _post(client, "/admin/reports/send", "/admin/reports", **data).status_code == 404
+    assert _post(client, f"/admin/reports/send/{uuid.uuid4()}/stop", "/admin/reports").status_code == 404
 
 
 def test_the_admin_page_counts_and_names_nobody(client: TestClient, login_as, db_session: Session) -> None:
@@ -200,6 +228,16 @@ def test_a_partners_report_from_contact_to_approval(
     assert "Approve and send" not in text
     assert db_session.scalars(sa.select(PartnerReport)).one().state is PartnerReportState.APPROVED
     assert db_session.scalars(sa.select(MonthlyReport)).one().state is MonthlyReportState.WAITING
+    assert "Send it to them" not in text
+
+    _post(client, f"{PAGE}/contacts", PAGE, email="late@example.org")
+    assert "1 of the people above" in _text(client.get(PAGE))
+    _post(client, f"{PAGE}/send-again", PAGE, month="2027-01")
+    text = _text(client.get(PAGE))
+    assert "It goes to 1 contact within a few minutes." in text and "Send it to them" not in text
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(MonthlyReport)) == 2
+    _post(client, f"{PAGE}/send-again", PAGE, month="2027-01")
+    assert "Everyone listed has had this report." in _text(client.get(PAGE))
 
 
 def test_unknown_partners_and_months_are_not_found(client: TestClient, login_as) -> None:

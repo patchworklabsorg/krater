@@ -35,6 +35,14 @@ class MonthlyReportState(enum.StrEnum):
     FAILED = "failed"  # Weave refused what Krater wrote; an admin must look
 
 
+class ReportAudience(enum.StrEnum):
+    """Who an admin can send a month's reports to by hand. A partner's report isn't here: approving it sends it."""
+
+    MEMBER = "member"
+    GUARDIAN = "guardian"
+    STAFF = "staff"  # reviewers and admins
+
+
 class PartnerReportState(enum.StrEnum):
     DRAFT = "draft"
     APPROVED = "approved"
@@ -76,6 +84,29 @@ class MonthlyReport(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<MonthlyReport {self.month} {self.kind.value} {self.state.value}>"
+
+
+class ReportSend(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """An admin sent one month's reports to one audience by hand (`monthly_reports.send_by_hand`). The worker writes
+    and sends them while it is open. The reason is in the audit log."""
+
+    __tablename__ = "monthly_report_sends"
+    __table_args__ = (
+        sa.Index(
+            "uq_monthly_report_sends_open",
+            "month",
+            "audience",
+            unique=True,
+            postgresql_where=sa.text("finished_at IS NULL"),
+        ),
+    )
+
+    month: Mapped[date] = mapped_column(sa.Date, nullable=False)
+    audience: Mapped[ReportAudience] = mapped_column(pg_enum(ReportAudience, name="report_audience"), nullable=False)
+    requested_by_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
+    #: When the last one went, or an admin stopped it.
+    finished_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    stopped: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
 
 class PartnerContact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

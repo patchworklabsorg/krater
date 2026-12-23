@@ -778,7 +778,9 @@ values the usage at what renting the GPU would have cost.
 
 On the 1st of each month at 10:00 US Eastern, Krater writes reports about the month before and Weave emails them
 (`krater.services.monthly_reports`). The first ones cover January 2027. A month is a calendar month in UTC. Every kind
-is **off** until an admin turns it on at `/admin/reports`, with a reason in the audit log.
+is **off** until an admin turns it on at `/admin/reports`, with a reason in the audit log. By themselves, reports go
+out only in the 3 days after they are due: a kind turned on within them sends last month's right away, and one turned
+on later waits for the next 1st.
 
 | To | When | What it says |
 | --- | --- | --- |
@@ -804,12 +806,19 @@ is **off** until an admin turns it on at `/admin/reports`, with a reason in the 
   ticked. Admins add its contacts, tick projects among those, may add a note, then read and
   approve it. What was saved is what goes out: a report another admin changed since isn't approved. An admin can
   approve a month's report for up to three months.
+- **By hand:** an admin can send one month's reports to members, to parents or to reviewers and admins at
+  `/admin/reports`, whether or not that kind is on, for the months a partner's report can be approved for
+  (`monthly_reports.send_by_hand`, with a reason in the audit log). It goes to those who haven't had theirs, and
+  writes the failed ones again. Weave is asked again about every parent, so one who has asked for reports since gets
+  it, and Krater still can't tell. An admin can stop it: what hasn't gone out isn't sent. An approved partner report
+  can go to contacts added since, or for whom it failed.
 - **Never twice:** a report is a `monthly_reports` row, unique per month, kind and reader, committed before Krater asks
   Weave. Asking again uses the same reference, and Weave sends one email per reference. The worker's task runs every
   minute in small batches.
 - **Failures:** while Weave can't take reports they wait, and the admin alert "Monthly reports aren't going out" opens
-  after 5 failed runs in 30 minutes. A report Weave refuses is listed on `/admin/reports`. Reports are written during
-  the first 7 days after they are due, and one Weave hasn't taken for 14 days is given up.
+  after 5 failed runs in 30 minutes. A report Weave refuses is listed on `/admin/reports`. So is one that Weave
+  hasn't taken when the 3 days are over: it is given up, and an admin can send it by hand. A partner's report, or a
+  send by hand, is given up after 14 days.
 
 ## Admin overrides
 

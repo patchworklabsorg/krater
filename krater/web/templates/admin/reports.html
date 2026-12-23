@@ -99,8 +99,8 @@
 
 <section class="card form-card" aria-labelledby="report-settings">
   <h2 id="report-settings">Who gets reports</h2>
-  <p class="muted">A kind that is off isn't written or sent. Turned on in the first week of a month, it sends last
-    month's reports right away. Parents and guardians choose in Weave, and their addresses stay there.</p>
+  <p class="muted">A kind that is off sends nothing by itself. Turned on in the {{ window_days }} days after reports go
+    out on the 1st, it sends last month's right away. Later than that, it waits for the next 1st. Parents and guardians choose in Weave, and their addresses stay there.</p>
   <form method="post" action="/admin/reports/settings" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     {% for field, label in choices.items() %}
@@ -117,5 +117,60 @@
     </div>
     <div class="form-actions"><button type="submit" class="button button--primary">Save</button></div>
   </form>
+</section>
+
+<section class="card form-card" aria-labelledby="by-hand">
+  <h2 id="by-hand">Send by hand</h2>
+  <p class="muted">Send one month's reports now, even for a kind that is off above. Only people who
+    haven't had theirs get one. For a group that lends compute, open its report instead.</p>
+  {% if sends %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Reports</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          {% for send, month in sends %}
+            <tr>
+              <td class="cell-title">{{ month.label }}<span class="cell-sub">{{ audiences[send.audience] }}, {{ send.created_at | when }}</span></td>
+              <td>
+                {% if send.stopped %}<span class="badge">Stopped</span>
+                {% elif send.finished_at %}<span class="badge badge--good">Done</span>
+                {% else %}
+                  <form method="post" action="/admin/reports/send/{{ send.id }}/stop">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <span class="badge badge--info">Going out</span>
+                    <button type="submit" class="button button--small">Stop</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  {% if months_by_hand %}
+    <form method="post" action="/admin/reports/send" class="form{{ ' after-table' if sends }}" data-confirm="Send these reports now? An email that has gone out can't be taken back.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+        <label for="hand-audience">Who to</label>
+        <select id="hand-audience" name="audience">
+          {% for audience, label in audiences.items() %}<option value="{{ audience.value }}">{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="hand-month">Month</label>
+        <select id="hand-month" name="month">
+          {% for month in months_by_hand %}<option value="{{ month.key }}">{{ month.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="hand-reason">Reason (required)</label>
+        <input type="text" id="hand-reason" name="reason">
+      </div>
+      <div class="form-actions"><button type="submit" class="button">Send now</button></div>
+    </form>
+  {% else %}
+    <p>There is no month to send yet. The first is January 2027, from February 1 at 10:00 US Eastern.</p>
+  {% endif %}
 </section>
 {% endblock %}

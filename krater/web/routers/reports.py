@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from krater.config import get_settings
 from krater.db import get_session
-from krater.models import MonthlyReportKind
+from krater.models import MonthlyReportKind, PartnerReportState, ReportAudience
 from krater.partner.sites import current as partner_sites
 from krater.services import monthly_reports, partner_reports, report_writer, site_settings
 from krater.services.actor import Actor
@@ -63,6 +63,14 @@ def my_reports(
 # -- Admins ------------------------------------------------------------------------------------------------------
 
 
+#: The audiences an admin can send a month's reports to by hand.
+AUDIENCES = {
+    ReportAudience.MEMBER: "Members who were active that month",
+    ReportAudience.GUARDIAN: "Parents and guardians who asked for them",
+    ReportAudience.STAFF: "Reviewers and admins",
+}
+
+
 def _known_source(db_session: Session, source: str) -> None:
     if source not in _sources(db_session):
         raise NotFound("No such partner.")
@@ -103,6 +111,10 @@ def reports_page(
             "groups": groups,
             "counts": monthly_reports.counts(db_session),
             "failures": monthly_reports.failures(db_session),
+            "audiences": AUDIENCES,
+            "months_by_hand": monthly_reports.months_by_hand(now),
+            "sends": [(send, Month(send.month)) for send in monthly_reports.recent_sends(db_session)],
+            "window_days": monthly_reports.SEND_WINDOW.days,
         },
     )
 
@@ -124,6 +136,54 @@ def save_settings(
     db_session.commit()
     flash(request, "Report settings saved.", "success")
     return RedirectResponse(PAGE, status_code=303)
+
+
+@router.post(f"{PAGE}/send", dependencies=[Depends(verify_csrf_token)])
+def send_by_hand(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    audience: Annotated[str, Form()] = "",
+    month: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    chosen = Month.parse(month)
+    if chosen is None or audience not in set(ReportAudience):
+        raise NotFound("There are no such reports.")
+    try:
+        monthly_reports.send_by_hand(
+            db_session,
+            actor,
+            audience=ReportAudience(audience),
+            month=chosen,
+            reason=reason,
+            now=datetime.now(UTC),
+        )
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        flash(request, _text(exc), "error")
+        return RedirectResponse(f"{PAGE}#by-hand", status_code=303)
+    db_session.commit()
+    flash(request, f"The reports for {chosen.label} start to go out within a minute.", "success")
+    return RedirectResponse(f"{PAGE}#by-hand", status_code=303)
+
+
+@router.post(f"{PAGE}/send/{{send_id}}/stop", dependencies=[Depends(verify_csrf_token)])
+def stop_send(
+    request: Request,
+    send_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    try:
+        monthly_reports.stop(db_session, actor, send_id=send_id, now=datetime.now(UTC))
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+        return RedirectResponse(f"{PAGE}#by-hand", status_code=303)
+    db_session.commit()
+    flash(request, "Stopped. The reports that hadn't gone out won't.", "success")
+    return RedirectResponse(f"{PAGE}#by-hand", status_code=303)
 
 
 @router.get(f"{PAGE}/preview")
@@ -152,6 +212,7 @@ def partner_page(
     report = partner_reports.saved(db_session, source, chosen) if chosen else None
     if month and report is None and chosen not in months:
         raise NotFound("There is no report for that month.")
+    approved = report is not None and report.state is PartnerReportState.APPROVED
     return templates.TemplateResponse(
         request,
         "admin/report_partner.html",
@@ -165,6 +226,7 @@ def partner_page(
             "report": report,
             "read": digest(report.subject, report.blocks) if report else "",
             "sends": monthly_reports.sends_of(db_session, report) if report else {},
+            "without_it": partner_reports.without_it(db_session, report) if approved and chosen in months else [],
             "enabled": site_settings.current(db_session).partner_reports_enabled,
             "note_max": partner_reports.NOTE_MAX_CHARS,
         },
@@ -268,9 +330,34 @@ def approve_partner_report(
         flash(request, exc.message, "error")
         return _back(source, month)
     db_session.commit()
-    people = f"{len(queued)} contact{'s' if len(queued) != 1 else ''}"
-    flash(request, f"Approved. It goes to {people} within a few minutes.", "success")
+    flash(request, f"Approved. It goes to {_contacts(len(queued))} within a few minutes.", "success")
     return _back(source, month)
+
+
+@router.post(f"{PAGE}/partners/{{source}}/send-again", dependencies=[Depends(verify_csrf_token)])
+def send_partner_report_again(
+    request: Request,
+    source: str,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    month: Annotated[str, Form()] = "",
+):
+    chosen = Month.parse(month)
+    if chosen is None:
+        raise NotFound("There is no report for that month.")
+    try:
+        queued = partner_reports.send_again(db_session, actor, source=source, month=chosen, now=datetime.now(UTC))
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+        return _back(source, month)
+    db_session.commit()
+    flash(request, f"It goes to {_contacts(len(queued))} within a few minutes.", "success")
+    return _back(source, month)
+
+
+def _contacts(number: int) -> str:
+    return f"{number} contact{'s' if number != 1 else ''}"
 
 
 @router.get(f"{PAGE}/partners/{{source}}/{{month}}.pdf")

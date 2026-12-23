@@ -8,10 +8,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import AuditEvent, MonthlyReport, MonthlyReportState
+from krater.models import AuditEvent, MonthlyReport, MonthlyReportState, ReportAudience
 from krater.services import monthly_reports, partner_reports, site_settings
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
-from krater.services.errors import NotAllowed, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.report_blocks import digest
 from krater.weave import ReportReceipt, WeaveReportRefused, WeaveUnavailableError
 from tests.factories import approved_project
@@ -20,6 +20,8 @@ from tests.services.reports_support import BASE_URL, JANUARY, SENDING, age, at, 
 MEMBER = frozenset({GROUP_MEMBER})
 REVIEWER = frozenset({GROUP_MEMBER, GROUP_REVIEWER})
 ADMIN = frozenset({GROUP_MEMBER, GROUP_ADMIN})
+#: After the days in which January goes out by itself.
+LATER = SENDING + timedelta(days=9)
 EVERY = set(site_settings.REPORT_SETTINGS)
 
 
@@ -111,13 +113,13 @@ def test_each_kind_has_its_own_switch(
     [
         (datetime(2027, 2, 1, 14, 59, tzinfo=UTC), None),
         (datetime(2027, 2, 1, 15, 0, tzinfo=UTC), "2027-01"),
-        (datetime(2027, 2, 8, 14, 59, tzinfo=UTC), "2027-01"),
-        (datetime(2027, 2, 8, 15, 0, tzinfo=UTC), None),
+        (datetime(2027, 2, 4, 14, 59, tzinfo=UTC), "2027-01"),
+        (datetime(2027, 2, 4, 15, 0, tzinfo=UTC), None),
         (datetime(2027, 7, 1, 14, 0, tzinfo=UTC), "2027-06"),  # summer time
         (datetime(2027, 1, 1, 16, 0, tzinfo=UTC), None),  # December 2026: January is the first
     ],
 )
-def test_a_months_reports_go_out_from_the_1st_for_a_week(now: datetime, due: str | None) -> None:
+def test_a_months_reports_go_out_from_the_1st_for_3_days(now: datetime, due: str | None) -> None:
     month = monthly_reports.due_month(now)
     assert (month and month.key) == due
 
@@ -200,8 +202,7 @@ def test_an_outage_waits_and_sends_the_same_report_later(
     assert _states(db_session) == {"member": MonthlyReportState.WAITING}
 
     del weave.report_answers[key]
-    # Even once the week is over: it was written in time.
-    assert _run(db_session, weave, SENDING + timedelta(days=9)).sent == 1
+    assert _run(db_session, weave, SENDING + timedelta(days=2)).sent == 1
     first, second = weave.reports
     assert (first.reference, first.blocks) == (second.reference, second.blocks)
     assert first.reference == f"2027-01/member/{lead.user.weave_sub}"
@@ -272,9 +273,35 @@ def test_a_report_weave_never_takes_is_given_up(db_session: Session, weave, admi
     _run(db_session, weave)
     row = db_session.scalars(sa.select(MonthlyReport)).one()
 
-    _run(db_session, weave, SENDING + timedelta(days=15))
+    del weave.report_answers[("member", lead.user.weave_sub)]
+    result = _run(db_session, weave, LATER)
 
-    assert row.state is MonthlyReportState.FAILED
+    assert (row.state, row.detail) == (MonthlyReportState.FAILED, "It didn't go out in time")
+    assert (result.sent, result.problems) == (0, ["1 report didn't go out in time"])
+
+
+def test_a_kind_turned_on_after_the_3_days_waits_for_the_next_1st(
+    db_session: Session, weave, admin: Actor, rover
+) -> None:
+    _turn_on(db_session, admin)
+    assert _run(db_session, weave, LATER) == monthly_reports.Result()
+    assert _run(db_session, weave, datetime(2027, 3, 1, 15, tzinfo=UTC)).sent > 0
+    assert {report.reference[:7] for report in weave.reports} == {"2027-02"}
+
+
+def test_turning_a_kind_on_again_later_sends_nothing_left_over(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover
+) -> None:
+    _turn_on(db_session, admin, {"member_reports_enabled"})
+    weave.report_answers[("member", lead.user.weave_sub)] = WeaveUnavailableError("down")
+    _run(db_session, weave)
+    weave.report_answers.clear()
+    weave.reports.clear()
+    _turn_on(db_session, admin, set())
+    _turn_on(db_session, admin, {"member_reports_enabled"})
+
+    assert _run(db_session, weave, LATER).sent == 0
+    assert weave.reports == []
 
 
 def test_a_run_is_a_small_batch_and_the_next_one_goes_on(
@@ -288,6 +315,182 @@ def test_a_run_is_a_small_batch_and_the_next_one_goes_on(
     _turn_on(db_session, admin, {"member_reports_enabled"})
 
     assert [_run(db_session, weave).sent for _ in range(3)] == [2, 1, 0]
+
+
+# -- By hand -----------------------------------------------------------------------------------------------------
+
+
+def _by_hand(session: Session, admin: Actor, audience: str = "member", month=JANUARY, now=LATER, reason="Late start."):
+    return monthly_reports.send_by_hand(
+        session, admin, audience=ReportAudience(audience), month=month, reason=reason, now=now
+    )
+
+
+@pytest.mark.parametrize(
+    ("audience", "kinds"), [("member", {"member"}), ("guardian", {"guardian"}), ("staff", {"reviewer", "admin"})]
+)
+def test_an_admin_sends_a_month_by_hand_with_every_kind_off(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover, audience: str, kinds: set[str]
+) -> None:
+    weave.set_minor(lead.user.weave_sub, True)
+    send = _by_hand(db_session, admin, audience)
+
+    _run(db_session, weave, LATER)
+
+    assert {kind for kind, _ in _asked(weave)} == kinds
+    assert {report.reference[:7] for report in weave.reports} == {"2027-01"}
+    assert (send.finished_at, send.stopped) == (LATER, False)
+    assert _run(db_session, weave, LATER + timedelta(minutes=1)) == monthly_reports.Result()
+    event = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == monthly_reports.AUDIT_SEND)).one()
+    assert (event.payload, event.reason) == ({"month": "2027-01", "audience": audience}, "Late start.")
+
+
+def test_sending_by_hand_sends_nobody_the_same_report_twice(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, rover
+) -> None:
+    _turn_on(db_session, admin)
+    weave.report_answers[("reviewer", reviewer.user.weave_sub)] = WeaveReportRefused("blocks[2] is wrong")
+    _run(db_session, weave)
+    weave.reports.clear()
+    weave.report_answers.clear()
+
+    _by_hand(db_session, admin, "member")
+    _by_hand(db_session, admin, "staff")
+    _run(db_session, weave, LATER)
+
+    # Only the one that failed goes again.
+    assert _asked(weave) == [("reviewer", reviewer.user.weave_sub)]
+    assert _states(db_session)["reviewer"] is MonthlyReportState.SENT
+
+
+def test_a_parent_who_asked_since_gets_theirs_by_hand(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover
+) -> None:
+    weave.set_minor(lead.user.weave_sub, True)
+    _turn_on(db_session, admin, {"guardian_reports_enabled"})
+    _run(db_session, weave)
+
+    _by_hand(db_session, admin, "guardian")
+    _run(db_session, weave, LATER)
+
+    # Weave sends one email per parent and reference, so asking again reaches only the new one.
+    first, second = weave.reports
+    assert (first.reference, first.blocks) == (second.reference, second.blocks)
+    assert _states(db_session) == {"guardian": MonthlyReportState.SENT}
+
+
+def test_a_send_by_hand_goes_on_over_several_runs(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, make_actor, rover, monkeypatch
+) -> None:
+    for name in ("Two", "Three"):
+        other = make_actor(groups=MEMBER)
+        project = age(db_session, approved_project(db_session, weave, reviewer, other, title=name))
+        update(db_session, project, other.user, "Done.", at(3))
+    monkeypatch.setattr(monthly_reports, "WRITTEN_PER_RUN", 1)
+    send = _by_hand(db_session, admin)
+
+    assert [_run(db_session, weave, LATER).sent for _ in range(3)] == [1, 1, 1]
+    assert send.finished_at is None
+    assert _run(db_session, weave, LATER).sent == 0
+    assert send.finished_at is not None
+
+
+def test_stopping_holds_back_what_hasnt_gone(
+    db_session: Session, weave, admin: Actor, lead: Actor, reviewer: Actor, make_actor, rover, monkeypatch
+) -> None:
+    other = make_actor(groups=MEMBER)
+    project = age(db_session, approved_project(db_session, weave, reviewer, other, title="Two"))
+    update(db_session, project, other.user, "Done.", at(3))
+    monkeypatch.setattr(monthly_reports, "SENT_PER_RUN", 1)
+    send = _by_hand(db_session, admin)
+    _run(db_session, weave, LATER)
+
+    monthly_reports.stop(db_session, admin, send_id=send.id, now=LATER)
+    _run(db_session, weave, LATER)
+
+    assert len(weave.reports) == 1 and send.stopped
+    assert [row.state for row in db_session.scalars(sa.select(MonthlyReport))] == [MonthlyReportState.SENT]
+    with pytest.raises(InvalidState):
+        monthly_reports.stop(db_session, admin, send_id=send.id, now=LATER)
+
+    # Sending again reaches the one left out.
+    _by_hand(db_session, admin)
+    _run(db_session, weave, LATER)
+    assert len({report.sub for report in weave.reports}) == len(weave.reports) == 2
+
+
+def test_stopping_keeps_a_guardians_report_weave_took_before(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover
+) -> None:
+    weave.set_minor(lead.user.weave_sub, True)
+    _turn_on(db_session, admin, {"guardian_reports_enabled"})
+    _run(db_session, weave)
+
+    send = _by_hand(db_session, admin, "guardian")
+    monthly_reports.stop(db_session, admin, send_id=send.id, now=LATER)
+
+    assert _states(db_session) == {"guardian": MonthlyReportState.SENT}
+    assert len(monthly_reports.for_member(db_session, lead.user)) == 1
+
+
+def test_a_send_stopped_while_the_worker_writes_adds_nothing(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover, monkeypatch
+) -> None:
+    weave.set_minor(lead.user.weave_sub, True)
+    send = _by_hand(db_session, admin, "guardian")
+    get_user = weave.get_user
+
+    def stopped_meanwhile(sub):
+        monthly_reports.stop(db_session, admin, send_id=send.id, now=LATER)
+        return get_user(sub)
+
+    monkeypatch.setattr(weave, "get_user", stopped_meanwhile)
+    _run(db_session, weave, LATER)
+
+    assert weave.reports == []
+    assert db_session.scalars(sa.select(MonthlyReport)).all() == []
+    assert send.stopped
+
+
+def test_a_send_by_hand_waits_out_an_outage_for_14_days(
+    db_session: Session, weave, admin: Actor, lead: Actor, rover
+) -> None:
+    send = _by_hand(db_session, admin)
+    weave.report_answers[("member", lead.user.weave_sub)] = WeaveUnavailableError("down")
+    _run(db_session, weave, LATER)
+    _run(db_session, weave, LATER + timedelta(days=13))
+    assert send.finished_at is None and _states(db_session) == {"member": MonthlyReportState.WAITING}
+
+    _run(db_session, weave, LATER + timedelta(days=15))
+    assert send.finished_at is not None and _states(db_session) == {"member": MonthlyReportState.FAILED}
+
+
+def test_what_cant_be_sent_by_hand(db_session: Session, admin: Actor, reviewer: Actor) -> None:
+    with pytest.raises(NotAllowed):
+        _by_hand(db_session, reviewer)
+    with pytest.raises(ValidationFailed):
+        _by_hand(db_session, admin, reason=" ")
+    for month, now in (
+        (JANUARY.previous, LATER),  # before the first month
+        (JANUARY.next, LATER),  # not over
+        (JANUARY, datetime(2027, 2, 1, 14, 59, tzinfo=UTC)),  # not due yet
+        (JANUARY, datetime(2027, 6, 2, tzinfo=UTC)),  # too long ago
+    ):
+        with pytest.raises(InvalidState):
+            _by_hand(db_session, admin, month=month, now=now)
+
+    _by_hand(db_session, admin)
+    with pytest.raises(InvalidState, match="going out already"):
+        _by_hand(db_session, admin)
+
+    # On, and in its 3 days: it goes by itself.
+    _turn_on(db_session, admin, {"staff_reports_enabled"})
+    with pytest.raises(InvalidState, match="going out already"):
+        _by_hand(db_session, admin, "staff", now=SENDING)
+
+    send = monthly_reports.recent_sends(db_session)[0]
+    with pytest.raises(NotAllowed):
+        monthly_reports.stop(db_session, reviewer, send_id=send.id, now=LATER)
 
 
 # -- Partners ----------------------------------------------------------------------------------------------------
@@ -333,6 +536,37 @@ def test_a_contact_removed_before_it_went_gets_nothing(db_session: Session, weav
 
     assert weave.reports == []
     assert _states(db_session) == {"partner": MonthlyReportState.SKIPPED}
+
+
+def test_a_contact_added_after_approval_gets_the_same_report(
+    db_session: Session, weave, admin: Actor, approved
+) -> None:
+    contact, row = approved
+    partner_reports.approve(
+        db_session, admin, source=row.source, month=JANUARY, read=digest(row.subject, row.blocks), now=SENDING
+    )
+    weave.report_answers[("partner", "lab@example.org")] = WeaveReportRefused("no")
+    _run(db_session, weave)
+    weave.report_answers.clear()
+    weave.reports.clear()
+    added = partner_reports.add_contact(db_session, admin, source=row.source, email="new@example.org")
+    assert {to.id for to in partner_reports.without_it(db_session, row)} == {contact.id, added.id}
+
+    partner_reports.send_again(db_session, admin, source=row.source, month=JANUARY, now=LATER)
+    _run(db_session, weave, LATER)
+
+    assert sorted(report.to for report in weave.reports) == ["lab@example.org", "new@example.org"]
+    assert {report.subject for report in weave.reports} == {row.subject}
+    with pytest.raises(InvalidState, match="Everyone"):
+        partner_reports.send_again(db_session, admin, source=row.source, month=JANUARY, now=LATER)
+
+
+def test_only_an_approved_report_is_sent_again(db_session: Session, admin: Actor, reviewer: Actor, approved) -> None:
+    _contact, row = approved
+    with pytest.raises(NotAllowed):
+        partner_reports.send_again(db_session, reviewer, source=row.source, month=JANUARY, now=LATER)
+    with pytest.raises(InvalidState, match="Approve"):
+        partner_reports.send_again(db_session, admin, source=row.source, month=JANUARY, now=LATER)
 
 
 # -- Reading -----------------------------------------------------------------------------------------------------

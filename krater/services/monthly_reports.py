@@ -6,16 +6,20 @@ same reference, and Weave sends one email per reference: nobody gets a report tw
 decides who gets one: Krater never learns whether a member's guardian asked for reports, so a guardian's report that
 is `sent` is one Weave took.
 
-Every kind of report is off until an admin turns it on (`site_settings.set_monthly_reports`)."""
+Every kind of report is off until an admin turns it on (`site_settings.set_monthly_reports`). By themselves, reports
+go out only in the first days after the 1st (`SEND_WINDOW`). After that, or for a kind that is off, an admin can send
+a month's by hand (`send_by_hand`)."""
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from krater.models import (
@@ -26,21 +30,25 @@ from krater.models import (
     PartnerReport,
     Project,
     ProjectMember,
+    ReportAudience,
+    ReportSend,
     SiteSettings,
     User,
 )
-from krater.services import people, report_writer, site_settings, users
-from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
+from krater.services import audit, partner_reports, people, report_writer, site_settings, users
+from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER, Actor
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.services.partner_reports import FIRST_MONTH
 from krater.services.report_blocks import Month, Report
 from krater.weave import ReportEmail, WeaveClient, WeaveReportRefused, WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
 
-#: Reports for a month go out for this long after `Month.send_at`: long enough for an outage, short enough that
-#: turning reports on late in a month sends nothing stale.
-SEND_WINDOW = timedelta(days=7)
-#: A report Weave hasn't taken for this long is given up.
+#: Reports for a month go out by themselves for this long after `Month.send_at`: long enough for an outage, short
+#: enough that turning reports on late in a month sends nothing.
+SEND_WINDOW = timedelta(days=3)
+#: What an admin asked for (a partner's approved report, or a send by hand) is given up when Weave takes nothing for
+#: this long.
 GIVE_UP = timedelta(days=14)
 #: The most one run writes and sends. It runs every minute, and Weave takes 100 requests a minute from Krater, which
 #: sign-ins and the directory share.
@@ -54,6 +62,14 @@ SETTING_FOR = {
     MonthlyReportKind.ADMIN: "staff_reports_enabled",
     MonthlyReportKind.PARTNER: "partner_reports_enabled",
 }
+KINDS_OF = {
+    ReportAudience.MEMBER: (MonthlyReportKind.MEMBER,),
+    ReportAudience.GUARDIAN: (MonthlyReportKind.GUARDIAN,),
+    ReportAudience.STAFF: (MonthlyReportKind.REVIEWER, MonthlyReportKind.ADMIN),
+}
+AUDIT_SEND = "monthly_reports_send"
+AUDIT_STOP = "monthly_reports_stop"
+
 #: What Weave's `skipped` answers mean, for the admin and member pages.
 SKIPPED_TEXT = {"opted_out": "Unsubscribed", "no_recipients": "Nobody to send it to"}
 
@@ -88,29 +104,204 @@ def _enabled(settings: SiteSettings, kind: MonthlyReportKind) -> bool:
 
 
 def run(session: Session, weave_client: WeaveClient, *, base_url: str, make_pdf: MakePdf, now: datetime) -> Result:
-    """Write the reports that are due, then send what waits. Commits as it goes."""
+    """Write the reports that are due or that an admin sent by hand, then send what waits. Commits as it goes."""
     result = Result()
     settings = site_settings.current(session)
-    if not any(_enabled(settings, kind) for kind in MonthlyReportKind):
+    by_hand = _open_sends(session)
+    _give_up(session, by_hand, now=now, result=result)
+    if not by_hand and not any(_enabled(settings, kind) for kind in MonthlyReportKind):
         return result
-    month = due_month(now)
-    if month is not None:
-        try:
-            if settings.staff_reports_enabled:
-                _write_staff(session, weave_client, month, base_url=base_url, now=now, result=result)
-            if settings.member_reports_enabled:
-                _write_members(session, month, base_url=base_url, now=now, result=result)
-            if settings.guardian_reports_enabled:
-                _write_guardians(session, weave_client, month, now=now, result=result)
-        except WeaveUnavailableError as exc:
-            session.rollback()
-            result.problems.append(f"Weave didn't say who gets a report: {exc}")
-            return result
-    _send_waiting(session, weave_client, settings, make_pdf=make_pdf, now=now, result=result)
+    due = due_month(now)
+    all_written = []
+    try:
+        if due is not None:
+            for audience, kinds in KINDS_OF.items():
+                if _enabled(settings, kinds[0]):
+                    _write(session, weave_client, audience, due, base_url=base_url, now=now, result=result)
+        for send in by_hand:
+            if _write(
+                session, weave_client, send.audience, Month(send.month), send, base_url=base_url, now=now, result=result
+            ):
+                all_written.append(send)
+    except WeaveUnavailableError as exc:
+        session.rollback()
+        result.problems.append(f"Weave didn't say who gets a report: {exc}")
+        return result
+    _send_waiting(session, weave_client, settings, by_hand, make_pdf=make_pdf, now=now, result=result)
+    for send in all_written:
+        if _is_open(session, send) and not session.scalar(sa.select(_waiting_of(send).exists())):
+            send.finished_at = now
+        session.commit()
     return result
 
 
+# -- By hand -----------------------------------------------------------------------------------------------------
+
+
+def months_by_hand(now: datetime) -> list[Month]:
+    """The months an admin may send by hand, newest first: those a partner's report may be written for, once the time
+    their reports go out by themselves has come."""
+    return [month for month in partner_reports.open_months(now) if month.send_at <= now]
+
+
+def send_by_hand(
+    session: Session, actor: Actor, *, audience: ReportAudience, month: Month, reason: str, now: datetime
+) -> ReportSend:
+    """Send the month's reports to everyone in `audience` who hasn't had theirs, whether or not that kind is on. The
+    worker does it, from its next run. Admin only; `reason` required.
+
+    Those that failed are written again. A guardian's goes to Weave again even when Weave took it before: a parent who
+    has asked for reports since gets it, and Weave sends nobody the same one twice."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may send reports.")
+    if not (reason and reason.strip()):
+        raise ValidationFailed({"reason": "A reason is required."})
+    if month not in months_by_hand(now):
+        raise InvalidState(f"The reports for {month.label} can't be sent now.")
+    kinds = KINDS_OF[audience]
+    if month == due_month(now) and _enabled(site_settings.current(session), kinds[0]):
+        raise InvalidState(f"The reports for {month.label} are going out already.")
+    # Two admins at once: the second one's insert does nothing.
+    send = session.scalar(
+        pg_insert(ReportSend)
+        .values(month=month.first, audience=audience, requested_by_id=actor.user.id, created_at=now)
+        .on_conflict_do_nothing(index_elements=["month", "audience"], index_where=ReportSend.finished_at.is_(None))
+        .returning(ReportSend)
+    )
+    if send is None:
+        raise InvalidState(f"The reports for {month.label} are going out already.")
+    of_month = (MonthlyReport.month == month.first, MonthlyReport.kind.in_(kinds))
+    session.execute(sa.delete(MonthlyReport).where(*of_month, MonthlyReport.state == MonthlyReportState.FAILED))
+    if audience is ReportAudience.GUARDIAN:
+        session.execute(
+            sa.update(MonthlyReport)
+            .where(*of_month, MonthlyReport.state == MonthlyReportState.SENT)
+            .values(state=MonthlyReportState.WAITING)
+        )
+    audit.record(
+        session, actor, AUDIT_SEND, payload={"month": month.key, "audience": audience.value}, reason=reason.strip()
+    )
+    session.flush()
+    return send
+
+
+def stop(session: Session, actor: Actor, *, send_id: uuid.UUID, now: datetime) -> ReportSend:
+    """Send no more of what an admin sent by hand. Those Weave took already are gone."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may stop reports.")
+    send = session.scalar(sa.select(ReportSend).where(ReportSend.id == send_id).with_for_update())
+    if send is None:
+        raise NotFound("No such send.")
+    if send.finished_at is not None:
+        raise InvalidState("These reports have gone out already.")
+    send.finished_at, send.stopped = now, True
+    waiting = _waiting_of(send).subquery()
+    these = MonthlyReport.id.in_(sa.select(waiting.c.id))
+    still = MonthlyReport.state == MonthlyReportState.WAITING
+    # One Weave took before this send (a guardian's) stays as it was. The rest were never sent.
+    session.execute(
+        sa.update(MonthlyReport)
+        .where(these, still, MonthlyReport.sent_at.is_not(None))
+        .values(state=MonthlyReportState.SENT)
+    )
+    session.execute(sa.delete(MonthlyReport).where(these, still))
+    audit.record(session, actor, AUDIT_STOP, payload={"month": Month(send.month).key, "audience": send.audience.value})
+    session.flush()
+    return send
+
+
+def recent_sends(session: Session, *, limit: int = 5) -> list[ReportSend]:
+    """What admins sent by hand, newest first."""
+    return list(session.scalars(sa.select(ReportSend).order_by(ReportSend.created_at.desc()).limit(limit)))
+
+
+def _open_sends(session: Session) -> list[ReportSend]:
+    return list(
+        session.scalars(sa.select(ReportSend).where(ReportSend.finished_at.is_(None)).order_by(ReportSend.created_at))
+    )
+
+
+def _is_open(session: Session, send: ReportSend | None) -> bool:
+    """Whether to go on, holding the send's row until the next commit: `stop` waits for it. `None` is the reports that
+    go out by themselves."""
+    if send is None:
+        return True
+    session.refresh(send, with_for_update=True)
+    return send.finished_at is None
+
+
+def _waiting_of(send: ReportSend) -> sa.Select:
+    return sa.select(MonthlyReport.id).where(
+        MonthlyReport.month == send.month,
+        MonthlyReport.kind.in_(KINDS_OF[send.audience]),
+        MonthlyReport.state == MonthlyReportState.WAITING,
+    )
+
+
+def _goes_by_hand(by_hand: list[ReportSend]) -> sa.ColumnElement[bool]:
+    """The reports that `by_hand` covers."""
+    return sa.or_(
+        sa.false(),
+        *(
+            sa.and_(MonthlyReport.month == send.month, MonthlyReport.kind.in_(KINDS_OF[send.audience]))
+            for send in by_hand
+        ),
+    )
+
+
+def _give_up(session: Session, by_hand: list[ReportSend], *, now: datetime, result: Result) -> None:
+    """Fail the reports whose time is over: one written on the 1st when `SEND_WINDOW` is, a partner's after `GIVE_UP`.
+    An admin sees them on the monthly reports page and can send them by hand. A send by hand ends after `GIVE_UP`."""
+    for send in [send for send in by_hand if send.created_at < now - GIVE_UP]:
+        by_hand.remove(send)
+        if _is_open(session, send):
+            send.finished_at = now
+    due = due_month(now)
+    partner = MonthlyReport.kind == MonthlyReportKind.PARTNER
+    in_time = sa.false() if due is None else MonthlyReport.month == due.first
+    over = session.scalars(
+        sa.select(MonthlyReport)
+        .where(
+            MonthlyReport.state == MonthlyReportState.WAITING,
+            sa.or_(
+                sa.and_(partner, MonthlyReport.created_at < now - GIVE_UP),
+                sa.and_(~partner, ~in_time, ~_goes_by_hand(by_hand)),
+            ),
+        )
+        .with_for_update()
+    ).all()
+    for row in over:
+        if row.sent_at is not None:  # a guardian's that Weave took before an admin sent it again
+            _finish(row, MonthlyReportState.SENT)
+        else:
+            _finish(row, MonthlyReportState.FAILED, detail="It didn't go out in time")
+    failed = sum(row.state is MonthlyReportState.FAILED for row in over)
+    if failed:
+        result.problems.append(f"{failed} report{'s' if failed != 1 else ''} didn't go out in time")
+    session.commit()
+
+
 # -- Writing -----------------------------------------------------------------------------------------------------
+
+
+def _write(
+    session: Session,
+    weave_client: WeaveClient,
+    audience: ReportAudience,
+    month: Month,
+    send: ReportSend | None = None,
+    *,
+    base_url: str,
+    now: datetime,
+    result: Result,
+) -> bool:
+    """Write reports for people in `audience` who have none for the month yet, unless `send` was stopped. Whether that
+    was all of them."""
+    if audience is ReportAudience.STAFF:
+        return _write_staff(session, weave_client, month, send, base_url=base_url, now=now, result=result)
+    if audience is ReportAudience.MEMBER:
+        return _write_members(session, month, send, base_url=base_url, now=now, result=result)
+    return _write_guardians(session, weave_client, month, send, now=now, result=result)
 
 
 def _row(
@@ -124,20 +315,31 @@ def _row(
     return row
 
 
-def _write_staff(session: Session, weave_client: WeaveClient, month: Month, *, base_url, now, result: Result) -> None:
+def _write_staff(
+    session: Session, weave_client: WeaveClient, month: Month, send: ReportSend | None, *, base_url, now, result: Result
+) -> bool:
     """Every reviewer's and admin's report, all at once: there are few. Someone who is both gets the admin's."""
-    kinds = (MonthlyReportKind.REVIEWER, MonthlyReportKind.ADMIN)
-    written = sa.exists().where(MonthlyReport.month == month.first, MonthlyReport.kind.in_(kinds))
-    if session.scalar(sa.select(written)):
-        return
+    kinds = KINDS_OF[ReportAudience.STAFF]
+    of_month = sa.select(MonthlyReport.recipient).where(
+        MonthlyReport.month == month.first, MonthlyReport.kind.in_(kinds)
+    )
+    have = set(session.scalars(of_month))
+    if have and send is None:
+        return True
     staff = {record.sub: record for role in (GROUP_REVIEWER, GROUP_ADMIN) for record in _holders(weave_client, role)}
+    if not _is_open(session, send):
+        session.commit()
+        return False
     for record in staff.values():
+        if record.sub in have:
+            continue
         actor = users.actor_from_record(people.user_for(session, record), record)
         kind = MonthlyReportKind.ADMIN if actor.is_admin else MonthlyReportKind.REVIEWER
         report = report_writer.staff_report(session, actor, month, base_url=base_url, now=now)
         session.add(_row(month, kind, record.sub, report, now=now))
         result.written += 1
     session.commit()
+    return True
 
 
 def _holders(weave_client: WeaveClient, role: str) -> list:
@@ -157,28 +359,40 @@ def _without_row(session: Session, month: Month, kind: MonthlyReportKind) -> lis
     return list(session.scalars(stmt))
 
 
-def _write_members(session: Session, month: Month, *, base_url: str, now: datetime, result: Result) -> None:
-    for user in _without_row(session, month, MonthlyReportKind.MEMBER):
+def _write_members(
+    session: Session, month: Month, send: ReportSend | None, *, base_url: str, now: datetime, result: Result
+) -> bool:
+    people_left = _without_row(session, month, MonthlyReportKind.MEMBER)
+    if not _is_open(session, send):
+        session.commit()
+        return False
+    for user in people_left:
         report = report_writer.member_report(session, user, month, base_url=base_url)
         session.add(_row(month, MonthlyReportKind.MEMBER, user.weave_sub, report, now=now))
         result.written += report is not None
     session.commit()
+    return len(people_left) < WRITTEN_PER_RUN
 
 
 def _write_guardians(
-    session: Session, weave_client: WeaveClient, month: Month, *, now: datetime, result: Result
-) -> None:
+    session: Session, weave_client: WeaveClient, month: Month, send: ReportSend | None, *, now: datetime, result: Result
+) -> bool:
     """A report about each active member Weave says is under 18. Weave checks that again, with the guardian's consent
     and their choice, before it sends anything."""
-    for user in _without_row(session, month, MonthlyReportKind.GUARDIAN):
+    people_left = _without_row(session, month, MonthlyReportKind.GUARDIAN)
+    for user in people_left:
         report = report_writer.guardian_report(session, user, month)
         if report is not None:
             record = weave_client.get_user(user.weave_sub)
             if record is None or not record.active or record.minor is not True:
                 report = None
+        if not _is_open(session, send):
+            session.commit()
+            return False
         session.add(_row(month, MonthlyReportKind.GUARDIAN, user.weave_sub, report, now=now))
         result.written += report is not None
         session.commit()  # one by one: a Weave outage halfway keeps the answers so far
+    return len(people_left) < WRITTEN_PER_RUN
 
 
 # -- Sending -----------------------------------------------------------------------------------------------------
@@ -188,23 +402,29 @@ def _send_waiting(
     session: Session,
     weave_client: WeaveClient,
     settings: SiteSettings,
+    by_hand: list[ReportSend],
     *,
     make_pdf: MakePdf,
     now: datetime,
     result: Result,
 ) -> None:
     kinds = [kind for kind in MonthlyReportKind if _enabled(settings, kind)]
+    is_waiting = MonthlyReport.state == MonthlyReportState.WAITING
     waiting = session.scalars(
-        sa.select(MonthlyReport)
-        .where(MonthlyReport.state == MonthlyReportState.WAITING, MonthlyReport.kind.in_(kinds))
+        sa.select(MonthlyReport.id)
+        .where(is_waiting, sa.or_(MonthlyReport.kind.in_(kinds), _goes_by_hand(by_hand)))
         .order_by(MonthlyReport.created_at, MonthlyReport.id)
         .limit(SENT_PER_RUN)
     ).all()
-    for row in waiting:
-        if row.created_at < now - GIVE_UP:
-            _finish(row, MonthlyReportState.FAILED, detail="Weave didn't take it in time")
-            result.problems.append(f"One {row.kind.value} report was given up: Weave didn't take it in time")
-            session.commit()
+    for row_id in waiting:
+        # Held until the commit below, so `stop` either takes it back before Weave is asked or finds it sent.
+        row = session.scalar(
+            sa.select(MonthlyReport)
+            .where(MonthlyReport.id == row_id, is_waiting)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if row is None:
             continue
         email = _email(session, row, make_pdf)
         if email is None:
@@ -220,6 +440,7 @@ def _send_waiting(
         except WeaveUnavailableError as exc:
             # Not this report's fault, and the next would meet it too. The row waits for the next run.
             result.problems.append(f"Weave didn't take a report: {exc}")
+            session.commit()
             return
         else:
             # Weave answers the same for every guardian's report. Were it ever to say more, Krater keeps none of it:

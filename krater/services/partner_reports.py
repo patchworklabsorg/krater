@@ -42,6 +42,7 @@ from krater.services.report_writer import UNTITLED, in_month, summary_of
 AUDIT_CONTACT_ADD = "partner_contact_add"
 AUDIT_CONTACT_REMOVE = "partner_contact_remove"
 AUDIT_APPROVE = "partner_report_approve"
+AUDIT_SEND_AGAIN = "partner_report_send_again"
 
 #: The source of an OSPool grant's compute. Every other source is a partner site's `PTN-` code.
 OSPOOL = "ospool"
@@ -455,20 +456,7 @@ def approve(
         raise InvalidState("Add someone to send it to first.")
     row.state = PartnerReportState.APPROVED
     row.approved_by_id, row.approved_at = actor.user.id, now
-    queued = [
-        MonthlyReport(
-            month=month.first,
-            kind=MonthlyReportKind.PARTNER,
-            recipient=str(contact.id),
-            state=MonthlyReportState.WAITING,
-            subject=row.subject,
-            blocks=row.blocks,
-            partner_report_id=row.id,
-            created_at=now,
-        )
-        for contact in to
-    ]
-    session.add_all(queued)
+    queued = _queue(session, row, to, now=now)
     audit.record(
         session,
         actor,
@@ -480,6 +468,64 @@ def approve(
             "projects": len(row.project_ids),
         },
     )
+    session.flush()
+    return queued
+
+
+def _queue(session: Session, row: PartnerReport, to: list[PartnerContact], *, now: datetime) -> list[MonthlyReport]:
+    queued = [
+        MonthlyReport(
+            month=row.month,
+            kind=MonthlyReportKind.PARTNER,
+            recipient=str(contact.id),
+            state=MonthlyReportState.WAITING,
+            subject=row.subject,
+            blocks=row.blocks,
+            partner_report_id=row.id,
+            created_at=now,
+        )
+        for contact in to
+    ]
+    session.add_all(queued)
+    return queued
+
+
+def without_it(session: Session, row: PartnerReport) -> list[PartnerContact]:
+    """The contacts an approved report never went to: added since, or it failed."""
+    had = set(
+        session.scalars(
+            sa.select(MonthlyReport.recipient).where(
+                MonthlyReport.partner_report_id == row.id, MonthlyReport.state != MonthlyReportState.FAILED
+            )
+        )
+    )
+    return [contact for contact in contacts(session, row.source) if str(contact.id) not in had]
+
+
+def send_again(session: Session, actor: Actor, *, source: str, month: Month, now: datetime) -> list[MonthlyReport]:
+    """Queue an approved report, as it was approved, for the contacts it never went to."""
+    _require_admin(actor)
+    row = saved(session, source, month)
+    if row is None:
+        raise NotFound("There is no report for that month.")
+    session.refresh(row, with_for_update=True)
+    if row.state is not PartnerReportState.APPROVED:
+        raise InvalidState("Approve the report first.")
+    if month not in open_months(now):
+        raise InvalidState(f"It's too late to send the report for {month.label}.")
+    if not site_settings.current(session).partner_reports_enabled:
+        raise InvalidState("Turn on partner reports first, on the monthly reports page.")
+    to = without_it(session, row)
+    if not to:
+        raise InvalidState("Everyone listed has had this report.")
+    session.execute(
+        sa.delete(MonthlyReport).where(
+            MonthlyReport.partner_report_id == row.id, MonthlyReport.state == MonthlyReportState.FAILED
+        )
+    )
+    queued = _queue(session, row, to, now=now)
+    payload = {"source": source, "month": month.key, "recipients": len(queued)}
+    audit.record(session, actor, AUDIT_SEND_AGAIN, payload=payload)
     session.flush()
     return queued
 

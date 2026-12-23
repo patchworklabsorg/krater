@@ -108,6 +108,14 @@
         <a href="/admin/reports/partners/{{ source }}/{{ chosen.key }}.pdf">Download the PDF</a>
       </p>
       {{ report_body(report.blocks) }}
+      {% if without_it %}
+        <form method="post" action="/admin/reports/partners/{{ source }}/send-again" class="form" data-confirm="Send it to {{ without_it | length }} contact{{ 's' if without_it | length != 1 }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="month" value="{{ chosen.key }}">
+          <p class="notice">{{ without_it | length }} of the people above {{ "hasn't" if without_it | length == 1 else "haven't" }} had it: added since it was approved, or it failed.{% if not enabled %} Turn partner reports on to send it.{% endif %}</p>
+          <div class="form-actions"><button type="submit" class="button"{% if not enabled %} disabled{% endif %}>Send it to them</button></div>
+        </form>
+      {% endif %}
       {% if not approved %}
         <form method="post" action="/admin/reports/partners/{{ source }}/approve" class="form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

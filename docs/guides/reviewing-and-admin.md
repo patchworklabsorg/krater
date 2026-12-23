@@ -375,12 +375,16 @@ the finished project's other files. The rules are in [sif-uploads.md](../compute
 On the 1st at 10:00 US Eastern, Krater can email a report about the month before to members, to parents of members under
 18, to reviewers and admins, and to groups that lend compute. **Monthly reports** on the admin page has it all.
 
-1. **Turn on** the kinds you want, with a reason. Turned on in the first week of a month, last month's reports go out
-   right away. **Preview an admin's report** shows what yours would say.
+1. **Turn on** the kinds you want, with a reason. Turned on in the 3 days after the 1st at 10:00, last month's reports
+   go out right away. Later than that, the first ones go out on the next 1st. **Preview an admin's report** shows what yours would say.
 2. **Groups that lend compute** need two things from you: open the group, and add the people who get its report. Then,
    once the month is over, tick the projects to name, add a note if you like, and press **Save and preview**. Read it,
    and press **Approve and send**. Nothing goes to a group before that, and nothing can change after it.
-3. **What went out** counts the reports sent, waiting, not wanted (unsubscribed) and failed.
+3. **Send by hand** sends one month's reports to members, parents, or reviewers and admins, for up to three months
+   back, even when that kind is off. Use it when you missed the 1st, or some failed. Nobody gets the same report
+   twice, and parents who have asked for reports since then get theirs. **Stop** holds back what hasn't gone out. For a group that
+   lends compute, open its report: once approved, **Send it to them** reaches contacts you added later.
+4. **What went out** counts the reports sent, waiting, not wanted (unsubscribed) and failed.
 
 A group's report covers only the compute that group lent, in hours and never in dollars. It shows each project you
 ticked with its hours by kind of GPU, and adds the others together without their names. Where a

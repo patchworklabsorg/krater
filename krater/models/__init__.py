@@ -50,6 +50,8 @@ from krater.models.monthly_report import (
     PartnerContact,
     PartnerReport,
     PartnerReportState,
+    ReportAudience,
+    ReportSend,
 )
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
@@ -138,6 +140,8 @@ __all__ = [
     "ProjectStatus",
     "QuiltOutbox",
     "QuiltOutboxState",
+    "ReportAudience",
+    "ReportSend",
     "ResultArchive",
     "ResultArchiveFile",
     "ResultArchiveState",
