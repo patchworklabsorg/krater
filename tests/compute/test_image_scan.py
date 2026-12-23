@@ -283,16 +283,19 @@ def test_the_setting_counts_at_once_for_an_image_that_was_scanned(
 
 
 def test_an_import_that_vulnerabilities_blocked_goes_on_once_they_only_warn(
-    submit, worker, registry, fake, monkeypatch
+    db_session, submit, worker, registry, fake, monkeypatch
 ) -> None:
     publish(registry, [layer(packages=b"torch")])
     monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
-    submit("cloud")
+    waiting = submit("cloud")
     assert worker.build().state == IMPORT_FAILED
-    worker.schedule(fake, "cloud")
     monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", False)
+    worker.schedule(fake, "cloud")
+    assert waiting.state is ComputeJobState.FAILED
+    assert waiting.state_reason == "A scan blocked the image, but it doesn't any more. Submit the job again."
     job = submit("cloud", name="again")
     assert worker.build().ready
+    assert _scan_row(db_session).blocked is None  # so that a rescan that blocks it is news, if the setting is on again
     worker.schedule(fake, "cloud")
     assert job.state is ComputeJobState.STARTING, job.state_reason
 

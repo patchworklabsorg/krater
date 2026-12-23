@@ -316,7 +316,8 @@ reviews it, so an admin has to allow it for your project first: ask one. Then th
 3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, or use `krater submit --sif lab.sif`.
    Choose where the job runs too: a machine that runs only Docker images can't run a SIF. The container image on the
    form is then not used. The first job waits until Krater has scanned the file, and fails if the scan finds a private
-   key. Known vulnerabilities only give a warning on the job's page.
+   key. Known vulnerabilities give a warning on the job's page: Patchwork can later
+   decide that those with a fix stop jobs too.
 
 Good to know:
 

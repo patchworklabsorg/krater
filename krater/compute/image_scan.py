@@ -268,6 +268,10 @@ class ImageScans:
         why = refusal(known)
         if why is not None:
             raise Blocked(why)
+        if known.blocked is not None:  # from when the setting was stricter
+            self.session.refresh(known, with_for_update=True)
+            judge(known)
+            self.session.commit()
 
     def blocks(self, row: ImageCopy | ImageImport) -> bool:
         scan = find(self.session, row)

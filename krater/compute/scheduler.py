@@ -2450,6 +2450,9 @@ class Scheduler:
             blocked = image_scan.refusal(scan) if scan is not None else None
             if row.state == IMPORT_FAILED and blocked is not None:
                 reason = blocked
+            elif row.state == IMPORT_FAILED and scan is not None and scan.blocked is not None:
+                # `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` was on when the import failed.
+                reason = "A scan blocked the image, but it doesn't any more. Submit the job again."
             elif row.state == IMPORT_FAILED and row.no_room:
                 reason = f"The image is too big for Krater. {row.error}"
             elif row.state == IMPORT_FAILED and row.error == image_copy.NOT_PULLED:

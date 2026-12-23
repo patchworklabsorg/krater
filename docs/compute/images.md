@@ -376,11 +376,12 @@ findings each time (`image_scan.why_blocked`), and not from `ImageScan.blocked`,
 
 - **Turned on**, no job starts on an image whose last scan has a vulnerability with a fix that no admin allowed. A job
   that has a machine goes on. One that is queued, or that loses its machine, fails. No alert says so on that day: the
-  alert below opens as the rescan reaches each image. Until then the image can be on a later page of `/admin/images`,
-  since the page's order follows the last scan, but it says "Blocked" and has the form. What an admin allowed earlier
-  stays allowed.
-- **Turned off**, images that only their vulnerabilities blocked run again. A job that failed stays failed: submit it
-  again. An import that was blocked then starts again too.
+  alert below opens as the rescan reaches each image that wasn't blocked before. Until then the image can be on a later
+  page of `/admin/images`, since the page's order follows the last scan, but it says "Blocked" and has the form. What an
+  admin allowed earlier stays allowed.
+- **Turned off**, images that only their vulnerabilities blocked run again. An import that was blocked starts again with
+  the next job on the image. So a job that failed stays failed, and one that still waits for such an import fails too,
+  with a reason that says so: submit it again.
 
 - **What is scanned.** The layers of a Docker image, each on its own, so a key that a later layer deletes is found. A SIF
   has only the last state, so the layers are scanned before the SIF is built, and the SIF is built from exactly the
