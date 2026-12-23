@@ -1,7 +1,7 @@
 """add a provider's fixed machine price and longest runtime, and queue priorities
 
 Revision ID: a9c4e7d2b6f1
-Revises: c7d2e9a4f1b8
+Revises: d4f8b2c6e1a9
 Create Date: 2026-12-23 15:00:00.000000
 
 All null at first: a provider keeps its defaults (`krater.providers.ProviderInfo`), and every job is Normal
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a9c4e7d2b6f1"
-down_revision: str | Sequence[str] | None = "c7d2e9a4f1b8"
+down_revision: str | Sequence[str] | None = "d4f8b2c6e1a9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

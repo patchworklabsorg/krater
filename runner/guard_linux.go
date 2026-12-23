@@ -129,17 +129,26 @@ func leaveCommand(job jobCommand) error {
 	if e != 0 {
 		return e
 	}
-	f := os.NewFile(fd, "command")
-	if err := json.NewEncoder(f).Encode(job); err != nil {
-		return err
+	// No os.File: Go closes one that is out of use when it likes, by number. That number may be 3, and by then another
+	// file's.
+	data, err := json.Marshal(job)
+	for err == nil && len(data) > 0 {
+		var n int
+		n, err = syscall.Write(int(fd), data)
+		data = data[max(n, 0):]
 	}
-	if _, err := f.Seek(0, 0); err != nil {
+	if err == nil {
+		_, err = syscall.Seek(int(fd), 0, 0)
+	}
+	if err != nil {
+		syscall.Close(int(fd))
 		return err
 	}
 	if fd == 3 {
 		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, fd, syscall.F_SETFD, 0)
 		return errnoOf(e)
 	}
+	defer syscall.Close(int(fd))
 	return syscall.Dup3(int(fd), 3, 0)
 }
 

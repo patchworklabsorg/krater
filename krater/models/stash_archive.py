@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
 from krater.db import Base
 from krater.models.enums import StashArchiveState, pg_enum
@@ -30,12 +30,9 @@ FINAL_ARCHIVE_STATUSES = frozenset({"done", "partial", "failed", "missing"})
 SUBMITTER_PROBLEM_CODES = frozenset({"not_public", "not_found"})
 
 
-class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    __tablename__ = "stash_archives"
-    __table_args__ = (
-        sa.UniqueConstraint("project_id", "url", name="uq_stash_archives_project_id_url"),
-        sa.Index("ix_stash_archives_state_seq", "state", "seq"),
-    )
+class StashRequestMixin:
+    """The columns of one archive Krater asks Stash for: the request, its retries and what Stash answered. The sender
+    (`krater.stash.sender`) treats every table with them alike."""
 
     # The order rows were written in: rows of one transaction share `created_at`, so the sender and the page
     # order by this instead (as `quilt_outbox.seq`).
@@ -43,15 +40,7 @@ class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     project_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False, index=True
     )
-    # The revision whose submission first carried the URL, for the page. Null when the revision is gone.
-    revision_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), sa.ForeignKey("project_revisions.id"), nullable=True
-    )
     url: Mapped[str] = mapped_column(sa.String(2048), nullable=False)
-    # Where the URL came from: a field of the submission (`repo_url`, `demo_url`, `links`), a link inside its write-up
-    # (`write_up`; older rows may name another answer, such as `experience`), or a progress update (`update`). See
-    # `stash_archives`.
-    source: Mapped[str] = mapped_column(sa.String(32), nullable=False)
     state: Mapped[StashArchiveState] = mapped_column(
         pg_enum(StashArchiveState, name="stash_archive_state"),
         nullable=False,
@@ -84,7 +73,9 @@ class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_status: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     last_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
-    project: Mapped[Project] = relationship(foreign_keys=[project_id])
+    @declared_attr
+    def project(cls) -> Mapped[Project]:
+        return relationship(foreign_keys=[cls.project_id])
 
     @property
     def archive_final(self) -> bool:
@@ -96,5 +87,52 @@ class StashArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         """Whether the problem is one the member can fix: a private source, or a link that leads nowhere."""
         return self.problem_code in SUBMITTER_PROBLEM_CODES
 
+
+class StashArchive(StashRequestMixin, UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "stash_archives"
+    __table_args__ = (
+        sa.UniqueConstraint("project_id", "url", name="uq_stash_archives_project_id_url"),
+        sa.Index("ix_stash_archives_state_seq", "state", "seq"),
+    )
+
+    # The revision whose submission first carried the URL, for the page. Null when the revision is gone.
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("project_revisions.id"), nullable=True
+    )
+    # Where the URL came from: a field of the submission (`repo_url`, `demo_url`, `links`), a link inside its write-up
+    # (`write_up`; older rows may name another answer, such as `experience`), or a progress update (`update`). See
+    # `stash_archives`.
+    source: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+
+    @property
+    def submission(self) -> str:
+        """The `reference.submission` of the request, which makes it idempotent in Stash: the project and the revision
+        that carries the URL, so a resubmission after a failed archive gets a new archive, not the failed one again
+        (`stash_archives.sync_project`)."""
+        return f"{self.project_id}/{self.revision_id}" if self.revision_id is not None else str(self.project_id)
+
     def __repr__(self) -> str:
         return f"<StashArchive project_id={self.project_id} url={self.url!r} state={self.state.value}>"
+
+
+class StashLastArchive(StashRequestMixin, UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """The archive Krater asks Stash for after it stops a follow (`StashFollow`), so a push that the follow had not
+    archived yet is not lost. One row for each stop Stash took, written in the transaction that records the stop. A
+    table of its own, because `stash_archives` has one row per project and URL, and that row keeps the copy of what was
+    submitted."""
+
+    __tablename__ = "stash_last_archives"
+    __table_args__ = (sa.Index("ix_stash_last_archives_state_seq", "state", "seq"),)
+
+    # Always the project's repository, of no revision: the request names it as the follow does.
+    source: ClassVar[str] = "repo_url"
+    revision_id: ClassVar[None] = None
+
+    @property
+    def submission(self) -> str:
+        """The `reference.submission` of the request. This row's own id: a retry gets the same archive from Stash, and
+        the next stop of the same follow gets a new one."""
+        return f"{self.project_id}/stop/{self.id}"
+
+    def __repr__(self) -> str:
+        return f"<StashLastArchive project_id={self.project_id} url={self.url!r} state={self.state.value}>"

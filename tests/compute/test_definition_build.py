@@ -1083,6 +1083,23 @@ def test_a_test_part_gives_way_to_the_real_upload(db_session, admin, approved, s
     assert build.state == BUILD_UPLOADED and store.multipart_uploads == {}
 
 
+def test_the_script_gives_its_own_name_and_says_when_an_answer_has_no_reason(monkeypatch) -> None:
+    """Cloudflare refuses urllib's own name with a 403 that isn't JSON."""
+    names = []
+
+    def urlopen(request, timeout):
+        names.append(request.get_header("User-agent"))
+        if request.get_method() == "PUT":
+            return contextlib.nullcontext(SimpleNamespace(headers={"ETag": "x"}))
+        raise urllib.error.HTTPError(request.full_url, 403, "no", {}, io.BytesIO(b"error code: 1010"))
+
+    monkeypatch.setattr(build_machine.urllib.request, "urlopen", urlopen)
+    with pytest.raises(build_machine.Stop, match="answered 403. It gave no reason"):
+        build_machine.call("https://k/build/v1/definition", "ticket")
+    build_machine.put("https://s/1", b"part")
+    assert names == ["krater-build"] * 2
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the script runs on Linux machines")
 def test_the_script_uploads_only_what_the_ticket_is_for(monkeypatch, tmp_path) -> None:
     (tmp_path / "krater.def").write_text("one")

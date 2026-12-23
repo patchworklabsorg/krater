@@ -30,7 +30,8 @@ box sync deadline, box resume timeout, machines at once, idle GPU warning.
 and monthly spending caps (off by default) halt everything within a pass (see [scheduler.md](scheduler.md#a-pass)).
 The worker reads the Vast account's credit every reconcile and counts Krater's storage every hour, by project; the
 alerts channel hears about a halt, unknown Vast charges, credit under the low credit alert (off by default) and the
-store 80% full (`KRATER_COMPUTE_STORE_CAPACITY_GB`). A completed or withdrawn project's compute files, with the images
+store 80% full (`KRATER_COMPUTE_STORE_CAPACITY_GB`), and small test writes that fail three
+times, each within 15 minutes of the one before. A completed or withdrawn project's compute files, with the images
 its jobs ran from, are deleted `finished_files_days` after it ends (30 by default, 0 keeps them); the date is posted in its
 channel. With `KRATER_RESULT_ARCHIVE_ENABLED`, a completed project's results are first moved to an admin-only archive
 ([result-archive.md](result-archive.md)).
