@@ -395,7 +395,8 @@ class ImageScans:
         if self.store.head(key) is None:
             raise ImportFailed("The signed SIF isn't in the storage any more.")
         image.unsigned_sha256 = image.team_sha256
-        image.sif_key, image.sif_sha256, image.sif_bytes, image.signed_by = key, sha256, size, self.signer.key_id
+        image.sif_key, image.sif_sha256, image.sif_bytes = key, sha256, size
+        image.signing_key, image.signed_sha256 = self.signer.key_id, sha256
         self.session.commit()
         logger.info("krater.image_scan: signed %s", image)
 

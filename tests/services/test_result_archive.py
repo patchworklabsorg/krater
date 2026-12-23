@@ -14,6 +14,8 @@ from krater.config import get_settings
 from krater.models import (
     AuditEvent,
     ComputeEscalation,
+    ComputeInstance,
+    ComputeInstanceState,
     ComputeJob,
     ComputeJobKind,
     ComputeJobState,
@@ -185,6 +187,14 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
     on_definition = make_job(db_session, approved, member, definition_build_id=built.id)
     on_sif = make_job(db_session, approved, member, image_import_id=sif.id)
     on_image = make_job(db_session, approved, member)
+    # Krater built or signed the SIF again after this one ran: its machine's own record counts.
+    earlier = make_job(db_session, approved, member, image_import_id=sif.id)
+    db_session.add(
+        ComputeInstance(job=earlier, attempt=1, label="krtest-1", state=ComputeInstanceState.DESTROYED,
+                        provider_offer_id="1", gpu_name="RTX 3060", interruptible=True, gpu_microusd=1, disk_microusd=1,
+                        sif_sha256="e" * 64)
+    )  # fmt: skip
+    built.unsigned_sha256, built.sif_sha256 = built.sif_sha256, "f" * 64
     project = complete(approved)
     store = FakeObjectStore()
     put(store, project, f"jobs/{on_sif.id}/outputs/model.pt")
@@ -196,6 +206,7 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
         str(on_sif.id): "b" * 64,
         str(on_definition.id): "d" * 64,
         str(on_image.id): None,
+        str(earlier.id): "e" * 64,
     }
 
 

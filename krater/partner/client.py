@@ -5,7 +5,7 @@ it goes; this client reads and writes the same tables (`partner_machines`, `part
 database. A database error is `PartnerUnavailableError`, as a cloud's timeout would be.
 
 - **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, that would
-  run the job's SIF (`_checks_out`), with enough free GPUs, at a site whose window is open for at least
+  run the job's SIF (`checks_out`), with enough free GPUs, at a site whose window is open for at least
   `MIN_WINDOW_LEFT` more. Each is priced at the notional rate of its GPU model times the GPUs asked for
   (`krater.partner.notional`), for interruptible rentals only. A machine runs several jobs when it has the GPUs: each
   gets its own (`gpu_indexes`).
@@ -189,7 +189,7 @@ class PartnerClient:
                 free_disk = (machine.disk_free_gb or 0) - staging.get(machine.id, 0)
                 if machine.disk_free_gb is not None and free_disk < query.disk_gb:
                     continue
-                if not _checks_out(machine, query):
+                if not checks_out(machine, query.image_key, must_verify=query.must_verify):
                     continue
                 closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
                 if closes is None or closes - now < MIN_WINDOW_LEFT:
@@ -265,6 +265,7 @@ class PartnerClient:
                     "sif_key": launch.sif_key,
                     "sif_sha256": launch.sif_sha256,
                     "sif_bytes": launch.sif_bytes,
+                    "sif_signed_by": launch.sif_signed_by,
                 },
                 launch_env=dict(launch.env),
                 created_at=now,
@@ -395,12 +396,12 @@ def _disk_staging(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.U
     )
 
 
-def _checks_out(machine: PartnerMachine, query: OfferQuery) -> bool:
-    """Whether `machine` would run the job's SIF: one that checks signatures refuses a SIF of a key it doesn't trust,
-    and with `must_verify` one that checks none gets no job (docs/compute/images.md "Signing")."""
+def checks_out(machine: PartnerMachine, image_key: str | None, *, must_verify: bool) -> bool:
+    """Whether `machine` would run a SIF that `image_key` signed: one that checks signatures refuses a SIF of a
+    key it doesn't trust, and with `must_verify` one that checks none gets no job (docs/compute/images.md "Signing")."""
     if machine.image_keys:
-        return query.image_key in machine.image_keys
-    return not query.must_verify
+        return image_key in machine.image_keys
+    return not must_verify
 
 
 def _cuda_at_least(reported: str | None, wanted: float) -> bool:

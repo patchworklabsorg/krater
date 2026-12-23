@@ -182,8 +182,8 @@ def run_next(
 
     def build(row: ImageImport) -> dict[str, object]:
         key, sha256, size = _build(session, row, builder, store, registry, settings, room, scan, signer)
-        signed_by = signer.key_id if signer is not None else None
-        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "signed_by": signed_by, "retried_at": None}
+        signed = {"signing_key": signer.key_id, "signed_sha256": sha256} if signer is not None else {}
+        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None, **signed}
 
     return run_one(
         session,
@@ -305,13 +305,23 @@ def rebuild_lost(session: Session, row: ImageImport | ImageCopy, *, now: datetim
     build_again(session, row, "It was ready, but its file is not in the storage any more.", now=now)
 
 
-def build_again(session: Session, row: ImageImport | ImageCopy, why: str, *, now: datetime) -> None:
+def build_again(
+    session: Session,
+    row: ImageImport | ImageCopy,
+    why: str,
+    *,
+    now: datetime,
+    fresh_after: timedelta | None = None,
+) -> None:
     """Make a ready image again. It keeps its count of tries, so one that is no good each time (a worker with other
-    storage or signing settings) fails in the end, instead of being built for ever. Commits."""
+    storage or signing settings) fails in the end, instead of being built for ever. Commits. With `fresh_after`, an
+    image that was ready for longer than that gets all its tries: it is in no such loop."""
     finished_at = row.finished_at
     session.refresh(row, with_for_update=True)
     if row.state == IMPORT_READY and row.finished_at == finished_at:
         logger.warning("krater.image_import: making %s %s again: %s", row.__tablename__, row.id, why)
+        if fresh_after is not None and finished_at is not None and now - finished_at > fresh_after:
+            row.attempts = 0
         row.state, row.finished_at, row.next_try_at = IMPORT_PENDING, None, now
         row.error = why
     session.commit()

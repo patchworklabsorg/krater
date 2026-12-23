@@ -250,7 +250,7 @@ def test_a_ready_import_shows_its_sif_and_no_link_to_it(client, login_as, failed
     assert sha256 in page and "3.0 GB" in page
     assert key not in page
     assert "Try again" not in page and "Signed with key" not in page
-    failed_import.signed_by = "7" * 64
+    failed_import.signing_key, failed_import.signed_sha256 = "7" * 64, sha256
     db_session.flush()
     page = client.get("/admin/images").text
     assert "Signed with key" in page and "7" * 64 in page

@@ -160,6 +160,8 @@ IMAGE_PULL_FAILED = "image couldn't be pulled"
 #: (`Instance.unverified`). The file in Krater's storage is not the one that Krater stored, and every machine would get
 #: the same one: the job fails at once, and an admin is told.
 IMAGE_UNVERIFIED = "image failed verification"
+#: An import that needs another build so soon after the last one is in a loop, and its tries count on.
+REBUILD_LOOP = timedelta(hours=1)
 #: What Docker says when a registry refuses an image, rather than failing to reach it: the image or tag doesn't exist,
 #: is private, or isn't a valid name. Once an earlier machine of the job ran the image, a refusal is taken for a
 #: registry's passing fault (a token service failing for a moment answers `unauthorized`), and the machine goes the
@@ -1612,6 +1614,12 @@ class Scheduler:
             now=self.now,
         )
         self._destroy(row, IMAGE_UNVERIFIED)
+        if job.image_import is not None and sif.own(job) is None:
+            # Or each new job on it would end the same way. The refused file stays until the next one is built.
+            self._build_again(job.image_import, "A machine refused its file.")
+
+    def _build_again(self, image: ImageImport, why: str) -> None:
+        image_import.build_again(self.session, image, why, now=self.now, fresh_after=REBUILD_LOOP)
 
     def _give_up_on_host(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The machine was rented but its container never ran: the host's fault (a pull of the same image works
@@ -2744,7 +2752,7 @@ class Scheduler:
             # is: only the database says that Krater built it.
             job.state_reason = "Waiting: Krater is building its image again, to sign it."
             job.held_since = job.held_since or self.now
-            image_import.build_again(self.session, image, "It has no signature that counts.", now=self.now)
+            self._build_again(image, "It has no signature that counts.")
             return True
         if lock:
             self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
@@ -3024,6 +3032,7 @@ class Scheduler:
             return False
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
+        ran = sif.for_job(job) if self.provider.runs_sif else None
         token, token_hash = runner_api.new_token()
         market.record_wait(
             self.session,
@@ -3056,6 +3065,7 @@ class Scheduler:
             market_gpu_microusd=usd_to_microusd(choice.offer.gpu_price(choice.rental_type)),
             runner_token_hash=token_hash,
             image_digest=digest,
+            sif_sha256=ran.sha256 if ran is not None else None,
             image_pinned=image != job.image,
             # The pass's clock, not the database's: the settle and provision timeouts compare with it.
             created_at=self.now,

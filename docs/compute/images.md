@@ -489,9 +489,9 @@ sends one. So a machine runs only a file that Krater's import worker signed.
   Signatures of others in the file are removed, because `apptainer verify` wants all of them to be from the one key that
   it gets. Their team can check them in its own copy.
 - **A blocked SIF** gets no signature until its scan blocks it no longer.
-- **When signing fails,** the try counts like a failed scan: five tries, then the `image_import` alert, and the jobs on
-  the SIF fail with "Krater couldn't sign its image". A worker without the right key builds and signs no SIF, and the
-  alert opens. Copies for Vast and Lambda go on: a copy isn't a SIF, and has no signature.
+- **When signing fails,** the try counts like a failed import or scan: five tries, then the `image_import` alert for an
+  import, or `image_scan` for a SIF that the team made, and the jobs on the SIF fail. A worker without the right key
+  builds and signs no SIF, and the `image_import` alert opens. Copies for Vast and Lambda go on: a copy isn't a SIF, and has no signature.
 
 **On the machine.** After the download the agent compares the size and the sha256, and then runs `apptainer verify` with
 each key of its configuration (`image_keys`, [partner.md](partner.md#the-machine-agent)) until one fits. Every part of
@@ -534,7 +534,8 @@ The settings are the same for the portal and all workers, except the key's file.
 6. `docker compose exec import-worker python -m krater.compute.check_imports` signs a small SIF and checks it.
    `/admin/compute/partner` shows "No image key" at each machine that gets no jobs.
 
-Steps 4 and 5 can go in either order. In between, jobs for partner machines wait, and none fails.
+Steps 4 and 5 can go in either order. In between, jobs for partner machines wait, and none fails: a job that was given
+to a machine just before its keys changed goes back to the queue.
 
 **SIFs that are stored already** get their signature when a job needs them. An import is built again from its image, not
 signed as it is: only the database says that Krater built the stored file. If the image is gone from its registry, the
@@ -584,7 +585,8 @@ A signed file that doesn't verify isn't a normal fault. Look at the alert's job,
    `/admin/compute/partner`. Krater gives a machine only SIFs of keys that it reported.
 2. Else take the file in the storage for changed. Compare its sha256 with `sif_sha256`, and keep a copy. Look at who
    could write to the bucket and to the database.
-3. End the import (`Try again` builds it again) or have the team upload its SIF again.
+3. Krater builds a refused import again for the next job on its image. The refused file stays in the storage until then.
+   A SIF that the team made stays refused: have the team upload it again, or build its definition file again.
 
 **Proof** on 2026-12-23, with Apptainer 1.6.1 in containers without a network, on an arm64 Mac: the import worker's own
 image signed SIFs with a current, an older and a foreign key. The agent's check, as an account without rights and with

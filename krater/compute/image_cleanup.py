@@ -256,7 +256,7 @@ def _delete_ended_sifs(session: Session, store: ObjectStore, project_id: uuid.UU
         ended = ended.where(ImageImport.project_id == project_id)
     for import_id in session.scalars(ended.order_by(sa.func.random())).all():
         row = session.get(ImageImport, import_id, with_for_update=True, populate_existing=True)
-        if row.state == IMPORT_FAILED and row.sif_key is not None:
+        if row.state == IMPORT_FAILED and row.sif_key is not None and row.sif_key not in _on_the_way(session):
             stored = store.head(row.sif_key)
             if stored is not None:
                 store.delete(row.sif_key)

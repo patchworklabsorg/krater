@@ -50,6 +50,8 @@ class Launch:
     #: The sha256 and size of exactly that file, for the machine to check its download.
     sif_sha256: str | None = None
     sif_bytes: int | None = None
+    #: The id of the key that signed it (`krater.signing_keys`). `None`: it isn't signed.
+    sif_signed_by: str | None = None
     #: The sha256 of the runner the bootstrap fetches, for a machine that runs it on the host without the bootstrap.
     runner_sha256: str | None = None
     #: The GPUs the job asked for. A provider that rents whole machines of the offer's size ignores it; one that

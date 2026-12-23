@@ -20,6 +20,7 @@ from krater.models import (
     ComputeInstanceState,
     ComputeJobState,
     ComputeOutbid,
+    ImageImport,
     OpsAlert,
     PartnerAssignment,
 )
@@ -541,3 +542,43 @@ def test_only_a_job_that_was_given_back_can_have_a_wrong_image(db_session, membe
     poll(db_session, sites, NOW + timedelta(minutes=2), jobs=said)
     _run(db_session, client, NOW + timedelta(minutes=2))
     assert job.state is ComputeJobState.RUNNING
+
+
+def test_a_machine_whose_keys_changed_since_the_assignment_doesnt_get_the_job(
+    db_session,
+    member,
+    project,
+    partner,  # noqa: F811
+) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    row = _instance(db_session, job)
+    assignment = _assignment(db_session, row)
+    assignment.launch = {**assignment.launch, "sif_key": "images/a.sif", "sif_sha256": "b" * 64, "sif_bytes": 4}
+    # The agent starts again with keys. It would refuse an image that nobody signed, and the job would fail for good.
+    answer = poll(db_session, sites, NOW + timedelta(seconds=30), image_keys=["a" * 64])
+    assert answer["jobs"] == [] and answer["stop"] == []
+    _run(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.QUEUED and "image_unverified" not in _events(db_session, job)
+
+
+def test_an_import_that_a_machine_refused_is_built_again(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    image = ImageImport(project_id=project.id, source_digest="sha256:" + "d" * 64, source_image=job.image,
+                        state="ready", needs_sif=True, sif_key="images/a.sif", sif_sha256="b" * 64, sif_bytes=4,
+                        attempts=5, created_at=NOW, finished_at=NOW - timedelta(days=1))  # fmt: skip
+    db_session.add(image)
+    db_session.flush()
+    job.image_import_id = image.id
+    first = poll(db_session, sites, NOW + timedelta(seconds=30))
+    said = [{**each, "image_unverified": True} for each in report(first, "interrupted")]
+    poll(db_session, sites, NOW + timedelta(seconds=40), jobs=said)
+    _run(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.FAILED
+    # The refused file stays for whoever looks into it, until a new job needs the image.
+    assert (image.state, image.attempts, image.sif_key) == ("pending", 0, "images/a.sif")

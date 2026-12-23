@@ -39,8 +39,15 @@ class TimestampMixin(CreatedAtMixin):
 class SignedSifMixin:
     """A row with the `sif_sha256` of a stored SIF that Krater may sign (`krater.compute.image_signing`)."""
 
-    #: The id of the key (`krater.signing_keys.key_id`) that the stored file is signed with. None: it isn't signed.
-    signed_by: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    #: The id of the key (`krater.signing_keys.key_id`) that signed the file whose sha256 is `signed_sha256`. Both,
+    #: because a release from before signing writes a new `sif_sha256` and leaves these alone.
+    signing_key: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    signed_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+
+    @property
+    def signed_by(self) -> str | None:
+        """The id of the key that the stored file is signed with. None: it isn't signed."""
+        return self.signing_key if self.sif_sha256 is not None and self.signed_sha256 == self.sif_sha256 else None
 
 
 class OwnSifMixin(SignedSifMixin):

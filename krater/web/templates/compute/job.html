@@ -28,11 +28,11 @@
       {% if job.definition_build %}
         <a href="/projects/{{ project.id }}/definitions/{{ job.definition_build.definition_id }}">{{ job.image }}</a>
         <div class="muted">built file sha256 <code class="break">{{ job.definition_build.team_sha256 }}</code></div>
-        {% if job.definition_build.signed_by %}<div class="muted">signed file sha256 <code class="break">{{ job.definition_build.sif_sha256 }}</code></div>{% endif %}
+        {% if job.ran_sif_sha256 and job.ran_sif_sha256 != job.definition_build.team_sha256 %}<div class="muted">signed file sha256 <code class="break">{{ job.ran_sif_sha256 }}</code></div>{% endif %}
       {% elif job.sif_upload %}
         <a href="/projects/{{ project.id }}/sifs">Uploaded SIF</a> <span class="break">{{ job.sif_upload.name }}</span>
         <div class="muted">sha256 <code class="break">{{ job.sif_upload.team_sha256 }}</code></div>
-        {% if job.sif_upload.signed_by %}<div class="muted">signed file sha256 <code class="break">{{ job.sif_upload.sif_sha256 }}</code></div>{% endif %}
+        {% if job.ran_sif_sha256 and job.ran_sif_sha256 != job.sif_upload.team_sha256 %}<div class="muted">signed file sha256 <code class="break">{{ job.ran_sif_sha256 }}</code></div>{% endif %}
         <div class="muted">{{ sif_checks_skipped }}</div>
       {% else %}
         <code class="break">{{ job.image }}</code>

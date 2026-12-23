@@ -41,6 +41,8 @@ class Sif:
     key: str
     sha256: str
     bytes: int
+    #: The id of the key that signed it.
+    signed_by: str | None = None
 
 
 def for_job(job: ComputeJob) -> Sif | None:
@@ -48,7 +50,7 @@ def for_job(job: ComputeJob) -> Sif | None:
     found = source(job)
     if found is None or not found.ready:
         return None
-    return Sif(key=found.sif_key, sha256=found.sif_sha256, bytes=found.sif_bytes)
+    return Sif(key=found.sif_key, sha256=found.sif_sha256, bytes=found.sif_bytes, signed_by=found.signed_by)
 
 
 def own(job: ComputeJob) -> OwnSif | None:

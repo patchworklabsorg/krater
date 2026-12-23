@@ -166,6 +166,41 @@ def test_an_import_without_a_signature_that_counts_is_built_again(
     assert job.state is ComputeJobState.STARTING, job.state_reason
 
 
+def test_an_import_that_used_its_tries_is_still_built_again(
+    db_session, member, project, registry, worker, fake
+) -> None:
+    worker.keys()
+    _submit(db_session, member, project, registry)
+    row = worker.build()
+    row.attempts = image_import.MAX_ATTEMPTS
+    worker.keys(KEY)
+    worker.now += DAY
+    worker.schedule(fake, "cloud")
+    assert (row.state, row.attempts) == (IMPORT_PENDING, 0)
+    assert worker.build().signed_by == KEY_ID
+
+
+def test_a_worker_that_doesnt_sign_builds_no_import_for_ever(
+    db_session, member, project, registry, worker, fake
+) -> None:
+    """It has other settings than the scheduler: a deploy that is half done."""
+    job = _submit(db_session, member, project, registry)
+    worker.signer = None
+    for _ in range(image_import.MAX_ATTEMPTS + 1):
+        worker.build()
+        worker.now += timedelta(minutes=1)
+        worker.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.FAILED and len(worker.builder.builds) == image_import.MAX_ATTEMPTS
+
+
+def test_an_older_releases_build_doesnt_count_as_signed(db_session, member, project, registry, worker) -> None:
+    _submit(db_session, member, project, registry)
+    row = worker.build()
+    assert not image_signing.missing(row, worker.settings)
+    row.sif_sha256 = "e" * 64  # all that such a release writes: it doesn't know the signature's columns
+    assert row.signed_by is None and image_signing.missing(row, worker.settings)
+
+
 # -- SIFs that the team made ---------------------------------------------------------------------------------------
 
 

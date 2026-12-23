@@ -30,8 +30,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, UNVERIFIED
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, UNVERIFIED, checks_out
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -260,6 +261,13 @@ def poll(
             continue
         if row.agent_seen_at is None and stopping.intersection(row.gpu_indexes):
             continue  # assigned while its GPUs looked free: the agent gets it once the old job is gone
+        if row.agent_seen_at is None and not _would_run(machine, row):
+            # The machine's keys changed since the assignment, and it would refuse the image. The job goes elsewhere.
+            row.agent_phase = "interrupted"
+            logger.info(
+                "krater.partner: %s: %s doesn't run an image of %s's key", site.code, machine.machine_key, row.label
+            )
+            continue
         ran = row.running_at is not None or row.id in started
         if runner_sha256 is not None and not ran and row.launch.get("runner_sha256") != runner_sha256:
             # A deploy since the assignment: only the new runner can be downloaded.
@@ -284,6 +292,13 @@ def poll(
         "jobs": jobs,
         "stop": stop,
     }
+
+
+def _would_run(machine: PartnerMachine, row: PartnerAssignment) -> bool:
+    must_verify = bool(get_settings().compute_image_signing_keys)
+    return row.launch.get("sif_key") is None or checks_out(
+        machine, row.launch.get("sif_signed_by"), must_verify=must_verify
+    )
 
 
 def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> bool:
