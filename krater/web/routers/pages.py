@@ -11,6 +11,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from krater import signing_keys
+from krater.config import get_settings
 from krater.db import get_session
 from krater.models import Project, ProjectStatus, RevisionKind, RevisionOutcome, User
 from krater.services import (
@@ -116,6 +118,16 @@ def _next_step(project: Project) -> str | None:
     if project.status is ProjectStatus.APPROVED and project.funding_hold is not None:
         return "Approved, but its budget and compute wait until an admin clears the hold."
     return _NEXT_STEPS.get(project.status)
+
+
+@router.get("/image-signing-keys")
+def image_signing_keys() -> PlainTextResponse:
+    """The public keys that Krater's image signatures count with, the one it signs with now first. Open: whoever has an
+    archived SIF checks it with them (docs/compute/images.md "Checking an archived SIF"). Each PEM block is one file for
+    `apptainer verify --key`."""
+    keys = get_settings().compute_image_signing_keys
+    said = [f"# {signing_keys.key_id(each)}\n{signing_keys.pem(each)}" for each in keys]
+    return PlainTextResponse("\n".join(said) or "# Krater signs no images here.\n")
 
 
 @router.get("/healthz")

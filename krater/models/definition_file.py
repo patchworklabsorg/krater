@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
-from krater.models.mixins import UUIDPrimaryKeyMixin
+from krater.models.mixins import OwnSifMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.project import Project
@@ -85,7 +85,7 @@ class DefinitionFile(UUIDPrimaryKeyMixin, Base):
         return f"<DefinitionFile {self.id} v{self.version} {self.state}>"
 
 
-class DefinitionBuild(UUIDPrimaryKeyMixin, Base):
+class DefinitionBuild(OwnSifMixin, UUIDPrimaryKeyMixin, Base):
     __tablename__ = "definition_builds"
     __table_args__ = (
         sa.CheckConstraint(f"state IN {BUILD_STATES}", name="state"),

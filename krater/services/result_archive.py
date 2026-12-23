@@ -32,6 +32,7 @@ from krater.config import get_settings
 from krater.models import (
     ComputeJob,
     ComputeJobKind,
+    ImageImport,
     Project,
     ProjectStatus,
     ResultArchive,
@@ -39,6 +40,7 @@ from krater.models import (
     ResultArchiveState,
 )
 from krater.models.compute_job import FINISHED_JOB_STATES
+from krater.models.mixins import OwnSifMixin
 from krater.services import audit, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -258,9 +260,8 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
                 "state": job.state.value,
                 "exit_code": job.exit_code,
                 "image": job.image,
-                # The SIF this job ran (`krater.compute.sif`), also after its file was deleted. None for one that ran
-                # the image.
-                "sif_sha256": source.sif_sha256 if (source := sif.source(job)) else None,
+                # The SIF this job ran, also after its file was deleted. None for one that ran the image.
+                "sif_sha256": job.ran_sif_sha256 or _sif_sha256(job),
                 "command": job.command,
                 "inputs": list(job.input_names or ()),
                 "started_at": when(job.started_at),
@@ -276,6 +277,15 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
         "files": [{"name": f.name, "size_bytes": f.size_bytes, "sha256": f.sha256} for f in files],
     }
     return json.dumps(body, indent=2).encode()
+
+
+def _sif_sha256(job: ComputeJob) -> str | None:
+    """For a job from before Krater noted which SIF each machine got: its SIF as the team made it, or as stored now.
+    None for an import that is signed: Krater built that file later, since it signs none without noting who got it."""
+    source = sif.source(job)
+    if isinstance(source, ImageImport) and source.signed_by:
+        return None
+    return source.team_sha256 if isinstance(source, OwnSifMixin) else source.sif_sha256 if source else None
 
 
 def _files(session: Session, archive: ResultArchive) -> list[ResultArchiveFile]:

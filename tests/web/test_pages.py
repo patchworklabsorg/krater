@@ -129,3 +129,17 @@ def test_robots_and_favicon_answer(client: TestClient) -> None:
     assert robots.status_code == 200 and "Disallow: /admin" in robots.text
     assert "Disallow: /gallery" not in robots.text
     assert client.get("/favicon.ico").status_code == 200  # follows to the icon
+
+
+def test_the_image_signing_keys_are_public(client: TestClient, monkeypatch) -> None:
+    from krater import signing_keys
+    from krater.config import get_settings
+    from tests.test_signing_keys import KEY, KEY_ID, make_key
+
+    assert "no images" in client.get("/image-signing-keys").text
+    old = make_key()
+    monkeypatch.setattr(get_settings(), "compute_image_signing_keys", [KEY, old])
+    response = client.get("/image-signing-keys")  # signed out
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain")
+    assert response.text.startswith(f"# {KEY_ID}\n{signing_keys.pem(KEY)}")
+    assert signing_keys.pem(old) in response.text and "PRIVATE" not in response.text

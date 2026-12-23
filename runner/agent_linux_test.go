@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +191,76 @@ func TestSandboxTheAgentRunsJobs(t *testing.T) {
 	r.stops(t, job3, stop)
 	if last := r.k.last(); last.Available || !strings.Contains(phaseOf(last, job3), "the agent stops") {
 		t.Errorf("the last report of a stopped service is %+v", last)
+	}
+}
+
+// With real Apptainer: Krater names each file with its right sha256 here, as someone who can change its storage and its
+// database would do. The machine runs only what a key in its own configuration signed.
+func TestSandboxRunsOnlyImagesOfATrustedKey(t *testing.T) {
+	old, oldFile := newImageKey(t)
+	current, currentFile := newImageKey(t)
+	_, otherFile := newImageKey(t)
+	f := newFakeKrater(t)
+	f.command = "exit 0"
+	r := newRealAgent(t, f, func(c *AgentConfig) { c.ImageKeys = []imageKey{current, old} }) // as after a rotation
+	r.proven = true
+	r.start(t)
+	plain, folder := r.k.image, t.TempDir()
+	signed := func(key string) string {
+		path := filepath.Join(folder, "image.sif")
+		if err := os.WriteFile(path, []byte(plain), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(apptainerPath, "sign", "--key", key, path)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + folder}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	good := signed(currentFile)
+	changed := []byte(good)
+	changed[len(plain)/2] ^= 1 // in the file system, which is most of the file
+	for i, c := range []struct {
+		name, image string
+		runs        bool
+	}{
+		{"unsigned", plain, false},
+		{"changed", string(changed), false},
+		{"signed with another key", signed(otherFile), false},
+		{"signed with the current key", good, true},
+		{"signed with the key from before the rotation", signed(oldFile), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f.mu.Lock()
+			f.exitCodes = nil
+			f.mu.Unlock()
+			r.k.set(func() { r.k.image = c.image })
+			id := fmt.Sprintf("8888888%d-8888-4888-8888-888888888888", i)
+			r.assign(r.k.job(id, 0))
+			var got pollJob
+			within(t, 2*time.Minute, "it ends", func() bool {
+				for _, j := range r.k.last().Jobs {
+					if j.ID == id && (j.Phase == phaseExited || j.Phase == phaseInterrupted) {
+						got = j
+						return true
+					}
+				}
+				return false
+			})
+			f.mu.Lock()
+			codes := len(f.exitCodes)
+			f.mu.Unlock()
+			if (got.Phase == phaseExited) != c.runs || got.ImageUnverified == c.runs || (codes == 1) != c.runs {
+				t.Errorf("%s: %s, unverified: %v, %d commands ended", got.Phase, *got.Detail, got.ImageUnverified, codes)
+			}
+			r.assign()
+			r.nothingLeft(t, id)
+		})
 	}
 }
 

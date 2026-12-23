@@ -15,7 +15,15 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan, sif_upload
+from krater.compute import (
+    checkpoint_watch,
+    definition_build,
+    egress_guard,
+    image_cleanup,
+    image_scan,
+    image_signing,
+    sif_upload,
+)
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -514,7 +522,7 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
         )
         return
 
-    scanner = None
+    scanner = signer = None
     if settings.compute_image_scans:
         scanner = TrivyScanner(compute_image_import.builder_for(settings, should_stop=context.should_abort))
 
@@ -541,9 +549,22 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             except StorageError as exc:
                 logger.warning("krater.image_import: couldn't abort unfinished uploads (%s)", type(exc).__name__)
             scans = None
+            unsigned = None  # why this worker can sign nothing
+            try:
+                signer = image_signing.signer_for(
+                    settings, compute_image_import.builder_for(settings, should_stop=context.should_abort)
+                )
+            except compute_image_import.NotReady as exc:
+                unsigned = str(exc)
+                logger.error("krater.image_import: %s", unsigned)
+                _report_failure(
+                    "image_import",
+                    f"{unsigned} It builds and signs no SIF until that is fixed (docs/compute/images.md, "
+                    '"Signing"). Copies for other providers go on.',
+                )
             if scanner is not None:
                 scans = image_scan.ImageScans(
-                    session, scanner, store, registry, settings, clock, should_stop=context.should_abort
+                    session, scanner, store, registry, settings, clock, should_stop=context.should_abort, signer=signer
                 )
 
             def failed(row: ImageCopy | ImageImport | None) -> bool:
@@ -568,15 +589,20 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
                 )
             if context.should_abort():
                 return
-            built = compute_image_import.run_next(
-                session,
-                compute_image_import.builder_for(settings, should_stop=context.should_abort),
-                store,
-                registry,
-                settings,
-                clock=clock,
-                prepare=prepare,
-                scan=scans and scans.source,
+            built = (
+                None
+                if unsigned
+                else compute_image_import.run_next(
+                    session,
+                    compute_image_import.builder_for(settings, should_stop=context.should_abort),
+                    store,
+                    registry,
+                    settings,
+                    clock=clock,
+                    prepare=prepare,
+                    scan=scans and scans.source,
+                    signer=signer,
+                )
             )
             if failed(built):
                 _report_failure(
@@ -590,8 +616,8 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
             if scanned is not None and scans.is_news(scanned):
                 _report_failure(
                     "image_scan",
-                    f"Scan {scanned.id} for project {scanned.project_id} failed. Its error is in `image_scans`. A job "
-                    "on an image that was never scanned fails too.",
+                    f"Scan {scanned.id} for project {scanned.project_id} failed, or the signing after it. Its error is "
+                    "in `image_scans`. A job on an image that was never scanned, or isn't signed, fails too.",
                 )
     except (egress_guard.Unguarded, compute_image_import.NotReady) as exc:
         logger.error("krater.image_import: %s", exc)

@@ -151,6 +151,15 @@ type fakeHost struct {
 	proof    int
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
+	verified []string      // the images that were checked
+	unsigned error         // what the check says
+}
+
+func (h *fakeHost) Verify(_ context.Context, image string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.verified = append(h.verified, image)
+	return h.unsigned
 }
 
 func (h *fakeHost) set(change func()) { h.mu.Lock(); defer h.mu.Unlock(); change() }

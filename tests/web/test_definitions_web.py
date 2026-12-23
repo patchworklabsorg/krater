@@ -15,7 +15,14 @@ from fastapi.testclient import TestClient
 from krater import providers
 from krater.compute import build_machine, definition_build, definition_text
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeJobState, DefinitionBuild, DefinitionFile
+from krater.models import (
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobState,
+    DefinitionBuild,
+    DefinitionFile,
+)
 from krater.registry import FakeRegistry, get_registry
 from krater.services import definition_files
 from krater.storage import StorageUnavailableError
@@ -321,7 +328,17 @@ def test_a_built_version_runs_as_a_job_and_again(
     assert response.status_code == 303, response.text
     job = db_session.scalar(sa.select(ComputeJob))
     assert job.definition_build_id == build.id
-    assert build.sif_sha256 in client.get(f"/projects/{project.id}/compute/{job.id}").text
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert build.sif_sha256 in page and "signed file sha256" not in page
+    built = build.unsigned_sha256 = build.sif_sha256
+    build.sif_sha256 = build.signed_sha256 = "7" * 64
+    build.signing_key = "8" * 64
+    db_session.add(
+        ComputeInstance(job=job, attempt=1, label="krtest-1", state=ComputeInstanceState.RUNNING, provider_offer_id="1",
+                        gpu_name="RTX 3060", interruptible=True, gpu_microusd=1, disk_microusd=1, sif_sha256="7" * 64)
+    )  # fmt: skip
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert built in page and "7" * 64 in page and "signed file sha256" in page
     again = client.get(f"{new}?from={job.id}").text
     assert re.search(rf'value="{definition.id}" selected', again)
 

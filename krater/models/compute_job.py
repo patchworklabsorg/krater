@@ -177,6 +177,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return self.state in ACTIVE_JOB_STATES
 
     @property
+    def ran_sif_sha256(self) -> str | None:
+        """The sha256 of the SIF that this job's last machine got. None if Krater noted none."""
+        return next((row.sif_sha256 for row in reversed(self.instances) if row.sif_sha256), None)
+
+    @property
     def cpu_only(self) -> bool:
         """A job with no GPU (`num_gpus = 0`), which says its cores instead (docs/compute/multi-cloud.md 4.9)."""
         return self.num_gpus == 0
@@ -229,6 +234,9 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # launched exactly that digest (`KRATER_COMPUTE_PIN_IMAGE_DIGEST`) rather than the tag. Null if the registry
     # couldn't say. Unpinned, the machine pulls the tag a moment later, which is normally the same image.
     image_digest: Mapped[str | None] = mapped_column(sa.String(80), nullable=True)
+    # The sha256 of the SIF that this machine got, if it got one. The image's row changes when Krater signs or
+    # builds the SIF again. Null for a machine from before 2026-12-23 too.
+    sif_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     # The machine's login for its job's `ImageCopy` (`krater.compute.pull_login`): only its sha256, and only until the
     # runner starts. `pull_expires_at` stays, and says that this machine pulls Patchwork's copy.
     pull_token_hash: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)

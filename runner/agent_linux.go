@@ -73,6 +73,11 @@ func agentMain(args []string) int {
 		}
 		l := host.Limits(1)
 		fmt.Printf("CUDA %s; for jobs: %d MB of memory, %.1f CPUs\n", cuda, l.MemoryBytes>>20, l.CPUs)
+		if ids := imageKeyIDs(config.ImageKeys); len(ids) > 0 {
+			fmt.Printf("images need a signature of: %s\n", strings.Join(ids, ", "))
+		} else {
+			fmt.Println("images need no signature: there are no image_keys")
+		}
 		if err := findHosts(config); err != nil {
 			return fail(err)
 		}
@@ -304,6 +309,10 @@ func (h *linuxHost) EndOld(id string) bool {
 }
 
 func (h *linuxHost) Used(folders ...string) (int64, error) { return diskUse(folders...) }
+
+func (h *linuxHost) Verify(ctx context.Context, image string) error {
+	return verifyImage(ctx, apptainerPath, image, h.state, h.config.ImageKeys)
+}
 
 type hostProcess struct {
 	cmd    *exec.Cmd

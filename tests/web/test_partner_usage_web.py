@@ -14,6 +14,7 @@ from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
 from tests.partner.support import price
+from tests.test_signing_keys import KEY, KEY_ID
 from tests.web.test_compute_pages import _job
 
 
@@ -144,6 +145,28 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         db_session.flush()
         page = client.get("/admin/compute/partner").text
         assert "Not polling" in page and "<td>Yes</td>" not in page
+
+
+def test_a_machine_says_if_it_gets_no_jobs_for_its_image_keys(
+    client: TestClient, login_as, db_session, monkeypatch
+) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    machine = PartnerMachine(site_code="PTN-4821", machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, available=True,
+                             first_seen_at=now, last_seen_at=now)  # fmt: skip
+    db_session.add(machine)
+    for signing, keys, says in (
+        ([], [], ""),
+        ([KEY], [], "No image key"),
+        ([KEY], ["b" * 64], "No image key"),
+        ([KEY], ["b" * 64, KEY_ID], ""),
+        ([], [KEY_ID], "Wants signed images"),
+    ):
+        monkeypatch.setattr(get_settings(), "compute_image_signing_keys", signing)
+        machine.image_keys = keys
+        db_session.flush()
+        page = client.get("/admin/compute/partner").text
+        assert [each for each in ("No image key", "Wants signed images") if each in page] == [says] * bool(says)
 
 
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:

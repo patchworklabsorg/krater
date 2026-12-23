@@ -28,7 +28,7 @@
               <td class="cell-title">
                 <span class="break">{{ each.name }}</span>
                 <span class="badge badge--sif-{{ each.state }}">{{ ({"uploaded": "checking"}.get(each.state, each.state)) | capitalize }}</span>
-                {% if each.sif_sha256 %}<span class="cell-sub">sha256 <code class="break">{{ each.sif_sha256 }}</code></span>{% endif %}
+                {% if each.team_sha256 %}<span class="cell-sub">sha256 <code class="break">{{ each.team_sha256 }}</code></span>{% endif %}{% if each.signed_by %}<span class="cell-sub">signed file sha256 <code class="break">{{ each.sif_sha256 }}</code></span>{% endif %}
                 {% if each.error %}<span class="cell-sub break">{{ each.error }}</span>{% endif %}
               </td>
               <td class="num nowrap">{% if each.sif_bytes or each.upload_bytes %}{{ (each.sif_bytes or each.upload_bytes) | filesize }}{% endif %}</td>

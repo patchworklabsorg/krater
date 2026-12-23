@@ -5,7 +5,8 @@ authenticates with its site's agent token (the sites file keeps only its hash), 
 
 - says what the machine is (an opaque machine key, never a host name; its GPUs, CUDA and free disk) and whether the
   partner lets Krater use it now (`available`; false takes back every job on it);
-- reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`;
+- reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`, the last one with
+  `image_unverified` when the job's image failed the machine's check;
 - gets back the work Krater gives the machine, and which jobs to stop. A job's environment, which holds its runner's
   token, is sent until the agent first reports the job, and Krater drops its copy then. Until the job runs, each answer
   also has a fresh, short link to the job's SIF.
@@ -29,11 +30,13 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, UNVERIFIED, WITHHELD, checks_out
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
+from krater.signing_keys import MAX_KEYS
 from krater.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -48,6 +51,8 @@ SIF_URL_SECONDS = 300
 #: moves it on, so running jobs carry on; if Krater goes away too, they stop soon and not at the window's end.
 UNKNOWN_STOP = timedelta(minutes=30)
 MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+#: `krater.signing_keys.key_id`.
+IMAGE_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_GPUS = 16
 MAX_JOBS = 16
 #: Machines one site may register; a new machine key past it is refused.
@@ -67,6 +72,8 @@ class Report:
     id: uuid.UUID
     phase: str
     detail: str | None
+    #: It ended because its image failed the machine's check. Nothing of it ran.
+    unverified: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,6 +87,8 @@ class Poll:
     available: bool
     agent_version: str | None
     jobs: tuple[Report, ...]
+    #: The keys that the machine checks each image's signature against. An older agent sends none.
+    image_keys: tuple[str, ...] = ()
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -134,7 +143,17 @@ def parse(body: dict[str, Any]) -> Poll:
         if item.get("phase") not in AGENT_PHASES:
             errors["jobs"] = f"A job's phase is one of {', '.join(AGENT_PHASES)}."
             break
-        reports.append(Report(id=job_id, phase=item["phase"], detail=_text(item.get("detail"), 300)))
+        unverified = item.get("image_unverified") is True and item["phase"] == "interrupted"
+        detail = _text(item.get("detail"), 300)
+        reports.append(Report(id=job_id, phase=item["phase"], detail=detail, unverified=unverified))
+    image_keys = body.get("image_keys") or []
+    if (
+        not isinstance(image_keys, list)
+        or len(image_keys) > MAX_KEYS
+        or not all(isinstance(each, str) and IMAGE_KEY_RE.fullmatch(each) for each in image_keys)
+    ):
+        errors["image_keys"] = f"List the ids of at most {MAX_KEYS} keys."
+        image_keys = []
     disk = body.get("disk_free_gb")
     available = body.get("available", True)
     if not isinstance(available, bool):
@@ -151,6 +170,7 @@ def parse(body: dict[str, Any]) -> Poll:
         available=available,
         agent_version=_text(body.get("agent_version"), 32),
         jobs=tuple(reports),
+        image_keys=tuple(image_keys),
     )
 
 
@@ -181,6 +201,7 @@ def poll(
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
+    machine.image_keys = list(report.image_keys)
     session.flush()
 
     live = {
@@ -216,7 +237,7 @@ def poll(
             continue
         # An ending is final: a job told to stop still reports `running` until its process is down.
         if row.agent_phase not in ENDING_PHASES:
-            row.agent_phase = item.phase
+            row.agent_phase = UNVERIFIED if item.unverified else item.phase
         row.agent_detail, row.agent_seen_at = item.detail, now
         # The agent has the job: Krater no longer keeps its runner's token.
         row.launch_env = None
@@ -240,6 +261,13 @@ def poll(
             continue
         if row.agent_seen_at is None and stopping.intersection(row.gpu_indexes):
             continue  # assigned while its GPUs looked free: the agent gets it once the old job is gone
+        if row.agent_seen_at is None and not _would_run(machine, row):
+            # The machine's keys changed since the assignment, and it would refuse the image. The job goes elsewhere.
+            row.agent_phase = WITHHELD
+            logger.info(
+                "krater.partner: %s: %s doesn't run an image of %s's key", site.code, machine.machine_key, row.label
+            )
+            continue
         ran = row.running_at is not None or row.id in started
         if runner_sha256 is not None and not ran and row.launch.get("runner_sha256") != runner_sha256:
             # A deploy since the assignment: only the new runner can be downloaded.
@@ -264,6 +292,13 @@ def poll(
         "jobs": jobs,
         "stop": stop,
     }
+
+
+def _would_run(machine: PartnerMachine, row: PartnerAssignment) -> bool:
+    must_verify = bool(get_settings().compute_image_signing_keys)
+    return row.launch.get("sif_key") is None or checks_out(
+        machine, row.launch.get("sif_signed_by"), must_verify=must_verify
+    )
 
 
 def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> bool:

@@ -30,6 +30,7 @@ type agentJob struct {
 	killing       bool
 	sharesFolder  bool // it has the project's shared folder, or had it
 	sharedFull    bool // the runner didn't start it for that
+	unverified    bool // its image failed the check, so nothing of it ran
 
 	cancel context.CancelFunc
 	proc   jobProcess
@@ -382,12 +383,29 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 		}
 		return phaseInterrupted, detail
 	}
+	unverified := func(err error) (string, string) {
+		if ctx.Err() == nil {
+			a.mu.Lock()
+			j.unverified = true
+			a.mu.Unlock()
+		}
+		return notStarted(errUnverified.Error(), err)
+	}
 	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
 	switch {
+	case errors.Is(err, errWrongImage) && len(a.Config.ImageKeys) > 0:
+		return unverified(err)
 	case errors.Is(err, errWrongImage), errors.Is(err, errNoRoom):
 		return notStarted(err.Error(), nil)
 	case err != nil:
 		return notStarted("the image can't be stored", err)
+	}
+	if len(a.Config.ImageKeys) > 0 {
+		if err := a.Host.Verify(ctx, image); errors.Is(err, errUnverified) {
+			return unverified(err)
+		} else if err != nil {
+			return notStarted("the image's signature can't be checked", err)
+		}
 	}
 	sharedFolder, err := a.shareFolder(ctx, j)
 	if err != nil {

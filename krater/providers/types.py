@@ -117,6 +117,8 @@ class Instance:
     ends_at: datetime | None = None
     #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
     fetching: bool = False
+    #: Over, because the job's image failed the machine's check of its signature or its checksum. Nothing of it ran.
+    unverified: bool = False
 
     @property
     def is_running(self) -> bool:
@@ -206,6 +208,10 @@ class OfferQuery:
     #: CPU-only machines, which only a provider with `ProviderInfo.cpu_only` has.
     min_cpu_cores: int | None = None
     min_memory_gb: int | None = None
+    #: The key that the job's SIF is signed with (`krater.signing_keys.key_id`), for a provider that runs SIF files. A
+    #: machine that checks signatures takes only SIFs of a key it trusts, and with `must_verify` no other machine does.
+    image_key: str | None = None
+    must_verify: bool = False
 
     def cache_key(self) -> str:
         """A stable string for this exact search, for pacing and for sharing one search's answer within a pass.

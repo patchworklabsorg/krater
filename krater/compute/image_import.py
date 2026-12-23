@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -47,6 +47,9 @@ from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_REA
 from krater.models.sif_upload import UPLOADS_FOLDER
 from krater.registry import Registry, RegistryError, parse_reference
 from krater.storage import ObjectStore, StorageError
+
+if TYPE_CHECKING:
+    from krater.compute.image_signing import Signer
 
 logger = logging.getLogger(__name__)
 
@@ -171,14 +174,16 @@ def run_next(
     prepare: Callable[[], None] = lambda: None,
     room: Room | None = None,
     scan: Callable[[ImageImport], str] | None = None,
+    signer: Signer | None = None,
 ) -> ImageImport | None:
     """Build the oldest pending SIF, if any (`run_one`). `scan` looks at its image first, and says which one to build
-    from (`krater.compute.image_scan.ImageScans.source`)."""
+    from (`krater.compute.image_scan.ImageScans.source`). `signer` signs what was built."""
     room = room or room_for(settings)
 
     def build(row: ImageImport) -> dict[str, object]:
-        key, sha256, size = _build(session, row, builder, store, registry, settings, room, scan)
-        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None}
+        key, sha256, size = _build(session, row, builder, store, registry, settings, room, scan, signer)
+        signed = {"signing_key": signer.key_id, "signed_sha256": sha256} if signer is not None else {}
+        return {"sif_key": key, "sif_sha256": sha256, "sif_bytes": size, "retried_at": None, **signed}
 
     return run_one(
         session,
@@ -296,15 +301,29 @@ def run_one[Row: (ImageImport, ImageCopy)](
 
 
 def rebuild_lost(session: Session, row: ImageImport | ImageCopy, *, now: datetime) -> None:
-    """Make a ready image again whose file is not in the storage any more (the store was changed or lost). It keeps its
-    count of tries, so one that goes away each time (a worker with other storage settings) fails in the end, instead of
-    being built for ever. Commits."""
+    """`build_again`, for a ready image whose file is not in the storage any more (the store was changed or lost)."""
+    build_again(session, row, "It was ready, but its file is not in the storage any more.", now=now)
+
+
+def build_again(
+    session: Session,
+    row: ImageImport | ImageCopy,
+    why: str,
+    *,
+    now: datetime,
+    fresh_after: timedelta | None = None,
+) -> None:
+    """Make a ready image again. It keeps its count of tries, so one that is no good each time (a worker with other
+    storage or signing settings) fails in the end, instead of being built for ever. Commits. With `fresh_after`, an
+    image that was ready for longer than that gets all its tries: it is in no such loop."""
     finished_at = row.finished_at
     session.refresh(row, with_for_update=True)
     if row.state == IMPORT_READY and row.finished_at == finished_at:
-        logger.warning("krater.image_import: %s %s is gone from the storage", row.__tablename__, row.id)
+        logger.warning("krater.image_import: making %s %s again: %s", row.__tablename__, row.id, why)
+        if fresh_after is not None and finished_at is not None and now - finished_at > fresh_after:
+            row.attempts = 0
         row.state, row.finished_at, row.next_try_at = IMPORT_PENDING, None, now
-        row.error = "It was ready, but its file is not in the storage any more."
+        row.error = why
     session.commit()
 
 
@@ -340,6 +359,7 @@ def _build(
     settings: Settings,
     room: Room,
     scan: Callable[[ImageImport], str] | None,
+    signer: Signer | None,
 ) -> tuple[str, str, int]:
     """The stored SIF's key, sha256 and size."""
     require_private(store)
@@ -356,19 +376,27 @@ def _build(
     with tempfile.TemporaryDirectory(prefix="krater-sif-", dir=settings.compute_image_work_dir or None) as work:
         path = os.path.join(work, "image.sif")
         builder.build_sif(source, path)
-        digest, size = hashlib.sha256(), 0
-        with open(path, "rb") as file:
-            while chunk := file.read(1 << 20):
-                digest.update(chunk)
-                size += len(chunk)
-        key = sif_key(row.project_id, row.source_digest, digest.hexdigest())
+        if signer is not None:
+            signer.sign(path)
+        sha256, size = checksum(path)
+        key = sif_key(row.project_id, row.source_digest, sha256)
         require_private(store)  # again, as is the room: the build may have taken hours
         require_room(session, room, size)
         try:
             store.upload_file(key, path)
         except StorageError as exc:
             raise ImportFailed(f"Krater couldn't store the image's SIF: {exc}") from exc
-    return key, digest.hexdigest(), size
+    return key, sha256, size
+
+
+def checksum(path: str) -> tuple[str, int]:
+    """The sha256 and the size of the file at `path`."""
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as file:
+        while chunk := file.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def abort_unfinished_uploads(store: ObjectStore) -> None:

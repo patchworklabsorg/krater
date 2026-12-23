@@ -78,6 +78,7 @@ services:
       KRATER_COMPUTE_IMAGE_EGRESS_GUARDED: "true"
       KRATER_COMPUTE_IMAGE_EGRESS_PROXY: http://egress-proxy:3128
       KRATER_COMPUTE_IMAGE_WORK_DIR: /work
+      KRATER_COMPUTE_IMAGE_SIGNING_KEY_FILE: /run/krater/image-signing-key.pem
       # It needs the database and the storage, not the rest of the env file. Krater refuses to start in production
       # without some of these, so those hold a placeholder.
       KRATER_SECRET_KEY: not-used-by-the-import-worker-not-used
@@ -106,6 +107,8 @@ services:
     tmpfs: ["/tmp:exec,size=256m"]
     volumes:
       - krater_import_work:/work
+      # The private key that signs SIFs (docs/compute/images.md "Signing"). No other service gets it.
+      - ${KRATER_IMAGE_SIGNING_KEY_PATH:-/dev/null}:/run/krater/image-signing-key.pem:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

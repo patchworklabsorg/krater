@@ -103,6 +103,11 @@ def key_for(build: DefinitionBuild) -> str:
     return f"{folder(build.definition.project_id)}{build.id}.sif"
 
 
+def signed_key(build: DefinitionBuild, sha256: str) -> str:
+    """Where the file goes that Krater signed, whose sha256 is `sha256`."""
+    return f"{folder(build.definition.project_id)}{build.id}-{sha256}.sif"
+
+
 def lock_project(session: Session, project_id: uuid.UUID) -> None:
     """Every change to a definition file or its builds takes the project's row lock first, as uploads do, then the
     file's, then the build's. The scheduler locks its job before all of these. Nothing here or in

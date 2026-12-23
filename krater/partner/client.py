@@ -4,10 +4,11 @@ Nothing here calls out. The agents on the partner's machines ask Krater for work
 it goes; this client reads and writes the same tables (`partner_machines`, `partner_assignments`), so its "API" is the
 database. A database error is `PartnerUnavailableError`, as a cloud's timeout would be.
 
-- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, with
-  enough free GPUs, at a site whose window is open for at least `MIN_WINDOW_LEFT` more. Each is priced at the notional
-  rate of its GPU model times the GPUs asked for (`krater.partner.notional`), for interruptible rentals only. A
-  machine runs several jobs when it has the GPUs: each gets its own (`gpu_indexes`).
+- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, that would
+  run the job's SIF (`checks_out`), with enough free GPUs, at a site whose window is open for at least
+  `MIN_WINDOW_LEFT` more. Each is priced at the notional rate of its GPU model times the GPUs asked for
+  (`krater.partner.notional`), for interruptible rentals only. A machine runs several jobs when it has the GPUs: each
+  gets its own (`gpu_indexes`).
 - **Creating** an instance writes an assignment; the agent picks it up on its next poll.
 - **An instance's phase** comes from the agent: provisioning until it runs the job, then running. It is gone when the
   agent stops reporting, the partner takes the machine back, the job's process ended, or the site's window has closed.
@@ -58,13 +59,19 @@ TITLE = "Partner compute"
 AGENT_PHASES = ("starting", "running", "exited", "interrupted")
 #: What Krater itself notes on a job that the agent had and no longer reports (`krater.partner.agent`): it's gone.
 LOST = "lost"
-ENDING_PHASES = ("exited", "interrupted", LOST)
+#: What Krater notes when the agent gave the job back because its image failed the machine's check.
+UNVERIFIED = "unverified"
+#: What Krater notes when it gave an assignment to no agent, because the machine's image keys changed after it.
+WITHHELD = "withheld"
+ENDING_PHASES = ("exited", "interrupted", LOST, UNVERIFIED, WITHHELD)
 #: Why a job in an ending phase is gone. An agent says `interrupted` when the partner took the job back, and also when
 #: it couldn't start it (no image, or a damaged one).
 _ENDED_WHY = {
     "exited": "the job's process ended",
     "interrupted": "the machine gave the job back",
     LOST: "the machine lost the job",
+    UNVERIFIED: "the job's image failed verification",
+    WITHHELD: "the machine doesn't trust the key of the job's image",
 }
 
 
@@ -185,6 +192,8 @@ class PartnerClient:
                 free_disk = (machine.disk_free_gb or 0) - staging.get(machine.id, 0)
                 if machine.disk_free_gb is not None and free_disk < query.disk_gb:
                     continue
+                if not checks_out(machine, query.image_key, must_verify=query.must_verify):
+                    continue
                 closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
                 if closes is None or closes - now < MIN_WINDOW_LEFT:
                     continue
@@ -259,6 +268,7 @@ class PartnerClient:
                     "sif_key": launch.sif_key,
                     "sif_sha256": launch.sif_sha256,
                     "sif_bytes": launch.sif_bytes,
+                    "sif_signed_by": launch.sif_signed_by,
                 },
                 launch_env=dict(launch.env),
                 created_at=now,
@@ -284,12 +294,14 @@ class PartnerClient:
             phase, why = Phase.GONE, "the window closed"
         elif assignment.running_at is not None:  # also when the agent says `starting` again
             phase = Phase.RUNNING
+        # Nothing was downloaded for a withheld one, so it says nothing about the job (`Scheduler._never_starts`).
+        begun = assignment.agent_phase if assignment.agent_phase != WITHHELD else None
         return Instance(
             id=str(assignment.id),
             label=assignment.label,
             phase=phase,
             stopping=False,
-            status=assignment.agent_phase or NOT_TAKEN_UP,
+            status=begun or NOT_TAKEN_UP,
             status_msg=why,
             machine_id=machine.name,
             ssh_host=None,
@@ -298,6 +310,7 @@ class PartnerClient:
             started_at=assignment.running_at,
             ends_at=closes,
             fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
+            unverified=assignment.agent_phase == UNVERIFIED,
         )
 
     def show_instance(self, instance_id: str) -> Instance | None:
@@ -386,6 +399,14 @@ def _disk_staging(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.U
             .group_by(PartnerAssignment.machine_id)
         ).all()
     )
+
+
+def checks_out(machine: PartnerMachine, image_key: str | None, *, must_verify: bool) -> bool:
+    """Whether `machine` would run a SIF that `image_key` signed: one that checks signatures refuses a SIF of a
+    key it doesn't trust, and with `must_verify` one that checks none gets no job (docs/compute/images.md "Signing")."""
+    if machine.image_keys:
+        return image_key in machine.image_keys
+    return not must_verify
 
 
 def _cuda_at_least(reported: str | None, wanted: float) -> bool:

@@ -10,7 +10,17 @@ import pytest
 import sqlalchemy as sa
 
 from krater.compute import image_cleanup, image_copy, image_import
-from krater.models import AuditEvent, ComputeEvent, ComputeJobState, ImageCopy, ImageImport, ProjectStatus, StorageUsage
+from krater.models import (
+    AuditEvent,
+    ComputeEvent,
+    ComputeJobState,
+    ImageCopy,
+    ImageImport,
+    PartnerAssignment,
+    PartnerMachine,
+    ProjectStatus,
+    StorageUsage,
+)
 from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.services import compute_watch
@@ -509,6 +519,16 @@ def test_a_failed_import_does_not_keep_the_file_it_once_had(db_session, project,
     row = _import(db_session, store, project)
     row.state = IMPORT_FAILED  # its file was lost, no try worked, and then the file came back
     key = row.sif_key
+    db_session.commit()
+    machine = PartnerMachine(site_code="PTN-1", machine_key="m-1", gpu_name="RTX 3090", num_gpus=1, first_seen_at=NOW,
+                             last_seen_at=NOW)  # fmt: skip
+    getting = PartnerAssignment(machine=machine, label="job", gpu_indexes=[0], disk_gb=1, launch={"sif_key": key},
+                                created_at=NOW)  # fmt: skip
+    db_session.add_all([machine, getting])
+    db_session.commit()
+    image_cleanup.delete_unused(db_session, store)
+    assert key in store.stored()  # a machine may still download it
+    getting.ended_at = NOW
     db_session.commit()
     image_cleanup.delete_unused(db_session, store)
     assert key not in store.stored()

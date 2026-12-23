@@ -12,6 +12,10 @@ scan in one of two ways:
   on, and each image again after `RESCAN_AFTER`, since new vulnerabilities become known. That never touches a running
   job.
 
+With image signing on (`krater.compute.image_signing`), a SIF that the team made is signed right after a scan that lets
+jobs run on it, in the same try (`ImageScans._sign`): the signed bytes are the scanned ones, whatever the database says
+about an earlier scan. A SIF that Krater built is signed as it is built, and never later (`image_import.build_again`).
+
 Only the import worker scans, in the `image_import` task. No row is locked and no transaction is open during a scan.
 """
 
@@ -35,18 +39,22 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.compute import image_copy, sif
+from krater.compute import image_copy, image_signing, sif
 from krater.compute.image_import import (
     MAX_ATTEMPTS,
     NO_ROOM_RETRY,
     RETRY_AFTER,
     TOOL_TIMEOUT_SECONDS,
     Blocked,
+    ImportFailed,
     ImportStopped,
+    checksum,
     require_disk,
+    require_private,
+    require_room,
     require_size,
 )
-from krater.compute.image_room import NoRoom, TooBig
+from krater.compute.image_room import NoRoom, TooBig, room_for
 from krater.compute.image_scanner import (
     PRIVATE_KEY,
     Findings,
@@ -56,7 +64,8 @@ from krater.compute.image_scanner import (
     require_config_size,
     scratch_bytes,
 )
-from krater.config import Settings
+from krater.compute.image_signing import Signer, SignFailed
+from krater.config import Settings, get_settings
 from krater.models import (
     ComputeJob,
     DefinitionBuild,
@@ -91,12 +100,12 @@ LISTED_BLOCKING, LISTED_OTHERS = 500, 50
 KERNEL_HEADERS = re.compile(r"linux-libc-dev(-.*)?|linux(-\w+)*-headers(-.*)?|kernel(-\w+)*-(headers|devel)(-.*)?")
 
 type Image = ImageCopy | ImageImport | sif.OwnSif
-#: Named by its own sha256, and not by the image it was made from.
+#: Named by its own sha256 (from before Krater signed it), and not by the image it was made from.
 _OWN = (DefinitionBuild, SifUpload)
 
 
 def digest_of(image: Image) -> str:
-    return f"sha256:{image.sif_sha256}" if isinstance(image, _OWN) else image.source_digest
+    return f"sha256:{image.team_sha256}" if isinstance(image, _OWN) else image.source_digest
 
 
 def _project_id(image: Image) -> uuid.UUID:
@@ -151,10 +160,12 @@ def judge(scan: ImageScan) -> None:
 
 
 def try_again(session: Session, image: Image) -> None:
-    """For a new job on `image`: forget the tries of a scan that never finished, as `image_import.request_row` does.
-    Nothing is written for an image that has its scan."""
+    """For a new job on `image`: forget the tries of a scan that never finished, or of a signature that is missing, as
+    `image_import.request_row` does. Nothing is written for an image that has both."""
     scan = find(session, image)
-    if scan is None or not scan.gave_up or done_at(scan, image) is not None:
+    if scan is None or not scan.gave_up:
+        return
+    if done_at(scan, image) is not None and not image_signing.missing(image, get_settings()):
         return
     session.refresh(scan, with_for_update=True)
     if scan.gave_up:
@@ -221,6 +232,8 @@ class ImageScans:
     settings: Settings
     clock: Callable[[], datetime]
     should_stop: Callable[[], bool] = lambda: False
+    #: Signs the teams' own SIFs that have no signature that counts. None: signing is off, or this worker can't.
+    signer: Signer | None = None
 
     # -- While an image is imported --------------------------------------------------------------------------------
 
@@ -261,9 +274,9 @@ class ImageScans:
     # -- What is stored already ------------------------------------------------------------------------------------
 
     def next(self, *, idle: bool, prepare: Callable[[], None] = lambda: None) -> ImageScan | None:
-        """Scan one stored image, if one needs it: the first that a job waits for, or, when the worker is `idle`, the
-        one whose last scan is the oldest. Returns its row, with `gave_up` once its last try failed."""
-        image = _next(self.session, idle=idle, now=self.clock())
+        """Scan one stored image, or sign it, if one needs it: the first that a job waits for, or, when the worker is
+        `idle`, the one whose last try is the oldest. Returns its row, with `gave_up` once its last try failed."""
+        image = _next(self.session, idle=idle, now=self.clock(), unsigned=self._unsigned)
         self.session.commit()
         if image is None:
             return None
@@ -283,7 +296,25 @@ class ImageScans:
         self.session.commit()
         try:
             findings = self._stored(image)
-        except (ImportStopped, NoRoom) as exc:  # not the image's fault
+        except Exception as exc:
+            return self._failed(scan, exc)
+        unsigned = self._unsigned(image)  # then the tries go on until it is signed
+        scan = self._record(image, findings, every_layer=not isinstance(image, ImageImport), ended=not unsigned)
+        if not unsigned:
+            return scan
+        if refusal(scan) is None:
+            try:
+                self._sign(image)
+            except Exception as exc:
+                return self._failed(scan, exc)
+        _end_tries(scan)
+        self.session.commit()
+        return scan
+
+    def _failed(self, scan: ImageScan, exc: Exception) -> ImageScan | None:
+        """Note a try that failed with `exc`. Returns what `next` does."""
+        if isinstance(exc, ImportStopped | NoRoom):  # not the image's fault
+            self.session.rollback()
             scan.attempts -= 1
             scan.next_try_at = self.clock() + NO_ROOM_RETRY
             if isinstance(exc, NoRoom):
@@ -291,16 +322,14 @@ class ImageScans:
                 scan.no_room, scan.error = True, str(exc)
             self.session.commit()
             return None
-        except Exception as exc:
-            logger.warning("krater.image_scan: %s, try %d failed (%s)", scan.id, scan.attempts, type(exc).__name__)
-            self.session.rollback()
-            scan.no_room = False
-            scan.error = str(exc) if isinstance(exc, ScanFailed | TooBig) else type(exc).__name__
-            if isinstance(exc, TooBig) or scan.attempts >= MAX_ATTEMPTS:
-                self._give_up(scan)
-            self.session.commit()
-            return scan
-        return self._record(image, findings, every_layer=not isinstance(image, ImageImport))
+        logger.warning("krater.image_scan: %s, try %d failed (%s)", scan.id, scan.attempts, type(exc).__name__)
+        self.session.rollback()
+        scan.no_room = False
+        scan.error = str(exc) if isinstance(exc, ScanFailed | TooBig | SignFailed) else type(exc).__name__
+        if isinstance(exc, TooBig) or scan.attempts >= MAX_ATTEMPTS:
+            self._give_up(scan)
+        self.session.commit()
+        return scan
 
     def _give_up(self, scan: ImageScan) -> None:
         scan.gave_up, scan.no_room, scan.next_try_at = True, False, self.clock() + FAILED_RETRY
@@ -323,9 +352,53 @@ class ImageScans:
             return self._layers(manifest, self._stored_blob(image))
         with self._folder(image.sif_bytes) as folder:
             path = os.path.join(folder, "image.sif")
-            if self._download(image.sif_key, path) != image.sif_sha256:
-                raise ScanFailed("The stored SIF isn't the file that Krater checked.")
+            self._download_sif(image, path)
             return self.scanner.scan_sif(path)
+
+    def _download_sif(self, image: ImageImport | sif.OwnSif, path: str) -> None:
+        if self._download(image.sif_key, path) != image.sif_sha256:
+            raise ScanFailed("The stored SIF isn't the file that Krater checked.")
+
+    # -- Signing ---------------------------------------------------------------------------------------------------
+
+    def _unsigned(self, image: Image) -> bool:
+        return self.signer is not None and isinstance(image, _OWN) and image_signing.missing(image, self.settings)
+
+    def _sign(self, image: sif.OwnSif) -> None:
+        """Sign the stored SIF of `image`, which was just scanned. The signed file is a new one under a key of its own,
+        since a machine may be downloading the old one, which `image_cleanup` deletes later."""
+        # Here, because they import the services, and those import this module.
+        from krater.compute import definition_build, sif_upload
+
+        was = image.sif_key
+        # The file is read again, because its scan uses it up. Both times it must have the same sha256.
+        with self._folder(image.sif_bytes, scratch=False) as folder:
+            path = os.path.join(folder, "image.sif")
+            self._download_sif(image, path)
+            self.signer.sign(path)
+            sha256, size = checksum(path)
+            if isinstance(image, DefinitionBuild):
+                key = definition_build.signed_key(image, sha256)
+            else:
+                key = sif_upload.signed_key(image, sha256)
+            require_private(self.store)
+            require_room(self.session, room_for(self.settings), size)
+            self._going()
+            self.store.upload_file(key, path)
+        if isinstance(image, DefinitionBuild):
+            definition_build.lock_project(self.session, image.definition.project_id)
+        self.session.refresh(image, with_for_update=True)
+        if not image.ready or image.sif_key != was:
+            self.session.rollback()  # it ended meanwhile: the cleanup finds the new file, which no row names
+            return
+        # `image_cleanup` takes this lock too, and before it the file belonged to no row.
+        if self.store.head(key) is None:
+            raise ImportFailed("The signed SIF isn't in the storage any more.")
+        image.unsigned_sha256 = image.team_sha256
+        image.sif_key, image.sif_sha256, image.sif_bytes = key, sha256, size
+        image.signing_key, image.signed_sha256 = self.signer.key_id, sha256
+        self.session.commit()
+        logger.info("krater.image_scan: signed %s", image)
 
     def _manifest(self, copy: ImageCopy, digest: str) -> dict:
         body = self.store.read_prefix(image_copy.blob_key(copy.project_id, digest), MAX_MANIFEST_BYTES)
@@ -345,8 +418,9 @@ class ImageScans:
                 fetch(blob, blob_path(folder, blob.digest))
             return self.scanner.scan_layers(folder, manifest)
 
-    def _record(self, image: Image, findings: Findings, *, every_layer: bool = True) -> ImageScan:
-        """Store a finished scan. One that didn't see every layer adds to the secrets that an earlier one found."""
+    def _record(self, image: Image, findings: Findings, *, every_layer: bool = True, ended: bool = True) -> ImageScan:
+        """Store a finished scan. One that didn't see every layer adds to the secrets that an earlier one found. Not
+        `ended`: the image needs more of this try."""
         scan = _row(self.session, image, now=self.clock())
         was, could_run = scan.blocked, scan.scanned_at is not None or _used(self.session, image)
         kept = [] if every_layer else [each for each in scan.secrets if each not in findings.secrets]
@@ -354,8 +428,8 @@ class ImageScans:
         scan.scanned_at, scan.scanner, scan.left_out = self.clock(), findings.scanner, findings.left_out
         if every_layer:
             scan.layers_at = scan.scanned_at
-        scan.attempts, scan.next_try_at, scan.gave_up, scan.no_room = 0, None, False, False
-        scan.error = scan.reported = None
+        if ended:
+            _end_tries(scan)
         judge(scan)
         if could_run and scan.blocked != was and (was is None or scan.blocked == BLOCKED_PRIVATE_KEY):
             scan.blocked_later_at = scan.scanned_at
@@ -364,11 +438,11 @@ class ImageScans:
         return scan
 
     @contextlib.contextmanager
-    def _folder(self, size: int) -> Iterator[str]:
-        """A folder for an image of `size` bytes and what its scan needs. A disk that fills up meanwhile is `NoRoom`
-        too."""
+    def _folder(self, size: int, *, scratch: bool = True) -> Iterator[str]:
+        """A folder for an image of `size` bytes, and with `scratch` what its scan needs. A disk that fills up meanwhile
+        is `NoRoom` too."""
         most = self.settings.compute_image_work_max_gb * 10**9
-        require_disk(size + min(scratch_bytes(size), most), self.settings)
+        require_disk(size + (min(scratch_bytes(size), most) if scratch else 0), self.settings)
         try:
             with tempfile.TemporaryDirectory(
                 prefix="krater-scan-", dir=self.settings.compute_image_work_dir or None
@@ -395,6 +469,11 @@ class ImageScans:
     def _going(self) -> None:
         if self.should_stop():
             raise ImportStopped
+
+
+def _end_tries(scan: ImageScan) -> None:
+    scan.attempts, scan.next_try_at, scan.gave_up, scan.no_room = 0, None, False, False
+    scan.error = scan.reported = None
 
 
 def _row(session: Session, image: Image, *, now: datetime) -> ImageScan:
@@ -431,17 +510,18 @@ def _used(session: Session, image: Image) -> bool:
     same = sa.or_(
         ComputeJob.image_copy.has(ImageCopy.source_digest == digest),
         ComputeJob.image_import.has(ImageImport.source_digest == digest),
-        ComputeJob.definition_build.has(DefinitionBuild.sif_sha256 == digest.removeprefix("sha256:")),
-        ComputeJob.sif_upload.has(SifUpload.sif_sha256 == digest.removeprefix("sha256:")),
+        ComputeJob.definition_build.has(DefinitionBuild.team_sha256 == digest.removeprefix("sha256:")),
+        ComputeJob.sif_upload.has(SifUpload.team_sha256 == digest.removeprefix("sha256:")),
     )
     ran = sa.exists().where(ComputeJob.project_id == _project_id(image), ComputeJob.attempts > 0, same)
     return bool(session.scalar(sa.select(ran)))
 
 
-def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
+def _next(session: Session, *, idle: bool, now: datetime, unsigned: Callable[[Image], bool]) -> Image | None:
     """Of the stored images of projects that can run jobs. A digest is looked at once, by its copy if it has one, and a
     job on any image of the digest waits for that. But a copy that nobody waits for, and whose scan failed or had no
-    room, holds up no SIF: the job's own image goes then."""
+    room, holds up no SIF: the job's own image goes then. Each `unsigned` SIF that its scan lets jobs run on is there
+    for itself: two rows may have one digest, and each has its own file to sign."""
     unfinished = ComputeJob.state.not_in(FINISHED_JOB_STATES)
     columns = (ImageScan.scanned_at, ImageScan.layers_at, ImageScan.tried_at, ImageScan.next_try_at)
     columns += (ImageScan.attempts, ImageScan.no_room)
@@ -451,6 +531,7 @@ def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
     }
     images: dict[tuple[uuid.UUID, str], Image] = {}
     waited_for: dict[tuple[uuid.UUID, str], Image] = {}
+    to_sign: list[tuple[tuple[uuid.UUID, str], Image, bool]] = []
     for model, column, ready, project_id in _MODELS:
         wanted = sa.exists().where(column == model.id, unfinished)
         for image, waits in session.execute(
@@ -463,6 +544,8 @@ def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
             images.setdefault(key, image)
             if waits:
                 waited_for.setdefault(key, image)
+            if unsigned(image):
+                to_sign.append((key, image, waits))
     # By the last try, not by the last scan: an image that can never be scanned mustn't be first each time.
     never = datetime.min.replace(tzinfo=UTC)
     waiting: list[tuple[datetime, Image]] = []
@@ -477,6 +560,12 @@ def _next(session: Session, *, idle: bool, now: datetime) -> Image | None:
             waiting.append((tried or never, goes))
         elif last is None or now - last >= RESCAN_AFTER:
             due.append((tried or last or never, image))
+    for key, image, waits in to_sign:
+        scan = scans.get(key)
+        if done_at(scan, image) is None:
+            continue  # its scan comes first
+        if (scan.next_try_at is None or scan.next_try_at <= now) and refusal(find(session, image)) is None:
+            (waiting if waits else due).append((scan.tried_at or never, image))
     if waiting:
         return min(waiting, key=lambda each: each[0])[1]
     # A try with no room did next to nothing.

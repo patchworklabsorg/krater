@@ -15,10 +15,18 @@ import sqlalchemy as sa
 from krater import providers
 from krater.compute import scheduler
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ComputeOutbid, PartnerAssignment
+from krater.models import (
+    ComputeEvent,
+    ComputeInstanceState,
+    ComputeJobState,
+    ComputeOutbid,
+    ImageImport,
+    OpsAlert,
+    PartnerAssignment,
+)
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
-from krater.providers.types import OfferQuery, Phase
+from krater.providers.types import NOT_TAKEN_UP, OfferQuery, Phase
 from krater.services import budget, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
@@ -466,3 +474,125 @@ def test_a_job_no_agent_ever_got_frees_its_gpus_at_once(db_session, member, proj
     client.destroy_instance(_instance(db_session, job).provider_instance_id)
 
     assert len(_offers(client, num_gpus=2)) == 1
+
+
+# -- Image signatures ----------------------------------------------------------------------------------------
+
+
+def test_a_machine_gets_only_a_sif_of_a_key_that_it_trusts(db_session, partner) -> None:
+    sites, clock, client = partner
+    ours, others = "a" * 64, "b" * 64
+
+    def gets(**query) -> bool:
+        return bool(_offers(client, **query))
+
+    poll(db_session, sites, NOW)  # an older agent, or one without keys
+    assert gets() and gets(image_key=ours)  # signing is off, or was just turned off
+    assert not gets(image_key=ours, must_verify=True)
+    poll(db_session, sites, NOW, image_keys=[ours])
+    assert gets(image_key=ours, must_verify=True) and gets(image_key=ours)
+    # It would refuse these, and the job would fail for it.
+    assert not gets(image_key=others, must_verify=True) and not gets(image_key=None)
+    poll(db_session, sites, NOW, image_keys=[others, ours])
+    assert gets(image_key=ours, must_verify=True) and gets(image_key=others, must_verify=True)
+    poll(db_session, sites, NOW)  # the keys were taken out of its configuration
+    assert not gets(image_key=ours, must_verify=True)
+
+
+@pytest.mark.parametrize("keys", ["a" * 64, ["a" * 63], ["A" * 64], [1], ["a" * 64] * 17])
+def test_image_keys_that_krater_cant_read_are_refused(db_session, partner, keys) -> None:
+    with pytest.raises(ValidationFailed) as refused:
+        poll(db_session, partner[0], NOW, image_keys=keys)
+    assert "image_keys" in refused.value.errors
+
+
+def test_a_machine_that_refuses_the_image_ends_the_job_and_an_admin_is_told(
+    db_session,
+    member,
+    project,
+    partner,
+    monkeypatch,  # noqa: F811
+) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    first = poll(db_session, sites, NOW + timedelta(seconds=30))
+    said = [
+        {**each, "image_unverified": True} for each in report(first, "interrupted", "the image failed verification")
+    ]
+    poll(db_session, sites, NOW + timedelta(seconds=40), jobs=said)
+    _run(db_session, client, NOW + timedelta(minutes=1))
+
+    row = _instance(db_session, job)
+    assert job.state is ComputeJobState.FAILED
+    assert job.state_reason == "Its image failed verification, so nothing of it ran. An admin has been told."
+    assert "image_unverified" in _events(db_session, job) and row.destroy_reason == scheduler.IMAGE_UNVERIFIED
+    alert = db_session.scalars(sa.select(OpsAlert).where(OpsAlert.key.contains("image_unverified"))).one()
+    assert alert.opened_at is not None and str(job.id) in str(vars(alert))
+    # No other machine gets the file.
+    poll(db_session, sites, NOW + timedelta(minutes=2), machine="m-2")
+    assert _run(db_session, client, NOW + timedelta(minutes=2)).rented == []
+
+
+def test_only_a_job_that_was_given_back_can_have_a_wrong_image(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job, row, first = _running(db_session, member, project, partner)
+    said = [{**each, "image_unverified": True} for each in report(first, "running")]
+    poll(db_session, sites, NOW + timedelta(minutes=2), jobs=said)
+    _run(db_session, client, NOW + timedelta(minutes=2))
+    assert job.state is ComputeJobState.RUNNING
+
+
+def test_a_machine_whose_keys_changed_since_the_assignment_doesnt_get_the_job(
+    db_session,
+    member,
+    project,
+    partner,  # noqa: F811
+) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    row = _instance(db_session, job)
+    assignment = _assignment(db_session, row)
+    assignment.launch = {**assignment.launch, "sif_key": "images/a.sif", "sif_sha256": "b" * 64, "sif_bytes": 4}
+    # The agent starts again with keys. It would refuse an image that nobody signed, and the job would fail for good.
+    answer = poll(db_session, sites, NOW + timedelta(seconds=30), image_keys=["a" * 64])
+    assert answer["jobs"] == [] and answer["stop"] == []
+    _run(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.QUEUED and "image_unverified" not in _events(db_session, job)
+    # No machine had it, so it isn't a start that failed, however often it happens.
+    assert row.destroy_reason == scheduler.ENDED_BY_PROVIDER and row.last_provider_status == NOT_TAKEN_UP
+
+
+@pytest.mark.parametrize("rebuilt", [False, True])
+def test_an_import_that_a_machine_refused_is_built_again(
+    db_session,
+    member,
+    project,
+    partner,
+    rebuilt,  # noqa: F811
+) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    image = ImageImport(project_id=project.id, source_digest="sha256:" + "d" * 64, source_image=job.image,
+                        state="ready", needs_sif=True, sif_key="images/a.sif", sif_sha256="b" * 64, sif_bytes=4,
+                        attempts=5, created_at=NOW, finished_at=NOW - timedelta(days=1))  # fmt: skip
+    db_session.add(image)
+    db_session.flush()
+    _instance(db_session, job).sif_sha256 = "c" * 64 if rebuilt else image.sif_sha256
+    job.image_import_id = image.id
+    db_session.flush()
+    first = poll(db_session, sites, NOW + timedelta(seconds=30))
+    said = [{**each, "image_unverified": True} for each in report(first, "interrupted")]
+    poll(db_session, sites, NOW + timedelta(seconds=40), jobs=said)
+    _run(db_session, client, NOW + timedelta(minutes=1))
+    assert job.state is ComputeJobState.FAILED
+    if rebuilt:  # the file it refused was replaced since
+        assert (image.state, image.attempts) == ("ready", 5)
+        return
+    # The refused file stays for whoever looks into it, until a new job needs the image.
+    assert (image.state, image.attempts, image.sif_key) == ("pending", 0, "images/a.sif")

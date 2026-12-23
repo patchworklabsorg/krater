@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import search_quota, sif_upload
+from krater.compute import image_signing, search_quota, sif_upload
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.config import get_settings
 from krater.db import get_session
@@ -483,6 +483,7 @@ def partner_compute_page(
             "machines": partner_usage.machines(db_session, now=now),
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
+            "signing": image_signing.accepted(get_settings()),
         },
     )
 

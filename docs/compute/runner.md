@@ -257,6 +257,8 @@ can be in some kernels only, so for a partner's machine, use a virtual machine w
 - It builds images that attack the runner: scripts and programs that Apptainer would run, and forged verdicts.
 - It sets a crash handler on the machine, and proves that a crash in a job doesn't start it.
 - It takes protections away in turn, and proves that nothing starts.
+- It gives the agent an unsigned image, a changed one, one of another key and one of an older key, and proves that only
+  the last one runs ([images.md](images.md#signing)).
 - It runs the escape test below in a sound sandbox, and with each of the hostile images.
 
 ### The escape test
