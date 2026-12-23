@@ -217,9 +217,9 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
   flags) is the provider's own launch code. Partner compute sends its agents a presigned download
   ([partner.md](partner.md#the-jobs-image)), and the runner starts it there with Apptainer
-  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). That is built, and CI tests it on a virtual machine
-  without a GPU. No real partner machine and no real GPU has run it yet. See
-  [images.md](images.md#one-image-for-every-provider).
+  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and on
+  staging a real partner machine has run a test job from a SIF on its GPUs. What is still untested there is in
+  [partner.md](partner.md#the-provider). See [images.md](images.md#one-image-for-every-provider).
 - A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
   is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it
   ([images.md](images.md#private-pulls)).

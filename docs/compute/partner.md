@@ -121,9 +121,13 @@ live site.
   blocks every private, link-local and metadata address ([runner.md](runner.md#the-network-of-a-sandboxed-job)). The
   relay refuses the site's public networks, but only those in its `blocked` list or `blocked_file`. If
   one that the runner knows of isn't there, no job starts.
-  **Built, not proven:** CI tests the relay and the sandbox on virtual machines without a GPU, and no real partner
-  machine has run them. No team's job may run on a partner machine before the escape test
-  ([runner.md](runner.md#the-escape-test)) passes there.
+  **What has run on a real machine.** CI tests the relay and the sandbox on virtual machines without a GPU. On
+  staging, real partner machines run the agent, each one passed the escape test
+  ([runner.md](runner.md#the-escape-test)) on its own hardware, and one of Patchwork's own test jobs ran from a SIF
+  on a machine's GPUs, with its internet through the relay and nothing left on the machine after it.
+  **Still untested on a real machine:** the shared folder with a real job, two jobs at the same time, a stop and a
+  resume, the relay away for some minutes, a reboot during a job, and a cancel. A machine takes no job before its own
+  escape test passes, and no team's job runs on partner compute before all of those pass.
 - **Which images need imports.** Submit refuses a job that names a Docker image while image imports are off: Krater
   must first build a SIF from it ([images.md](images.md#one-image-for-every-provider)). A job on the team's own
   definition file ([definition-files.md](definition-files.md)) needs no imports, only
@@ -470,7 +474,9 @@ the rental accrued at its stored rate.
 
 ## Turning it on
 
-No partner machine has run this yet, and no real GPU has been tested in the sandbox. Do these in order, on staging first.
+Staging has been through these steps, up to a first test job on a machine's GPUs. Production has not, and parts of
+partner compute are still untested on a real machine ([The provider](#the-provider)). Do these in order, on staging
+first.
 
 | Step | Who |
 | --- | --- |

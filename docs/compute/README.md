@@ -1,7 +1,8 @@
 # Krater Compute
 
 Krater rents Vast.ai and Lambda machines for Ganymede members itself, replacing SkyPilot, and can run their jobs on a
-partner's idle machines ([partner.md](partner.md): built, not yet proven on a real one). This branch (`claude/krater-compute`, on
+partner's idle machines ([partner.md](partner.md): running on real machines on staging, with parts of it still
+untested there). This branch (`claude/krater-compute`, on
 top of PR #1's `claude/compute-off`) is the Compute PR. Design: "Krater Compute v1: design" (a Claude Doc Adam shared).
 Its first paid round ran on staging on 2026-10-11: see [Paid checks](#paid-checks).
 
