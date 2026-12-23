@@ -3,6 +3,7 @@ and the admin page `/admin/compute/partner` with its grant report."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -294,11 +295,14 @@ def test_two_admins_who_name_a_partner_at_once_both_succeed(db_session, login_as
     assert partner_usage.names(db_session) == {"PTN-4821": "Second"}
 
 
-def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_session, caplog) -> None:
+def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_session, monkeypatch, caplog) -> None:
     _machine(db_session)
     login_as(ADMIN_SUB)
     token = get_csrf_token(client.get("/admin/compute/partner").text)
     db_session.commit()  # the failed save rolls back
+    # Alembic's `fileConfig` (run when the test database is migrated) disables loggers that already exist.
+    for name in ("krater.services.partner_usage", "krater.web.app"):
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
 
     page = client.post(  # Postgres takes no NUL in a text
         "/admin/compute/partner/PTN-4821/name", data={"name": "Example\x00Lab", "csrf_token": token}
