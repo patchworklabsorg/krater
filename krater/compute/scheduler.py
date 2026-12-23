@@ -1614,9 +1614,11 @@ class Scheduler:
             now=self.now,
         )
         self._destroy(row, IMAGE_UNVERIFIED)
-        if job.image_import is not None and sif.own(job) is None:
-            # Or each new job on it would end the same way. The refused file stays until the next one is built.
-            self._build_again(job.image_import, "A machine refused its file.")
+        image = job.image_import
+        if image is not None and sif.own(job) is None and row.sif_sha256 == image.sif_sha256:
+            # Or each new job on it would end the same way. The refused file stays until the next one is built. A late
+            # refusal of an older file says nothing about the one that was built since.
+            self._build_again(image, "A machine refused its file.")
 
     def _build_again(self, image: ImageImport, why: str) -> None:
         image_import.build_again(self.session, image, why, now=self.now, fresh_after=REBUILD_LOOP)

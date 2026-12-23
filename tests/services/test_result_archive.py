@@ -210,6 +210,25 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
     }
 
 
+def test_the_manifest_doesnt_name_an_import_that_was_signed_after_an_old_job(
+    db_session, member, approved, complete
+) -> None:
+    """Krater noted no SIF for a job from before signing, and built the import again since."""
+    sif = ImageImport(project_id=approved.id, source_digest="sha256:" + "a" * 64, source_image="ghcr.io/a/b:1",
+                      state=IMPORT_READY, needs_sif=True, sif_key="images/x.sif", sif_sha256="b" * 64, sif_bytes=4,
+                      signing_key="c" * 64, signed_sha256="b" * 64, created_at=NOW)  # fmt: skip
+    db_session.add(sif)
+    db_session.flush()
+    job = make_job(db_session, approved, member, image_import_id=sif.id)
+    project, store = complete(approved), FakeObjectStore()
+    put(store, project, f"jobs/{job.id}/outputs/model.pt")
+
+    assert run(db_session, store, project) == (1, [])
+
+    manifest = json.loads(store.read_prefix(result_archive.archive_prefix(project.id) + "manifest.json", CAP))
+    assert manifest["jobs"][0]["sif_sha256"] is None
+
+
 def test_nothing_moves_or_is_deleted_before_the_archive_is_done(db_session, member, approved, complete) -> None:
     job = make_job(db_session, approved, member)
     project = complete(approved)

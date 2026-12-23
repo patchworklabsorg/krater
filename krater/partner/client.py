@@ -61,7 +61,9 @@ AGENT_PHASES = ("starting", "running", "exited", "interrupted")
 LOST = "lost"
 #: What Krater notes when the agent gave the job back because its image failed the machine's check.
 UNVERIFIED = "unverified"
-ENDING_PHASES = ("exited", "interrupted", LOST, UNVERIFIED)
+#: What Krater notes when it gave an assignment to no agent, because the machine's image keys changed after it.
+WITHHELD = "withheld"
+ENDING_PHASES = ("exited", "interrupted", LOST, UNVERIFIED, WITHHELD)
 #: Why a job in an ending phase is gone. An agent says `interrupted` when the partner took the job back, and also when
 #: it couldn't start it (no image, or a damaged one).
 _ENDED_WHY = {
@@ -69,6 +71,7 @@ _ENDED_WHY = {
     "interrupted": "the machine gave the job back",
     LOST: "the machine lost the job",
     UNVERIFIED: "the job's image failed verification",
+    WITHHELD: "the machine doesn't trust the key of the job's image",
 }
 
 
@@ -291,12 +294,14 @@ class PartnerClient:
             phase, why = Phase.GONE, "the window closed"
         elif assignment.running_at is not None:  # also when the agent says `starting` again
             phase = Phase.RUNNING
+        # Nothing was downloaded for a withheld one, so it says nothing about the job (`Scheduler._never_starts`).
+        begun = assignment.agent_phase if assignment.agent_phase != WITHHELD else None
         return Instance(
             id=str(assignment.id),
             label=assignment.label,
             phase=phase,
             stopping=False,
-            status=assignment.agent_phase or NOT_TAKEN_UP,
+            status=begun or NOT_TAKEN_UP,
             status_msg=why,
             machine_id=machine.name,
             ssh_host=None,

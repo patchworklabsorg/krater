@@ -32,6 +32,7 @@ from krater.config import get_settings
 from krater.models import (
     ComputeJob,
     ComputeJobKind,
+    ImageImport,
     Project,
     ProjectStatus,
     ResultArchive,
@@ -279,8 +280,11 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
 
 
 def _sif_sha256(job: ComputeJob) -> str | None:
-    """For a job from before Krater noted which SIF each machine got: its SIF as the team made it, or as stored now."""
+    """For a job from before Krater noted which SIF each machine got: its SIF as the team made it, or as stored now.
+    None for an import that is signed: Krater built that file later, since it signs none without noting who got it."""
     source = sif.source(job)
+    if isinstance(source, ImageImport) and source.signed_by:
+        return None
     return source.team_sha256 if isinstance(source, OwnSifMixin) else source.sif_sha256 if source else None
 
 

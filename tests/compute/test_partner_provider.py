@@ -26,7 +26,7 @@ from krater.models import (
 )
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
-from krater.providers.types import OfferQuery, Phase
+from krater.providers.types import NOT_TAKEN_UP, OfferQuery, Phase
 from krater.services import budget, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
@@ -562,9 +562,18 @@ def test_a_machine_whose_keys_changed_since_the_assignment_doesnt_get_the_job(
     assert answer["jobs"] == [] and answer["stop"] == []
     _run(db_session, client, NOW + timedelta(minutes=1))
     assert job.state is ComputeJobState.QUEUED and "image_unverified" not in _events(db_session, job)
+    # No machine had it, so it isn't a start that failed, however often it happens.
+    assert row.destroy_reason == scheduler.ENDED_BY_PROVIDER and row.last_provider_status == NOT_TAKEN_UP
 
 
-def test_an_import_that_a_machine_refused_is_built_again(db_session, member, project, partner) -> None:  # noqa: F811
+@pytest.mark.parametrize("rebuilt", [False, True])
+def test_an_import_that_a_machine_refused_is_built_again(
+    db_session,
+    member,
+    project,
+    partner,
+    rebuilt,  # noqa: F811
+) -> None:
     sites, clock, client = partner
     poll(db_session, sites, NOW)
     job = _job(db_session, member, project)
@@ -574,11 +583,16 @@ def test_an_import_that_a_machine_refused_is_built_again(db_session, member, pro
                         attempts=5, created_at=NOW, finished_at=NOW - timedelta(days=1))  # fmt: skip
     db_session.add(image)
     db_session.flush()
+    _instance(db_session, job).sif_sha256 = "c" * 64 if rebuilt else image.sif_sha256
     job.image_import_id = image.id
+    db_session.flush()
     first = poll(db_session, sites, NOW + timedelta(seconds=30))
     said = [{**each, "image_unverified": True} for each in report(first, "interrupted")]
     poll(db_session, sites, NOW + timedelta(seconds=40), jobs=said)
     _run(db_session, client, NOW + timedelta(minutes=1))
     assert job.state is ComputeJobState.FAILED
+    if rebuilt:  # the file it refused was replaced since
+        assert (image.state, image.attempts) == ("ready", 5)
+        return
     # The refused file stays for whoever looks into it, until a new job needs the image.
     assert (image.state, image.attempts, image.sif_key) == ("pending", 0, "images/a.sif")

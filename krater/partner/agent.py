@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
-from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, UNVERIFIED, checks_out
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, UNVERIFIED, WITHHELD, checks_out
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -263,7 +263,7 @@ def poll(
             continue  # assigned while its GPUs looked free: the agent gets it once the old job is gone
         if row.agent_seen_at is None and not _would_run(machine, row):
             # The machine's keys changed since the assignment, and it would refuse the image. The job goes elsewhere.
-            row.agent_phase = "interrupted"
+            row.agent_phase = WITHHELD
             logger.info(
                 "krater.partner: %s: %s doesn't run an image of %s's key", site.code, machine.machine_key, row.label
             )
