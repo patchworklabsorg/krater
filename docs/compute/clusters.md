@@ -219,6 +219,13 @@ and a link takes only that machine's own address from it. So a machine only ever
 are sockets, some broken off. Then a job tries its own machine, the other one, loopback and a socket with the mark. All
 are closed to it, and the two jobs still reach each other.
 
+## How fast the links are
+
+Each heartbeat has the bytes per second that went over each link since the one before, by the other machine's number
+(`links`). Admins see them on the job's page: in and out for each machine, and the slowest link. It is the job's own
+traffic with the runners' copies, not the most that a link can do. Members don't see it, and it is gone when the round
+ends.
+
 ## The image in advance
 
 A replacement must first download the job's image, which can take long. So after each full pass (not one for clusters

@@ -392,8 +392,8 @@ the peak** of every figure (a GPU's power limit, the memory limit and disk size 
 | CPU: cores busy, of the cores the container may use, and seconds held back by the CPU limit | the cgroup's `cpu.stat` `usage_usec` and `throttled_usec` (v1: `cpuacct.usage`, `cpu.stat` `throttled_time`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset |
 | Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` |
 | Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
-| Disk: used and total of `/` | `statfs` |
-| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| Disk: used and total of `/` | `statfs`; in a sandbox the last count of the disk watch, of the job's disk limit |
+| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them; in a sandbox the bytes of the job's links (the relay's, and in a cluster the other machines') and of the runner's own transfers |
 | The runner's own restores and saves: bytes in and out, and the rate, by area (`inputs`, `checkpoints`, `outputs`, `workspace`, `logs`) | `transfers.go`: every storage download and upload body, counted as it is read |
 | Each GPU: name, use, memory used and total, temperature, power and power limit | below |
 

@@ -190,7 +190,13 @@ The request:
   "agent_version": "0.1.0",
   "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}],
   "clusters": ["<cluster id>"],
-  "images": ["<sha256>"]
+  "images": ["<sha256>"],
+  "use": {
+    "age_seconds": 12.3, "seconds": 60, "cpu_percent": 41.2, "cpu_peak_percent": 88, "cpu_cores": 64,
+    "mem_bytes": 1, "mem_total_bytes": 1, "disk_used_bytes": 1, "disk_total_bytes": 1,
+    "net_in_bps": 1, "net_out_bps": 1, "net_speed_bps": 125000000,
+    "gpus": [{"index": 0, "util": 97, "mem_bytes": 1, "mem_total_bytes": 1, "temp_c": 66, "power_w": 310, "power_limit_w": 350}]
+  }
 }
 ```
 
@@ -201,6 +207,8 @@ The request:
 - `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
   ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
   images that are whole on its disk.
+- `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
+  be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
@@ -373,6 +381,23 @@ runner writes to and no sandbox has. It outlives the job, so that the cluster fi
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
 and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
 ([clusters.md](clusters.md#the-image-in-advance)). Neither has a setting.
+
+### The machine's own use
+
+The agent measures the whole machine from outside the jobs: CPU, memory, the disk of its own folder, the physical network
+cards together, and each GPU it offers. It looks every 15 s in the background, so a driver that hangs delays no poll, and
+each poll has the mean of the last minute (`use`). Rates are bytes per second, and `net_speed_bps` is the speed of the
+fastest card that is up.
+
+- **Nothing of the partner's own use.** While the partner uses the machine, and outside the site's hours, the agent
+  measures nothing, sends nothing and forgets what it had. Krater drops the newest figures then, and would keep none that
+  came. It goes by the same signs as for jobs: use that the agent can't see is counted.
+- **No names.** No network card, address, host, process or user is in it.
+- **Who sees it.** Admins, on `/admin/compute/partner` and each machine's own page there, with charts of the last 24
+  hours. Krater keeps one reading per 5 minutes (`partner_machine_metrics`, `krater/compute/machine_use.py`) for as long
+  as [jobs' metrics](runner.md#machine-use-metrics). Nothing is billed, stopped or scheduled by it.
+
+An agent before 1.1.0 sends no `use`.
 
 ### Shared files
 
