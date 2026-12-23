@@ -47,10 +47,10 @@ def names(session: Session, scans: list[ImageScan]) -> dict[uuid.UUID, str]:
     named = sa.union_all(
         sa.select(ImageImport.project_id, ImageImport.source_digest.label("digest"), ImageImport.source_image),
         sa.select(ImageCopy.project_id, ImageCopy.source_digest, ImageCopy.source_image),
-        sa.select(SifUpload.project_id, sha256 + SifUpload.sif_sha256, "Uploaded SIF " + SifUpload.name),
+        sa.select(SifUpload.project_id, sha256 + SifUpload.team_sha256, "Uploaded SIF " + SifUpload.name),
         sa.select(
             DefinitionFile.project_id,
-            sha256 + DefinitionBuild.sif_sha256,
+            sha256 + DefinitionBuild.team_sha256,
             sa.literal("Definition file version ") + sa.cast(DefinitionFile.version, sa.String),
         ).join(DefinitionFile, DefinitionFile.id == DefinitionBuild.definition_id),
     ).subquery()

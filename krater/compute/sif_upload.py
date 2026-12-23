@@ -165,7 +165,13 @@ def folder(upload: SifUpload) -> str:
 
 
 def key_for(upload: SifUpload) -> str:
-    return f"{folder(upload)}image.sif"
+    """Where its file is: what the member sent, or once Krater signed it, the signed file."""
+    return signed_key(upload, upload.sif_sha256) if upload.signed_by is not None else f"{folder(upload)}image.sif"
+
+
+def signed_key(upload: SifUpload, sha256: str) -> str:
+    """Where the file goes that Krater signed, whose sha256 is `sha256`."""
+    return f"{folder(upload)}{sha256}.sif"
 
 
 @dataclass(frozen=True)
@@ -405,7 +411,14 @@ def _problem(upload: SifUpload, stored: sif.Stored, read: Callable[[int, int], b
     except ScanFailed as exc:
         return str(exc)
     # The header says amd64, but it is this one that Apptainer runs.
-    return None if layout.arch == sif.AMD64 else "The SIF isn't for amd64, which Krater's machines are."
+    if layout.arch != sif.AMD64:
+        return "The SIF isn't for amd64, which Krater's machines are."
+    if layout.loose and get_settings().compute_image_signing_keys:
+        return (
+            "The SIF has a part that belongs to no group (`apptainer sif list` shows it), so Krater can't sign the "
+            "file. Make it with `apptainer build`, or add the part with `--groupid 1`."
+        )
+    return None
 
 
 __all__ = [

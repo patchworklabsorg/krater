@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from krater import signing_keys
+
 #: Sentinel used as the default `secret_key`. Production must override it (and, either way, production
 #: requires at least `MIN_SECRET_KEY_LENGTH` characters -- see `_validate_production_safety`).
 DEFAULT_SECRET_KEY = "insecure-dev-secret-change-me"
@@ -108,6 +110,12 @@ class Settings(BaseSettings):
     # vulnerability (krater.compute.image_scan). Needs image imports: without them Krater never holds the image. The
     # worker that runs the `images` queue needs trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
     compute_image_scans: bool = False
+    # Sign every SIF once its scan passed, and start no job on one that isn't signed (krater.compute.image_signing,
+    # docs/compute/images.md "Signing"). The public keys, each on one line, first the one that signs now and then older
+    # ones whose SIFs still count. The same for the portal and every worker. Needs image scans. Empty: no signing.
+    compute_image_signing_keys: Annotated[list[str], NoDecode] = []
+    # The file with the private key of the first of them. Only the import worker has it.
+    compute_image_signing_key_file: str = ""
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.
@@ -340,7 +348,9 @@ class Settings(BaseSettings):
         """Whether Krater Compute runs, with any provider."""
         return bool(self.compute_provider_names)
 
-    @field_validator("compute_providers", "lambda_regions", "slack_extra_member_ids", mode="before")
+    @field_validator(
+        "compute_providers", "compute_image_signing_keys", "lambda_regions", "slack_extra_member_ids", mode="before"
+    )
     @classmethod
     def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
@@ -359,6 +369,18 @@ class Settings(BaseSettings):
         if len(set(names)) != len(names):
             raise ValueError("KRATER_COMPUTE_PROVIDERS names a provider twice")
         return names
+
+    @field_validator("compute_image_signing_keys")
+    @classmethod
+    def _signing_keys_are_public_keys(cls, value: list[str]) -> list[str]:
+        for number, text in enumerate(value, 1):
+            try:
+                signing_keys.parse(text)
+            except ValueError as exc:
+                raise ValueError(f"KRATER_COMPUTE_IMAGE_SIGNING_KEYS: key {number}: {exc}") from None
+        if len(value) > signing_keys.MAX_KEYS or len(set(value)) != len(value):
+            raise ValueError(f"KRATER_COMPUTE_IMAGE_SIGNING_KEYS has at most {signing_keys.MAX_KEYS} keys, none twice")
+        return value
 
     @field_validator("slack_extra_member_ids")
     @classmethod
@@ -389,6 +411,8 @@ class Settings(BaseSettings):
             raise ValueError("KRATER_COMPUTE_IMAGE_IMPORTS needs KRATER_COMPUTE_PIN_IMAGE_DIGEST=true")
         if self.compute_image_scans and not self.compute_image_imports:
             raise ValueError("KRATER_COMPUTE_IMAGE_SCANS needs KRATER_COMPUTE_IMAGE_IMPORTS=true")
+        if self.compute_image_signing_keys and not self.compute_image_scans:
+            raise ValueError("KRATER_COMPUTE_IMAGE_SIGNING_KEYS needs KRATER_COMPUTE_IMAGE_SCANS=true")
         return self
 
     @model_validator(mode="after")

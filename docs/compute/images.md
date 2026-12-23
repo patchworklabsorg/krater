@@ -107,7 +107,7 @@ SIFs, step by step:
   3. `apptainer build --arch amd64 <work>/image.sif docker://<image>@<digest>`, without a login and with none of the
      worker's environment but its path and proxy settings. `--arch amd64` builds for Krater's machines whatever the
      build host is.
-  4. Uploads the SIF as `images/<prefix>/<digest hex>/<sha256 of the SIF>.sif`, and records its key, its size and
+  4. Signs it, with [signing](#signing) on, and uploads it as `images/<prefix>/<digest hex>/<sha256 of the SIF>.sif`, and records its key, its size and
      the sha256 of exactly the stored file (`sif_key`, `sif_bytes`, `sif_sha256`). `images/` is outside `projects/`, so
      the cleanup of abandoned job uploads never touches it.
 
@@ -466,6 +466,132 @@ once during its scan, and an image for a SIF is downloaded twice: for the scan, 
 and one of them is the image that the job form suggests. Decide first whether a vulnerability with a fix blocks or only
 warns (`image_scan.blocks`).
 
+### Signing
+
+With `KRATER_COMPUTE_IMAGE_SIGNING_KEYS` set (empty by default, and only with scans on), Krater signs every SIF, and no
+job starts on one without a signature that counts (issue #146). A partner machine checks the signature before it starts
+anything. `krater.compute.image_signing` signs, and `runner/imageverify.go` checks.
+
+**What it adds.** A machine always compared the file with the sha256 in Krater's answer. But whoever can change Krater's
+storage and its database can change both. The keys that a machine trusts are in its own configuration, and Krater never
+sends one. So a machine runs only a file that Krater's import worker signed.
+
+- **The key** is one Ed25519 key pair. The private key is a PEM file that only the import worker can read. `apptainer
+  sign` gets its path, never the key, and nothing logs what `apptainer` prints while it signs. The public key is one line
+  of text. The key's id is the sha256 of its DER form. A plain key needs no key server, certificate or expiry date, so a
+  machine checks a SIF without the internet.
+- **An import** is scanned, built, signed and only then hashed and stored. `sif_sha256` is that of the signed file, and
+  an unsigned one is never in the storage.
+- **A SIF that the team made** (an upload, or a build of its definition file) is signed right after a scan that lets
+  jobs run on it. The worker reads the file again, compares its sha256 with the scanned one, signs it, and stores it as a
+  new file. Then the row points to that file, and the hourly cleanup deletes the unsigned one when no machine is still
+  downloading it. The team keeps seeing the sha256 of its own file (`team_sha256`). The job's page shows both.
+  Signatures of others in the file are removed, because `apptainer verify` wants all of them to be from the one key that
+  it gets. Their team can check them in its own copy.
+- **A blocked SIF** gets no signature until its scan blocks it no longer.
+- **When signing fails,** the try counts like a failed scan: five tries, then the `image_import` alert, and the jobs on
+  the SIF fail with "Krater couldn't sign its image". A worker without the right key builds and signs no SIF, and the
+  alert opens. Copies for Vast and Lambda go on: a copy isn't a SIF, and has no signature.
+
+**On the machine.** After the download the agent compares the size and the sha256, and then runs `apptainer verify` with
+each key of its configuration (`image_keys`, [partner.md](partner.md#the-machine-agent)) until one fits. Every part of
+the file must have a signature of that key. The runner compares the same file with the same sha256 again right before the
+start. If no key fits, or the file isn't the one that Krater named, nothing of it runs, and the agent says so. The job
+fails with "Its image failed verification, so nothing of it ran. An admin has been told.", and the alert "A machine
+refused a job's image" opens. If the check itself can't be done, for example on a bad disk, the job goes to another machine.
+
+**What signing doesn't cover.**
+
+- A signature says that Krater's import worker made or scanned the file, and not for which project. Somebody who can
+  write to the database and the storage could give one project's job another signed SIF, or put a file of theirs through
+  the normal scan.
+- The import worker runs `apptainer` and Trivy on images that anybody made. Who takes over that process can sign with
+  its key. The container's limits ([Running the imports](#running-the-imports)) are what protects it.
+- Some fields of a SIF's header, such as its time stamps, are in no signature. The sha256 covers them.
+
+#### Turning signing on
+
+The settings are the same for the portal and all workers, except the key's file. Do it on staging first.
+
+1. Update the agent on every partner machine ([partner.md](partner.md#daily-work)). An agent before 1.1.0 refuses to
+   start with `image_keys` in its configuration.
+2. Make the key on a computer that you trust, and not on a server:
+
+   ```bash
+   umask 077
+   uv run python -m krater.compute.image_signing new image-signing-key.pem
+   ```
+
+   It prints the public key and the key's id. Put the file in the secret store (agenix) and delete the copy. Keep a
+   backup there: without it you must rotate.
+3. Give the file to the import worker only, as `KRATER_COMPUTE_IMAGE_SIGNING_KEY_FILE`, readable by its user (uid 999).
+   With Compose, set `KRATER_IMAGE_SIGNING_KEY_PATH` to its path on the host.
+4. Put the public key in `image_keys` on each partner machine: run the setup script again with the new configuration
+   (`--config`), compare the key id that it shows with the one from step 2, and restart the service. From now on that
+   machine takes only signed images: with signing still off it gets no jobs.
+5. Set `KRATER_COMPUTE_IMAGE_SIGNING_KEYS` to the public key for the portal and every worker, and restart them. Start
+   the import worker first.
+6. `docker compose exec import-worker python -m krater.compute.check_imports` signs a small SIF and checks it.
+   `/admin/compute/partner` shows "No image key" at each machine that gets no jobs.
+
+Steps 4 and 5 can go in either order. In between, jobs for partner machines wait, and none fails.
+
+**SIFs that are stored already** get their signature when a job needs them. An import is built again from its image, not
+signed as it is: only the database says that Krater built the stored file. If the image is gone from its registry, the
+job fails. An upload or a definition build is scanned again and signed. When nothing waits, the worker does one of them
+an hour.
+
+**Lambda** runs containers and no SIFs, so it checks no signature. A new provider with `runs_sif` must verify before it
+may run signed images (`OfferQuery.must_verify`, [providers.md](providers.md)).
+
+**To turn signing off,** remove `KRATER_COMPUTE_IMAGE_SIGNING_KEYS`, and `image_keys` on the machines. A machine that
+still has keys gets jobs only on SIFs that were signed with one of them.
+
+#### Changing the key
+
+The first key in `KRATER_COMPUTE_IMAGE_SIGNING_KEYS` signs. The others are older keys, whose SIFs still count. Krater and
+a machine take 16 keys at most.
+
+1. Make the new key (step 2 above).
+2. Add its public key to `image_keys` on every partner machine, **beside** the old one, and restart the agents.
+3. Put the new private key in the import worker's file, and set `KRATER_COMPUTE_IMAGE_SIGNING_KEYS=<new>,<old>`
+   everywhere. New SIFs get the new key's signature. The stored ones keep theirs, and still run.
+4. Delete the old private key. Keep the old public key in the settings and on the machines while SIFs that it signed are
+   in use, and keep it published for archived SIFs.
+
+**If somebody else may have the old private key,** do steps 1 to 3, but leave the old key out of `image_keys` and of the
+setting. Jobs then wait while Krater builds the imports again, and scans the teams' SIFs again and signs them with the
+new key. Say in the record of keys from which date the old key's signatures prove nothing.
+
+#### Checking an archived SIF
+
+`https://<Krater's address>/image-signing-keys` shows the public keys with their ids, without a login. Whoever archives
+SIFs keeps those keys with them. To check one, with Apptainer 1.6 or later and no internet:
+
+```bash
+# image-key.pem holds one block of that page, from its BEGIN line to its END line
+apptainer verify --key image-key.pem image.sif     # "Verified signature(s)", exit code 0
+sha256sum image.sif                                # the "signed file sha256" on the job's page
+```
+
+For a SIF from before a rotation, use the block of the older key. `/admin/images` shows which key signed an import.
+
+#### When a machine refuses an image
+
+A signed file that doesn't verify isn't a normal fault. Look at the alert's job, and then:
+
+1. If the machine's `image_keys` changed a moment ago, or it has other keys than Krater, compare the ids on
+   `/admin/compute/partner`. Krater gives a machine only SIFs of keys that it reported.
+2. Else take the file in the storage for changed. Compare its sha256 with `sif_sha256`, and keep a copy. Look at who
+   could write to the bucket and to the database.
+3. End the import (`Try again` builds it again) or have the team upload its SIF again.
+
+**Proof** on 2026-12-23, with Apptainer 1.6.1 in containers without a network, on an arm64 Mac: the import worker's own
+image signed SIFs with a current, an older and a foreign key. The agent's check, as an account without rights and with
+both the current and the older key, passed the first two. Without the older key it refused the second. It always refused
+the foreign one, an unsigned one, and one with a changed byte. The CI job `sandbox` does the same through the whole agent with its sandbox, and sees that no
+command starts (`TestSandboxRunsOnlyImagesOfATrustedKey`).
+
 ### Deleting images
 
 A project's SIFs and copies are deleted with its other compute files, on the date it got when it finished
@@ -487,7 +613,7 @@ message tells the team, and the audit event counts them (`image_objects`, `image
   ([definition-files.md](definition-files.md), "Deletion").
 - **Uploaded SIFs** follow the same rules, and their team can delete one ([sif-uploads.md](sif-uploads.md#deletion)).
 - **Leftovers.** Every hour, with imports on or off, the worker also deletes each stored SIF that its import doesn't
-  point to and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
+  point to, unless a machine still gets it, and each layer that no ready copy of the project uses, and aborts each unfinished upload of one: a try stored
   it and then failed, or its worker was killed. It leaves an import that is still waiting alone, and all layers of a
   project with a copy that is still waiting, since a try may be storing files at that moment.
 
@@ -520,7 +646,7 @@ off first:
 
 ### Not built yet (#132 follow-ups)
 
-Signing, archiving SIFs to Stash, and Patchwork's base images.
+Archiving SIFs to Stash, and Patchwork's base images.
 
 ## A team's own definition file
 

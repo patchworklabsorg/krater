@@ -38,6 +38,9 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     #: Whether the partner lets Krater use it now. False takes back every job on it.
     available: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=True)
     agent_version: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    #: The ids of the keys (`krater.signing_keys.key_id`) that the machine checks each image's signature against. None:
+    #: it checks no signature.
+    image_keys: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     first_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
 
@@ -68,7 +71,8 @@ class PartnerAssignment(UUIDPrimaryKeyMixin, Base):
     launch_env: Mapped[dict[str, str] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     delivered_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    #: What the agent last said: `starting`, `running`, `exited` or `interrupted`.
+    #: What the agent last said: `starting`, `running`, `exited` or `interrupted`. Or what Krater made of it
+    #: (`krater.partner.client.LOST`, `UNVERIFIED`).
     agent_phase: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
     agent_detail: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
     agent_seen_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

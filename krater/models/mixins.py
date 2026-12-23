@@ -7,6 +7,7 @@ from datetime import datetime
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 
@@ -33,3 +34,27 @@ class TimestampMixin(CreatedAtMixin):
         server_default=sa.func.now(),
         onupdate=sa.func.now(),
     )
+
+
+class SignedSifMixin:
+    """A row with the `sif_sha256` of a stored SIF that Krater may sign (`krater.compute.image_signing`)."""
+
+    #: The id of the key (`krater.signing_keys.key_id`) that the stored file is signed with. None: it isn't signed.
+    signed_by: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+
+
+class OwnSifMixin(SignedSifMixin):
+    """The same for a SIF that its team made. Signing changes the file, and so its sha256."""
+
+    #: The sha256 that the file had before Krater first signed it.
+    unsigned_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+
+    @hybrid_property
+    def team_sha256(self) -> str | None:
+        """The sha256 that the team knows the file by, and that its scan has. `sif_sha256` is that of the stored one."""
+        return self.unsigned_sha256 or self.sif_sha256
+
+    @team_sha256.inplace.expression
+    @classmethod
+    def _team_sha256(cls) -> sa.ColumnElement[str | None]:
+        return sa.func.coalesce(cls.unsigned_sha256, cls.sif_sha256)

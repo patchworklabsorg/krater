@@ -32,7 +32,10 @@ but doesn't move to another. The files stay, count in the quota, and can still b
    text beside it, or doesn't have the sha256 that the client sent. The reason is on the project's page.
 4. A job of the same project names the upload, by its id, or by its name if only one ready upload has it.
 5. The job waits for the first scan ([images.md](images.md#scanning)), and fails if the scan blocks the file. Then the
-   runner gets the file by the same route as every other SIF, with its sha256.
+   runner gets the file by the same route as every other SIF, with its sha256. With signing on, Krater signs the file
+   after that scan and stores the signed one in its place, which has another sha256
+   ([images.md](images.md#signing)). Then an upload with a part that belongs to no group fails, since no signature would
+   cover it.
 
 | Limit | Value |
 | --- | --- |

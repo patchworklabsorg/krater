@@ -13,7 +13,7 @@ import pytest
 import yaml
 from procrastinate.testing import InMemoryConnector
 
-from krater.compute import egress_guard, image_import
+from krater.compute import egress_guard, image_import, image_signing
 from krater.config import get_settings
 from krater.models.image_import import IMPORT_FAILED, IMPORT_READY
 from krater.services import ops_alerts
@@ -207,6 +207,31 @@ def test_a_run_that_finds_the_work_folder_in_use_does_nothing(monkeypatch, run_n
         assert (tmp_path / "krater-sif-running").exists()
     run_next.assert_not_called()
     assert "still using" in report.call_args.args[1]
+
+
+def test_a_worker_without_its_signing_key_builds_no_sif_and_copies_go_on(monkeypatch, run_next, tmp_path) -> None:
+    key = tmp_path / "key.pem"
+    public = image_signing.new_key(str(key))
+    monkeypatch.setattr(get_settings(), "compute_image_signing_keys", [public])
+    with (
+        patch("krater.worker.app.compute_image_copy.run_next", return_value=None) as copy,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        worker_app.image_import(CONTEXT, 0)
+        run_next.assert_not_called()
+        copy.assert_called_once()
+        name, message = report.call_args.args
+        assert name == "image_import" and "KRATER_COMPUTE_IMAGE_SIGNING_KEY_FILE" in message
+
+        monkeypatch.setattr(get_settings(), "compute_image_signing_key_file", str(key))
+        worker_app.image_import(CONTEXT, 0)
+    assert run_next.call_args.kwargs["signer"].public == public and report.call_count == 1
+
+
+def test_only_the_import_worker_gets_the_signing_key() -> None:
+    services = yaml.safe_load((Path(__file__).parents[2] / "docker-compose.yml").read_text())["services"]
+    has = {name for name, each in services.items() if "SIGNING_KEY_PATH" in yaml.safe_dump(each)}
+    assert has == {"import-worker"}
 
 
 def _run_worker(update_heartbeat, stop_after: float | None = None) -> tuple[ImportWorker, list]:

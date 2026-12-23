@@ -321,7 +321,17 @@ def test_a_built_version_runs_as_a_job_and_again(
     assert response.status_code == 303, response.text
     job = db_session.scalar(sa.select(ComputeJob))
     assert job.definition_build_id == build.id
-    assert build.sif_sha256 in client.get(f"/projects/{project.id}/compute/{job.id}").text
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert build.sif_sha256 in page and "signed file sha256" not in page
+    built, build.unsigned_sha256, build.sif_sha256, build.signed_by = (
+        build.sif_sha256,
+        build.sif_sha256,
+        "7" * 64,
+        "8" * 64,
+    )
+    db_session.flush()
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert built in page and "7" * 64 in page and "signed file sha256" in page
     again = client.get(f"{new}?from={job.id}").text
     assert re.search(rf'value="{definition.id}" selected', again)
 

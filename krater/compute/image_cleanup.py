@@ -8,7 +8,8 @@ upload that the team deleted, and a try that stored a file, or a part of it, and
 
 A ready image must never lack its files: a machine would be rented for it. So the database always goes first. `release`
 ends a finished project's images, `release_builds` the builds that nobody can run, and each is committed. Only then
-does `delete_unused` delete the files that no ready image uses, which is also how leftovers go. A stop in between leaves
+does `delete_unused` delete the files that no ready image uses, and that no machine is still getting (`_on_the_way`),
+which is also how leftovers go. A stop in between leaves
 files that the next run finds, never a ready image without its file.
 """
 
@@ -27,7 +28,15 @@ from sqlalchemy.orm import Session
 
 from krater.compute import definition_build, image_copy, sif_upload
 from krater.compute.image_import import IMAGES_PREFIX, project_prefix, sif_folder
-from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport, SifUpload
+from krater.models import (
+    ComputeJob,
+    DefinitionBuild,
+    DefinitionFile,
+    ImageCopy,
+    ImageImport,
+    PartnerAssignment,
+    SifUpload,
+)
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.definition_file import BUILD_FAILED, BUILD_READY, DEFINITION_REVOKED
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING
@@ -221,6 +230,7 @@ def delete_unused(session: Session, store: ObjectStore, *, project_id: uuid.UUID
         failed = False
         try:
             if keep is not None:
+                keep |= _on_the_way(session)
                 for item in found[folder].files:
                     if item.key not in keep:
                         store.delete(item.key)
@@ -306,6 +316,13 @@ def _keep_upload(session: Session, upload_id: uuid.UUID) -> set[str] | None:
     if upload.state in OPEN_SIF_STATES:
         return None
     return {upload.sif_key} if upload.ready else set()
+
+
+def _on_the_way(session: Session) -> set[str]:
+    """The SIFs that a machine may still download. Once Krater signs a stored SIF, no image names the unsigned file any
+    more (`image_scan.ImageScans._sign`), and a job that started before still needs it."""
+    key = PartnerAssignment.launch["sif_key"].astext
+    return set(session.scalars(sa.select(key).where(PartnerAssignment.ended_at.is_(None), key.is_not(None))))
 
 
 def _folder(key: str) -> str:

@@ -77,6 +77,7 @@
             {% if row.ready %}
               <dt>SIF size</dt><dd>{{ row.sif_bytes | filesize }}</dd>
               <dt>SIF sha256</dt><dd><code class="break">{{ row.sif_sha256 }}</code></dd>
+              {% if row.signed_by %}<dt>Signed with key</dt><dd><code class="break">{{ row.signed_by }}</code></dd>{% endif %}
             {% endif %}
             <dt>Asked for</dt><dd>{{ row.created_at | when }}</dd>
             {% if row.finished_at %}<dt>Ended</dt><dd>{{ row.finished_at | when }}</dd>{% endif %}

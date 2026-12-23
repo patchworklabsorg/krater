@@ -185,7 +185,8 @@ The request:
   "cuda": "12.4",
   "disk_free_gb": 380,
   "available": true,
-  "agent_version": "0.1.0",
+  "agent_version": "1.1.0",
+  "image_keys": ["<key id>"],
   "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}]
 }
 ```
@@ -194,11 +195,17 @@ The request:
 - Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
   its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
+- `image_keys` has the ids of the keys that the machine checks each image with ([images.md](images.md#signing)). Leave it
+  out when it checks none. With keys, the machine gets only jobs whose image has a signature of one of them. Without
+  keys, it gets no jobs while Krater signs its images. That is so for an older agent too.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
   it back, or the agent couldn't start it).
   The last two are final: Krater ignores a later `starting` or `running` for the same job.
+- A job with `"image_unverified": true` beside the phase `interrupted` didn't start because its image isn't the one that
+  Krater named, or has no signature of a key that the machine trusts. Krater fails that job, gives it to no other
+  machine, and opens an admin alert.
 - Report a job until all its processes are gone, also after `stop` and after `exited`: its GPUs stay held until the
   first poll without it. An agent that stops reporting a job too soon lets another job start on the same GPUs.
 - When two polls in a row leave out a job that the agent has reported, 60 seconds or more after its last report, Krater
@@ -238,6 +245,7 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 
 - `sha256` and `bytes` describe exactly the stored file. The agent checks both before every run, also for a file it
   already has, and may keep files between jobs by their `sha256`.
+- With `image_keys` in the machine's configuration, the agent then checks the file's signature with `apptainer verify`.
 - `url` is a presigned link that reads this one file. Krater makes a new one for each answer until the agent reports
   the job `running` or the job's runner reports to Krater, and then sends `null`. It works for 5 minutes
   (`url_expires_at`). A download that has started goes on after that; one that broke off continues with the link from
@@ -332,6 +340,7 @@ no job needs until all of that is free.
 | `reserve_memory_gb`, `reserve_cpus`, `reserve_disk_gb` | 8, 1, 20 | left for the machine itself. Jobs share the rest by their number of GPUs |
 | `processes_per_gpu` | 4096 | the most processes of a job, for each of its GPUs |
 | `image_cache_gb` | 100 | images kept between jobs. Those that were not used for the longest time go first |
+| `image_keys` | none | the public keys that Patchwork signs images with, each on one line, from Krater's operator ([images.md](images.md#signing)). With one or more, no image runs without a signature of one of them. Without, the machine gets no jobs once Krater signs its images. An agent before 1.1.0 doesn't know the field |
 | `pause_when_in_use` | false | see above |
 | `shared_gb` | 0 | how much each project may keep on the machine between its jobs, see below. 0: nothing |
 | `shared_keep_days` | 14 | after so many days without a job, a project's files go |
@@ -391,7 +400,7 @@ At the end it shows:
 - the networks that the machine has routes to. Compare them with the site's networks, and add those that are missing to
   `site_networks`, with the public address that the internet sees. Give the public ones to the relay's operator, in
   private: they must be in the relay's `blocked_file` before the machine takes a job;
-- the GPUs that the agent found;
+- the GPUs that the agent found, and the ids of the `image_keys`. Compare them with those that Krater's operator gave you;
 - the machine's public keys for the relay. Send them to the relay's operator. The private keys stay on the machine.
 
 It doesn't start the service. When the relay knows the keys:

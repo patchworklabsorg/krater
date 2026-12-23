@@ -49,6 +49,7 @@ from krater.compute import (
     image_copy,
     image_import,
     image_scan,
+    image_signing,
     launch,
     market,
     offers,
@@ -155,6 +156,10 @@ MAX_HOST_FAILURES = 3
 #: the box. Images are pulled anonymously (docs/guides/compute-jobs.md), so the registry's answer is the same on every
 #: machine: the job fails at once, and the machine isn't counted against its host.
 IMAGE_PULL_FAILED = "image couldn't be pulled"
+#: `destroy_reason` of a machine that refused the job's SIF, whose signature or checksum is wrong
+#: (`Instance.unverified`). The file in Krater's storage is not the one that Krater stored, and every machine would get
+#: the same one: the job fails at once, and an admin is told.
+IMAGE_UNVERIFIED = "image failed verification"
 #: What Docker says when a registry refuses an image, rather than failing to reach it: the image or tag doesn't exist,
 #: is private, or isn't a valid name. Once an earlier machine of the job ran the image, a refusal is taken for a
 #: registry's passing fault (a token service failing for a moment answers `unauthorized`), and the machine goes the
@@ -1159,6 +1164,9 @@ class Scheduler:
             now=self.now,
             instance=row,
         )
+        if seen.unverified and self._still_active(job):
+            self._fail_unverified(row, job)
+            return
         if self._never_starts(row, job, seen.status_msg or "the machine ended"):
             return
         if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
@@ -1585,6 +1593,25 @@ class Scheduler:
             now=self.now,
         )
         self._destroy(row, IMAGE_PULL_FAILED)
+
+    def _fail_unverified(self, row: ComputeInstance, job: ComputeJob) -> None:
+        """The machine started nothing, because the SIF it got isn't one that Krater signed, or isn't the one it named
+        (IMAGE_UNVERIFIED)."""
+        from krater.services import ops_alerts  # which imports this package
+
+        reason = "Its image failed verification, so nothing of it ran. An admin has been told."
+        # Finished first: if the destroy isn't confirmed, the next pass retries it for the finished job.
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "image_unverified", reason, now=self.now, instance=row)
+        ops_alerts.record_failure(
+            self.session,
+            "image_unverified",
+            f"Job {job.id}, instance {row.provider_instance_id}: the SIF has no signature of a key that the machine "
+            "trusts, or it changed after Krater stored it. Somebody may have changed the storage or the database: "
+            'docs/compute/images.md "When a machine refuses an image".',
+            now=self.now,
+        )
+        self._destroy(row, IMAGE_UNVERIFIED)
 
     def _give_up_on_host(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The machine was rented but its container never ran: the host's fault (a pull of the same image works
@@ -2706,22 +2733,34 @@ class Scheduler:
 
     def _scan_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
         """Whether the scan of `job`'s image (`krater.compute.image_scan`) lets it start on no machine: a job on a
-        blocked image fails, and one whose image isn't scanned yet waits. Asked for every new machine, so a job that
-        lost its machine doesn't get another once a later scan blocked its image. `lock` as in `_own_sif_refused`."""
+        blocked image fails, and one whose image isn't scanned yet, or not signed (`image_signing.missing`), waits.
+        Asked for every new machine, so a job that lost its machine doesn't get another once a later scan blocked its
+        image. `lock` as in `_own_sif_refused`."""
         image = image_scan.image_of(job)
         if not self.settings.compute_image_scans or image is None:
             return False
+        if isinstance(image, ImageImport) and image_signing.missing(image, self.settings):
+            # From before signing was on, or of a key that doesn't count any more. The stored file isn't signed as it
+            # is: only the database says that Krater built it.
+            job.state_reason = "Waiting: Krater is building its image again, to sign it."
+            job.held_since = job.held_since or self.now
+            image_import.build_again(self.session, image, "It has no signature that counts.", now=self.now)
+            return True
         if lock:
             self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         scan = image_scan.find(self.session, image, lock=lock)
         reason, kind = image_scan.refusal(scan) if scan is not None else None, "image_blocked"
-        if reason is None and image_scan.done_at(scan, image) is not None:
+        scanned = image_scan.done_at(scan, image) is not None
+        if reason is None and scanned and not image_signing.missing(image, self.settings):
             return False
+        doing = "sign" if scanned else "scan"
         if reason is None and scan is not None and scan.gave_up:
-            reason, kind = "Krater couldn't scan its image. An admin has been told.", "image_scan_failed"
+            reason, kind = f"Krater couldn't {doing} its image. An admin has been told.", f"image_{doing}_failed"
         if reason is None:
             if scan is not None and scan.no_room:
-                waits_for = "Krater's import worker has no disk room to scan its image. An admin has been told."
+                waits_for = f"Krater's import worker has no disk room to {doing} its image. An admin has been told."
+            elif scanned:
+                waits_for = "Krater is signing its image."
             else:
                 waits_for = "Krater is scanning its image for secrets and known vulnerabilities."
             job.state_reason = f"Waiting: {waits_for}"
@@ -2847,6 +2886,7 @@ class Scheduler:
         """Vast's offers for `job`'s shape under `limit`, and the key its searches are paced by. Each query is sent at
         most once a pass, and only when the pacer says it's due; `None` when it wasn't searched (paced, or Vast's
         daily search quota is used up, which the job's reason then says)."""
+        source = sif.source(job)
         query = offers.shape_query(
             rental_type=rental_type,
             gpu_names=tuple(job.gpu_names),
@@ -2862,6 +2902,8 @@ class Scheduler:
             multiplier_bp=self.provider_settings.price_multiplier_bp,
             min_cpu_cores=job.cpu_cores,
             min_memory_gb=job.memory_gb,
+            image_key=source.signed_by if source is not None else None,
+            must_verify=source is not None and bool(self.settings.compute_image_signing_keys),
         )
         key = query.cache_key()
         # The price is part of what's paced: an escalated job (a higher limit) searches at once.

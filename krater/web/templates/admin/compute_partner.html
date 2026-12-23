@@ -91,7 +91,7 @@
               <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
               <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--warn">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
               <td class="num">{{ line.jobs }}</td>
-              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if signing and not signing.intersection(machine.image_keys) %}<div><span class="badge badge--warn">No image key</span> <span class="muted">gets no jobs: it doesn't trust a key that Krater signs images with</span></div>{% elif not signing and machine.image_keys %}<div><span class="badge badge--warn">Wants signed images</span> <span class="muted">and signing is off</span></div>{% endif %}</td>
               <td>{{ machine.last_seen_at | when }}</td>
             </tr>
           {% endfor %}

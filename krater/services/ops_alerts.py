@@ -144,6 +144,8 @@ FAILURE_RULES = {
     "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
+    # One is enough: somebody may have changed a stored image (`Scheduler._fail_unverified`).
+    "image_unverified": FailureRule("A machine refused a job's image: it isn't Krater's", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
     # Never for a file that is no good: its team sees that. The task runs each minute.
     "sif_upload": FailureRule("Checking the SIFs that teams upload keeps failing", 5, timedelta(minutes=30)),

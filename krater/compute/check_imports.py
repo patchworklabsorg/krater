@@ -4,7 +4,8 @@
 
 It has no way out but the egress proxy, the proxy refuses inside addresses, the database and the storage answer through
 their two ports, the bucket is private, `apptainer` builds a small image from each of three registries, and with image
-scans on `trivy` gets its database and finds a private key. It leaves nothing behind. Exits 1 if anything is wrong.
+scans on `trivy` gets its database and finds a private key. With image signing on it signs a SIF. It leaves nothing
+behind. Exits 1 if anything is wrong.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from datetime import UTC, datetime
 
 import sqlalchemy as sa
 
+from krater.compute import image_signing
 from krater.compute.egress_guard import (
     OUTSIDE,
     Unknown,
@@ -103,6 +105,15 @@ def scans() -> None:
         scanner.scan_sif(os.path.join(work, "image.sif"))
 
 
+def signs() -> None:
+    settings = get_settings()
+    with tempfile.TemporaryDirectory(prefix="krater-check-", dir=settings.compute_image_work_dir or None) as work:
+        builder = dataclasses.replace(builder_for(settings), work_dir=work)
+        path = os.path.join(work, "image.sif")
+        builder.build_sif(IMAGES[0], path)
+        image_signing.signer_for(settings, builder).sign(path)  # which also verifies it
+
+
 def main() -> int:
     print(f"tools   {', '.join(tool_versions())}", flush=True)
     proxy = get_settings().compute_image_egress_proxy
@@ -118,6 +129,8 @@ def main() -> int:
     ]
     if get_settings().compute_image_scans:
         checks.append(("the scanner gets its database, finds a private key and reads a SIF", scans))
+    if get_settings().compute_image_signing_keys:
+        checks.append(("it has the image signing key, and signs and verifies a SIF", signs))
     failed = 0
     for name, check in checks:
         try:
