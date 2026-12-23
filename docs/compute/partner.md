@@ -130,8 +130,9 @@ live site.
   escape test passes, and no team's job runs on partner compute before all of those pass.
 - **Which images need imports.** Submit refuses a job that names a Docker image while image imports are off: Krater
   must first build a SIF from it ([images.md](images.md#one-image-for-every-provider)). A job on the team's own
-  definition file ([definition-files.md](definition-files.md)) needs no imports, only
-  `KRATER_COMPUTE_DEFINITION_FILES=true`. An uploaded SIF ([sif-uploads.md](sif-uploads.md)) needs image scans, and scans
+  definition file ([definition-files.md](definition-files.md)) needs no imports, but it needs
+  `KRATER_COMPUTE_DEFINITION_FILES=true` and the rest of step 3 of [Turning it on](#turning-it-on): the size of
+  Krater's storage, the `images` worker, and a version that a reviewer approved and that is built. An uploaded SIF ([sif-uploads.md](sif-uploads.md)) needs image scans, and scans
   need imports.
 - **Machines.** An offer is a machine whose agent polled in the last 2 minutes, that the partner lets Krater use, with
   enough free GPUs of the job's model, at a site whose window stays open for at least 60 more minutes. A machine runs
@@ -477,6 +478,12 @@ the rental accrued at its stored rate.
 Staging has been through these steps, up to a first test job on a machine's GPUs. Production has not, and parts of
 partner compute are still untested on a real machine ([The provider](#the-provider)). Do these in order, on staging
 first.
+
+**First, correct the events that are already stored.** Releases before
+[#229](https://github.com/patchworklabsorg/krater/pull/229) put the machine's full id in the text of a refused
+rental, and a job's page and `/api/v1/jobs` give that text to the team. On each host that has run partner compute,
+find the `compute_events` rows whose `message` is like `partner compute: PTN-%` and rewrite them. The code fix
+changes new events only.
 
 | Step | Who |
 | --- | --- |

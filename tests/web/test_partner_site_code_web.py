@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -23,7 +25,7 @@ from krater.models import (
     ComputeOutbid,
     ProjectStatus,
 )
-from krater.services import compute_jobs, provider_settings
+from krater.services import compute_jobs, partner_usage, provider_settings
 from krater.services.compute_jobs import JobSpec
 from krater.weave import StubWeaveClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
@@ -49,6 +51,10 @@ SPEC = JobSpec(
 def job(monkeypatch, db_session, login_as, approved_project, weave_stub) -> ComputeJob:
     """A job that the real scheduler has just put on machine `m-1` of site PTN-1234."""
     monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    # The shipped provider runs SIFs. These tests swap that off so the fixture can queue a job that names a Docker
+    # image; the assert fails loudly if the shipped flag ever changes, instead of leaving the tests green on a path
+    # Krater no longer has.
+    assert providers.registered()["partner"].runs_sif
     providers.register(dataclasses.replace(providers.registered()["partner"], runs_sif=False))  # no SIF to build
     settings = get_settings()
     monkeypatch.setattr(settings, "compute_mode", "off")
@@ -229,3 +235,16 @@ def test_a_refused_rental_never_names_the_machine(client: TestClient, login_as, 
     for text in (page, answer):
         assert "refused the rental: partner compute: the machine has no 1 free GPUs now" in text
         assert "PTN-" not in text and "m-1" not in text
+
+
+def test_a_partner_instance_with_no_machine_id_is_no_site() -> None:
+    """A partner row whose machine id is still NULL must give no site, not the site "unknown"."""
+    with_id, without_id = uuid.uuid4(), uuid.uuid4()
+    job = SimpleNamespace(
+        instances=[
+            SimpleNamespace(id=with_id, provider="partner", provider_machine_id=f"{CODE}/m-1"),
+            SimpleNamespace(id=without_id, provider="partner", provider_machine_id=None),
+            SimpleNamespace(id=uuid.uuid4(), provider="vast", provider_machine_id="12345"),
+        ]
+    )
+    assert partner_usage.codes_for_job(job) == {with_id: CODE}
