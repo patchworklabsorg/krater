@@ -70,34 +70,40 @@
 <section aria-labelledby="partner-machines">
   <div class="section-head">
     <h2 id="partner-machines">Machines</h2>
-    <p>Every machine whose agent has polled Krater. An agent that hasn't polled for 5 minutes loses its jobs.</p>
+    <p>Every machine whose agent has polled Krater, under the partner it belongs to. An agent that hasn't polled for 5 minutes loses its jobs.</p>
   </div>
-  {% if machines %}
-    <div class="table-scroll">
-      <table class="table">
-        <thead>
-          <tr>
-            <th scope="col">Machine</th>
-            <th scope="col">GPUs</th>
-            <th scope="col" class="num">Jobs</th>
-            <th scope="col">Free for Krater</th>
-            <th scope="col">Last poll</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for line in machines %}
-            {% set machine = line.machine %}
+  {% if sites %}
+    {% for site in sites %}
+      <div class="section-head">
+        <h3 id="partner-{{ site.code }}">Partner <code>{{ site.code }}</code></h3>
+        <p>{{ site.machines | length }} machine{{ "" if site.machines | length == 1 else "s" }} · {{ site.gpus }} GPU{{ "" if site.gpus == 1 else "s" }}, {{ site.gpus_in_use }} in use{% if site.not_polling %} · {{ site.not_polling }} not polling{% endif %}</p>
+      </div>
+      <div class="table-scroll">
+        <table class="table" aria-labelledby="partner-{{ site.code }}">
+          <thead>
             <tr>
-              <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
-              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--warn">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
-              <td class="num">{{ line.jobs }}</td>
-              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
-              <td>{{ machine.last_seen_at | when }}</td>
+              <th scope="col">Machine</th>
+              <th scope="col">GPUs</th>
+              <th scope="col" class="num">Jobs</th>
+              <th scope="col">Free for Krater</th>
+              <th scope="col">Last poll</th>
             </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {% for line in site.machines %}
+              {% set machine = line.machine %}
+              <tr>
+                <td><code>{{ machine.machine_key }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
+                <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div>{% if line.rate_microusd is none %}<div><span class="badge badge--warn">No price</span> <span class="muted">gets no jobs</span></div>{% endif %}</td>
+                <td class="num">{{ line.jobs }}</td>
+                <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+                <td>{{ machine.last_seen_at | when }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endfor %}
   {% else %}
     <p class="muted">No partner machine has polled Krater yet.</p>
   {% endif %}

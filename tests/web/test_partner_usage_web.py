@@ -118,7 +118,7 @@ def test_admins_see_use_by_site_and_machines(client: TestClient, login_as, db_se
 
     assert page.status_code == 200
     assert "December 2026" in page.text and "PTN-4821" in page.text and "PTN-0093" in page.text
-    assert "PTN-4821/m-1" in page.text and "2 &times; RTX 3090" in page.text
+    assert "<code>m-1</code>" in page.text and "2 &times; RTX 3090" in page.text
 
 
 def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, login_as, db_session) -> None:
@@ -144,6 +144,37 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         db_session.flush()
         page = client.get("/admin/compute/partner").text
         assert "Not polling" in page and "<td>Yes</td>" not in page
+
+
+def test_machines_are_grouped_by_the_partner_they_belong_to(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    for code, key, gpus, seen in (
+        ("PTN-4821", "m-1", 2, now),
+        ("PTN-0093", "m-1", 1, now),
+        ("PTN-4821", "m-2", 2, now - timedelta(minutes=6)),
+    ):
+        db_session.add(
+            PartnerMachine(
+                site_code=code,
+                machine_key=key,
+                gpu_name="RTX 3090",
+                num_gpus=gpus,
+                first_seen_at=now,
+                last_seen_at=seen,
+            )
+        )
+    db_session.flush()
+
+    small, large = partner_usage.sites(db_session, now=now)
+
+    assert (small.code, small.gpus, small.not_polling) == ("PTN-0093", 1, 0)
+    assert (large.code, large.gpus, large.gpus_in_use, large.not_polling) == ("PTN-4821", 4, 0, 1)
+    assert [line.machine.machine_key for line in large.machines] == ["m-1", "m-2"]
+    page = client.get("/admin/compute/partner").text
+    assert page.count("Partner <code>PTN-") == 2
+    assert "1 machine · 1 GPU, 0 in use</p>" in page
+    assert "2 machines · 4 GPUs, 0 in use · 1 not polling</p>" in page
 
 
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:

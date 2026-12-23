@@ -480,7 +480,7 @@ def partner_compute_page(
         "admin/compute_partner.html",
         {
             "periods": periods,
-            "machines": partner_usage.machines(db_session, now=now),
+            "sites": partner_usage.sites(db_session, now=now),
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
         },

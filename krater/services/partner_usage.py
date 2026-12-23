@@ -138,14 +138,44 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], polling(row, now)) for row in rows]
 
 
+@dataclass(frozen=True)
+class SiteLine:
+    """One partner: its `PTN-` code and all its machines."""
+
+    code: str
+    machines: list[MachineLine]
+
+    @property
+    def gpus(self) -> int:
+        return sum(line.machine.num_gpus for line in self.machines)
+
+    @property
+    def gpus_in_use(self) -> int:
+        return sum(line.gpus_in_use for line in self.machines)
+
+    @property
+    def not_polling(self) -> int:
+        return sum(not line.polling for line in self.machines)
+
+
+def sites(session: Session, *, now: datetime) -> list[SiteLine]:
+    """The machines of `machines`, grouped by the partner they belong to."""
+    by_code: dict[str, list[MachineLine]] = defaultdict(list)
+    for line in machines(session, now=now):
+        by_code[line.machine.site_code].append(line)
+    return [SiteLine(code, lines) for code, lines in by_code.items()]
+
+
 __all__ = [
     "PROVIDER",
     "TITLE",
     "MachineLine",
     "Period",
+    "SiteLine",
     "Usage",
     "by_month",
     "for_project",
     "machines",
     "site_code",
+    "sites",
 ]

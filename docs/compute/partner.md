@@ -450,8 +450,8 @@ the rental accrued at its stored rate.
 
 - **The project page** shows "Partner compute" with the project's GPU-hours and their notional value, once the
   project has used it. Members never see a site code: the machine id is on no page they can open.
-- **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
-  jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
+- **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, grouped by the partner it
+  belongs to (its site code), with its GPUs, live jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
   started, all of it. A machine marked "No price" has a GPU model that Krater's price history doesn't know, so it gets
   no jobs.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
