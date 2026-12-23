@@ -67,6 +67,7 @@ INPUTS = "inputs"
 WORKSPACE = "workspace"
 # How many stored files one delete call may name, and one upload call may begin.
 MAX_DELETE_NAMES = 1000
+STEP_FILE = re.compile(r"step-[0-9]+/.")
 MAX_BATCH_UPLOADS = 500
 # Wide enough for the names ML tools write (Lightning's `epoch=3-step=100.ckpt`), with no control characters or
 # backslashes, which would trip the CLI writing them to a member's disk.
@@ -759,13 +760,17 @@ def complete_upload(
 
 def delete_files(store: ObjectStore, instance: ComputeInstance, area: str, names: Any) -> int:
     """Removes stored files of a box's workspace: the runner deletes what the member deleted on the machine, so it
-    doesn't come back on the next restore (docs/compute/runner.md "Boxes"). Checkpoints, outputs, logs and inputs are
-    never deleted by a machine."""
-    if area != WORKSPACE or instance.job.kind is not ComputeJobKind.BOX:
+    doesn't come back on the next restore (docs/compute/runner.md "Boxes"). And of a cluster's machine, files of the
+    steps in its own checkpoints (docs/compute/clusters.md "Checkpoints"). Other checkpoints, outputs, logs and inputs
+    are never deleted by a machine."""
+    steps = area == "checkpoints" and instance.job.cluster_id is not None
+    if not steps and (area != WORKSPACE or instance.job.kind is not ComputeJobKind.BOX):
         raise NotAllowed("A machine can delete files only from its box's /workspace.")
     _writable(instance, area)
     if not isinstance(names, list) or len(names) > MAX_DELETE_NAMES or not all(isinstance(name, str) for name in names):
         raise ValidationFailed({"names": f"Send a list of up to {MAX_DELETE_NAMES} stored names."})
+    if steps and not all(STEP_FILE.match(name) for name in names):
+        raise NotAllowed("A machine of a cluster can delete only its step folders' files.")
     keys = [_key(instance, area, name) for name in names]
     for key in keys:
         store.delete(key)

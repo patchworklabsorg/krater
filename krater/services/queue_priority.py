@@ -65,13 +65,17 @@ def of_job(session: Session, job: ComputeJob) -> int:
 
 
 def queue(session: Session) -> list[tuple[ComputeJob, int]]:
-    """Every queued job with its priority, provider by provider (each has a queue of its own), first in line first."""
+    """Every queued job with its priority, provider by provider (each has a queue of its own), first in line first. A
+    cluster is one job here, by the row of its first machine that waits."""
     stmt = (
         sa.select(ComputeJob, expression())
         .where(ComputeJob.state == ComputeJobState.QUEUED)
         .order_by(ComputeJob.provider, *order())
     )
-    return [(job, priority) for job, priority in session.execute(stmt)]
+    found = {}
+    for job, priority in session.execute(stmt):
+        found.setdefault(job.cluster_id or job.id, (job, priority))
+    return list(found.values())
 
 
 def parse(raw: str) -> int | None:
@@ -95,15 +99,24 @@ def _check(actor: Actor, priority: int | None, reason: str) -> str:
 
 
 def set_for_job(session: Session, actor: Actor, job: ComputeJob, priority: int | None, *, reason: str) -> bool:
-    """Give `job` a priority of its own, or (`None`) its project's again. Returns whether that changed anything."""
+    """Give `job` a priority of its own, or (`None`) its project's again. All machines of a cluster have the same one.
+    Returns whether that changed anything."""
     reason = _check(actor, priority, reason)
-    session.refresh(job, with_for_update=True)
-    if job.state in FINISHED_JOB_STATES:
-        raise InvalidState(f"The job is already {job.state.value}.")
+    if job.cluster_id is not None:
+        from krater.compute import clusters
+
+        cluster = clusters.lock(session, job.cluster_id)
+        over, rows = cluster.is_final, clusters.members_of(session, cluster)
+    else:
+        session.refresh(job, with_for_update=True)
+        over, rows = job.state in FINISHED_JOB_STATES, [job]
+    if over:
+        raise InvalidState(f"The job is already {job.whole.state.value}.")
     before = job.queue_priority
     if before == priority:
         return False
-    job.queue_priority = priority
+    for row in rows:
+        row.queue_priority = priority
     payload = {"job_id": str(job.id), "before": before, "after": priority}
     audit.record(session, actor, AUDIT_JOB, project=job.project, payload=payload, reason=reason)
     session.flush()

@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
+from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.enums import ComputeClusterState, pg_enum
 from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
@@ -58,6 +59,9 @@ class ComputeCluster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     resume_step: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     # Since when it is short of a machine that it had. It goes before everything else in the queue then.
     degraded_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # While it waits: how many machines Krater keeps free for it, and when the last of them is free at the latest.
+    held_machines: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
+    starts_by: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # How many times all its commands started again after the first time.
     restarts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
@@ -71,6 +75,19 @@ class ComputeCluster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     @property
     def is_final(self) -> bool:
         return self.state in FINAL_CLUSTER_STATES
+
+    @property
+    def saving(self) -> bool:
+        """It is over, and some of its machines still store their results."""
+        return self.is_final and any(job.state not in FINISHED_JOB_STATES for job in self.members)
+
+    @property
+    def spend_cents(self) -> int:
+        return sum(job.spend_cents or 0 for job in self.members)
+
+    @property
+    def hold_cents(self) -> int:
+        return sum(job.hold_cents or 0 for job in self.members)
 
     def __repr__(self) -> str:
         return f"<ComputeCluster {self.id} {self.state.value} {self.machines} machines>"

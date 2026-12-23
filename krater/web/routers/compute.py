@@ -32,7 +32,7 @@ from krater.models import (
     ComputeOutbid,
     Project,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, one_row_each
 from krater.models.sif_upload import OPEN_SIF_STATES
 from krater.providers import gpus as gpu_catalog
 from krater.providers.money import microusd_to_usd, usd_to_microusd
@@ -227,7 +227,9 @@ def compute_index(
 def _index_page(request: Request, db_session: Session, actor: Actor, project: Project, *, errors=None, posted=None):
     jobs = list(
         db_session.scalars(
-            sa.select(ComputeJob).where(ComputeJob.project_id == project.id).order_by(ComputeJob.created_at.desc())
+            sa.select(ComputeJob)
+            .where(ComputeJob.project_id == project.id, one_row_each())
+            .order_by(ComputeJob.created_at.desc())
         )
     )
     return templates.TemplateResponse(
@@ -401,6 +403,9 @@ def _form_page(
             # What each of them can do, for the form to show only the fields that count (static/js/compute-form.js).
             "provider_shapes": shapes,
             "provider_facts": [shape for shape in shapes.values() if shape["fixed"]],
+            "clusters": [
+                (name, shape["most_machines"]) for name, shape in shapes.items() if shape["most_machines"] > 1
+            ],
             "runtimes": [(name, shape["title"], shape["longest"]) for name, shape in shapes.items()],
             # CPU only, offered only when a provider the project may use has CPU-only machines: a Vast-only Krater
             # shows the form as it always did.
@@ -430,8 +435,10 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
     info, can = choice.info, choice.info.capabilities
     rate = provider_settings.machine_rate(session, choice.name)
     image = not info.runs_sif or settings.compute_image_imports
+    most_machines = provider_settings.max_cluster_machines(session, choice.name) or 1
     has = {
         f"is-{choice.name}": True,
+        "cluster": most_machines > 1,
         "boxes": can.boxes,
         "image": image,
         "own-software": info.runs_sif,
@@ -455,6 +462,7 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         "fixed": rate is not None,
         "rate": rate,
         "longest": provider_settings.max_runtime(session, choice.name),
+        "most_machines": most_machines,
     }
 
 
@@ -555,11 +563,14 @@ def _sif_kept(db_session: Session, project: Project, chosen: str) -> str:
 
 def _posted_from(job: ComputeJob) -> dict:
     """A job's fields as the form posts them, so the form comes back filled in."""
+    command, own_commands = compute_jobs.cluster_commands(job)
     posted = {
-        "name": job.name,
+        "name": job.whole.name,
         "kind": job.kind.value,
         "image": job.image,
-        "command": job.command or "",
+        "command": command or "",
+        "machines": str(job.machines),
+        "commands": [{"machine": str(number), "command": text or ""} for number, text in own_commands.items()],
         "gpu": list(job.gpu_names),
         "min_vram": str(job.min_gpu_ram_gb) if job.min_gpu_ram_gb else "",
         "num_gpus": str(job.num_gpus or 1),
@@ -583,8 +594,8 @@ def _posted_from(job: ComputeJob) -> dict:
         posted["smoke"] = "on"
     if job.checkpoint_upload_minutes:
         posted["checkpoint_upload_minutes"] = str(job.checkpoint_upload_minutes)
-    if job.max_spend_cents:
-        posted["max_spend"] = f"{job.max_spend_cents / 100:.2f}"
+    if job.whole.max_spend_cents:
+        posted["max_spend"] = f"{job.whole.max_spend_cents / 100:.2f}"
     if job.workspace_id is not None:
         # "Run again" on a box continues its workspace.
         posted["workspace"] = str(job.workspace_id)
@@ -595,6 +606,16 @@ def _posted_from(job: ComputeJob) -> dict:
     else:
         posted.update(order="range", target=_rate_text(job.target_microusd), max=_rate_text(job.max_microusd))
     return posted
+
+
+def _machine_commands(rows: list[dict[str, str]]) -> dict[int, str]:
+    found: dict[int, str] = {}
+    for row in rows:
+        number = _int(row["machine"], "machine_commands", "machine")
+        if number in found:
+            raise ValidationFailed({"machine_commands": f"Machine {number} has two commands."})
+        found[number] = row["command"]
+    return found
 
 
 @router.post("/projects/{project_id}/compute", dependencies=[Depends(verify_csrf_token)])
@@ -611,6 +632,11 @@ def submit_job(
     project = _project(db_session, actor, project_id)
     posted = {key: str(value) for key, value in form.items() if key != "csrf_token"}
     posted["gpu"] = [str(g) for g in form.getlist("gpu")]
+    posted["commands"] = [
+        {"machine": str(number).strip(), "command": str(text)}
+        for number, text in zip(form.getlist("command_machine"), form.getlist("machine_command"), strict=False)
+        if str(number).strip() or str(text).strip()
+    ]
     try:
         kind = ComputeJobKind.BOX if posted.get("kind") == "box" else ComputeJobKind.JOB
         min_vram = posted.get("min_vram", "").strip()
@@ -636,6 +662,8 @@ def submit_job(
             name=posted.get("name", ""),
             image=posted.get("image", "").strip(),
             command=posted.get("command") or None,
+            machines=_int(posted.get("machines", "1"), "machines", "machines"),
+            machine_commands=_machine_commands(posted["commands"]),
             kind=kind,
             gpu_names=() if cpu_only else tuple(posted["gpu"]),
             min_gpu_ram_gb=_int(min_vram, "min_gpu_ram_gb", "GPU memory") if min_vram and not cpu_only else None,
@@ -736,7 +764,13 @@ def submit_job(
         )
     db_session.commit()
     fixed = provider_settings.machine_rate(db_session, job.provider) is not None
-    waits_for = "a machine is free" if fixed else "an offer at or under your price appears"
+    waits_for = (
+        f"{job.machines} machines are free"
+        if job.machines > 1
+        else "a machine is free"
+        if fixed
+        else "an offer at or under your price appears"
+    )
     flash(request, f"Queued. It starts when {waits_for}.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
@@ -941,7 +975,12 @@ def job_page(
             "costs": job_costs.breakdown(job),
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoints": _checkpoint_freshness(files, job, now=datetime.now(UTC)),
-            "can_cancel": (is_team or actor.is_admin) and (job.is_active or job.state is ComputeJobState.QUEUED),
+            "can_cancel": (is_team or actor.is_admin)
+            and (
+                not job.cluster.is_final
+                if job.cluster is not None
+                else job.is_active or job.state is ComputeJobState.QUEUED
+            ),
             # A running box can end after a save ("End box"); "End now" (cancel) skips it.
             "can_end": (is_team or actor.is_admin)
             and is_box

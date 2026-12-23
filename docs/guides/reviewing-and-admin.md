@@ -276,6 +276,13 @@ Under **Providers**, each provider also has its **longest max runtime** (30 days
 and partner compute its **price of a machine** ($0.15 an hour). A new price counts for queued jobs; running ones keep
 theirs.
 
+Partner compute can also run one job on several machines. **Most machines of one job** turns that on (2 to 64; blank is
+off), and three ticks say what Krater may do for such a job: keep machines free for it when it is next in line, stop
+smaller jobs to replace a machine it lost, and stop smaller jobs so that it can start (off by default). Krater never stops
+a job with a higher priority. **Queue and priorities** shows what is kept free and for which job. A machine that such jobs lost twice
+in 6 hours gets no more of them: `/admin/compute/partner` shows it, with a button to use it again. "Machines at once" doesn't count
+their machines. How it works: `docs/compute/clusters.md` in the repository.
+
 Below the defaults are the **organization limits**, one value for all of Krater:
 
 | Limit | Default | What it does |

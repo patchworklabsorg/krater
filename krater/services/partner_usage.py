@@ -20,7 +20,11 @@ from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
 from krater.partner.agent import polling
+from krater.services import audit
+from krater.services.actor import Actor
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 
+AUDIT_CLEARED = "partner_machine_cleared"
 PROVIDER = "partner"
 TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
@@ -133,6 +137,26 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     return [MachineLine(row, *live.get(row.id, (0, 0)), polling(row, now)) for row in rows]
 
 
+def clear_for_clusters(
+    session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str, now: datetime
+) -> PartnerMachine:
+    """Let clusters use a machine again that they lost too often. What they lost before `now` no longer counts."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may clear a machine.")
+    if not reason.strip():
+        raise ValidationFailed({"reason": "A reason is required."})
+    machine = session.get(PartnerMachine, machine_id, with_for_update=True)
+    if machine is None:
+        raise NotFound("No such machine.")
+    if machine.cluster_benched_at is None:
+        raise InvalidState("Clusters may use this machine already.")
+    payload = {"machine": machine.name, "benched_at": machine.cluster_benched_at.isoformat()}
+    machine.cluster_benched_at, machine.cluster_cleared_at = None, now
+    audit.record(session, actor, AUDIT_CLEARED, payload=payload, reason=reason.strip())
+    session.flush()
+    return machine
+
+
 def gpu_models(session: Session) -> list[str]:
     """The GPU models of the machines whose agents have ever polled, for the job form."""
     return list(session.scalars(sa.select(PartnerMachine.gpu_name).distinct().order_by(PartnerMachine.gpu_name)))
@@ -145,6 +169,7 @@ __all__ = [
     "Period",
     "Usage",
     "by_month",
+    "clear_for_clusters",
     "for_project",
     "gpu_models",
     "machines",

@@ -154,6 +154,18 @@ def _parse_machine_hour(raw: str) -> int | None:
 _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "transfer_cap_microusd_per_gb")
 
 
+#: What Krater may do for a cluster job, each a tick on the provider's form.
+CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_stops_to_start")
+
+
+def _whole_or_none(raw: str, field: str) -> int | None:
+    if not raw:
+        return None
+    if not raw.isdecimal():
+        raise ValidationFailed({field: "Enter a whole number, or leave it blank for none."})
+    return int(raw)
+
+
 def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[dict]:
     """Each registered provider's own settings (`krater.services.provider_settings`), for its row on the page."""
     enabled = {info.name for info in providers.enabled(get_settings())}
@@ -182,6 +194,11 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "default_machine_hour": _usd_text(info.machine_hour_microusd),
                 "max_runtime": mine.get("max_runtime", "") if mine else _days_text(own.max_runtime_minutes),
                 "default_max_runtime": _days_text(info.max_runtime_minutes),
+                "clusters": info.clusters,
+                "max_cluster_machines": mine.get("max_cluster_machines", "")
+                if mine
+                else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),
+                **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
             }
@@ -410,7 +427,10 @@ def compute_overview_page(
     )
     queued = dict(
         db_session.execute(
-            sa.select(ComputeJob.project_id, sa.func.count())
+            sa.select(
+                ComputeJob.project_id,
+                sa.func.count(sa.distinct(sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id))),
+            )
             .where(ComputeJob.state == ComputeJobState.QUEUED)
             .group_by(ComputeJob.project_id)
         ).all()
@@ -523,6 +543,26 @@ def partner_compute_page(
             "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
     )
+
+
+@router.post("/admin/compute/partner/machines/{machine_id}/clear", dependencies=[Depends(verify_csrf_token)])
+def clear_partner_machine(
+    machine_id: uuid.UUID,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    reason: Annotated[str, Form()] = "",
+):
+    """Let clusters use a machine again that they lost too often."""
+    try:
+        machine = partner_usage.clear_for_clusters(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
+    else:
+        db_session.commit()
+        flash(request, f"Jobs on several machines may use {machine.name} again.", "success")
+    return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
 def _get_project(db_session: Session, project_id: uuid.UUID) -> Project:
@@ -747,9 +787,13 @@ def update_provider_settings(
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
     # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
-    for field in ("machine_hour", "max_runtime"):
+    for field in ("machine_hour", "max_runtime", "max_cluster_machines"):
         if field in form:
             posted[field] = str(form.get(field, "")).strip()
+    clusters = {}
+    if "cluster_rules" in form:  # a tick that is off isn't sent
+        posted.update({rule: str(form.get(rule, "")) for rule in CLUSTER_RULES})
+        clusters = {rule: posted[rule] == "on" for rule in CLUSTER_RULES}
     try:
         multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
         try:
@@ -757,13 +801,9 @@ def update_provider_settings(
         except ValidationFailed:
             raise ValidationFailed({"transfer_cap": "Enter a price in USD per TB, or leave it blank."}) from None
         if "max_concurrent" in posted:
-            raw = posted["max_concurrent"]
-            if not raw:
-                concurrent = None
-            elif raw.isdecimal():
-                concurrent = int(raw)
-            else:
-                raise ValidationFailed({"max_concurrent": "Enter a whole number, or leave it blank for none."})
+            concurrent = _whole_or_none(posted["max_concurrent"], "max_concurrent")
+        if "max_cluster_machines" in posted:
+            clusters["max_cluster_machines"] = _whole_or_none(posted["max_cluster_machines"], "max_cluster_machines")
         provider_settings.update(
             db_session,
             actor,
@@ -778,6 +818,7 @@ def update_provider_settings(
             max_runtime_minutes=_parse_days(posted["max_runtime"])
             if "max_runtime" in posted
             else provider_settings.UNCHANGED,
+            **clusters,
         )
     except ValidationFailed as exc:
         db_session.rollback()

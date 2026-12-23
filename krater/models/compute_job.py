@@ -193,6 +193,17 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return self.state in ACTIVE_JOB_STATES
 
     @property
+    def machines(self) -> int:
+        """How many machines the job that this row belongs to runs on at once."""
+        return self.cluster.machines if self.cluster is not None else 1
+
+    @property
+    def whole(self) -> ComputeJob | ComputeCluster:
+        """What people see as the job: the cluster of a machine's row, else the row itself. Both have a name, a state,
+        a reason and what it costs."""
+        return self.cluster or self
+
+    @property
     def cpu_only(self) -> bool:
         """A job with no GPU (`num_gpus = 0`), which says its cores instead (docs/compute/multi-cloud.md 4.9)."""
         return self.num_gpus == 0
@@ -210,6 +221,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ComputeJob{self.id} {self.state.value} {self.image!r}>"
+
+
+def one_row_each() -> sa.ColumnElement[bool]:
+    """Only machine 1's row of a cluster job, for lists and counts of jobs."""
+    return sa.or_(ComputeJob.cluster_number.is_(None), ComputeJob.cluster_number == 1)
 
 
 #: States in which a job holds budget and may have a live instance.

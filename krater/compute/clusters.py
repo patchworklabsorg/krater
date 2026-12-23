@@ -477,18 +477,16 @@ def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, w
     _degrade(session, cluster, instance.job, why, now=now, instance=instance)
 
 
+def _count_loss(session: Session, job: ComputeJob, why: str, *, now: datetime, instance=None) -> None:
+    words = f"Machine {job.cluster_number} was lost: {why}. Krater looks for another one."
+    event(session, job, LOST_EVENT, words, now=now, instance=instance)
+
+
 def _degrade(
     session: Session, cluster: ComputeCluster, job: ComputeJob, why: str, *, now: datetime, instance=None
 ) -> None:
     number = job.cluster_number
-    event(
-        session,
-        job,
-        LOST_EVENT,
-        f"Machine {number} was lost: {why}. Krater looks for another one.",
-        now=now,
-        instance=instance,
-    )
+    _count_loss(session, job, why, now=now, instance=instance)
     if _events_since(session, cluster, LOST_EVENT, now - LOSS_WINDOW) >= MAX_LOSSES:
         end(
             session,
@@ -547,7 +545,7 @@ def end(session: Session, cluster: ComputeCluster, state: ComputeClusterState, r
     """The cluster is over. Each machine still saves its results and its log, which may say why, and then reports its
     exit; `settle` ends those that don't."""
     cluster.state, cluster.state_reason, cluster.ended_at = state, reason, now
-    cluster.degraded_at = None
+    cluster.degraded_at = cluster.held_machines = cluster.starts_by = None
     event(session, members_of(session, cluster)[0], "cluster_ended", reason, now=now, state=state.value)
     session.flush()
     for job in members_of(session, cluster):
@@ -660,6 +658,8 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
     if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
         return  # Krater is stopping them all
     if missing and cluster.state is not ComputeClusterState.REPLACING:
+        for job in missing[1:]:
+            _count_loss(session, job, "its machine is gone", now=now)
         _degrade(session, cluster, missing[0], "its machine is gone", now=now)
     elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
         for row in rows:

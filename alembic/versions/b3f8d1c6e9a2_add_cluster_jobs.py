@@ -48,6 +48,8 @@ def upgrade() -> None:
         _when("round_started_at"),
         sa.Column("resume_step", sa.BigInteger(), nullable=True),
         _when("degraded_at"),
+        sa.Column("held_machines", sa.SmallInteger(), nullable=True),
+        _when("starts_by"),
         sa.Column("restarts", sa.Integer(), server_default="0", nullable=False),
         _when("started_at"),
         _when("ended_at"),

@@ -29,6 +29,7 @@ from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeEscalation, ComputeEvent, ComputeJob, ComputeJobKind, ComputeOutbid, Project, User
+from krater.models.compute_job import one_row_each
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, get_registry
 from krater.services import (
@@ -161,14 +162,19 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None = None) -> dict:
+    # A cluster job is answered for by the row of any of its machines: machine 1's in lists.
+    whole = job.whole
+    # Not finished before its results are stored: who waits for the end downloads them next.
+    saving = job.cluster is not None and job.cluster.saving
     data: dict[str, Any] = {
         "id": str(job.id),
         "project_id": str(job.project_id),
-        "name": job.name,
+        "name": whole.name,
         "kind": job.kind.value,
         "provider": job.provider,
-        "state": job.state.value,
-        "state_reason": job.state_reason,
+        "machines": job.machines,
+        "state": "running" if saving else whole.state.value,
+        "state_reason": "Its machines store their results." if saving else whole.state_reason,
         "image": job.image,
         "gpu_names": list(job.gpu_names),
         "num_gpus": job.num_gpus,
@@ -182,20 +188,35 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "limit_order": job.is_limit_order,
         "on_outbid": job.on_outbid.value,
         "interruptible": job.interruptible,
-        "spend_cents": job.spend_cents,
+        "spend_cents": whole.spend_cents,
         "exit_code": job.exit_code,
         "smoke_minutes": job.smoke_minutes,
         # Null: the default (`checkpoint_upload_minutes_effective` says what that is).
         "checkpoint_upload_minutes": job.checkpoint_upload_minutes,
         "checkpoint_upload_minutes_effective": runner_api.checkpoint_sync_seconds(job) // 60,
-        "max_spend_cents": job.max_spend_cents,
+        "max_spend_cents": whole.max_spend_cents,
         "workspace": _workspace_ref(job.workspace) if job.workspace is not None else None,
         "end_requested": job.end_requested_at is not None,
         "queued_at": _iso(job.queued_at),
-        "started_at": _iso(job.started_at),
-        "ended_at": _iso(job.ended_at),
+        "started_at": _iso(whole.started_at),
+        "ended_at": _iso(whole.ended_at),
     }
     if detail:
+        if job.cluster is not None:
+            data["cluster"] = {
+                "number": job.cluster_number,
+                "restarts": job.cluster.restarts,
+                "members": [
+                    {
+                        "number": row.cluster_number,
+                        "id": str(row.id),
+                        "state": row.state.value,
+                        "state_reason": row.state_reason,
+                        "exit_code": row.exit_code,
+                    }
+                    for row in job.cluster.members
+                ],
+            }
         live = [row for row in job.instances if row.is_live]
         row = live[-1] if live else None
         data["command"] = job.command
@@ -263,10 +284,11 @@ def _trouble_json(trouble) -> dict | None:
 
 def submit_body(job: ComputeJob) -> dict[str, Any]:
     """The body that queues the same job again through `POST /projects/{id}/jobs`."""
+    command, own_commands = compute_jobs.cluster_commands(job)
     body: dict[str, Any] = {
-        "name": job.name,
+        "name": job.whole.name,
         "image": job.image,
-        "command": job.command,
+        "command": command,
         "kind": job.kind.value,
         "gpu_names": list(job.gpu_names),
         "min_gpu_ram_gb": job.min_gpu_ram_gb,
@@ -292,8 +314,12 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         body["smoke_minutes"] = job.smoke_minutes
     if job.checkpoint_upload_minutes:
         body["checkpoint_upload_minutes"] = job.checkpoint_upload_minutes
-    if job.max_spend_cents:
-        body["max_spend_cents"] = job.max_spend_cents
+    if job.whole.max_spend_cents:
+        body["max_spend_cents"] = job.whole.max_spend_cents
+    if job.machines > 1:
+        body["machines"] = job.machines
+        if own_commands:
+            body["machine_commands"] = {str(number): text for number, text in own_commands.items()}
     if job.workspace_id is not None:
         # Queued again (`krater rerun`), a box continues its workspace.
         body["workspace"] = str(job.workspace_id)
@@ -352,6 +378,8 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         definition_id=_definition(body, session, project),
         sif_id=_sif(body, session, project),
         command=command or None,
+        machines=_int(body, "machines", 1),
+        machine_commands=_machine_commands(body),
         kind=ComputeJobKind.BOX if body.get("kind") == "box" else ComputeJobKind.JOB,
         gpu_names=tuple(gpus),
         min_gpu_ram_gb=_int(body, "min_gpu_ram_gb", None),
@@ -375,6 +403,16 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _machine_commands(body: dict) -> dict[int, str]:
+    """`{"1": "bash main.sh"}`: the commands of the machines that run another one."""
+    value = body.get("machine_commands") or {}
+    if not isinstance(value, dict) or not all(
+        number.isdecimal() and len(number) <= 4 and isinstance(text, str) for number, text in value.items()
+    ):
+        raise ValidationFailed({"machine_commands": 'Give the commands by machine number, like {"1": "bash main.sh"}.'})
+    return {int(number): text for number, text in value.items()}
 
 
 def _fixed_price(body: dict, session: Session, project: Project, weave_client: WeaveClient) -> bool:
@@ -501,7 +539,9 @@ def my_projects(actor: Me, db_session: Db):
 def project_jobs(project_id: uuid.UUID, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     jobs = db_session.scalars(
-        sa.select(ComputeJob).where(ComputeJob.project_id == project.id).order_by(ComputeJob.created_at.desc())
+        sa.select(ComputeJob)
+        .where(ComputeJob.project_id == project.id, one_row_each())
+        .order_by(ComputeJob.created_at.desc())
     )
     return {"jobs": [_job_json(job) for job in jobs]}
 
@@ -554,6 +594,7 @@ def project_providers(
                 "title": each.title,
                 "machine_usd_per_hour": None if rate is None else _rate(rate),
                 "max_runtime_minutes": provider_settings.max_runtime(db_session, each.name),
+                "max_machines": provider_settings.max_cluster_machines(db_session, each.name) or 1,
             }
         )
     return {"providers": found}

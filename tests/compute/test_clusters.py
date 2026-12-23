@@ -303,6 +303,56 @@ def test_five_losses_in_an_hour_end_it(db_session, member, project, fleet) -> No
     assert cluster.state is ComputeClusterState.FAILED and "lost 5 machines" in cluster.state_reason
 
 
+def test_two_machines_lost_at_once_are_two_losses(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 4, 2)
+    for member_job in cluster.members[1:3]:
+        clusters.current(member_job).destroy_requested_at = site.now
+        member_job.state = ComputeJobState.QUEUED
+    db_session.flush()
+    clusters.settle(db_session, cluster.id, now=site.now)
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 2 and cluster.round == 2
+
+
+def test_a_cluster_whose_checkpoints_are_overdue_gives_one_warning(db_session, member, project, fleet) -> None:
+    from krater.compute import checkpoint_watch
+    from krater.storage import FakeObjectStore
+
+    site, cluster = _running(db_session, member, project, fleet, 3, 0)
+    store, later = FakeObjectStore(), site.now + timedelta(minutes=40)
+    assert checkpoint_watch.warn_overdue(db_session, store, now=later) == 1
+    assert checkpoint_watch.warn_overdue(db_session, store, now=later) == 0
+    warned = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_CHECKPOINT_OVERDUE)
+    ).one()
+    assert warned.payload["job_name"] == cluster.name
+    cluster.restarts += 1  # it runs again, and still stores nothing
+    db_session.flush()
+    assert checkpoint_watch.warn_overdue(db_session, store, now=later) == 1
+
+
+def test_a_machine_of_a_cluster_deletes_its_own_steps_and_nothing_else(db_session, member, project, fleet) -> None:
+    from krater.compute import runner_api
+    from krater.services.errors import NotAllowed
+    from krater.storage import FakeObjectStore
+
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    store = FakeObjectStore()
+    instance = runner_api.authenticate(db_session, site.runner(1).token)
+    names = ("checkpoints/step-8/DONE", "checkpoints/best.pt", "outputs/step-8/DONE")
+    for job in cluster.members:
+        for name in names:
+            store.put(f"projects/{job.project_id}/jobs/{job.id}/{name}", content_type="", size_bytes=1)
+    for area, name in (("checkpoints", "best.pt"), ("outputs", "step-8/DONE"), ("workspace", "step-8/DONE")):
+        with pytest.raises(NotAllowed):
+            runner_api.delete_files(store, instance, area, [name])
+    with pytest.raises(ValidationFailed):
+        runner_api.delete_files(store, instance, "checkpoints", ["step-8/../best.pt"])
+    assert len(store.list_prefix("projects/")) == 6
+    assert runner_api.delete_files(store, instance, "checkpoints", ["step-8/DONE"]) == 1
+    left = {item.key for item in store.list_prefix("projects/")}
+    assert len(left) == 5 and not any(str(instance.job_id) in key and "checkpoints/step-8" in key for key in left)
+
+
 # -- The window, a stop of all compute ------------------------------------------------------------------------------
 
 
@@ -494,3 +544,47 @@ def test_a_single_job_has_no_others_to_join(db_session, member, project, fleet) 
     body = {"public_key": new_key(), "addresses": runner.machine.addresses}
     assert _http(db_session, "/cluster/join", runner.token, body).status_code == 422
     assert "cluster" not in runner.info.wire()
+
+
+def test_a_waiting_cluster_says_how_many_machines_are_kept_for_it(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    small = _job(db_session, member, project, num_gpus=2, max_runtime_minutes=180)
+    site.run(2)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(1)
+    db_session.refresh(cluster)
+    assert cluster.held_machines == 3
+    # The small job may run until its max runtime; the cluster starts then at the latest.
+    assert abs(cluster.starts_by - (site.now + timedelta(minutes=180))) < timedelta(minutes=15)
+    compute_jobs.cancel_job(db_session, member, job=small, now=site.now)
+    site.run(5)
+    db_session.refresh(cluster)
+    assert cluster.state in (STARTING, RUNNING) and cluster.held_machines is None and cluster.starts_by is None
+
+
+def test_a_finished_projects_waiting_cluster_ends_as_a_whole(db_session, member, project, fleet) -> None:
+    from krater.models import ProjectStatus
+    from krater.services import compute_watch
+
+    cluster = _cluster(db_session, member, project, 2)
+    project.status, project.files_delete_on = ProjectStatus.WITHDRAWN, NOW - timedelta(days=1)
+    db_session.flush()
+    compute_watch._cancel_queued(db_session, project.id, now=NOW)
+    db_session.refresh(cluster)
+    assert cluster.state is ComputeClusterState.CANCELLED
+    assert {job.state for job in clusters.members_of(db_session, cluster)} == {ComputeJobState.CANCELLED}
+
+
+def test_a_final_run_is_all_of_its_machines(db_session, member, project, fleet) -> None:
+    from krater.services import result_archive
+
+    cluster = _cluster(db_session, member, project, 2)
+    first, second = clusters.members_of(db_session, cluster)
+    cluster.state = ComputeClusterState.SUCCEEDED
+    first.state = ComputeJobState.SUCCEEDED
+    db_session.flush()
+    with pytest.raises(InvalidState):  # machine 2 still stores its results
+        result_archive.mark_final(db_session, member, job=first, now=NOW)
+    second.state = ComputeJobState.SUCCEEDED
+    result_archive.mark_final(db_session, member, job=first, now=NOW)
+    assert first.final_run_at == second.final_run_at == NOW

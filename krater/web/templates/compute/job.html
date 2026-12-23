@@ -1,15 +1,17 @@
 {% extends "base.html" %}
 {% import "_image_scan.html" as scan_view %}
 
-{% block title %}{{ job.name }}{% endblock %}
+{% block title %}{{ job.whole.name }}{% endblock %}
 
 {% block content %}
+{% set whole = job.whole %}
+{% set cluster = job.cluster %}
 {% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
-    <h1>{{ job.name }} <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span></h1>
-    {% if job.state_reason %}<p class="page-subtitle">{{ job.state_reason }}</p>{% endif %}
+    <h1>{{ whole.name }} <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span></h1>
+    {% if whole.state_reason %}<p class="page-subtitle">{{ whole.state_reason }}</p>{% endif %}
   </div>
   {% if has_actions %}
     <div class="page-actions only-one-column">
@@ -20,6 +22,38 @@
 
 <div class="layout-split">
 <div class="stack">
+{% if cluster %}
+<section class="card" id="machines" aria-labelledby="machines-head">
+  <h2 id="machines-head">Its {{ cluster.machines }} machines</h2>
+  {% if cluster.held_machines and cluster.state.value == "queued" %}
+    <p class="muted">{{ cluster.held_machines }} machines are set aside for it: once their jobs are done, no long job starts on them{% if cluster.starts_by %}. It starts at {{ cluster.starts_by | when }} at the latest, if nothing else changes{% endif %}.</p>
+  {% endif %}
+  {% if cluster.restarts %}
+    <p class="muted">Its commands started again {{ "once" if cluster.restarts == 1 else cluster.restarts ~ " times" }}{% if cluster.resume_step is not none %}, last from step {{ cluster.resume_step }}{% endif %}.</p>
+  {% endif %}
+  {% if cluster.saving %}<p class="muted">It is over. Some of its machines still store their results.</p>{% endif %}
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr><th scope="col">Machine</th><th scope="col">State</th><th scope="col">GPU</th><th scope="col" class="num">Spent</th></tr>
+      </thead>
+      <tbody>
+        {% for row in cluster.members %}
+          {% set has = (row.instances | selectattr("is_live") | list | last) if row.instances else none %}
+          <tr>
+            <td class="nowrap">{% if row.id == job.id %}<strong aria-current="true">Machine {{ row.cluster_number }}</strong>{% else %}<a href="/projects/{{ project.id }}/compute/{{ row.id }}#output">Machine {{ row.cluster_number }}</a>{% endif %}</td>
+            <td><span class="badge badge--compute-{{ row.state.value }}">{{ row.state.value | capitalize }}</span>{% if row.state_reason and row.state_reason != cluster.state_reason %}<span class="cell-sub">{{ row.state_reason }}</span>{% endif %}</td>
+            <td>{% if has %}{{ row.num_gpus }} &times; {{ has.gpu_name }}{% else %}<span class="muted">None now</span>{% endif %}</td>
+            <td class="num">{{ row.spend_cents | dollars }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">Below: machine {{ job.cluster_number }}'s output, use and files. Choose a machine to see its own.</p>
+</section>
+{% endif %}
+
 <section class="card">
   <h2>{{ "Box" if job.kind.value == "box" else "Job" }}</h2>
   <dl class="details">
@@ -49,7 +83,7 @@
         {% endif %}
       {% endif %}
     </dd>
-    {% if job.command %}<dt>Command</dt><dd><code>{{ job.command }}</code></dd>{% endif %}
+    {% if job.command %}<dt>Command{% if cluster %} of machine {{ job.cluster_number }}{% endif %}</dt><dd><code>{{ job.command }}</code></dd>{% endif %}
     {% if job.smoke_minutes %}<dt>Smoke test</dt><dd>the command is stopped after {{ job.smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set; it passes if it hasn't failed by then. Run it again without the smoke test for the full run.</dd>{% endif %}
     {% if job.kind.value == "job" %}<dt>Checkpoint uploads</dt><dd>changed files in <code>$KRATER_CHECKPOINT_DIR</code> go up every {% if job.checkpoint_upload_minutes == 1 %}minute{% else %}{{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes{% endif %}{% if not job.checkpoint_upload_minutes %} (the default){% endif %}, and when the command ends</dd>{% endif %}
     {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest | clock }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
@@ -72,7 +106,7 @@
     <dt>Price</dt>
     <dd>
       {% if estimate.fixed %}
-        {{ job.max_microusd | rate }} for the machine, a fixed price with nothing else to pay
+        {{ job.max_microusd | rate }} for {% if cluster %}each of its {{ cluster.machines }} machines ({{ (job.max_microusd * cluster.machines) | rate }} together){% else %}the machine{% endif %}, a fixed price with nothing else to pay
       {%- elif job.is_limit_order %}
         limit order at {{ job.max_microusd | rate }} (interruptible): starts at or under it, never pays more, and keeps
         its machine when outbid
@@ -83,7 +117,7 @@
       {%- endif %}; after {{ job.max_wait_minutes | duration }} waiting to start: {{ escalations[job.on_max_wait] | lower }}
     </dd>
     {% if priority %}<dt>Priority</dt><dd>{{ priority }}, set by a Krater admin{% if job.state.value == "queued" %}: jobs with a higher priority start first{% endif %}</dd>{% endif %}
-    <dt>Spent</dt><dd>{{ job.spend_cents | dollars }}{% if job.exit_code is not none %}; exit code {{ job.exit_code }}{% endif %}</dd>
+    <dt>Spent</dt><dd>{{ whole.spend_cents | dollars }}{% if cluster %}, of which {{ job.spend_cents | dollars }} for machine {{ job.cluster_number }}{% endif %}{% if job.exit_code is not none %}; exit code {{ job.exit_code }}{% endif %}</dd>
     <dt>May cost</dt>
     <dd>
       up to {{ estimate.total_up_to_cents | dollars }} {{ "" if estimate.fixed else "at its max price " }}for its full max runtime{% if estimate.data_cents %}, data included at the price cap{% endif %}{% if estimate.market %};
@@ -158,7 +192,7 @@
 {% if can_read_files %}
 <section class="card" id="output">
   <div class="card-head">
-    <h2>Output</h2>
+    <h2>Output{% if cluster %} of machine {{ job.cluster_number }}{% endif %}</h2>
     {% if log and not files_error %}
       <a class="muted" href="/projects/{{ project.id }}/compute/{{ job.id }}/files/logs/attempt-{{ log.attempt }}.log">Download the whole log</a>
     {% endif %}
@@ -291,7 +325,7 @@
 {% endif %}
 
 <section class="card" id="files">
-  <h2>Files</h2>
+  <h2>Files{% if cluster %} of machine {{ job.cluster_number }}{% endif %}</h2>
   <p class="muted">
     What the job saved in <code>$KRATER_OUTPUT_DIR</code> (uploaded when the command exits) and
     <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
@@ -319,7 +353,7 @@
 {% endif %}
 
 <section class="card">
-  <h2>What happened</h2>
+  <h2>What happened{% if cluster %} on machine {{ job.cluster_number }}{% endif %}</h2>
   {% if events %}
     <div class="table-scroll">
       <table class="table">
@@ -340,7 +374,7 @@
 <aside class="stack" aria-label="Machine and actions">
   {% if instance %}
     <section class="card">
-      <h2>Machine</h2>
+      <h2>Machine{% if cluster %} {{ job.cluster_number }}{% endif %}</h2>
       <dl class="details">
         <dt>GPU</dt><dd>{{ instance.gpu_name }}</dd>
         <dt>Price</dt>
@@ -463,7 +497,7 @@
         {% endif %}
         {% if can_cancel %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel"
-                data-confirm="{% if box %}End this box now, without waiting for its workspace to save?{% elif job.state.value == 'queued' %}Cancel this job?{% else %}Cancel this job? Its machine is given back, and anything it hasn't uploaded is lost.{% endif %}">
+                data-confirm="{% if box %}End this box now, without waiting for its workspace to save?{% elif whole.state.value == 'queued' %}Cancel this job?{% elif cluster %}Cancel this job? All its machines stop and are given back, and anything they can't upload in time is lost.{% else %}Cancel this job? Its machine is given back, and anything it hasn't uploaded is lost.{% endif %}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button button--danger">{{ "End now" if box and job.state.value == "running" else ("End box" if box else "Cancel") }}</button>
           </form>
@@ -481,7 +515,7 @@
             <div class="field">
               <label for="limit-spend">Stop once it has cost ($, blank for no cap)</label>
               <input type="text" inputmode="decimal" id="limit-spend" name="max_spend"
-                     value="{{ '%.2f' | format(job.max_spend_cents / 100) if job.max_spend_cents else '' }}">
+                     value="{{ '%.2f' | format(whole.max_spend_cents / 100) if whole.max_spend_cents else '' }}">
             </div>
             <p class="field-hint">A longer runtime holds more of the project's budget while it runs. A box stopped at its
               spend cap can be resumed once the cap is above what it has cost.</p>

@@ -52,6 +52,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     replacing = cluster.state is ComputeClusterState.REPLACING
     if not missing or not (replacing or (cluster.state is ComputeClusterState.QUEUED and len(missing) == len(members))):
         return False  # its machines still save, or it is over
+    cluster.held_machines = cluster.starts_by = None
     rows = [row for job in members if (row := clusters.current(job)) is not None]
     if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
         return False
@@ -124,7 +125,8 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         again = place(machines, need, now=now)
         placement = again if again.start or not placement.hold else placement
     if not placement.start:
-        _hold(sched, cluster, placement, replacing=replacing)
+        if _hold(sched, cluster, placement, replacing=replacing):
+            cluster.held_machines, cluster.starts_by = len(placement.hold), placement.starts_by
         return wait(_waiting(cluster, need, placement, replacing=replacing))
 
     choices = []
@@ -230,16 +232,17 @@ def _stopped_often(session: Session, *, now: datetime) -> frozenset[uuid.UUID]:
     )
 
 
-def _hold(sched: Scheduler, cluster: ComputeCluster, placement: Placement, *, replacing: bool) -> None:
+def _hold(sched: Scheduler, cluster: ComputeCluster, placement: Placement, *, replacing: bool) -> bool:
     """Keep machines free for the cluster and tell jobs to make room. One cluster at a time has machines held, the first
-    in line, except that one that lost a machine always has."""
+    in line, except that one that lost a machine always has. Returns whether this one has."""
     if not placement.hold:
-        return
+        return False
     first = not sched.held_machines
-    if replacing or placement.stop or (first and sched.provider_settings.cluster_holds_machines):
+    holds = bool(replacing or placement.stop or (first and sched.provider_settings.cluster_holds_machines))
+    if holds:
         sched.held_machines.update(dict.fromkeys(placement.hold, placement.starts_by))
     if not placement.stop:
-        return
+        return holds
     rows = sched.session.scalars(
         sa.select(ComputeInstance).where(
             ComputeInstance.job_id.in_(placement.stop),
@@ -255,6 +258,7 @@ def _hold(sched: Scheduler, cluster: ComputeCluster, placement: Placement, *, re
         words = "Krater needs the machine for a cluster. The job saves, then goes on when a machine is free."
         clusters.event(sched.session, row.job, ASKED, words, now=sched.now, instance=row, cluster_id=str(cluster.id))
         logger.info("krater.compute: job %s makes room for cluster %s", row.job_id, cluster.id)
+    return holds
 
 
 def _waiting(cluster: ComputeCluster, need: Need, placement: Placement, *, replacing: bool) -> str:

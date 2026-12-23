@@ -481,5 +481,10 @@ No partner machine has run this yet, and no real GPU has been tested in the sand
 | 13. Grant enough budget. Until it ends, each job holds its hourly rate times its maximum runtime, and the next jobs wait for budget | a Krater admin |
 | 14. Submit the jobs with a realistic maximum runtime: a long one holds budget that other jobs need | the project's team |
 
+Jobs on several machines come after that. The machines need the ports of
+[clusters.md](clusters.md#the-network) between them. An admin then sets "Most machines of one job" on `/admin/compute`.
+Try it first with two machines and a test project, and pull one machine's network cable while it runs. "Machines at
+once" (step 12) doesn't count a cluster's machines.
+
 To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
 is running.

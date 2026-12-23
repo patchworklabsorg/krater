@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -694,6 +695,15 @@ def _add_cluster(session: Session, shape: dict, spec: JobSpec) -> ComputeJob:
     session.add_all(jobs)
     session.flush()
     return jobs[0]
+
+
+def cluster_commands(job: ComputeJob) -> tuple[str | None, dict[int, str]]:
+    """The command of a job's machines, and by number the ones of the machines with another, as they were submitted."""
+    if job.cluster is None:
+        return job.command, {}
+    commands = [row.command for row in job.cluster.members]
+    usual = Counter(commands).most_common(1)[0][0]
+    return usual, {number: command for number, command in enumerate(commands, start=1) if command != usual}
 
 
 def _own_sif(session: Session | None, project: Project | None, spec: JobSpec) -> sif.OwnSif | None:

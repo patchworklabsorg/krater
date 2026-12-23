@@ -96,7 +96,8 @@
     // The price of a provider with one price for any machine ("" for the others).
     function fixedPrice() {
       var el = Array.prototype.filter.call(form.querySelectorAll('[data-role="fixed-price"]'), applies)[0];
-      return el ? el.textContent.trim() + " for the machine" : "";
+      if (!el) return "";
+      return el.textContent.trim() + (Number(value("machines")) > 1 ? " for each machine" : " for the machine");
     }
 
     function minutes(name) {
@@ -111,6 +112,10 @@
       var cpu = value("machine") === "cpu";
       var gpus = checked("gpu").join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
       var smoke = checked("smoke").length;
+      var several = Number(value("machines")) || 1;
+      var own = Array.prototype.map.call(form.querySelectorAll('[name="command_machine"]'), function (el) {
+        return applies(el) ? el.value.trim() : "";
+      }).filter(Boolean);
       var facts = [
         [box ? "Box" : "Job", value("name")],
         // A definition file or a SIF runs instead of the image.
@@ -118,8 +123,9 @@
         ["Definition file", chosen("definition")],
         ["SIF", chosen("sif")],
         ["Runs", box ? "" : value("command")],
+        ["Runs another command", own.length ? "machine " + own.join(", ") : ""],
         ["Where", provider()],
-        ["Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
+        [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
           ", " + value("disk_gb") + " GB disk"],
         ["Pays", fixedPrice() || (value("order") === "range"
           ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
