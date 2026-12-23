@@ -188,7 +188,9 @@ The request:
   "disk_free_gb": 380,
   "available": true,
   "agent_version": "0.1.0",
-  "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}]
+  "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}],
+  "clusters": ["<cluster id>"],
+  "images": ["<sha256>"]
 }
 ```
 
@@ -196,6 +198,9 @@ The request:
 - Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
   its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
+- `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
+  ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
+  images that are whole on its disk.
 - A site registers 256 machines at most. All its machines share its token, so one agent can speak for another
   machine of its site: that stays inside the partner's own trust.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
@@ -216,8 +221,10 @@ The answer:
 {
   "poll_seconds": 30,
   "stop_by": "2027-01-05T12:00:00+00:00",
-  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
-  "stop": ["<assignment id>"]
+  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "cluster": null, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
+  "stop": ["<assignment id>"],
+  "forget_clusters": ["<cluster id>"],
+  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}]
 }
 ```
 
@@ -227,6 +234,11 @@ The answer:
 - `gpu_indexes` are positions in the `gpus` list of the same machine's poll, from 0. They are not the driver's GPU
   numbers: the agent maps each position to a physical GPU by its UUID, and keeps the order of `gpus` between polls.
 - `project` is the id of the job's project. The agent gives a job the shared folder of that project only.
+- `cluster` is the id of the job's cluster, or `null` for a job on one machine. The agent gives the job's runner that
+  cluster's folder for checkpoint copies.
+- `forget_clusters` are those of the reported `clusters` that are over, or that Krater doesn't know. Their copies can
+  go.
+- `prefetch` are images that a job may soon need here (["The job's image"](#the-jobs-image)).
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -245,7 +257,15 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
   (`url_expires_at`). A download that has started goes on after that; one that broke off continues with the link from
   the latest answer.
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
-  not either. Only the machine that has the live job gets it. No storage key ever goes to a machine.
+  not either. Only the machine that has the live job gets it, and those named in advance (below). No storage key ever
+  goes to a machine.
+- **In advance.** Up to two machines that would replace one of a running cluster
+  ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
+  `sha256`, `bytes` and a `url` that works for 5 minutes. Krater sends it only while the machine is available, its
+  site's window is open and its poll reported `images` without this one, with a new link each time. On the machine only
+  the agent's own account can read the file, and it goes like any other image that no job needs.
+- **An older agent** reports no `images` and no `clusters`, and ignores the fields that it doesn't know. So it gets no
+  image in advance and keeps no checkpoint copies. Its cluster jobs still run, and can get copies from other machines.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
 - `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from `KRATER_RUNNER_URL`.
   A deploy during the download changes it. So the agent gets the runner after the image, just before the job starts,
@@ -313,13 +333,13 @@ looks every 10 minutes) or when the agent starts again, normally after an update
 disk that is full for a moment, the job goes back as `interrupted`. The machine then reports no free disk for 10 minutes,
 after the next such job in a row for 20, then 40, then 60. So a job can't use up its attempts here in a few minutes.
 
-**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here may
-still write, `shared_gb` for each of their projects, and for each free GPU `shared_gb` and room for an image (30 GB),
-which Krater doesn't count. So a job on each free GPU has the disk that Krater gave it, if no image is larger than that
-and nothing else fills the disk. On a small disk the room for images is at most half of what is left, and then an image
-may not fit. The agent decides about each new job in the order in which Krater names them, and counts all jobs before it:
-the first gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent removes images that
-no job needs until all of that is free.
+**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here
+may still write (also the checkpoint copies of their clusters), `shared_gb` for each of their projects, and for each
+free GPU `shared_gb` and room for an image (30 GB), which Krater doesn't count. So a job on each free GPU has the disk
+that Krater gave it, if no image is larger than that and nothing else fills the disk. On a small disk the room for
+images is at most half of what is left, and then an image may not fit. The agent decides about each new job in the order
+in which Krater names them, and counts all jobs before it: the first gets the room, and one that doesn't fit goes back
+at once. Before a job starts, the agent removes images that no job needs until all of that is free.
 
 **Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
 
@@ -345,6 +365,14 @@ the service, and it is never in an argument, the environment or the log.
 disk is split between them. The agent keeps the order of the GPUs in `machines.json`, because Krater names a GPU by its
 position. If a GPU stops answering, the machine is not available until it is back. A driver that hangs counts the same,
 and polls and stops go on without it.
+
+### Checkpoint copies and images in advance
+
+For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's
+runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
+([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
+and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
+([clusters.md](clusters.md#the-image-in-advance)). Neither has a setting.
 
 ### Shared files
 

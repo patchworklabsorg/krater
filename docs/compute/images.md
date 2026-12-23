@@ -125,7 +125,8 @@ SIFs, step by step:
 
 **Who sees an image's name.** The project's team, reviewers and Krater's admins: reviewers can open every project's
 jobs, and did before imports. No one sees the image itself, or a link to it. Only the machine that runs the job gets
-a link, for 5 minutes at a time ([partner.md](partner.md#the-jobs-image)). The admin alert
+a link, and for a job on several machines also up to two that would replace one of them, for 5 minutes at a time
+([partner.md](partner.md#the-jobs-image)). The admin alert
 goes to a Slack channel, so it names the import and the project, never the image or the tool's error; the worker's log
 does the same. Its link opens the page with the error, for admins only ([below](#admin-review-adminimages)), and the
 member is told only that the build failed. Events for

@@ -182,7 +182,7 @@
       <div class="field" data-kind="job" data-needs="cluster">
         <label for="job-machines">Machines</label>
         <input type="text" inputmode="numeric" id="job-machines" name="machines" value="{{ posted.machines or '1' }}">
-        {% for name, most in clusters %}<p class="field-hint" data-needs="is-{{ name }}">1 to {{ most }}. With more than 1, all of them run the command at the same time and reach each other directly over an encrypted network. Krater waits until enough machines are free.</p>{% endfor %}
+        {% for name, most in clusters %}<p class="field-hint" data-needs="is-{{ name }}">1 to {{ most }}. With more than 1, all of them run the command at the same time and reach each other directly over an encrypted network. Krater waits until enough machines are free. Final results go to Krater's storage and count against the project's storage quota. Keep at least your last two <code>step-</code> checkpoint folders.</p>{% endfor %}
         {% if errors.machines %}<p class="field-error">{{ errors.machines }}</p>{% endif %}
         <details class="estimator__more" data-role="own-commands"{% if posted.commands or errors.machine_commands or (posted.machines or "1") != "1" %} open{% endif %}>
           <summary>Connecting the machines, and another command on some of them</summary>
