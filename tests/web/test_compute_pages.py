@@ -23,7 +23,7 @@ from krater.models import (
     LiveQuote,
 )
 from krater.registry import FakeRegistry, get_registry
-from krater.services import compute_jobs
+from krater.services import base_images, compute_jobs
 from krater.services.compute_jobs import JobSpec
 from krater.storage.errors import StorageUnavailableError
 from krater.weave import StubWeaveClient
@@ -186,6 +186,11 @@ def test_the_form_starts_with_a_public_image(client: TestClient, login_as, proje
     page = client.get(f"/projects/{project.id}/compute/new").text
 
     assert f'name="image" placeholder="{compute_jobs.DEFAULT_IMAGE}" value="{compute_jobs.DEFAULT_IMAGE}"' in page
+    # Patchwork's own images come first, before any other example.
+    names = [f'data-image="{name}"' for _, name in base_images.BASE_IMAGES]
+    places = [page.index(name) for name in names]
+    assert places == sorted(places) and places[-1] < page.index("<code>ubuntu:24.04</code>")
+    assert base_images.BASE_IMAGES[0][1] == compute_jobs.DEFAULT_IMAGE
 
 
 def test_an_image_its_registry_refuses_isnt_queued(client: TestClient, login_as, project, db_session) -> None:

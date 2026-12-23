@@ -38,6 +38,7 @@ from krater.models.sif_upload import OPEN_SIF_STATES
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, RegistryError, get_registry, parse_reference
 from krater.services import (
+    base_images,
     box_access,
     boxes,
     clearance,
@@ -366,6 +367,7 @@ def _form_page(
             "errors": errors or {},
             "posted": posted or {},
             "default_image": compute_jobs.DEFAULT_IMAGE,
+            "base_images": base_images.BASE_IMAGES,
             # Offered only when there is one to choose: an approved, built version of the team's own file.
             "definitions": definition_files.runnable(db_session, project) if definition_files.enabled() else [],
             **_sif_choices(db_session, project),

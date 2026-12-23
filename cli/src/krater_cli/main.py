@@ -983,7 +983,7 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
         args.code_warning = (
             f"This code builds CUDA code on the machine ({', '.join(builds[:3])}), which needs the CUDA toolkit, and "
             f"{args.image} looks like it has none. Use a -devel image (such as "
-            f"{code_mod.DEFAULT_IMAGE.replace('-runtime', '-devel')}) with --image, or a prebuilt wheel."
+            f"{code_mod.TOOLKIT_IMAGE}) with --image, or a prebuilt wheel."
         )
     args.job_command = found.command(args.job_command)
     args.input = [*args.input, found.input_name]

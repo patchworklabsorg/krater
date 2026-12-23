@@ -60,6 +60,18 @@
     update();
   }
 
+  // Fills in one of Patchwork's images. Without this script the buttons stay hidden, and the names can be copied.
+  function initImages() {
+    var field = document.getElementById("job-image");
+    document.querySelectorAll("button[data-image]").forEach(function (button) {
+      button.hidden = false;
+      button.addEventListener("click", function () {
+        field.value = button.getAttribute("data-image");
+        field.focus();
+      });
+    });
+  }
+
   // A server sentence with its time in the reader's zone (local-time.js).
   function localTimes(text, iso) {
     return window.kraterTime ? window.kraterTime.sentence(text, iso) : text;
@@ -128,6 +140,7 @@
     init();
     initMachine();
     initKind();
+    initImages();
     pollQuote();
     pollTable();
   }

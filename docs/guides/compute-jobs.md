@@ -92,7 +92,7 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
 - The folder is uploaded as a project [input](#inputs) named `code/<hash>/`. The hash is of its contents, so an
   unchanged folder isn't sent again, and each job page shows exactly which version ran.
 - The command runs inside it (`cd "$KRATER_INPUT_DIR/code/<hash>" && ...`), on
-  `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` unless you give `--image`.
+  `ghcr.io/patchworklabsorg/pytorch:latest` unless you give `--image`.
 - A `requirements.txt` at the top of the folder is installed first (`pip install -r requirements.txt`), on every
   start of the job.
 - It leaves out `.git`, virtual environments, caches, `checkpoints/`, `outputs/` and `krater-local/`. A folder over
@@ -110,6 +110,25 @@ them all sooner.
 
 Build your own image when installing your packages takes long enough to matter on every start, or needs more than
 `pip`.
+
+### Patchwork's images
+
+Three images that Patchwork builds, for when you need only a framework. The job form starts with the first one. Each has
+`sh`, `curl`, Python and a `pip install` that works. None has the CUDA compiler (`nvcc`) on its path.
+
+| Image | What it has |
+| --- | --- |
+| `ghcr.io/patchworklabsorg/pytorch:latest` | PyTorch with CUDA 13.2 |
+| `ghcr.io/patchworklabsorg/jax:latest` | JAX with CUDA 13.2 |
+| `ghcr.io/patchworklabsorg/cuda:latest` | The CUDA 12.9 libraries, with no framework. It also runs on hosts with an older driver |
+
+- `latest` moves every week to a build with that week's security updates, and to a new version of PyTorch or JAX after
+  Patchwork tried it on a GPU.
+- Each build also has a fixed tag that never moves, such as `pytorch:2.16.0-cuda13.2-20270104-12`. Use one when a later
+  run must have the same software, and for a long job: one that moves to another machine gets the `latest` of that
+  moment. The [package's page](https://github.com/orgs/patchworklabsorg/packages) lists them.
+- Patchwork supports a fixed tag for **six months** from the date in it. During that time it stays available, with the
+  same content. Security updates come only in newer tags. After that it can be deleted.
 
 ### Your own image
 
@@ -132,21 +151,22 @@ Things to know:
   Krater can scan images: then no job starts on one with a private key in any layer, or with a high or critical
   vulnerability that an update fixes. The job page says what was found.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
-  machine ran, so you can tell later which build a result came from.
+  machine ran, so you can tell later which build a result came from. Patchwork's own images have fixed tags too
+  ([above](#patchworks-images)).
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed
   (see [Data transfer](#data-transfer)). A 15 GB image pulled on every move adds up.
 - **Non-root images work.** If your image's user can't create `/krater/...`, Krater uses `/tmp/krater/...` instead,
   and the environment variables point there.
 - **Use a CUDA build that matches your framework.** Hosts provide recent NVIDIA drivers. Newer GPUs (the RTX 50
-  series) need CUDA 12.8 or later, so `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` is a safe start: it runs on
-  every GPU Krater rents (Krater's own tests ran it on an RTX 5060 Ti). Older CUDA builds fail on those cards with
-  *no kernel image is available*. Krater reads your image's CUDA version and only rents hosts whose driver supports
+  series) need CUDA 12.8 or later: older CUDA builds fail on those cards with *no kernel image is available*. CUDA 13
+  needs driver 580 or later, and doesn't run on GPUs older than Turing (GTX 10 series, P100, V100). A job for "any
+  GPU" with enough memory can still get one of those: name the GPUs to be sure. Krater reads your image's CUDA version and only rents hosts whose driver supports
   it.
 - **Build it for `linux/amd64`.** Rented machines are x86. An image built on an Apple Silicon Mac is `linux/arm64`
   unless you say otherwise, and Krater refuses it: `docker buildx build --platform linux/amd64 ...`.
 
 When you queue a job (or estimate it), Krater looks at the image and warns you, on the form and in `krater submit`,
-about things that usually make a job fail: an RTX 50-series GPU with a CUDA build older than 12.8, an image too big
+about things that usually make a job fail: an RTX 50-series GPU with a CUDA build older than 12.8, a V100 with CUDA 13, an image too big
 for the disk you asked for (refused if it can't fit at all), a very big image (every new machine downloads it, so
 starts are slow), `pip install` into a system Python that refuses it (add `PIP_BREAK_SYSTEM_PACKAGES=1` or use a
 venv), building CUDA code (flash-attn, `load_inline`) on a `-runtime` image with no compiler (use a `-devel` image),
@@ -155,7 +175,7 @@ no Python in the image, and `apt-get` in an image that doesn't run as root. Warn
 A minimal training image (the [starter](first-job.md) is a complete one to copy):
 
 ```dockerfile
-FROM pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+FROM ghcr.io/patchworklabsorg/pytorch:latest
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -465,7 +485,7 @@ project's inputs as `starter/train.py`. Queue it as it is to see the whole flow,
 | --- | --- |
 | **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat |
 | **Kind** | **Job** runs a command and ends. **Box** is an SSH workspace (see [Boxes](#boxes-working-interactively)) |
-| **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
+| **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `ghcr.io/patchworklabsorg/pytorch:latest`, and lists [Patchwork's other images](#patchworks-images); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
 | **Or your own SIF** | Only for a project that may [upload SIFs](#uploaded-sifs). The file you choose runs in place of the container image |
 | **Command** | What the job runs, through `sh -c`, such as `cd /app && python train.py --epochs 3`. Up to 2,000 characters: put longer scripts in the image. A box has no command |
 

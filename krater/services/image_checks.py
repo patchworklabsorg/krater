@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from krater.models import ImageFact
 from krater.registry import ImageDetails, ImageUnavailable, Registry, RegistryError, WrongPlatform
+from krater.services import base_images
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,9 @@ UNPACKED_FACTOR = 2.5
 #: GPUs that need CUDA 12.8 or later (Blackwell): an older build has no kernels for them.
 BLACKWELL = re.compile(r"\bRTX 50\d0\b|\bB[12]00\b|\bGB200\b|RTX PRO 6000|\bRTX 5000 Blackwell\b", re.IGNORECASE)
 BLACKWELL_CUDA = (12, 8)
+#: GPUs older than Turing (Volta, Pascal), which CUDA 13 dropped. Their newest driver, 580, still says CUDA 13.0, so the
+#: search for a host doesn't leave them out.
+BEFORE_TURING = re.compile(r"\bG?[VP]100\b|\bP40?\b|\bP[1-6]\d{3}\b|\bGTX 10\d0\b|\bTITAN (?:V|Xp?)\b", re.IGNORECASE)
 
 _CUDA_TAG = re.compile(r"cuda[-_]?(\d{2})\.(\d)", re.IGNORECASE)
 _CU_TAG = re.compile(r"(?<![a-z])cu(1\d)(\d)(?!\d)", re.IGNORECASE)
@@ -140,7 +144,13 @@ def warnings_for(
         said.append(
             f"{', '.join(blackwell)} need{'s' if len(blackwell) == 1 else ''} an image built for CUDA 12.8 or later, "
             f'and this one is CUDA {cuda[0]}.{cuda[1]}: the job would fail with "no kernel image is available" on '
-            "them. Use a newer image (pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime) or leave those GPUs out."
+            f"them. Use a newer image ({base_images.PYTORCH}) or leave those GPUs out."
+        )
+    too_old = sorted(name for name in gpu_names if BEFORE_TURING.search(name))
+    if too_old and cuda is not None and cuda >= (13, 0):
+        said.append(
+            f"This image is built for CUDA {cuda[0]}.{cuda[1]}, which has no support for {', '.join(too_old)}: the job "
+            "would fail there. Use an image for CUDA 12.6 or older, or leave those GPUs out."
         )
     if details is None:
         return said
@@ -160,7 +170,7 @@ def warnings_for(
     if _USES_PYTHON.search(command) and not python:
         said.append(
             "The command runs Python, but this image doesn't look like it has Python. Use an image that does, such "
-            "as pytorch/pytorch or python:3.12."
+            f"as {base_images.PYTORCH} or python:3.12."
         )
     if (
         python
