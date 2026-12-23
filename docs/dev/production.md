@@ -281,7 +281,7 @@ itself starts at boot. `migrate` runs once per `up` and is safe to re-run.
 
 The worker posts to `KRATER_SLACK_ALERTS_CHANNEL_ID` when something keeps failing: Quilt delivery, Stash archiving,
 Slack tasks, draft reminders, the compute scheduler, spend reconciliation, background jobs ending in errors, stuck waiting or cut off
-by a worker that died, or prices not refreshed for two days
+by a worker that died, prices not refreshed for two days, or storage that doesn't take writes
 (`krater/services/ops_alerts.py`). It posts again every 6 hours while a problem lasts, and once when it clears, with how
 long it lasted. Each failure names its root cause (`krater/net_errors.py`) and is kept for 14 days
 (`ops_alert_failures`) for the Problems card on `/admin/compute`.

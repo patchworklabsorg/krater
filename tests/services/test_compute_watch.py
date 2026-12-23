@@ -356,6 +356,68 @@ def test_storage_nearly_full_alerts_when_the_capacity_is_known(db_session: Sessi
     assert "of 1 GB" in _last(slack)
 
 
+class _FullStore(FakeObjectStore):
+    """SeaweedFS without a writable volume: it lists, reads and deletes, and takes an empty object, but no bytes."""
+
+    full = True
+
+    def put_bytes(self, key: str, content: bytes, *, content_type: str = "application/octet-stream") -> None:
+        if self.full and content:
+            raise StorageUnavailableError(f"could not write {key!r}: An error occurred (InternalError)")
+        super().put_bytes(key, content, content_type=content_type)
+
+
+def test_a_write_check_names_only_the_bucket_that_refuses_and_leaves_nothing() -> None:
+    images, compute, screenshots = FakeObjectStore(), _FullStore(), FakeObjectStore()
+    stores = {"job images": images, "checkpoints and outputs": compute, "screenshots": screenshots}
+
+    failed = compute_watch.failed_writes(stores)
+
+    assert failed.startswith("checkpoints and outputs: ") and "InternalError" in failed
+    assert "job images" not in failed and "screenshots" not in failed
+    compute.full = False
+    assert compute_watch.failed_writes(stores) is None
+    assert [store.list_prefix("") for store in stores.values()] == [[], [], []]
+
+
+def test_a_write_check_that_breaks_is_a_failure() -> None:
+    class Broken(FakeObjectStore):
+        def quick(self) -> FakeObjectStore:
+            raise RuntimeError("no such setting")
+
+    good = FakeObjectStore()
+    assert "RuntimeError" in compute_watch.failed_writes({"job images": Broken(), "screenshots": good})
+
+
+def test_a_full_store_opens_an_alert_while_the_count_looks_fine(db_session: Session) -> None:
+    """krater#227: 75% counted, every upload refused, and no alert."""
+    slack = FakeSlackClient()
+    store = _FullStore()
+    _put(store, "projects/x/a", 900)
+    compute_watch.record_storage(db_session, store, None, now=NOW)
+    db_session.execute(sa.update(StorageUsage).values(bytes=int(0.75 * 1024**3)))
+    settings = Settings(compute_store_capacity_gb=1)
+
+    def run(minutes: int) -> list[str]:
+        """What the worker's `storage_write_check` and `ops_watch` do."""
+        now = NOW + timedelta(minutes=minutes)
+        failed = compute_watch.failed_writes({"checkpoints and outputs": store})
+        if failed is not None:
+            ops_alerts.record_failure(db_session, "storage_writes", failed, now=now)
+        else:
+            ops_alerts.record_success(db_session, "storage_writes", now=now)
+        return [key for key in _watch(db_session, slack, now, settings) if key.startswith("stor")]
+
+    assert run(0) == [] and run(5) == []  # a short fault pages nobody
+    assert run(10) == ["storage_writes"]
+    assert "doesn't take writes" in _last(slack) and "checkpoints and outputs" in _last(slack)
+
+    store.full = False
+    assert run(15) == [] and run(20) == []
+    assert run(26) == ["storage_writes"]
+    assert "cleared" in _last(slack)
+
+
 # -- Channel notices -----------------------------------------------------------------------------------------------
 
 

@@ -569,7 +569,11 @@ def test_a_withdrawal_while_the_start_is_on_its_way_stops_the_new_follow(
 
     # The start's answer came back for a row nobody wants: Krater keeps the id and stops it, in the same run.
     assert (row.follow_id, row.wanted) == ("fol_1", False)
-    assert [r.method for r in stash.requests] == ["POST", "DELETE"]
+    assert [(r.method, r.url.path.rsplit("/", 1)[-1]) for r in stash.requests] == [
+        ("POST", "follows"),
+        ("DELETE", "fol_1"),
+        ("POST", "archives"),  # the last archive (tests/stash/test_last_archives.py)
+    ]
     assert (row.action, row.follow_state) == (None, "stopped")
 
 
