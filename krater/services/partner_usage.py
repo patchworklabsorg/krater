@@ -4,7 +4,8 @@
 Read from Krater's own rental records (`compute_instances` of the provider `partner`): GPU-hours are the time each
 machine ran times the GPUs its job had, and the notional value is what the rental accrued at its notional rate
 (`gpu_microusd`, stored when it was rented). Members and the public see only "Partner compute"; admins also see each
-site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`).
+site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`), and on the admin page the name an admin
+gave the partner.
 """
 
 from __future__ import annotations
@@ -18,13 +19,18 @@ from decimal import ROUND_HALF_UP, Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
+from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, PartnerName, Project
 from krater.partner.agent import polling
 from krater.partner.notional import rate_microusd
+from krater.services import audit
+from krater.services.actor import Actor
+from krater.services.errors import NotAllowed, NotFound, ValidationFailed
 
 PROVIDER = "partner"
 TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
+NAME_MAX = 80
+AUDIT_NAMED = "partner_named"
 
 
 @dataclass(frozen=True)
@@ -166,7 +172,36 @@ def sites(session: Session, *, now: datetime) -> list[SiteLine]:
     return [SiteLine(code, lines) for code, lines in by_code.items()]
 
 
+def names(session: Session) -> dict[str, str]:
+    """What admins call each partner, by site code. For admins only."""
+    return dict(session.execute(sa.select(PartnerName.site_code, PartnerName.name)).tuples().all())
+
+
+def set_name(session: Session, actor: Actor, code: str, name: str) -> None:
+    """Name the partner with the site code `code`, or take its name away with a blank one. Admin only. The audit entry
+    has the code and not the name, which stays on the one page that needs it."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may name a partner.")
+    if not session.scalar(sa.select(sa.exists().where(PartnerMachine.site_code == code))):
+        raise NotFound("No machine of this partner has polled Krater.")
+    name = " ".join(name.split())
+    if len(name) > NAME_MAX:
+        raise ValidationFailed({"name": f"Use at most {NAME_MAX} characters."})
+    row = session.get(PartnerName, code)
+    if (row.name if row else "") == name:
+        return
+    if not name:
+        session.delete(row)
+    elif row:
+        row.name = name
+    else:
+        session.add(PartnerName(site_code=code, name=name))
+    audit.record(session, actor, AUDIT_NAMED, payload={"site": code, "named": bool(name)})
+
+
 __all__ = [
+    "AUDIT_NAMED",
+    "NAME_MAX",
     "PROVIDER",
     "TITLE",
     "MachineLine",
@@ -176,6 +211,8 @@ __all__ = [
     "by_month",
     "for_project",
     "machines",
+    "names",
+    "set_name",
     "site_code",
     "sites",
 ]

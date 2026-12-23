@@ -47,6 +47,16 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
         return f"{self.site_code}/{self.machine_key}"
 
 
+class PartnerName(Base):
+    """What Patchwork calls a partner, by its site code. Admins write it, and only the admin page shows it: never put
+    it in a log line, an audit entry, a report, or anything a member, the public or an agent can read."""
+
+    __tablename__ = "partner_names"
+
+    site_code: Mapped[str] = mapped_column(sa.String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(sa.String(80), nullable=False)
+
+
 class PartnerAssignment(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "partner_assignments"
     __table_args__ = (

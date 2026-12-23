@@ -7,12 +7,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
-from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
+from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import price
 from tests.web.test_compute_pages import _job
 
@@ -229,3 +230,54 @@ def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:
 
     assert client.get("/admin/compute/partner").status_code == 403
     assert client.get("/admin/compute/partner?format=csv").status_code == 403
+
+
+def _machine(db_session, code: str = "PTN-4821") -> None:
+    now = datetime.now(UTC)
+    db_session.add(
+        PartnerMachine(
+            site_code=code, machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, first_seen_at=now, last_seen_at=now
+        )
+    )
+    db_session.flush()
+
+
+def test_an_admin_names_a_partner_on_its_page_only(client: TestClient, login_as, db_session, used) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    url = "/admin/compute/partner"
+    token = get_csrf_token(client.get(url).text)
+
+    def save(name: str) -> str:
+        return client.post(f"{url}/PTN-4821/name", data={"name": name, "csrf_token": token}).text
+
+    page = save("  Example   <Lab> ")
+    assert "Example &lt;Lab&gt; <code>PTN-4821</code></h3>" in page
+    assert "<td>Example &lt;Lab&gt; <code>PTN-4821</code></td>" in page
+    save("Example <Lab>")  # no change, no entry
+
+    for other in (f"{url}?format=csv&by=site", "/admin/activity", f"/projects/{used.id}"):
+        response = client.get(other)
+        assert response.status_code == 200 and "Example" not in response.text
+
+    assert "at most 80 characters" in save("x" * 81)
+    assert "Partner <code>PTN-4821</code></h3>" in save(" ")
+    entries = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == partner_usage.AUDIT_NAMED)).all()
+    assert sorted(entry.payload["named"] for entry in entries) == [False, True]
+    assert all(entry.payload["site"] == "PTN-4821" for entry in entries)
+
+
+def test_only_a_partner_with_machines_can_be_named_and_only_by_an_admin(
+    client: TestClient, login_as, db_session
+) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    data = {"name": "Example", "csrf_token": token}
+    assert client.post("/admin/compute/partner/PTN-0001/name", data=data).status_code == 404
+
+    for sub in (MEMBER_SUB, REVIEWER_SUB):
+        login_as(sub)
+        data["csrf_token"] = get_csrf_token(client.get("/account/ssh-keys").text)
+        assert client.post("/admin/compute/partner/PTN-4821/name", data=data).status_code == 403
+    assert partner_usage.names(db_session) == {}

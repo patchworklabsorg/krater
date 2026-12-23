@@ -17,6 +17,8 @@ example `PTN-1234`.
   again and its agent token stops working.
 - **Where it shows.** Admins see the code on jobs, usage records, admin pages, log lines and reports. Members and the
   public see only "Partner compute".
+- **Names.** An admin can name a partner on `/admin/compute/partner`. The name is in Krater's database, and only that
+  page shows it. Log lines, audit entries and reports have the code only.
 
 To add a site, run:
 

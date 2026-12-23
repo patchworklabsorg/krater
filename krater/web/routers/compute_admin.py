@@ -481,10 +481,34 @@ def partner_compute_page(
         {
             "periods": periods,
             "sites": partner_usage.sites(db_session, now=now),
+            "names": partner_usage.names(db_session),
+            "name_max": partner_usage.NAME_MAX,
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
         },
     )
+
+
+@router.post("/admin/compute/partner/{code}/name", dependencies=[Depends(verify_csrf_token)])
+def name_partner(
+    request: Request,
+    code: str,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    name: Annotated[str, Form()] = "",
+):
+    """Set or remove what admins call a partner."""
+    try:
+        partner_usage.set_name(db_session, actor, code, name)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from None
+    except ValidationFailed as exc:
+        db_session.rollback()
+        flash(request, " ".join(exc.errors.values()), "error")
+    else:
+        db_session.commit()
+        flash(request, f"Name of {code} saved.", "success")
+    return RedirectResponse(f"/admin/compute/partner#partner-{code}", status_code=303)
 
 
 def _get_project(db_session: Session, project_id: uuid.UUID) -> Project:
