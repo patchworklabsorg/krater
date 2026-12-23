@@ -229,6 +229,8 @@ _CHANGES = {
     "order_by_price": True,
     "min_cpu_cores": 8,
     "min_memory_gb": 32,
+    "image_key": "a" * 64,
+    "must_verify": True,
 }
 
 
