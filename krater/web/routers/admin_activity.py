@@ -173,7 +173,7 @@ def live_compute_page(
     for job in jobs:
         live = [each for each in job.instances if each.is_live]
         instance = live[-1] if live else None
-        site = partner_usage.sites_of(job).get(instance.id) if instance is not None else None
+        site = partner_usage.codes_for_job(job).get(instance.id) if instance is not None else None
         rows.append({"job": job, "instance": instance, "site": site})
     running = [row for row in rows if row["job"].state is not ComputeJobState.QUEUED]
     queued = [row for row in rows if row["job"].state is ComputeJobState.QUEUED]
