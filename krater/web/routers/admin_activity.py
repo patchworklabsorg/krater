@@ -17,7 +17,7 @@ from krater.db import get_session
 from krater.models import AuditEvent, BudgetEntry, BudgetEntryKind, ComputeJob, Project
 from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.enums import ComputeJobState
-from krater.services import budget, people
+from krater.services import budget, partner_usage, people
 from krater.services.actor import Actor
 from krater.services.errors import NotFound
 from krater.weave import WeaveClient, get_weave_client
@@ -172,7 +172,9 @@ def live_compute_page(
     rows = []
     for job in jobs:
         live = [each for each in job.instances if each.is_live]
-        rows.append({"job": job, "instance": live[-1] if live else None})
+        instance = live[-1] if live else None
+        site = partner_usage.codes_for_job(job).get(instance.id) if instance is not None else None
+        rows.append({"job": job, "instance": instance, "site": site})
     running = [row for row in rows if row["job"].state is not ComputeJobState.QUEUED]
     queued = [row for row in rows if row["job"].state is ComputeJobState.QUEUED]
     return templates.TemplateResponse(

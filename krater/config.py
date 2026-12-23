@@ -101,8 +101,8 @@ class Settings(BaseSettings):
     # Run every job from Patchwork's private copy of its image (docs/compute/images.md "One image for every provider"):
     # an Apptainer SIF for a provider that runs only SIF files (krater.compute.image_import), and the image itself for
     # Vast and Lambda (krater.compute.image_copy), which pull it from Krater with a login per machine. Off: Vast and
-    # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
-    # apptainer, and `compute_store_capacity_gb` must be set.
+    # Lambda pull the member's image, and SIF providers take only jobs on a definition file. The worker
+    # that runs the `images` queue needs apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
     # Scan every image Krater stores for a job, and start no job on one with a private key (krater.compute.image_scan).
     # Needs image imports: without them Krater never holds the image. The worker that runs the `images` queue needs
