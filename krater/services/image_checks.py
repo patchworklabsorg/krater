@@ -35,7 +35,7 @@ BLACKWELL = re.compile(r"\bRTX 50\d0\b|\bB[12]00\b|\bGB200\b|RTX PRO 6000|\bRTX 
 BLACKWELL_CUDA = (12, 8)
 #: GPUs older than Turing (Volta, Pascal), which CUDA 13 dropped. Their newest driver, 580, still says CUDA 13.0, so the
 #: search for a host doesn't leave them out.
-BEFORE_TURING = re.compile(r"\b[VP]100\b|\bP40?\b|\bGTX 10\d0\b|\bTITAN (?:V|Xp?)\b", re.IGNORECASE)
+BEFORE_TURING = re.compile(r"\bG?[VP]100\b|\bP40?\b|\bP[1-6]\d{3}\b|\bGTX 10\d0\b|\bTITAN (?:V|Xp?)\b", re.IGNORECASE)
 
 _CUDA_TAG = re.compile(r"cuda[-_]?(\d{2})\.(\d)", re.IGNORECASE)
 _CU_TAG = re.compile(r"(?<![a-z])cu(1\d)(\d)(?!\d)", re.IGNORECASE)

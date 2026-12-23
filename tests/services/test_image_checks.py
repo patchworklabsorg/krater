@@ -71,6 +71,7 @@ def test_gpus_that_cuda_13_dropped_are_warned_of() -> None:
     cuda_13 = _details(env=(*CONDA, "CUDA_VERSION=13.2"))
     (said,) = _warn(cuda_13, gpus=("Tesla V100", "RTX 3090"))
     assert said.startswith("This image is built for CUDA 13.2, which has no support for Tesla V100:")
+    assert all(_warn(cuda_13, gpus=(old,)) for old in ("GTX 1080 Ti", "Quadro P4000", "Quadro GV100", "Tesla P4"))
     assert _warn(cuda_13, gpus=("Tesla T4", "Q RTX 6000", "A100", "RTX 5090")) == []
     assert _warn(_details(env=(*CONDA, "CUDA_VERSION=12.6")), gpus=("Tesla V100",)) == []
 
