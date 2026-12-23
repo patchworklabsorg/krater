@@ -71,9 +71,12 @@ AUDIENCES = {
 }
 
 
-def _known_source(db_session: Session, source: str) -> None:
-    if source not in _sources(db_session):
-        raise NotFound("No such partner.")
+def _known_source(db_session: Session, source: str) -> str:
+    """The group's own code, as Krater has it: what the address said goes into no redirect."""
+    for known in _sources(db_session):
+        if known == source:
+            return known
+    raise NotFound("No such partner.")
 
 
 def _sources(db_session: Session) -> list[str]:
@@ -206,7 +209,7 @@ def partner_page(
     actor: Annotated[Actor, Depends(require_admin)],
     month: str = "",
 ):
-    _known_source(db_session, source)
+    source = _known_source(db_session, source)
     months = partner_reports.open_months(datetime.now(UTC))
     chosen = Month.parse(month) if month else (months[0] if months else None)
     report = partner_reports.saved(db_session, source, chosen) if chosen else None
@@ -233,8 +236,8 @@ def partner_page(
     )
 
 
-def _back(source: str, month: str = "", *, at: str = "") -> RedirectResponse:
-    query = f"?month={month}" if Month.parse(month) else ""
+def _back(source: str, month: Month | None = None, *, at: str = "") -> RedirectResponse:
+    query = f"?month={month.key}" if month else ""
     return RedirectResponse(f"{PAGE}/partners/{source}{query}{at}", status_code=303)
 
 
@@ -246,7 +249,7 @@ def add_contact(
     actor: Annotated[Actor, Depends(require_admin)],
     email: Annotated[str, Form()] = "",
 ):
-    _known_source(db_session, source)
+    source = _known_source(db_session, source)
     try:
         partner_reports.add_contact(db_session, actor, source=source, email=email)
     except ValidationFailed as exc:
@@ -281,7 +284,7 @@ def save_partner_report(
     project_id: Annotated[list[uuid.UUID] | None, Form()] = None,
     note: Annotated[str, Form()] = "",
 ):
-    _known_source(db_session, source)
+    source = _known_source(db_session, source)
     chosen = Month.parse(month)
     if chosen is None:
         raise NotFound("There is no report for that month.")
@@ -299,10 +302,10 @@ def save_partner_report(
     except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
         flash(request, _text(exc), "error")
-        return _back(source, month)
+        return _back(source, chosen)
     db_session.commit()
     flash(request, "Report saved. Read it below, then approve it.", "success")
-    return _back(source, month, at="#read")
+    return _back(source, chosen, at="#read")
 
 
 def _text(exc: InvalidState | ValidationFailed) -> str:
@@ -318,6 +321,7 @@ def approve_partner_report(
     month: Annotated[str, Form()] = "",
     read: Annotated[str, Form()] = "",
 ):
+    source = _known_source(db_session, source)
     chosen = Month.parse(month)
     if chosen is None:
         raise NotFound("There is no report for that month.")
@@ -328,10 +332,10 @@ def approve_partner_report(
     except InvalidState as exc:
         db_session.rollback()
         flash(request, exc.message, "error")
-        return _back(source, month)
+        return _back(source, chosen)
     db_session.commit()
     flash(request, f"Approved. It goes to {_contacts(len(queued))} within a few minutes.", "success")
-    return _back(source, month)
+    return _back(source, chosen)
 
 
 @router.post(f"{PAGE}/partners/{{source}}/send-again", dependencies=[Depends(verify_csrf_token)])
@@ -342,6 +346,7 @@ def send_partner_report_again(
     actor: Annotated[Actor, Depends(require_admin)],
     month: Annotated[str, Form()] = "",
 ):
+    source = _known_source(db_session, source)
     chosen = Month.parse(month)
     if chosen is None:
         raise NotFound("There is no report for that month.")
@@ -350,10 +355,10 @@ def send_partner_report_again(
     except InvalidState as exc:
         db_session.rollback()
         flash(request, exc.message, "error")
-        return _back(source, month)
+        return _back(source, chosen)
     db_session.commit()
     flash(request, f"It goes to {_contacts(len(queued))} within a few minutes.", "success")
-    return _back(source, month)
+    return _back(source, chosen)
 
 
 def _contacts(number: int) -> str:

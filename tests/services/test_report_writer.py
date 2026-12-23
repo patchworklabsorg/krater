@@ -98,7 +98,7 @@ def test_a_members_month(db_session: Session, lead: Actor, rover) -> None:
     assert "Compute: 1 job started" in text
     assert "The map works.\nProgress update from the team, January 14" in text
     assert "Too late" not in text
-    assert "https://krater.test/" in text
+    assert [line for line in text.splitlines() if line.startswith("https://")] == [f"{BASE_URL}/"]
 
 
 @pytest.mark.parametrize("day", [datetime(2027, 1, 1, tzinfo=UTC), datetime(2027, 1, 31, 23, 59, tzinfo=UTC)])
