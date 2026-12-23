@@ -87,6 +87,7 @@ type Config struct {
 	Sandbox Sandbox
 	Files   tree
 	Stops   <-chan StopRequest
+	Copies  *copyStore // where a cluster's machine keeps copies of checkpoints; nil: nowhere
 }
 
 func configFromEnv() (Config, error) {
@@ -399,6 +400,9 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		// Not in the checkpoint folder: the member's code reads it (an emptiness check, the newest file).
 		checkpoints.StampPath = filepath.Join(cfg.StateDir, "checkpoints-uploaded.json")
 	}
+	if info.Cluster != nil {
+		checkpoints.Steps, checkpoints.Later = true, info.Cluster.Fetches
+	}
 	outputs := NewSyncer(api, "outputs", cfg.OutputDir, storageHTTP)
 	outputs.Files = cfg.Files
 	beatEvery := seconds(info.HeartbeatSeconds, 60)
@@ -516,7 +520,11 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 			return setupFailed(ctx, api, "starting with the other machines", errors.New("this machine runs jobs on their own only"))
 		}
 		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints}
-		checkpoints.Steps = true
+		if info.Cluster.Fetches {
+			team.copies = cfg.Copies
+			box.Linked(team.meet)
+			defer team.keepOwn() // after the last uploads
+		}
 		api.Cluster = team
 	}
 	secrets := secretEnv(info.Secrets)

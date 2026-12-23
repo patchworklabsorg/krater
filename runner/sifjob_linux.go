@@ -72,6 +72,15 @@ func sifJob(folder string) int {
 	}
 	defer files.Close()
 	cfg.Files = files
+	if spec.Copies != "" {
+		// Room for the copies ends well before the reserve, below which the disk watch gives the machine back.
+		spare := func() int64 { return freeBytes(spec.Copies) - 2*spec.Limits.DiskReserve }
+		if cfg.Copies, err = newCopyStore(spec.Copies, spec.Limits.CopiesBytes, spare); err != nil {
+			logf("this machine keeps no copies of checkpoints: %v", oneLine(err))
+		} else {
+			defer cfg.Copies.files.Close()
+		}
+	}
 
 	exe, err := os.Executable()
 	if err != nil {

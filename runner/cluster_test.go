@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,12 @@ type fakeCluster struct {
 	exits    map[int]int
 	beats    map[int][]map[string]any
 	resume   *int64
+	fetches  bool
+	fetch    []map[string]any
+	copies   map[int]map[string]any // each machine's order
+	keep     []int64
+	failed   []map[string]any    // what the machines couldn't fetch
+	ports    map[int]string      // where each one's runner listens now
 	address  string // what a machine's number is put after for its own; blank: 10.0.0.
 }
 
@@ -57,7 +64,7 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 	f := newFakeKrater(t)
 	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/runner/v1")
-		if path != "/cluster/join" && path != "/cluster/ended" && path != "/start" && path != "/heartbeat" {
+		if path != "/cluster/join" && path != "/cluster/ended" && path != "/cluster/fetch-failed" && path != "/start" && path != "/heartbeat" {
 			f.handle(w, r)
 			return
 		}
@@ -77,7 +84,8 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 			f.handle(rec, r)
 			var answer map[string]any
 			_ = json.Unmarshal(rec.Body.Bytes(), &answer)
-			answer["cluster"] = map[string]any{"number": number, "machines": c.machines, "round": c.round, "state": state}
+			answer["cluster"] = map[string]any{"number": number, "machines": c.machines, "round": c.round, "state": state,
+				"fetches": c.fetches, "copy": c.copies[number], "keep": c.keep}
 			if said, ok := body["cluster"].(map[string]any); ok {
 				c.beats[number] = append(c.beats[number], said)
 			}
@@ -98,12 +106,19 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 							"local": fmt.Sprint(at, number), "remote": fmt.Sprint(at, n)})
 					}
 				}
-				answer = map[string]any{"state": "ready", "round": c.round, "peers": peers, "restarts": c.restarts, "resume_step": c.resume}
+				answer = map[string]any{"state": "ready", "round": c.round, "peers": peers, "restarts": c.restarts, "resume_step": c.resume,
+					"fetch": c.fetch}
 			}
 			if c.over {
 				answer = map[string]any{"state": "over"}
 			}
 			f.writeJSON(w, answer)
+		case "/cluster/fetch-failed":
+			c.failed = append(c.failed, body)
+			c.round++
+			c.restarts++
+			c.joined, c.exits, c.fetch = map[int]map[string]any{}, map[int]int{}, nil
+			f.writeJSON(w, map[string]any{"state": "again", "round": c.round})
 		case "/cluster/ended":
 			if int(body["round"].(float64)) != c.round {
 				state = "again"
@@ -130,6 +145,76 @@ type linkedSandbox struct {
 	quiet  []int
 	refuse []error // of the next starts
 	envs   [][]string
+
+	number  int
+	cluster *fakeCluster
+	linked  func(context.Context, peerNetwork) error
+	network net.Listener
+	cancel  context.CancelFunc
+}
+
+func (s *linkedSandbox) Linked(do func(context.Context, peerNetwork) error) { s.linked = do }
+
+// loopback is the machines' network: each has its own number at the end of its address, as on the links.
+type loopback struct {
+	net.Listener
+	number  int
+	cluster *fakeCluster
+}
+
+func (l *loopback) Dial(ctx context.Context, machine int) (net.Conn, error) {
+	l.cluster.mu.Lock()
+	to := l.cluster.ports[machine]
+	l.cluster.mu.Unlock()
+	if to == "" {
+		return nil, errors.New("it has no links")
+	}
+	from := &net.TCPAddr{IP: net.IPv4(127, 0, 0, byte(l.number))}
+	return (&net.Dialer{LocalAddr: from, Timeout: time.Second}).DialContext(ctx, "tcp", to)
+}
+
+func (s *linkedSandbox) meet() error {
+	if s.linked == nil {
+		return nil
+	}
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.%d:0", s.number))
+	if err != nil {
+		return err
+	}
+	s.cluster.mu.Lock()
+	if s.cluster.ports == nil {
+		s.cluster.ports = map[int]string{}
+	}
+	s.cluster.ports[s.number] = l.Addr().String()
+	s.cluster.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.mu.Lock()
+	s.up, s.network, s.cancel = true, l, cancel
+	s.mu.Unlock()
+	if err := s.linked(ctx, &loopback{l, s.number, s.cluster}); err != nil {
+		s.down()
+		return err
+	}
+	return nil
+}
+
+func (s *linkedSandbox) down() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.up = false
+	if s.network != nil {
+		s.network.Close()
+		s.network = nil
+	}
+}
+
+func (s *linkedSandbox) Abort() {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Unlock()
 }
 
 func (s *linkedSandbox) Addresses() ([]localAddress, error) {
@@ -150,20 +235,24 @@ func (s *linkedSandbox) Silent() ([]int, bool) {
 
 func (s *linkedSandbox) Start(command string, env []string, out io.Writer) (*exec.Cmd, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.refuse) > 0 {
+		defer s.mu.Unlock()
 		err := s.refuse[0]
 		s.refuse = s.refuse[1:]
 		return nil, err
 	}
+	s.mu.Unlock()
+	if err := s.meet(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.up, s.envs = true, append(s.envs, env)
 	return s.plainSandbox.Start(command, env, out)
 }
 
 func (s *linkedSandbox) Kill(cmd *exec.Cmd) {
-	s.mu.Lock()
-	s.up = false
-	s.mu.Unlock()
+	s.down()
 	s.plainSandbox.Kill(cmd)
 }
 
@@ -191,7 +280,7 @@ type memberRun struct {
 
 // start runs a machine's runner beside the test. The others' lines go to the same log, so tests read stored files.
 func (c *fakeCluster) start(t *testing.T, number int, command string, prepare func(*memberRun)) *memberRun {
-	m := &memberRun{f: c.machine(t, number), box: &linkedSandbox{}, stop: make(chan StopRequest, 1), done: make(chan struct{})}
+	m := &memberRun{f: c.machine(t, number), box: &linkedSandbox{number: number, cluster: c}, stop: make(chan StopRequest, 1), done: make(chan struct{})}
 	m.f.command = command
 	m.cfg = onHost(t, m.f, m.box, m.stop)
 	m.f.command = strings.ReplaceAll(command, "$DIR", m.cfg.CheckpointDir)

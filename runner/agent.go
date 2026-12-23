@@ -71,6 +71,7 @@ type Agent struct {
 	Host   agentHost
 
 	shared   *sharedFolders
+	clusters *sharedFolders // by cluster: copies of checkpoints
 	images   *imageCache
 	keys     []relayKey
 	machines []*machine
@@ -142,6 +143,8 @@ type pollRequest struct {
 	Available    bool      `json:"available"`
 	AgentVersion string    `json:"agent_version"`
 	Jobs         []pollJob `json:"jobs"`
+	// The clusters whose checkpoint copies are here.
+	Clusters []string `json:"clusters"`
 }
 
 type assignment struct {
@@ -154,6 +157,7 @@ type assignment struct {
 	Env          map[string]string `json:"env"`
 	RunnerSHA256 string            `json:"runner_sha256"` // blank for null
 	SIF          *SIF              `json:"sif"`
+	Cluster      string            `json:"cluster"` // its cluster's id; blank for null, and from an older Krater
 }
 
 type pollAnswer struct {
@@ -161,6 +165,8 @@ type pollAnswer struct {
 	StopBy      string       `json:"stop_by"`
 	Stop        []string     `json:"stop"`
 	Jobs        []assignment `json:"jobs"`
+	// Of the clusters in the report, those that are over: their copies can go.
+	Forget []string `json:"forget_clusters"`
 }
 
 const (
@@ -168,6 +174,10 @@ const (
 	pollRefused = 5 * time.Minute  // after a 403 or 422
 	maxGPUs     = 16               // of one machine in a poll
 	maxPollJobs = 16
+	maxClusters = 64
+
+	// How long a cluster's copies stay when Krater doesn't say that it is over.
+	clusterKeepDays = 14
 )
 
 // Setup prepares the agent's folder, ends what an earlier agent left, and finds the machine's GPUs.
@@ -182,6 +192,9 @@ func (a *Agent) Setup() error {
 		Reserve: a.keepFree, HTTP: a.HTTP, Free: a.Host.Free}
 	var err error
 	if a.shared, err = newSharedFolders(a.State, a.Config.SharedKeepDays); err != nil { // also with shared_gb 0: old ones go
+		return err
+	}
+	if a.clusters, err = keptFolders(a.State, "clusters", "the checkpoint copies of cluster", clusterKeepDays); err != nil {
 		return err
 	}
 	if err := a.findMachines(); err != nil {
@@ -495,7 +508,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	projects, images := map[string]bool{}, map[string]int64{}
 	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
 		if !j.gone {
-			free -= j.disk
+			free -= j.disk + j.copies
 			projects[j.Project] = true
 			if j.phase == phaseStarting {
 				images[j.sif.SHA256] = j.sif.Bytes
@@ -513,7 +526,8 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	jobs := a.held(m)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m)}
+	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
+		Clusters: a.clusters.Names(maxClusters)}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
@@ -623,6 +637,11 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 		kratersNow = answeredAt
 	}
 	a.setStopBy(m, answeredAt.Add(stopBy.Sub(kratersNow)))
+	for _, id := range answer.Forget {
+		if uuidPattern.MatchString(id) {
+			go a.forget(id)
+		}
+	}
 	for _, id := range answer.Stop {
 		a.stop(id, "Krater asked")
 	}

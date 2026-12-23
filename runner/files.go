@@ -48,6 +48,12 @@ type Syncer struct {
 	// Steps: this is a cluster's machine, whose checkpoints are folders step-<n>. One that the job deleted here, when a
 	// later one is stored, goes from storage too: with a folder for each step nothing is ever written over.
 	Steps bool
+	// Later: Restore only learns which step folders are stored. One of the cluster's machines may have a newer step, and
+	// what this machine needs it gets when all of them know that (RestoreSteps).
+	Later bool
+	// The steps whose DONE is in storage.
+	whole   map[int64]bool
+	wholeMu sync.Mutex
 	// Held while files DONE go up (clusterTeam.rewind).
 	dones sync.Mutex
 	// One push at a time: the timed sync and a save Krater asks for can overlap.
@@ -85,7 +91,96 @@ func (s *Syncer) Restore(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if s.Steps {
+		files = s.learn(files)
+	}
 	return s.restoreFiles(ctx, files, false)
+}
+
+// notHere is the time in the stamp of a stored file that this machine doesn't have.
+const notHere = -1
+
+// learn notes which steps are stored. With Later it returns the files that aren't of a step.
+func (s *Syncer) learn(files []RemoteFile) []RemoteFile {
+	var others []RemoteFile
+	for _, f := range files {
+		n, file, ok := stepOf(f.Name)
+		if ok && file == stepDone {
+			s.storedStep(n, true)
+		}
+		if !ok || !s.Later {
+			others = append(others, f)
+		} else if _, known := s.uploaded[f.Name]; !known {
+			s.uploaded[f.Name] = fileStamp{f.Size, notHere}
+		}
+	}
+	return others
+}
+
+func (s *Syncer) storedStep(n int64, there bool) {
+	s.wholeMu.Lock()
+	defer s.wholeMu.Unlock()
+	if s.whole == nil {
+		s.whole = map[int64]bool{}
+	}
+	if there {
+		s.whole[n] = true
+	} else {
+		delete(s.whole, n)
+	}
+}
+
+// storedSteps are the newest finished steps in storage.
+func (s *Syncer) storedSteps(most int) []int64 {
+	s.wholeMu.Lock()
+	defer s.wholeMu.Unlock()
+	return sortedSteps(s.whole, most)
+}
+
+// RestoreSteps downloads one step from storage, or with nil all that are there. Each one's DONE comes last.
+func (s *Syncer) RestoreSteps(ctx context.Context, only *int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := s.API.List(ctx, s.Area)
+	if err != nil {
+		return err
+	}
+	var rest, dones []RemoteFile
+	for _, f := range files {
+		n, file, ok := stepOf(f.Name)
+		switch {
+		case !ok || (only != nil && n != *only):
+		case file == stepDone:
+			dones = append(dones, f)
+		default:
+			rest = append(rest, f)
+		}
+	}
+	if only != nil && len(dones) == 0 {
+		return fmt.Errorf("step %d isn't in storage any more", *only)
+	}
+	for _, part := range [][]RemoteFile{rest, dones} {
+		if _, err := s.restoreFiles(ctx, part, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adopt is for a step that came from a machine: what storage has of it already needn't go up again. s.mu is held.
+func (s *Syncer) adopt(step int64) {
+	for name, stamp := range s.uploaded {
+		if n, _, ok := stepOf(name); !ok || n != step || stamp.modTime != notHere {
+			continue
+		}
+		local, err := s.localPath(name)
+		if err != nil {
+			continue
+		}
+		if info, err := s.files().Stat(local); err == nil && info.Size() == stamp.size {
+			s.uploaded[name] = stampOf(info)
+		}
+	}
 }
 
 // restoreFiles downloads each listed file that isn't here at the same size; with `onlyMissing`, only those not
@@ -263,6 +358,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	var names []string
 	stamps := map[string]fileStamp{}
 	still := map[string]fileStamp{} // of `uploaded`, what is still there
+	here := map[int64]bool{}        // the steps with files here: true when its DONE is stored as it is now
 	walkErr := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -287,9 +383,16 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			return nil
 		}
 		stamp := stampOf(info)
+		n, file, ofStep := stepOf(name)
+		if ofStep {
+			here[n] = here[n]
+		}
 		if prev, ok := s.uploaded[name]; ok {
 			still[name] = prev
 			if prev == stamp {
+				if ofStep && file == stepDone {
+					here[n] = true
+				}
 				return nil
 			}
 		}
@@ -297,11 +400,13 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		stamps[name] = stamp
 		return nil
 	})
-	var given []string
-	if s.Steps && walkErr == nil {
-		given = s.stepsGiven(still, stamps)
-		for _, name := range given {
-			still[name] = s.uploaded[name] // until it is gone from storage
+	if s.Steps {
+		for name, stamp := range s.uploaded { // a step's file is known until it is gone from storage
+			if _, _, ok := stepOf(name); ok {
+				if _, is := still[name]; !is {
+					still[name] = stamp
+				}
+			}
 		}
 	}
 	if walkErr != nil && !errors.Is(walkErr, errPartWalked) {
@@ -342,11 +447,15 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			info, err := s.files().Stat(local)
 			return err != nil || stampOf(info) != stamps[name]
 		})
-		if len(same) < len(names)-last {
-			given = nil // the newest step may not be stored yet
-		}
 		names = append(names[:last:last], same...)
-		errs = append(errs, upload(same)...)
+		sent := upload(same)
+		errs = append(errs, sent...)
+		for i, name := range same {
+			if n, file, ok := stepOf(name); ok && file == stepDone && sent[i] == nil {
+				s.storedStep(n, true)
+				here[n] = true
+			}
+		}
 		s.dones.Unlock()
 	}
 	names = names[:len(errs)]
@@ -371,10 +480,16 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		s.uploaded[name] = stamps[name]
 		pushed++
 	}
+	for i, name := range names {
+		if n, _, ok := stepOf(name); ok && errs[i] != nil {
+			here[n] = false // not all of it is stored
+		}
+	}
 	if failed > maxFailureLines {
 		logf("uploading %d more %s files failed", failed-maxFailureLines, s.Area)
 	}
-	if firstErr == nil && len(given) > 0 {
+	// Also when something didn't go up: these make room for it.
+	if given := s.stepsGiven(here); s.Steps && walkErr == nil && ctx.Err() == nil && len(given) > 0 {
 		if err := s.deleteStored(ctx, given); err == nil {
 			for _, name := range given {
 				delete(s.uploaded, name)
@@ -393,24 +508,21 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	return pushed, firstErr
 }
 
-// stepsGiven are the stored files of the steps whose folder the job deleted, before the newest step that is here and
-// whole. `still` are the uploaded files that are here, `changed` those that go up now.
-func (s *Syncer) stepsGiven(still, changed map[string]fileStamp) []string {
-	here, newest := map[int64]bool{}, int64(-1)
-	for _, files := range []map[string]fileStamp{still, changed} {
-		for name := range files {
-			if n, file, ok := stepOf(name); ok {
-				here[n] = true
-				if file == stepDone {
-					newest = max(newest, n)
-				}
-			}
+// stepsGiven are the stored files of the steps whose folder isn't here, before the newest step that is here and stored as
+// it is. `here` has the steps with a folder, and says for each if all of it is stored.
+func (s *Syncer) stepsGiven(here map[int64]bool) []string {
+	newest := int64(-1)
+	for n, stored := range here {
+		if stored {
+			newest = max(newest, n)
 		}
 	}
 	var given []string
 	for name := range s.uploaded {
-		if n, _, ok := stepOf(name); ok && n < newest && !here[n] {
-			given = append(given, name)
+		if n, _, ok := stepOf(name); ok && n < newest {
+			if _, is := here[n]; !is {
+				given = append(given, name)
+			}
 		}
 	}
 	return given
@@ -428,6 +540,11 @@ func (s *Syncer) deleteStored(ctx context.Context, names []string) error {
 		return strings.Compare(a, b)
 	})
 	for batch := range slices.Chunk(names, deleteBatch) {
+		for _, name := range batch { // before the call: it can work without an answer
+			if n, file, ok := stepOf(name); ok && file == stepDone {
+				s.storedStep(n, false)
+			}
+		}
 		if err := s.API.Delete(ctx, s.Area, batch); err != nil {
 			return err
 		}
