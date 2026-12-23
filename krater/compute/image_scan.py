@@ -524,7 +524,7 @@ def _next(session: Session, *, idle: bool, now: datetime, unsigned: Callable[[Im
     for itself: two rows may have one digest, and each has its own file to sign."""
     unfinished = ComputeJob.state.not_in(FINISHED_JOB_STATES)
     columns = (ImageScan.scanned_at, ImageScan.layers_at, ImageScan.tried_at, ImageScan.next_try_at)
-    columns += (ImageScan.attempts, ImageScan.no_room, ImageScan.blocked)
+    columns += (ImageScan.attempts, ImageScan.no_room)
     scans = {
         (scan.project_id, scan.digest): scan
         for scan in session.execute(sa.select(ImageScan.project_id, ImageScan.digest, *columns))
@@ -562,9 +562,9 @@ def _next(session: Session, *, idle: bool, now: datetime, unsigned: Callable[[Im
             due.append((tried or last or never, image))
     for key, image, waits in to_sign:
         scan = scans.get(key)
-        if done_at(scan, image) is None or scan.blocked is not None:
+        if done_at(scan, image) is None:
             continue  # its scan comes first
-        if scan.next_try_at is None or scan.next_try_at <= now:
+        if (scan.next_try_at is None or scan.next_try_at <= now) and refusal(find(session, image)) is None:
             (waiting if waits else due).append((scan.tried_at or never, image))
     if waiting:
         return min(waiting, key=lambda each: each[0])[1]

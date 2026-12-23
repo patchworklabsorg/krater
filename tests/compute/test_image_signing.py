@@ -274,13 +274,26 @@ def test_a_blocked_sif_is_signed_only_once_an_admin_allows_it(db_session, own, w
     scan = worker.next()
     assert scan.blocked and image.signed_by is None
     assert worker.next() is None  # and no try is spent on it
-    db_session.execute(sa.update(ImageScan).values(blocked=None, scanned_at=NOW - DAY))
+    db_session.execute(sa.update(ImageScan).values(blocked=None, secrets=[], scanned_at=NOW - DAY))
     job = submit()
     worker.scanner.findings = Findings(scanner="fake", vulnerabilities=[], secrets=[])
     worker.next(idle=False)
     _check(worker, image)
     worker.schedule(fake, "cloud")
     assert job.state is ComputeJobState.STARTING, job.state_reason
+
+
+def test_a_scan_that_blocks_no_job_any_more_keeps_no_signature_back(db_session, own, worker, monkeypatch) -> None:
+    """`refusal` decides, as it does for a job, and not what the scan's row said when it was written."""
+    image, submit = own
+    worker.signer.fail = SignFailed("no")
+    worker.next()
+    db_session.execute(sa.update(ImageScan).values(blocked="vulnerability", next_try_at=None))
+    worker.signer.fail = None
+    monkeypatch.setattr(image_scan, "refusal", lambda scan: None)
+    submit()
+    worker.next(idle=False)
+    _check(worker, image)
 
 
 def test_a_signature_that_never_works_fails_the_job_and_a_new_job_starts_the_tries_again(
