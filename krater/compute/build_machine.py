@@ -269,8 +269,12 @@ def ask_ticket(word: str = "") -> str:
     return ticket
 
 
+# Cloudflare, in front of Krater, answers 403 (error 1010) to the name urllib gives itself.
+USER_AGENT = "krater-build"
+
+
 def call(url: str, ticket: str, body: dict | None = None) -> dict:
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {ticket}"})
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {ticket}", "User-Agent": USER_AGENT})
     if body is not None:
         request.data = json.dumps(body).encode()
         request.add_header("Content-Type", "application/json")
@@ -284,6 +288,7 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
             except (OSError, http.client.HTTPException, ValueError, AttributeError):
                 said = ""
             if exc.code < 500 or wait is None:
+                said = said or "It gave no reason, so something in front of Krater may have refused."
                 raise Stop(f"Krater answered {exc.code}. {said}") from None
         except (OSError, http.client.HTTPException, ValueError) as exc:
             if wait is None:
@@ -348,7 +353,7 @@ def upload(base: str, path: str, built_from: str, word: str) -> None:
 def put(url: str, chunk: bytes) -> str:
     for wait in (2, 10, 30, None):
         try:
-            request = urllib.request.Request(url, data=chunk, method="PUT")
+            request = urllib.request.Request(url, data=chunk, method="PUT", headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(request, timeout=600) as response:
                 if etag := response.headers["ETag"]:
                     return etag
