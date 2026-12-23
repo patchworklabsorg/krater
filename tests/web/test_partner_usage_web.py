@@ -305,4 +305,5 @@ def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_
     )
 
     assert "save the name. Try again." in page.text
+    assert "couldn't save the name of PTN-4821" in caplog.text
     assert "Example" not in caplog.text and "Example" not in page.text

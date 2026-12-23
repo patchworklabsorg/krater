@@ -10,6 +10,7 @@ gave the partner.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from krater.partner.notional import rate_microusd
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+
+logger = logging.getLogger(__name__)
 
 PROVIDER = "partner"
 TITLE = "Partner compute"
@@ -198,8 +201,9 @@ def set_name(session: Session, actor: Actor, code: str, name: str) -> None:
         write = sa.delete(PartnerName).where(PartnerName.site_code == code)
     try:
         session.execute(write)
-    except SQLAlchemyError:
-        # Not the error itself: its text has the statement's values, so the name would go to the log.
+    except SQLAlchemyError as exc:
+        # Its type only: its text has the statement's values, so the name would go to the log.
+        logger.warning("couldn't save the name of %s: %s", code, type(getattr(exc, "orig", None) or exc).__name__)
         raise InvalidState("Krater couldn't save the name. Try again.") from None
     audit.record(session, actor, AUDIT_NAMED, payload={"site": code, "named": bool(name)})
 
