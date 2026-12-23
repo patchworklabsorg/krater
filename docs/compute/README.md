@@ -6,6 +6,8 @@ Its first paid round ran on staging on 2026-10-11: see [Paid checks](#paid-check
 
 ## The pieces
 
+**Proposed, not built:** one job on several machines ([cluster-jobs.md](cluster-jobs.md)).
+
 **Vast client** (`krater/vast/`). A typed `httpx` client for search, create, show, list, change bid, stop/start,
 destroy, logs, charges and account SSH keys, built on what the 2026-10-11 spike learned the hard way (trailing slashes,
 the 512-offer cap, the v1 list, never logging a create response). `FakeVast` serves the same API in tests and copies the
