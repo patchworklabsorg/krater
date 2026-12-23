@@ -30,6 +30,7 @@ from krater.models.enums import (
 from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from krater.models.compute_cluster import ComputeCluster
     from krater.models.compute_workspace import ComputeWorkspace
     from krater.models.definition_file import DefinitionBuild
     from krater.models.image_copy import ImageCopy
@@ -49,6 +50,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             " AND (num_gpus >= 1 OR (cpu_cores IS NOT NULL AND cpu_cores >= 1))",
             name="job_shape",
         ),
+        sa.CheckConstraint("(cluster_id IS NULL) = (cluster_number IS NULL)", name="cluster_member"),
+        sa.UniqueConstraint("cluster_id", "cluster_number"),
     )
 
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -166,7 +169,18 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # an unmarked run's results are archived too.
     final_run_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
+    # A cluster's job has one row for each machine (`ComputeCluster`): which cluster, and which machine from 1. Only the
+    # cluster's own code starts, ends or requeues such a row (`krater.compute.clusters`).
+    cluster_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("compute_clusters.id"), nullable=True
+    )
+    cluster_number: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
+    # When Krater last stopped it to make room for a cluster: it is next in line among jobs of its priority. Null once
+    # it has a machine again.
+    made_room_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
     project: Mapped[Project] = relationship()
+    cluster: Mapped[ComputeCluster | None] = relationship(back_populates="members")
     workspace: Mapped[ComputeWorkspace | None] = relationship()
     image_import: Mapped[ImageImport | None] = relationship()
     image_copy: Mapped[ImageCopy | None] = relationship()
@@ -337,6 +351,9 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_save_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     save_failures: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     save_failure_notified_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When Krater chose to stop this job for a cluster (`krater.compute.cluster_schedule`): it saves, then goes back in
+    # the queue.
+    make_room_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # When the member asked to resume a stopped box (Vast restarts it only if the machine's GPU is still free).
     start_requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Since when the box has looked idle (low GPU use and no open session), by its heartbeats.

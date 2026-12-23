@@ -183,6 +183,19 @@ class ComputeProviderSettings(Base):
     machine_hour_microusd: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # The longest max runtime a job may ask for there. Null: the provider's default (`ProviderInfo`).
     max_runtime_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The most machines one job may have there at once (`krater.compute.clusters`). Null: no cluster jobs.
+    max_cluster_machines: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # What Krater may do for a cluster: keep machines free for the next one in line, and stop smaller jobs to replace a
+    # machine that a running one lost, or to start one.
+    cluster_holds_machines: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    cluster_stops_to_replace: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    cluster_stops_to_start: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

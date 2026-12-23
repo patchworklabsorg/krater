@@ -41,6 +41,12 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     first_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
 
+    #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
+    #: admin clears it. Other jobs still run on it.
+    cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: When an admin last cleared it: losses before that no longer count.
+    cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
     @property
     def name(self) -> str:
         """`PTN-1234/m-7f3a`: what admins see, and the offer's machine id."""

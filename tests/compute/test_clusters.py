@@ -1,0 +1,496 @@
+"""Cluster jobs from their submit to their end, on a made-up site (`tests.compute.fleet`): they start together, a lost
+machine is replaced while the others keep theirs, a crash ends them, and other jobs make room or don't."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from krater.compute import clusters
+from krater.db import get_session
+from krater.models import (
+    AuditEvent,
+    ComputeCluster,
+    ComputeClusterLink,
+    ComputeClusterState,
+    ComputeEvent,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobState,
+    ComputeProviderSettings,
+    PartnerMachine,
+)
+from krater.services import compute_jobs, queue_priority
+from krater.services.errors import InvalidState, ValidationFailed
+from krater.web.app import create_app
+from tests.compute.fleet import Fleet, new_key
+from tests.compute.test_partner_provider import partner as partner_fixture
+from tests.compute.test_scheduler import _submit
+
+partner = partner_fixture
+
+NOW = datetime(2026, 10, 11, 7, 0, tzinfo=UTC)
+QUEUED, STARTING, RUNNING = ComputeClusterState.QUEUED, ComputeClusterState.STARTING, ComputeClusterState.RUNNING
+
+
+@pytest.fixture
+def on(db_session, partner) -> ComputeProviderSettings:
+    row = ComputeProviderSettings(provider="partner", max_cluster_machines=16)
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+@pytest.fixture
+def fleet(db_session, partner, on):
+    sites, clock, client = partner
+
+    def make(count: int) -> Fleet:
+        clock.now = NOW
+        return Fleet(db_session, sites, client, NOW, count)
+
+    return make
+
+
+def _job(db_session, member, project, *, now=NOW, **overrides) -> ComputeJob:
+    spec = {"provider": "partner", "gpu_names": ("RTX 3090",), "target_microusd": 0, "max_microusd": 0, **overrides}
+    return _submit(db_session, member, project, now=now, **spec)
+
+
+def _cluster(db_session, member, project, machines: int, **overrides) -> ComputeCluster:
+    return _job(db_session, member, project, machines=machines, num_gpus=2, **overrides).cluster
+
+
+def _kinds(db_session, cluster) -> list[str]:
+    stmt = (
+        sa.select(ComputeEvent.kind)
+        .join(ComputeJob, ComputeJob.id == ComputeEvent.job_id)
+        .where(ComputeJob.cluster_id == cluster.id)
+        .order_by(ComputeEvent.seq)
+    )
+    return list(db_session.scalars(stmt))
+
+
+def _notices(db_session) -> list[str]:
+    stmt = sa.select(AuditEvent.action).where(AuditEvent.action.like("compute_%"), AuditEvent.actor_id.is_(None))
+    return sorted(db_session.scalars(stmt))
+
+
+# -- Starting ----------------------------------------------------------------------------------------------------
+
+
+def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_session, member, project, fleet) -> None:
+    site = fleet(4)
+    cluster = _cluster(
+        db_session, member, project, 3, command="python worker.py", machine_commands={1: "python main.py"}
+    )
+    assert [job.command for job in cluster.members] == ["python main.py", "python worker.py", "python worker.py"]
+    site.run(3)
+
+    assert cluster.state is RUNNING and cluster.round == 1 and cluster.restarts == 0
+    assert len({site.where(job) for job in cluster.members}) == 3
+    ready = site.runner(2).ready
+    assert [peer["number"] for peer in ready["peers"]] == [1, 3]
+    assert ready["peers"][0]["public_key"] == site.runner(1).key
+    assert ready["peers"][0]["remote"] == site.runner(1).machine.addresses[0]["address"]
+    assert ready["peers"][0]["local"] == site.runner(2).machine.addresses[0]["address"]
+    assert all(job.num_gpus == 2 for job in cluster.members)
+
+
+def test_it_waits_until_all_are_free_and_has_none_before(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    single = _job(db_session, member, project)
+    site.run(2)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+
+    assert cluster.state is QUEUED and cluster.state_reason == "Gathering machines: 2 of 3 are free."
+    assert all(job.state is ComputeJobState.QUEUED and not job.instances for job in cluster.members)
+    compute_jobs.cancel_job(db_session, member, job=single, now=site.now)
+    site.run(4)
+    assert cluster.state is RUNNING
+
+
+def test_too_few_machines_hold_nothing_back(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    cluster = _cluster(db_session, member, project, 3)
+    single = _job(db_session, member, project)
+    site.run(2)
+    assert "it needs 3" in cluster.state_reason
+    db_session.refresh(single)
+    assert single.state is ComputeJobState.RUNNING
+
+
+def test_machines_are_kept_free_for_the_next_cluster(db_session, member, project, fleet, on) -> None:
+    site = fleet(2)
+    running = _job(db_session, member, project, max_runtime_minutes=300)
+    site.run(2)
+    cluster = _cluster(db_session, member, project, 2)
+    long, short = _job(db_session, member, project), _job(db_session, member, project, max_runtime_minutes=30)
+    site.run(2)
+    for job in (long, short, running):
+        db_session.refresh(job)
+    assert long.state is ComputeJobState.QUEUED and short.state is ComputeJobState.RUNNING
+    assert cluster.state is QUEUED
+
+    on.cluster_holds_machines = False
+    site.run(2)
+    db_session.refresh(long)
+    assert long.state is ComputeJobState.RUNNING
+
+
+def test_a_job_before_it_in_the_queue_isnt_held_back(db_session, admin, member, project, fleet) -> None:
+    site = fleet(2)
+    _job(db_session, member, project)
+    site.run(2)
+    _cluster(db_session, member, project, 2)
+    first = _job(db_session, member, project)
+    queue_priority.set_for_job(db_session, admin, first, 5, reason="Urgent.")
+    site.run(2)
+    db_session.refresh(first)
+    assert first.state is ComputeJobState.RUNNING
+
+
+def test_one_cluster_of_a_project_runs_at_a_time(db_session, member, project, fleet) -> None:
+    site = fleet(4)
+    first = _cluster(db_session, member, project, 2)
+    second = _cluster(db_session, member, project, 2)
+    site.run(3)
+    assert first.state is RUNNING and second.state is QUEUED and "one cluster at a time" in second.state_reason
+
+
+# -- Losing a machine ------------------------------------------------------------------------------------------------
+
+
+def _running(db_session, member, project, fleet, machines: int, spares: int, **overrides):
+    site = fleet(machines + spares)
+    cluster = _cluster(db_session, member, project, machines, **overrides)
+    site.run(3)
+    assert cluster.state is RUNNING
+    return site, cluster
+
+
+def test_a_lost_machine_is_replaced_and_the_others_keep_theirs(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    before = {job.cluster_number: site.where(job) for job in cluster.members}
+    keys = {n: site.runner(n).key for n in (1, 3)}
+    attempts = {job.cluster_number: job.attempts for job in cluster.members}
+    for number, steps in {1: [100, 200, 300], 3: [200, 300]}.items():
+        site.runner(number).machine.steps = steps
+    lost = site.machines[before[2]]
+    spare = next(m for name, m in site.machines.items() if name not in before.values())
+    spare.steps = [100, 200]  # what was stored
+    lost.on = False
+    lost_at = site.now
+    while cluster.state is RUNNING:
+        site.run(1 / 6)
+    assert site.now - lost_at <= timedelta(seconds=70)
+    assert cluster.state is ComputeClusterState.REPLACING and cluster.round == 2
+    site.run(2)
+
+    assert cluster.state is RUNNING and cluster.restarts == 1 and cluster.resume_step == 200
+    after = {job.cluster_number: site.where(job) for job in cluster.members}
+    assert after == {1: before[1], 2: spare.name, 3: before[3]}
+    assert {n: site.runner(n).key for n in (1, 3)}.items() & keys.items() == set()
+    assert {job.cluster_number: job.attempts for job in cluster.members} == {**attempts, 2: 2}
+    assert site.runner(1).ready["resume_step"] == 200
+    assert _notices(db_session) == [clusters.AUDIT_LOST, clusters.AUDIT_BACK]
+
+
+def test_a_machine_that_only_lost_krater_runs_on(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    quiet = site.runner(2)
+    quiet._step = lambda: None  # its command and its links run; Krater hears nothing
+    quiet.machine.available = True
+    site.run(20)
+    assert cluster.state is RUNNING and cluster.round == 1
+
+
+def test_a_portal_that_was_away_loses_no_machine(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    site.now += timedelta(minutes=4)
+    site.run(2)
+    assert cluster.state is RUNNING and cluster.round == 1
+
+
+def test_machines_that_dont_hear_one_start_again_then_replace_it(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    bad = site.where(cluster.members[1])
+    site.unheard = bad
+    site.run(2)
+    assert _kinds(db_session, cluster).count(clusters.FAULT_EVENT) == 1 and site.where(cluster.members[1]) == bad
+    site.run(4)
+    assert cluster.state is RUNNING and site.where(cluster.members[1]) not in (None, bad)
+
+
+def test_the_partner_takes_one_machine_back(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 1)
+    site.machines[site.where(cluster.members[0])].available = False
+    site.run(5)
+    assert cluster.state is RUNNING and cluster.restarts == 1
+
+
+def test_a_smaller_job_makes_room_for_a_lost_machine_and_goes_first_after(
+    db_session, admin, member, project, fleet
+) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 1)
+    single = _job(db_session, member, project, now=site.now)
+    site.run(2)
+    waiting = _job(db_session, member, project, now=NOW - timedelta(hours=1), num_gpus=2)
+    queued_at = single.queued_at
+    site.machines[site.where(cluster.members[1])].on = False
+    site.run(8)
+
+    db_session.refresh(single)
+    assert cluster.state is RUNNING and single.state is ComputeJobState.QUEUED
+    assert single.queued_at == queued_at and single.made_room_at is not None
+    line = [job for job, _ in queue_priority.queue(db_session)]
+    assert line == [single, waiting]
+    row = db_session.scalar(sa.select(ComputeInstance).where(ComputeInstance.job_id == single.id))
+    assert row.last_synced_at is not None and row.destroy_reason == "made room for a cluster"
+
+
+@pytest.mark.parametrize("why", ["priority", "switch"])
+def test_a_job_that_may_stay_stays_and_the_cluster_gives_up(
+    db_session, admin, member, project, fleet, on, why, monkeypatch
+) -> None:
+    monkeypatch.setattr(clusters, "REPLACE_LIMIT", timedelta(minutes=8))  # an hour takes the test too long
+    site, cluster = _running(db_session, member, project, fleet, 2, 1)
+    single = _job(db_session, member, project, now=site.now)
+    if why == "priority":
+        queue_priority.set_for_job(db_session, admin, single, 4, reason="It matters more.")
+    else:
+        on.cluster_stops_to_replace = False
+    site.run(2)
+    site.machines[site.where(cluster.members[1])].on = False
+    site.run(6)
+    db_session.refresh(single)
+    assert single.state is ComputeJobState.RUNNING and cluster.state is ComputeClusterState.REPLACING
+    keeper = site.runner(1)
+    site.run(6)
+    assert cluster.state is QUEUED and "cluster_gave_up" in _kinds(db_session, cluster) and keeper.saved
+    assert cluster.state_reason == "Gathering machines: 1 of 2 are free."
+    assert all(job.state is ComputeJobState.QUEUED for job in cluster.members)
+    assert queue_priority.queue(db_session)[0][0].cluster_id == cluster.id
+
+
+def test_a_machine_that_clusters_lose_twice_gets_no_more_of_them(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    name = site.where(cluster.members[1])
+    for _ in range(2):
+        site.machines[name].on = False
+        site.run(3)
+        site.machines[name].on = True
+        site.machines[name].jobs.clear()
+        site.machines[name].runners.clear()
+        site.run(4)
+    machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == name))
+    assert machine.cluster_benched_at is not None and cluster.state is ComputeClusterState.REPLACING
+    single = _job(db_session, member, project, now=site.now)
+    site.run(2)
+    assert site.where(single) == name  # other jobs still run there
+
+
+def test_five_losses_in_an_hour_end_it(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 6)
+    for _ in range(5):
+        site.machines[site.where(cluster.members[1])].on = False
+        site.run(4)
+    assert cluster.state is ComputeClusterState.FAILED and "lost 5 machines" in cluster.state_reason
+
+
+# -- The window, a stop of all compute ------------------------------------------------------------------------------
+
+
+def test_all_save_and_leave_when_the_window_closes_and_go_on_in_the_next(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0, max_runtime_minutes=20 * 60)
+    runners = [site.runner(1), site.runner(2)]
+    site.now = NOW.replace(hour=13, minute=30)
+    site.run(35)
+    assert cluster.state is QUEUED and all(each.saved for each in runners)
+    assert all(job.state is ComputeJobState.QUEUED for job in cluster.members)
+    assert clusters.LOST_EVENT not in _kinds(db_session, cluster)
+    site.now = NOW + timedelta(days=1)
+    for machine in site.machines.values():
+        site._poll(machine)
+    site.run(4)
+    assert cluster.state is RUNNING and _notices(db_session) == []
+
+
+# -- The end -----------------------------------------------------------------------------------------------------------
+
+
+def test_it_is_done_when_every_command_ended_well(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 0)
+    site.runner(2).end(0)
+    site.run(2)
+    assert cluster.state is RUNNING and site.where(cluster.members[1]) is not None  # it may be needed again
+    site.runner(1).end(0)
+    site.runner(3).end(0)
+    site.run(2)
+    assert cluster.state is ComputeClusterState.SUCCEEDED
+    assert {job.state for job in cluster.members} == {ComputeJobState.SUCCEEDED}
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(ComputeClusterLink)) == 0
+    assert _notices(db_session) == [compute_jobs.AUDIT_JOB_ENDED]
+    rows = db_session.scalars(sa.select(ComputeInstance.state)).all()
+    assert set(rows) == {ComputeInstanceState.DESTROYED}
+
+
+def test_workers_that_never_end_are_stopped_after_machine_one(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    site.runner(1).end(0)
+    site.run(4)
+    assert cluster.state is RUNNING
+    site.run(3)
+    assert cluster.state is ComputeClusterState.SUCCEEDED
+    assert {job.state for job in cluster.members} == {ComputeJobState.SUCCEEDED}
+
+
+def test_a_crash_ends_it_and_names_the_machine(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    site.runner(3).end(7)
+    site.run(1 / 6)
+    site.runner(1).end(1)
+    site.run(1)
+    assert cluster.state is RUNNING  # not yet: a machine may be lost
+    site.run(2)
+    assert cluster.state is ComputeClusterState.FAILED
+    assert cluster.state_reason == "The command on machine 3 ended with code 7."
+    assert all(job.state is ComputeJobState.FAILED for job in cluster.members)
+    assert cluster.members[2].exit_code == 7
+
+
+def test_commands_that_crash_because_a_machine_was_lost_start_again(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    site.machines[site.where(cluster.members[1])].on = False
+    site.runner(1).end(1)
+    site.runner(3).end(1)
+    site.run(4)
+    assert cluster.state is RUNNING and cluster.restarts == 1
+
+
+def test_a_machine_that_couldnt_prepare_ends_it(db_session, member, project, fleet) -> None:
+    from krater.compute import runner_api
+
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    runner_api.report_exit(
+        db_session, site.runner(2)._instance(), 125, now=site.now, setup_error="copying the job's inputs failed."
+    )
+    assert cluster.state_reason == "Machine 2: it never started: copying the job's inputs failed."
+    site.run(2)
+    assert all(job.state is ComputeJobState.FAILED for job in cluster.members)
+
+
+def test_cancelling_one_machine_cancels_all(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    compute_jobs.cancel_job(db_session, member, job=cluster.members[1], now=site.now)
+    assert cluster.state is ComputeClusterState.CANCELLED
+    site.run(2)
+    assert {job.state for job in cluster.members} == {ComputeJobState.CANCELLED} and _notices(db_session) == []
+    with pytest.raises(InvalidState):
+        compute_jobs.cancel_job(db_session, member, job=cluster.members[0], now=site.now)
+
+
+def test_the_spend_cap_counts_all_machines(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0, max_spend_cents=10)
+    site.run(25)  # two machines at $0.15 an hour: 10 cents after 20 minutes
+    assert cluster.state is ComputeClusterState.FAILED and "spend cap" in cluster.state_reason
+    assert all(job.max_spend_cents is None for job in cluster.members)
+
+
+def test_the_max_runtime_of_one_ends_all(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0, max_runtime_minutes=10)
+    site.run(12)
+    assert cluster.state is ComputeClusterState.FAILED and "max runtime" in cluster.state_reason
+
+
+# -- What may be asked for ---------------------------------------------------------------------------------------------
+
+
+def test_clusters_are_off_until_an_admin_sets_a_size(db_session, member, project, fleet, on) -> None:
+    for size, machines, words in ((None, 2, "one machine"), (4, 5, "1 to 4 machines")):
+        on.max_cluster_machines = size
+        with pytest.raises(ValidationFailed) as refused:
+            _cluster(db_session, member, project, machines)
+        assert words in refused.value.errors["machines"]
+
+
+def test_a_command_needs_a_machine_that_is_there(db_session, member, project, fleet) -> None:
+    for machines, commands in ((1, {1: "x"}), (2, {3: "x"}), (2, {0: "x"}), (2, {1: " "}), (2, {1: "x" * 2001})):
+        with pytest.raises(ValidationFailed) as refused:
+            _cluster(db_session, member, project, machines, machine_commands=commands)
+        assert "machine_commands" in refused.value.errors
+
+
+# -- What runners say ----
+
+
+def _address(address: str, mbps: int = 1000, prefix: int = 24) -> dict:
+    return {"address": address, "prefix": prefix, "mbps": mbps}
+
+
+def test_two_machines_use_the_fastest_network_that_both_are_on() -> None:
+    a = [_address("10.0.0.1"), _address("10.5.0.1", 10_000), _address("172.17.0.1", 99_000)]
+    b = [_address("10.0.0.2"), _address("10.5.0.2", 10_000), _address("172.17.0.1", 99_000)]
+    assert clusters.pair(a, b) == ("10.5.0.1", "10.5.0.2") and clusters.pair(b, a) == ("10.5.0.2", "10.5.0.1")
+    assert clusters.pair(a, [_address("10.0.0.3")]) == ("10.0.0.1", "10.0.0.3")
+    assert clusters.pair([_address("10.0.0.1")], [_address("10.8.0.1")]) == ("10.0.0.1", "10.8.0.1")
+
+
+def test_the_step_that_every_machine_has() -> None:
+    assert clusters.resume_step([[1, 2, 3], [2, 3, 4], [1, 2]]) == 2
+    assert clusters.resume_step([[1], []]) is None and clusters.resume_step([]) is None
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"public_key": "short"},
+        {"addresses": []},
+        {"addresses": [_address("127.0.0.1")]},
+        {"addresses": [_address("198.18.0.1")]},
+        {"addresses": [{"address": "x"}]},
+        {"addresses": [_address("10.0.0.1")] * 9},
+    ],
+)
+def test_a_runner_must_send_a_key_and_real_addresses(db_session, member, project, fleet, wrong) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    body = {"public_key": site.runner(1).key, "addresses": [_address("10.0.0.1")], **wrong}
+    with pytest.raises(ValidationFailed) as refused:
+        clusters.join(db_session, site.runner(1)._instance(), body, now=site.now)
+    assert "10.0.0.1" not in str(refused.value.errors)
+
+
+def _http(db_session, path: str, token: str | None, body: dict):
+    app = create_app()
+    app.dependency_overrides[get_session] = lambda: db_session
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with TestClient(app) as client:
+        return client.post(f"/runner/v1{path}", json=body, headers=headers)
+
+
+def test_the_runner_joins_over_http(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    runner = site.runner(1)
+    body = {"public_key": runner.key, "addresses": runner.machine.addresses, "steps": [5]}
+    assert _http(db_session, "/cluster/join", None, body).status_code == 403
+    assert _http(db_session, "/cluster/ended", "nonsense", body).status_code == 403
+    assert _http(db_session, "/cluster/join", runner.token, {**body, "public_key": "x"}).status_code == 422
+    answer = _http(db_session, "/cluster/join", runner.token, body)
+    assert answer.status_code == 200 and answer.json()["state"] in ("ready", "wait")
+    beat = _http(db_session, "/heartbeat", runner.token, {"cluster": {"round": 1, "silent": []}})
+    assert beat.json()["cluster"] == {"round": cluster.round, "state": "going"}
+
+
+def test_a_single_job_has_no_others_to_join(db_session, member, project, fleet) -> None:
+    site = fleet(1)
+    _job(db_session, member, project)
+    site.run(2)
+    runner = site.runners()[0]
+    body = {"public_key": new_key(), "addresses": runner.machine.addresses}
+    assert _http(db_session, "/cluster/join", runner.token, body).status_code == 422
+    assert "cluster" not in runner.info.wire()

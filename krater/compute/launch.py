@@ -118,6 +118,7 @@ def launch_for(
         bid_price=bid_price,
         env=env,
         num_gpus=job.num_gpus,
+        whole_machine=job.cluster_id is not None,
         project_id=str(job.project_id),
     )
 

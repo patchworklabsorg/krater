@@ -1,0 +1,693 @@
+"""The machines of a cluster job: how they start together, what happens when one is lost, and how they end
+(docs/compute/clusters.md).
+
+Each machine is a `ComputeJob` row with a number, rented and watched by the scheduler like any other. What concerns
+all of them is decided here, under the cluster's row lock, from two sides: the runners' calls (`join`, `beat`,
+`command_ended`, `machine_exited`), so that a loss is seen in seconds, and the scheduler's passes (`settle`).
+
+**Rounds.** The machines link up and start their commands together. That is a round. A runner restores its checkpoints,
+makes a key, and joins; when all have joined, each gets the others' keys and addresses and starts its command. When a
+machine is lost the next round begins: the others stop their commands, keep their machines and files, and join again
+with new keys, and wait for the machine that takes the lost one's number.
+
+**Lost.** A machine is lost when its runner has gone quiet and the other machines don't hear it either. Silence towards
+Krater alone isn't enough: a deploy of the portal looks the same. While the others still hear it, it runs on.
+
+**A crash** counts only once it is clear that no machine was lost, since the commands on the other machines crash then
+too (`CRASH_HOLD`).
+
+A machine's addresses go to the runners of its own cluster and to nothing else: no log, event or page has them.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import ipaddress
+import uuid
+from collections import Counter
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from krater.models import (
+    ComputeCluster,
+    ComputeClusterLink,
+    ComputeClusterState,
+    ComputeEvent,
+    ComputeInstance,
+    ComputeJob,
+    ComputeJobState,
+)
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.services import audit, smoke
+from krater.services.errors import InvalidState, ValidationFailed
+
+#: How often the runner of a cluster's machine reports. Faster than a single job's: the other machines wait.
+HEARTBEAT_SECONDS = 10
+#: How often a runner asks again while it waits for the others.
+WAIT_SECONDS = 3
+#: A runner that hasn't reported for this long may be lost, and one that has this lately is there.
+LOST_AFTER = timedelta(seconds=45)
+FRESH = timedelta(seconds=25)
+#: How long a crash waits for the news that a machine was lost.
+CRASH_HOLD = timedelta(seconds=90)
+#: Machines that report but don't hear each other for this long start again together; the second time within
+#: `FAULT_WINDOW`, the one that most of them don't hear is replaced.
+FAULT_AFTER = timedelta(seconds=60)
+FAULT_WINDOW = timedelta(hours=1)
+#: Once machine 1's command has ended well, the others have this long to end too.
+OTHERS_END = timedelta(minutes=5)
+#: How long a machine may take to save its results after the cluster ended.
+SAVE_LIMIT = timedelta(minutes=15)
+#: A cluster that is short of a machine keeps the others this long, then gives them back and goes first in the queue.
+REPLACE_LIMIT = timedelta(hours=1)
+#: This many machines lost within the window end the cluster: something else is wrong.
+MAX_LOSSES, LOSS_WINDOW = 5, timedelta(hours=1)
+#: A machine that clusters lost this often within the window gets no more of their work until an admin looks at it.
+BENCH_LOSSES, BENCH_WINDOW = 2, timedelta(hours=6)
+
+#: `destroy_reason` of a machine that a cluster lost. Its place goes back in the queue.
+MACHINE_LOST = "lost by its cluster"
+LOST_EVENT = "cluster_machine_lost"
+FAULT_EVENT = "cluster_links_down"
+
+#: `actor=None` audit events for the project's channel (`krater.services.slack_notify`).
+AUDIT_LOST = "compute_cluster_machine_lost"
+AUDIT_BACK = "compute_cluster_running_again"
+
+MAX_ADDRESSES = 8
+MAX_STEPS = 1000
+MAX_STEP = 2**62
+#: Never an address of a machine on a provider's network: what the runner should have left out. The last is the jobs'
+#: own range (`runner/jobspec.go`).
+_NOT_LOCAL = [
+    ipaddress.ip_network(text)
+    for text in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "198.18.0.0/15")
+]
+
+
+def lock(session: Session, cluster_id: uuid.UUID) -> ComputeCluster:
+    """The cluster's row as it is now, held until this transaction ends."""
+    session.flush()  # Krater's sessions don't autoflush, and the read would drop what isn't written yet
+    return session.scalar(
+        sa.select(ComputeCluster)
+        .where(ComputeCluster.id == cluster_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def members_of(session: Session, cluster: ComputeCluster) -> list[ComputeJob]:
+    """The rows of its machines as they are now, by number."""
+    session.flush()  # before a read that replaces what this session holds
+    return list(
+        session.scalars(
+            sa.select(ComputeJob)
+            .where(ComputeJob.cluster_id == cluster.id)
+            .order_by(ComputeJob.cluster_number)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+def current(job: ComputeJob) -> ComputeInstance | None:
+    """The machine that has this place of the cluster now: none once Krater decided to give it up."""
+    live = [row for row in job.instances if row.is_live]
+    return live[-1] if live and live[-1].destroy_requested_at is None else None
+
+
+def event(
+    session: Session, job: ComputeJob, kind: str, message: str, *, now: datetime, instance=None, **payload
+) -> None:
+    session.add(
+        ComputeEvent(
+            job_id=job.id,
+            instance_id=instance.id if instance is not None else None,
+            kind=kind,
+            message=message,
+            payload=payload,
+            at=now,
+        )
+    )
+
+
+def _links(session: Session, cluster: ComputeCluster) -> dict[int, ComputeClusterLink]:
+    """The machines that joined this round and still belong to the cluster, by number."""
+    rows = session.execute(
+        sa.select(ComputeJob.cluster_number, ComputeClusterLink)
+        .join(ComputeInstance, ComputeInstance.id == ComputeClusterLink.instance_id)
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .where(
+            ComputeClusterLink.cluster_id == cluster.id,
+            ComputeClusterLink.round == cluster.round,
+            ComputeInstance.destroy_requested_at.is_(None),
+            ComputeInstance.destroyed_at.is_(None),
+        )
+    )
+    return dict(sorted((number, link) for number, link in rows))
+
+
+def _events_since(session: Session, cluster: ComputeCluster, kind: str, since: datetime) -> int:
+    session.flush()
+    return session.scalar(
+        sa.select(sa.func.count())
+        .select_from(ComputeEvent)
+        .join(ComputeJob, ComputeJob.id == ComputeEvent.job_id)
+        .where(ComputeJob.cluster_id == cluster.id, ComputeEvent.kind == kind, ComputeEvent.at >= since)
+    )
+
+
+# -- What runners send -------------------------------------------------------------------------------------------
+
+
+def _key(value: Any) -> str:
+    try:
+        if isinstance(value, str) and len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32:
+            return value
+    except (binascii.Error, ValueError):
+        pass
+    raise ValidationFailed({"public_key": "Send a WireGuard public key."})
+
+
+def _addresses(value: Any) -> list[dict[str, Any]]:
+    wrong = ValidationFailed({"addresses": f"Send 1 to {MAX_ADDRESSES} local IPv4 addresses with prefix and mbps."})
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_ADDRESSES:
+        raise wrong
+    found = []
+    for item in value:
+        try:
+            address = ipaddress.IPv4Address(item["address"])
+            prefix, mbps = int(item["prefix"]), int(item.get("mbps") or 0)
+        except (TypeError, KeyError, ValueError, AttributeError):
+            raise wrong from None
+        if not 1 <= prefix <= 32 or not 0 <= mbps <= 10_000_000 or any(address in net for net in _NOT_LOCAL):
+            raise wrong
+        found.append({"address": str(address), "prefix": prefix, "mbps": mbps})
+    return found
+
+
+def _numbers(value: Any, highest: int, limit: int) -> list[int]:
+    if not isinstance(value, list) or len(value) > limit:
+        return []
+    return sorted({n for n in value if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= highest})
+
+
+def pair(ours: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[str, str]:
+    """The addresses that two machines use for each other, ours first: the fastest network that both are on, or else
+    the first address of each. Both sides get the same pair whichever is asked for first."""
+    best: tuple[int, str, str] | None = None
+    for a in ours:
+        network = ipaddress.ip_network(f"{a['address']}/{a['prefix']}", strict=False)
+        for b in theirs:
+            if a["address"] == b["address"] or a["prefix"] != b["prefix"]:
+                continue  # the same address on two machines is one of the machine's own networks, not a shared one
+            if ipaddress.IPv4Address(b["address"]) not in network:
+                continue
+            found = (min(a["mbps"], b["mbps"]), a["address"], b["address"])
+            # By speed; then by the two addresses in one order, which is the same from both sides.
+            if best is None or (found[0], sorted(found[1:])) > (best[0], sorted(best[1:])):
+                best = found
+    return (best[1], best[2]) if best is not None else (ours[0]["address"], theirs[0]["address"])
+
+
+def resume_step(steps: Iterable[list[int]]) -> int | None:
+    """The newest step that every machine has a finished checkpoint of. After a loss the machines that stayed have newer
+    ones than the machine that comes in, which has only what was stored."""
+    common: set[int] | None = None
+    for each in steps:
+        common = set(each) if common is None else common & set(each)
+    return max(common) if common else None
+
+
+# -- Runners' calls ------------------------------------------------------------------------------------------------
+
+
+def _over(cluster: ComputeCluster) -> dict[str, Any]:
+    return {"state": "over", "round": cluster.round}
+
+
+def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """This machine is ready for the round. Answers `wait` until all are, then `ready` with the others' keys and
+    addresses. The runner repeats the call, with the same key, until then."""
+    job = instance.job
+    if job.cluster_id is None:
+        raise InvalidState("This job runs on one machine.")
+    key, addresses = _key(payload.get("public_key")), _addresses(payload.get("addresses"))
+    steps = _numbers(payload.get("steps"), MAX_STEP, MAX_STEPS)
+    cluster = lock(session, job.cluster_id)
+    if cluster.is_final:
+        return _over(cluster)
+    link = session.get(ComputeClusterLink, instance.id)
+    if link is not None and link.round == cluster.round and link.public_key != key and _running(cluster):
+        # Its command can't still run with the key that the others know: they all start again.
+        _next_round(session, cluster, "A machine started again, so all of them do.", now=now)
+    if link is None:
+        link = ComputeClusterLink(instance_id=instance.id, cluster_id=cluster.id, joined_at=now)
+        session.add(link)
+    if link.round != cluster.round or link.public_key != key:
+        link.joined_at = now
+        link.silent, link.silent_since, link.reported_at = [], None, None
+        link.exit_code = link.exited_at = None
+    link.round, link.public_key, link.addresses, link.steps = cluster.round, key, addresses, steps
+    instance.last_heartbeat_at = now
+    session.flush()
+    links = _links(session, cluster)
+    if len(links) < cluster.machines:
+        return {"state": "wait", "round": cluster.round, "ready": len(links), "again_seconds": WAIT_SECONDS}
+    if not _running(cluster):
+        _start_round(session, cluster, links, now=now)
+    peers = []
+    for number, other in links.items():
+        if other is not link:
+            local, remote = pair(link.addresses, other.addresses)
+            peers.append({"number": number, "public_key": other.public_key, "local": local, "remote": remote})
+    return {
+        "state": "ready",
+        "round": cluster.round,
+        "peers": peers,
+        "resume_step": cluster.resume_step,
+        "restarts": cluster.restarts,
+    }
+
+
+def _running(cluster: ComputeCluster) -> bool:
+    return cluster.state is ComputeClusterState.RUNNING
+
+
+def _start_round(
+    session: Session, cluster: ComputeCluster, links: dict[int, ComputeClusterLink], *, now: datetime
+) -> None:
+    again = cluster.started_at is not None
+    cluster.state, cluster.state_reason = ComputeClusterState.RUNNING, None
+    cluster.round_started_at = now
+    cluster.started_at = cluster.started_at or now
+    cluster.resume_step = resume_step(link.steps for link in links.values())
+    first = members_of(session, cluster)[0]
+    if not again:
+        event(session, first, "cluster_running", f"All {cluster.machines} machines are ready. They start.", now=now)
+    else:
+        cluster.restarts += 1
+        at = f" from step {cluster.resume_step}" if cluster.resume_step is not None else ""
+        event(session, first, "cluster_running", f"All {cluster.machines} machines run again{at}.", now=now)
+        if cluster.degraded_at is not None:
+            _notice(session, cluster, AUDIT_BACK, minutes=int((now - cluster.degraded_at).total_seconds() // 60))
+    cluster.degraded_at = None
+    session.flush()
+
+
+def _notice(session: Session, cluster: ComputeCluster, action: str, **details: Any) -> None:
+    first = members_of(session, cluster)[0]
+    audit.record(
+        session,
+        None,
+        action,
+        project=cluster.project,
+        payload={
+            "job_id": str(first.id),
+            "job_name": cluster.name,
+            "owner_id": str(cluster.submitter_id),
+            "machines": cluster.machines,
+            **details,
+        },
+    )
+
+
+def _next_round(session: Session, cluster: ComputeCluster, reason: str, *, now: datetime) -> None:
+    """Every machine stops its command and joins again (`beat` tells them)."""
+    cluster.round += 1
+    cluster.round_started_at = None
+    if cluster.state is ComputeClusterState.RUNNING:
+        cluster.state = ComputeClusterState.STARTING
+    cluster.state_reason = reason
+    session.flush()
+
+
+def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: datetime) -> dict[str, Any]:
+    """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers]}`, and what it gets back:
+    the round it should be in, and whether the cluster is over."""
+    cluster = instance.job.cluster
+    session.refresh(cluster)
+    said = payload if isinstance(payload, dict) else {}
+    link = session.get(ComputeClusterLink, instance.id)
+    if link is not None and said.get("round") == cluster.round == link.round and not cluster.is_final:
+        silent = _numbers(said.get("silent"), cluster.machines, cluster.machines)
+        link.silent, link.reported_at = silent, now
+        link.silent_since = (link.silent_since or now) if silent else None
+        session.flush()
+        if silent or _crashed(_links(session, cluster)):
+            cluster = lock(session, cluster.id)
+            _judge(session, cluster, now=now)
+    return {"round": cluster.round, "state": "over" if cluster.is_final else "going"}
+
+
+def command_ended(
+    session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime
+) -> dict[str, Any]:
+    """The machine's command ended in this round. Answers `wait` while that isn't decided for the whole cluster, `again`
+    when a new round began, or `over`: save the results and report the exit."""
+    job = instance.job
+    if job.cluster_id is None:
+        raise InvalidState("This job runs on one machine.")
+    code = payload.get("exit_code")
+    if not isinstance(code, int) or isinstance(code, bool):
+        raise ValidationFailed({"exit_code": "Send the command's exit code."})
+    cluster = lock(session, job.cluster_id)
+    instance.last_heartbeat_at = now
+    if cluster.is_final:
+        return _over(cluster)
+    link = session.get(ComputeClusterLink, instance.id)
+    if link is None or payload.get("round") != cluster.round or link.round != cluster.round:
+        return {"state": "again", "round": cluster.round}
+    if link.exited_at is None:
+        link.exit_code, link.exited_at = code, now
+        event(
+            session,
+            job,
+            "cluster_command_ended",
+            f"The command on machine {job.cluster_number} ended with code {code}.",
+            now=now,
+            instance=instance,
+            exit_code=code,
+        )
+        session.flush()
+    before = cluster.round
+    _judge(session, cluster, now=now)
+    if cluster.is_final:
+        return _over(cluster)
+    return {"state": "again" if cluster.round != before else "wait", "round": cluster.round, "again_seconds": 5}
+
+
+def _crashed(links: dict[int, ComputeClusterLink]) -> tuple[int, ComputeClusterLink] | None:
+    """The machine whose command failed first in this round."""
+    failed = [(link.exited_at, number) for number, link in links.items() if link.exit_code]
+    return (min(failed)[1], links[min(failed)[1]]) if failed else None
+
+
+def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
+    """Decide, from what all the machines said, if one is lost or the job is done. The cluster is locked."""
+    if not _running(cluster):
+        return
+    links = _links(session, cluster)
+    crash = _crashed(links)
+
+    def quiet_for(link: ComputeClusterLink) -> timedelta:
+        return now - (link.instance.last_heartbeat_at or link.joined_at)
+
+    def reports(link: ComputeClusterLink) -> bool:
+        """Its links are up and it said lately what it hears. They go down when its command ends."""
+        return link.exited_at is None and link.reported_at is not None and now - link.reported_at < FRESH
+
+    going = {number: link for number, link in links.items() if link.exited_at is None}
+    for number, link in going.items():
+        if quiet_for(link) < LOST_AFTER:
+            continue
+        others = [other for other in links.values() if other is not link]
+        there = [other for other in others if quiet_for(other) < FRESH]
+        if 2 * len(there) < len(others):
+            continue  # most of them are quiet: that is Krater or the network, not one machine
+        miss = sum(number in other.silent for other in there if reports(other))
+        hear = sum(number not in other.silent for other in there if reports(other))
+        # With a crash there may be nobody left who listens: then its own silence has to do.
+        if miss > hear or (miss == hear and (miss or crash is not None)):
+            lose(session, cluster, link.instance, "it stopped answering", now=now)
+            return
+
+    blamed: Counter[int] = Counter()
+    for link in going.values():
+        if reports(link) and link.silent_since is not None and now - link.silent_since >= FAULT_AFTER:
+            blamed.update(n for n in link.silent if n in going and quiet_for(going[n]) < FRESH)
+    if blamed:
+        most = max(blamed, key=lambda n: (blamed[n], n))
+        if _events_since(session, cluster, FAULT_EVENT, now - FAULT_WINDOW):
+            lose(session, cluster, going[most].instance, "the others couldn't reach it", now=now)
+            return
+        words = "Machines of the cluster couldn't reach each other, so all of them start again."
+        event(session, links[most].instance.job, FAULT_EVENT, words, now=now, instance=links[most].instance)
+        _next_round(session, cluster, words, now=now)
+        return
+
+    if crash is not None:
+        number, link = crash
+        if now - link.exited_at >= CRASH_HOLD:
+            end(
+                session,
+                cluster,
+                ComputeClusterState.FAILED,
+                f"The command on machine {number} ended with code {link.exit_code}.",
+                now=now,
+            )
+        return
+    main = links.get(1)
+    if len(links) == cluster.machines and (
+        not going or (main is not None and main.exited_at is not None and now - main.exited_at >= OTHERS_END)
+    ):
+        tested = links[1].instance.job.smoke_minutes
+        reason = smoke.passed_reason(tested, stopped=True) if tested else "Finished."
+        end(session, cluster, ComputeClusterState.SUCCEEDED, reason, now=now)
+
+
+def heard(session: Session, instance: ComputeInstance, *, now: datetime) -> bool:
+    """Whether another machine of its cluster still hears this one, though Krater doesn't. Then it runs on."""
+    cluster = instance.job.cluster
+    if cluster is None or not _running(cluster):
+        return False
+    number = instance.job.cluster_number
+    links = _links(session, cluster)
+    return number in links and any(
+        other != number
+        and link.exited_at is None
+        and link.reported_at is not None
+        and now - link.reported_at < LOST_AFTER
+        and number not in link.silent
+        for other, link in links.items()
+    )
+
+
+# -- Losing a machine ------------------------------------------------------------------------------------------------
+
+
+def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, why: str, *, now: datetime) -> None:
+    """Give `instance` up: the scheduler ends its rental and finds another machine for its number."""
+    if instance.destroy_requested_at is None:
+        instance.destroy_requested_at, instance.destroy_reason = now, MACHINE_LOST
+    _degrade(session, cluster, instance.job, why, now=now, instance=instance)
+
+
+def _degrade(
+    session: Session, cluster: ComputeCluster, job: ComputeJob, why: str, *, now: datetime, instance=None
+) -> None:
+    number = job.cluster_number
+    event(
+        session,
+        job,
+        LOST_EVENT,
+        f"Machine {number} was lost: {why}. Krater looks for another one.",
+        now=now,
+        instance=instance,
+    )
+    if _events_since(session, cluster, LOST_EVENT, now - LOSS_WINDOW) >= MAX_LOSSES:
+        end(
+            session,
+            cluster,
+            ComputeClusterState.FAILED,
+            f"It lost {MAX_LOSSES} machines within an hour, so Krater stopped it. Its checkpoints are kept.",
+            now=now,
+        )
+        return
+    first_loss = cluster.degraded_at is None
+    _next_round(session, cluster, f"Machine {number} was lost. The others wait for another one.", now=now)
+    cluster.state = ComputeClusterState.REPLACING
+    cluster.degraded_at = cluster.degraded_at or now
+    if first_loss and cluster.started_at is not None:
+        _notice(session, cluster, AUDIT_LOST, number=number)
+    session.flush()
+
+
+def lost_by(session: Session, cluster: ComputeCluster, *, now: datetime) -> set[str]:
+    """The machines that `cluster` lost lately: it gets one of them again only when no other is free."""
+    return set(
+        session.scalars(
+            sa.select(ComputeInstance.provider_machine_id)
+            .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+            .where(
+                ComputeJob.cluster_id == cluster.id,
+                ComputeInstance.destroy_reason == MACHINE_LOST,
+                ComputeInstance.destroy_requested_at >= now - LOSS_WINDOW,
+                ComputeInstance.provider_machine_id.is_not(None),
+            )
+        )
+    )
+
+
+def often_lost(session: Session, provider: str, *, now: datetime) -> set[str]:
+    """The machines that clusters lost so often lately that they should get no more of their work."""
+    return set(
+        session.scalars(
+            sa.select(ComputeInstance.provider_machine_id)
+            .where(
+                ComputeInstance.provider == provider,
+                ComputeInstance.provider_machine_id.is_not(None),
+                ComputeInstance.destroy_reason == MACHINE_LOST,
+                ComputeInstance.destroy_requested_at >= now - BENCH_WINDOW,
+            )
+            .group_by(ComputeInstance.provider_machine_id)
+            .having(sa.func.count() >= BENCH_LOSSES)
+        )
+    )
+
+
+# -- The end -----------------------------------------------------------------------------------------------------------
+
+
+def end(session: Session, cluster: ComputeCluster, state: ComputeClusterState, reason: str, *, now: datetime) -> None:
+    """The cluster is over. Each machine still saves its results and its log, which may say why, and then reports its
+    exit; `settle` ends those that don't."""
+    cluster.state, cluster.state_reason, cluster.ended_at = state, reason, now
+    cluster.degraded_at = None
+    event(session, members_of(session, cluster)[0], "cluster_ended", reason, now=now, state=state.value)
+    session.flush()
+    for job in members_of(session, cluster):
+        row = current(job)
+        if job.state not in FINISHED_JOB_STATES and (row is None or row.runner_starts == 0):
+            _finish_member(cluster, job, now=now)  # nothing of it ran, so there is nothing to save
+    session.flush()
+
+
+def _finish_member(
+    cluster: ComputeCluster, job: ComputeJob, *, now: datetime, exit_code: int | None = None, reason: str | None = None
+) -> None:
+    job.state = ComputeJobState(cluster.state.value)
+    job.state_reason = reason or cluster.state_reason
+    job.exit_code = exit_code
+    job.ended_at = now
+    job.hold_cents = 0
+    # The channel hears of the cluster, not of each machine (`Scheduler._notify_endings`).
+    job.end_notified_at = job.end_notified_at or now
+
+
+def machine_exited(
+    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, never_started: str | None = None
+) -> None:
+    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran."""
+    job = instance.job
+    cluster = lock(session, job.cluster_id)
+    session.refresh(job)
+    if job.state not in ACTIVE_JOB_STATES:
+        return
+    if not cluster.is_final:
+        why = never_started or f"it ended with code {exit_code} before the others"
+        end(session, cluster, ComputeClusterState.FAILED, f"Machine {job.cluster_number}: {why}.", now=now)
+    _finish_member(cluster, job, now=now, exit_code=exit_code)
+    event(
+        session,
+        job,
+        "exited",
+        f"Machine {job.cluster_number} saved its results and ended.",
+        now=now,
+        instance=instance,
+        exit_code=exit_code,
+    )
+    session.flush()
+    _forget_addresses(session, cluster)
+
+
+def _forget_addresses(session: Session, cluster: ComputeCluster) -> None:
+    if cluster.is_final and all(job.state in FINISHED_JOB_STATES for job in members_of(session, cluster)):
+        session.execute(sa.delete(ComputeClusterLink).where(ComputeClusterLink.cluster_id == cluster.id))
+
+
+# -- The scheduler's side ----------------------------------------------------------------------------------------------
+
+
+def unsettled(session: Session) -> list[uuid.UUID]:
+    """The clusters that aren't over, or whose machines still save their results."""
+    unfinished = sa.exists().where(
+        ComputeJob.cluster_id == ComputeCluster.id, ComputeJob.state.not_in(FINISHED_JOB_STATES)
+    )
+    return list(
+        session.scalars(
+            sa.select(ComputeCluster.id)
+            .where(sa.or_(ComputeCluster.ended_at.is_(None), unfinished))
+            .order_by(ComputeCluster.created_at)
+        )
+    )
+
+
+def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
+    """Bring a cluster in line with what the scheduler's watch found out about each of its machines."""
+    cluster = lock(session, cluster_id)
+    members = members_of(session, cluster)
+    if cluster.is_final:
+        for job in members:
+            row = current(job)
+            if job.state in FINISHED_JOB_STATES:
+                continue
+            if row is None or row.runner_starts == 0 or now - cluster.ended_at >= SAVE_LIMIT:
+                _finish_member(cluster, job, now=now)
+        session.flush()
+        _forget_addresses(session, cluster)
+        return
+    ended = next((job for job in members if job.state in FINISHED_JOB_STATES), None)
+    if ended is not None:
+        # The watch ended one machine for a reason that holds for all: a limit, a budget, an image that can't run.
+        end(session, cluster, ComputeClusterState(ended.state.value), ended.state_reason or "It ended.", now=now)
+        return
+    spent = sum(job.spend_cents or 0 for job in members)
+    if cluster.max_spend_cents is not None and spent >= cluster.max_spend_cents:
+        end(
+            session,
+            cluster,
+            ComputeClusterState.FAILED,
+            f"Stopped at its spend cap: its machines had cost ${spent / 100:,.2f} of its "
+            f"${cluster.max_spend_cents / 100:,.2f}.",
+            now=now,
+        )
+        return
+    missing = [job for job in members if job.state is ComputeJobState.QUEUED]
+    rows = [row for job in members if (row := current(job)) is not None]
+    if len(missing) == len(members):
+        if cluster.state is not ComputeClusterState.QUEUED:
+            # Compute was stopped, or the machines are needed: all saved and left together.
+            _next_round(session, cluster, missing[0].state_reason or "Waiting for free machines.", now=now)
+            cluster.state, cluster.degraded_at = ComputeClusterState.QUEUED, None
+        return
+    if cluster.state is ComputeClusterState.QUEUED:
+        return  # its machines still save, or are being rented
+    if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
+        return  # Krater is stopping them all
+    if missing and cluster.state is not ComputeClusterState.REPLACING:
+        _degrade(session, cluster, missing[0], "its machine is gone", now=now)
+    elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
+        for row in rows:
+            row.make_room_at = now
+        cluster.state = ComputeClusterState.QUEUED
+        cluster.state_reason = (
+            "No other machine came free within an hour, so it gave its machines back. It is first in line and goes on "
+            "from its checkpoints."
+        )
+        event(session, members[0], "cluster_gave_up", cluster.state_reason, now=now)
+    else:
+        _judge(session, cluster, now=now)
+    session.flush()
+
+
+def waits_for_machines(session: Session) -> bool:
+    """Whether a cluster's machines get ready, so that the machines' agents should ask for work often."""
+    starting = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.STARTING)
+    return session.scalar(starting.limit(1)) is not None or in_motion(session)
+
+
+def in_motion(session: Session) -> bool:
+    """Whether a cluster waits for something the scheduler does, so that its next pass should come soon."""
+    waiting = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.REPLACING)
+    leaving = sa.select(ComputeInstance.id).where(
+        ComputeInstance.make_room_at.is_not(None), ComputeInstance.destroyed_at.is_(None)
+    )
+    lost = sa.select(ComputeInstance.id).where(
+        ComputeInstance.destroy_reason == MACHINE_LOST, ComputeInstance.destroyed_at.is_(None)
+    )
+    return any(session.scalar(stmt.limit(1)) is not None for stmt in (waiting, leaving, lost))

@@ -29,6 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater.compute import clusters
 from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
@@ -40,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
+#: How often it polls while a cluster gets its machines, or another one for a machine it lost: all of them wait.
+HURRY_SECONDS = 5
 #: How long after its last report a job that the agent leaves out of its polls counts as lost, at the earliest.
 LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
 #: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
@@ -259,7 +262,7 @@ def poll(
         jobs.append(job)
     session.commit()
     return {
-        "poll_seconds": POLL_SECONDS,
+        "poll_seconds": HURRY_SECONDS if clusters.waits_for_machines(session) else POLL_SECONDS,
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,

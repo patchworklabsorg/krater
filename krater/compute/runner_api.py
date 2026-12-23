@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import sif
+from krater.compute import clusters, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -138,12 +138,17 @@ class StartInfo:
     # A smoke test (`krater.services.smoke`): the runner sets KRATER_SMOKE=1 and stops the command after this many
     # seconds, then reports its exit with `smoke_stopped`. 0 for an ordinary job.
     smoke_seconds: int = 0
+    # One of the machines of a cluster job (`krater.compute.clusters`): its number, from 1, and how many there are. The
+    # runner then joins the others before it starts the command.
+    cluster: dict[str, int] | None = None
 
     def wire(self) -> dict:
         """The JSON body of the answer to /start."""
         body = {**self.__dict__, "ssh_keys": list(self.ssh_keys)}
         if self.vast_api_url is None:
             del body["vast_instance_id"], body["vast_api_url"]
+        if self.cluster is None:
+            del body["cluster"]
         return body
 
 
@@ -226,6 +231,8 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
         inputs=bool(job.input_names),
         smoke_seconds=(job.smoke_minutes or 0) * 60,
         checkpoint_sync_seconds=checkpoint_sync_seconds(job),
+        cluster={"number": job.cluster_number, "machines": job.cluster.machines} if job.cluster is not None else None,
+        heartbeat_seconds=clusters.HEARTBEAT_SECONDS if job.cluster is not None else HEARTBEAT_SECONDS,
     )
 
 
@@ -285,6 +292,8 @@ class HeartbeatReply:
     # A box's whole authorized_keys: the owner's keys and every admin's (`box_access`). None for a batch job, and the
     # runner leaves the file alone when the reply has none.
     ssh_keys: tuple[str, ...] | None = None
+    # A cluster's machine: which round it should be in, and whether the cluster is over (`clusters.beat`).
+    cluster: dict[str, Any] | None = None
 
 
 def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> HeartbeatReply:
@@ -301,7 +310,8 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     )
     job = instance.job
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else None
-    return HeartbeatReply(stop=job.state not in ACTIVE_JOB_STATES, sync=wants_sync, ssh_keys=keys)
+    together = clusters.beat(session, instance, payload.get("cluster"), now=now) if job.cluster_id else None
+    return HeartbeatReply(stop=job.state not in ACTIVE_JOB_STATES, sync=wants_sync, ssh_keys=keys, cluster=together)
 
 
 def synced(session: Session, instance: ComputeInstance, *, now: datetime) -> None:
@@ -397,6 +407,13 @@ def workspace_save_failed(
     session.flush()
 
 
+def _never_started(setup_error: str | None) -> str | None:
+    if not setup_error:
+        return None
+    why = " ".join(setup_error.replace("\x00", "").split())[:SETUP_ERROR_MAX].rstrip(".")
+    return f"it never started: {why}"
+
+
 def report_exit(
     session: Session,
     instance: ComputeInstance,
@@ -411,6 +428,9 @@ def report_exit(
     being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
     `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine."""
     job = instance.job
+    if job.cluster_id is not None:
+        clusters.machine_exited(session, instance, exit_code, now=now, never_started=_never_started(setup_error))
+        return job
     if job.state in ACTIVE_JOB_STATES:
         stopped = smoke_stopped and bool(job.smoke_minutes)
         if stopped:
@@ -422,10 +442,9 @@ def report_exit(
             job.state = ComputeJobState.SUCCEEDED if exit_code == 0 else ComputeJobState.FAILED
             if exit_code != 0:
                 job.state_reason = f"The command exited with code {exit_code}."
-                if setup_error:
-                    why = " ".join(setup_error.replace("\x00", "").split())[:SETUP_ERROR_MAX].rstrip(".")
+                if why := _never_started(setup_error):
                     kept = " Its checkpoints are kept: see its files." if instance.attempt > 1 else ""
-                    job.state_reason = f"It never started: {why}.{kept}"
+                    job.state_reason = f"{why[0].upper()}{why[1:]}.{kept}"
                 if job.smoke_minutes:
                     job.state_reason = f"Smoke test failed: {job.state_reason[0].lower()}{job.state_reason[1:]}"
             elif job.smoke_minutes:

@@ -65,6 +65,10 @@ class ProviderSettings:
     max_concurrent_per_project: int | None = None
     machine_hour_microusd: int | None = None
     max_runtime_minutes: int | None = None
+    max_cluster_machines: int | None = None
+    cluster_holds_machines: bool = True
+    cluster_stops_to_replace: bool = True
+    cluster_stops_to_start: bool = False
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -93,6 +97,10 @@ def get(session: Session, provider: str) -> ProviderSettings:
         max_concurrent_per_project=row.max_concurrent_per_project,
         machine_hour_microusd=row.machine_hour_microusd,
         max_runtime_minutes=row.max_runtime_minutes,
+        max_cluster_machines=row.max_cluster_machines,
+        cluster_holds_machines=row.cluster_holds_machines,
+        cluster_stops_to_replace=row.cluster_stops_to_replace,
+        cluster_stops_to_start=row.cluster_stops_to_start,
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -127,6 +135,14 @@ def max_runtime(session: Session | None, provider: str) -> int:
         return own
     info = providers.info(provider)
     return info.max_runtime_minutes if info is not None else providers.DEFAULT_MAX_RUNTIME_MINUTES
+
+
+def max_cluster_machines(session: Session | None, provider: str) -> int | None:
+    """The most machines one job on `provider` may have at once, or `None` when it runs no cluster jobs."""
+    info = providers.info(provider)
+    if info is None or not info.clusters or session is None:
+        return None
+    return get(session, provider).max_cluster_machines
 
 
 def runtime_text(minutes: int) -> str:
@@ -428,6 +444,7 @@ __all__ = [
     "update",
     "machine_price",
     "machine_rate",
+    "max_cluster_machines",
     "max_runtime",
     "runtime_text",
     "usable",

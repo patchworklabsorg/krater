@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJob, ComputeJobState, Project, ProjectComputeSettings
+from krater.models import ComputeCluster, ComputeJob, ComputeJobState, Project, ProjectComputeSettings
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit
 from krater.services.actor import Actor
@@ -37,8 +37,22 @@ def expression() -> sa.ColumnElement[int]:
 
 
 def order() -> tuple[sa.ColumnElement, ...]:
-    """The queue's order: by priority, then the longest wait first."""
-    return expression().desc(), ComputeJob.queued_at, ComputeJob.created_at
+    """The queue's order. First a cluster that lost a machine, since its other machines wait for it. Then by priority.
+    With the same priority, first the jobs that Krater stopped to make room for a cluster, then the longest wait."""
+    degraded = (
+        sa.select(ComputeCluster.degraded_at)
+        .where(ComputeCluster.id == ComputeJob.cluster_id)
+        .correlate(ComputeJob)
+        .scalar_subquery()
+    )
+    return (
+        degraded.nulls_last(),
+        expression().desc(),
+        ComputeJob.made_room_at.nulls_last(),
+        ComputeJob.queued_at,
+        ComputeJob.created_at,
+        ComputeJob.cluster_number,
+    )
 
 
 def of_project(session: Session, project: Project) -> int:

@@ -1,0 +1,118 @@
+"""Cluster jobs: one job on several machines that start together and talk to each other (docs/compute/clusters.md).
+
+A `ComputeCluster` is the job as its team sees it. Each of its machines is a `ComputeJob` row with the machine's number
+(`cluster_number`, from 1), which has that machine's rental, log and files like any other job. The number stays with the
+place in the cluster when another machine takes it over.
+
+A `ComputeClusterLink` is what one machine tells Krater for the encrypted links between them. It has addresses on the
+provider's own network, which only the cluster's machines and admins may see: never a log or a member's page. The rows
+are deleted when the cluster ends.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from krater.db import Base
+from krater.models.enums import ComputeClusterState, pg_enum
+from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+
+if TYPE_CHECKING:
+    from krater.models.compute_job import ComputeInstance, ComputeJob
+    from krater.models.project import Project
+
+
+class ComputeCluster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "compute_clusters"
+    __table_args__ = (
+        sa.Index("ix_compute_clusters_state", "state"),
+        sa.CheckConstraint("machines >= 2", name="machines"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False, index=True
+    )
+    submitter_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
+    provider: Mapped[str] = mapped_column(sa.String(32), nullable=False)
+    name: Mapped[str] = mapped_column(sa.String(200), nullable=False)
+    machines: Mapped[int] = mapped_column(sa.SmallInteger, nullable=False)
+    # Stop once all its machines together have cost this much, in cents. The rows of its machines have no cap.
+    max_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+
+    state: Mapped[ComputeClusterState] = mapped_column(
+        pg_enum(ComputeClusterState, name="compute_cluster_state"), nullable=False
+    )
+    state_reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    # Each time the machines link up and start their commands together is a round. A machine that is lost, or restarts,
+    # begins the next one: every machine stops its command, makes new keys and joins again.
+    round: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1, server_default="1")
+    # When all machines had joined this round.
+    round_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # The newest step that every machine had a finished checkpoint of when this round began (`KRATER_RESUME_STEP`).
+    resume_step: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    # Since when it is short of a machine that it had. It goes before everything else in the queue then.
+    degraded_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # How many times all its commands started again after the first time.
+    restarts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When its end was written for the project's channel, as `ComputeJob.end_notified_at`.
+    end_notified_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+    project: Mapped[Project] = relationship()
+    members: Mapped[list[ComputeJob]] = relationship(back_populates="cluster", order_by="ComputeJob.cluster_number")
+
+    @property
+    def is_final(self) -> bool:
+        return self.state in FINAL_CLUSTER_STATES
+
+    def __repr__(self) -> str:
+        return f"<ComputeCluster {self.id} {self.state.value} {self.machines} machines>"
+
+
+FINAL_CLUSTER_STATES = frozenset(
+    {ComputeClusterState.SUCCEEDED, ComputeClusterState.FAILED, ComputeClusterState.CANCELLED}
+)
+
+
+#: It has machines, or some of them.
+ACTIVE_CLUSTER_STATES = frozenset(
+    {ComputeClusterState.STARTING, ComputeClusterState.RUNNING, ComputeClusterState.REPLACING}
+)
+
+
+class ComputeClusterLink(Base):
+    __tablename__ = "compute_cluster_links"
+
+    instance_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("compute_instances.id"), primary_key=True
+    )
+    cluster_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("compute_clusters.id"), nullable=False, index=True
+    )
+    # The round it last joined, with a key made for that round.
+    round: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    public_key: Mapped[str] = mapped_column(sa.String(44), nullable=False)
+    # Its addresses on the provider's network: [{"address": "...", "prefix": 24, "mbps": 1000}].
+    addresses: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    # The steps it has a finished checkpoint of.
+    steps: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    joined_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    # The numbers of the machines that it doesn't hear, since when there are any, and when it last said.
+    silent: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    silent_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    reported_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # How its command ended in this round.
+    exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    exited_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+    instance: Mapped[ComputeInstance] = relationship()
+
+    def __repr__(self) -> str:  # no address
+        return f"<ComputeClusterLink instance={self.instance_id} round={self.round}>"

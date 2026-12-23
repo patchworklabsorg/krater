@@ -15,7 +15,15 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan, sif_upload
+from krater.compute import (
+    checkpoint_watch,
+    clusters,
+    definition_build,
+    egress_guard,
+    image_cleanup,
+    image_scan,
+    sif_upload,
+)
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -298,6 +306,24 @@ COMPUTE_SCHEDULER_LOCK = "compute_scheduler"
 def compute_schedule(timestamp: int) -> None:
     """One Krater Compute scheduler pass (`krater.compute.scheduler`) over every enabled provider with a usable
     client; with none, nothing is rented or destroyed. One provider runs `run_pass`, as before there could be more."""
+    _schedule_compute(timestamp)
+
+
+@app.periodic(cron="* * * * * 20,40")
+@app.task(name="compute_schedule_clusters", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock="compute_schedule_clusters")
+def compute_schedule_clusters(timestamp: int) -> None:
+    """Between the scheduler's passes, one that looks at clusters only, while one waits for a machine: its other
+    machines do nothing until it has it (`krater.compute.clusters.in_motion`)."""
+    session = get_sessionmaker()()
+    try:
+        if not clusters.in_motion(session):
+            return
+    finally:
+        session.close()
+    _schedule_compute(timestamp, only_clusters=True)
+
+
+def _schedule_compute(timestamp: int, *, only_clusters: bool = False) -> None:
     settings = get_settings()
     several = len(settings.compute_provider_names) > 1
     client = None if several else providers.get_provider(settings)
@@ -312,6 +338,7 @@ def compute_schedule(timestamp: int) -> None:
             "pacer": SEARCH_PACER,
             "network": NETWORK_CHECK,
             "ssh_check": SSH_CHECK,
+            "only_clusters": only_clusters,
             "registry": scheduler_registry(),
             "image_store": get_job_image_store()
             if settings.compute_image_imports or settings.compute_definition_files
