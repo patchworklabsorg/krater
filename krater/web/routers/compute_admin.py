@@ -1,6 +1,7 @@
 """Krater Compute's admin pages: `/admin/compute` (the stop switch, the organization-wide limits and the global
 defaults), `/admin/compute/projects/{id}` (one project's overrides), `/admin/compute/overview` (spend, machines and
-storage by project) and `/admin/compute/partner` (partner compute's machines and use). Admins only; every change
+storage by project), `/admin/compute/partner` (partner compute's machines and use) and `/admin/compute/queue` (the
+queue and its priorities). Admins only; every change
 needs a reason and writes an `AuditEvent`
 (`krater.services.compute_settings`, `krater.services.compute_halt`)."""
 
@@ -11,6 +12,7 @@ import io
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -33,6 +35,7 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import SearchQuota
 from krater.services import (
     budget,
@@ -43,6 +46,7 @@ from krater.services import (
     ops_alerts,
     partner_usage,
     provider_settings,
+    queue_priority,
 )
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -118,6 +122,35 @@ def _switch_view(db_session: Session) -> dict:
     }
 
 
+def _usd_text(microusd: int | None) -> str:
+    return "" if microusd is None else f"{microusd_to_usd(microusd).normalize():f}"
+
+
+def _days_text(minutes: int | None) -> str:
+    return (
+        "" if minutes is None else format((Decimal(minutes) / (24 * 60)).quantize(Decimal("0.0001")).normalize(), "f")
+    )
+
+
+def _parse_days(raw: str) -> int | None:
+    """Days, like "30" or "0.5", as whole minutes. Blank is `None`: the provider's default."""
+    if not raw:
+        return None
+    try:
+        return int((Decimal(raw) * 24 * 60).to_integral_value())
+    except (ArithmeticError, ValueError):
+        raise ValidationFailed({"max_runtime": "Enter a number of days, like 30, or leave it blank."}) from None
+
+
+def _parse_machine_hour(raw: str) -> int | None:
+    if not raw:
+        return None
+    try:
+        return usd_to_microusd(Decimal(raw))
+    except (ArithmeticError, ValueError):
+        raise ValidationFailed({"machine_hour": "Enter a price in USD, like 0.15, or leave it blank."}) from None
+
+
 _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "transfer_cap_microusd_per_gb")
 
 
@@ -145,6 +178,10 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "max_concurrent": mine.get("max_concurrent", "")
                 if mine
                 else ("" if own.max_concurrent_per_project is None else str(own.max_concurrent_per_project)),
+                "machine_hour": mine.get("machine_hour", "") if mine else _usd_text(own.machine_hour_microusd),
+                "default_machine_hour": _usd_text(info.machine_hour_microusd),
+                "max_runtime": mine.get("max_runtime", "") if mine else _days_text(own.max_runtime_minutes),
+                "default_max_runtime": _days_text(info.max_runtime_minutes),
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
             }
@@ -483,6 +520,7 @@ def partner_compute_page(
             "machines": partner_usage.machines(db_session, now=now),
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
+            "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
     )
 
@@ -505,6 +543,7 @@ def _project_page(
     status_code=200,
     provider_errors=None,
     sif_errors=None,
+    priority_errors=None,
 ):
     overrides = compute_settings.project_overrides(db_session, project)
     defaults = compute_settings.global_policy(db_session).values()
@@ -526,6 +565,9 @@ def _project_page(
             "sifs_allowed": sif_upload.allowed(db_session, project.id),
             "sifs_possible": sif_upload.scans_on(get_settings()),
             "sif_errors": sif_errors or {},
+            "priority": queue_priority.of_project(db_session, project),
+            "priorities": queue_priority.LEVELS,
+            "priority_errors": priority_errors or {},
         },
         status_code=status_code,
     )
@@ -614,6 +656,69 @@ def update_project_sifs(
 __all__ = ["router"]
 
 
+@router.post("/admin/compute/projects/{project_id}/priority", dependencies=[Depends(verify_csrf_token)])
+def update_project_priority(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    priority: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """The priority of the project's jobs in the queue (`queue_priority.set_for_project`)."""
+    project = _get_project(db_session, project_id)
+    try:
+        level = queue_priority.parse(priority) or queue_priority.NORMAL
+        queue_priority.set_for_project(db_session, actor, project, level, reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _project_page(request, db_session, project, priority_errors=exc.errors, status_code=422)
+    db_session.commit()
+    flash(request, f"Saved: this project's jobs have {queue_priority.LEVELS[level]} priority.", "success")
+    return RedirectResponse(f"/admin/compute/projects/{project.id}#priority", status_code=303)
+
+
+@router.get("/admin/compute/queue")
+def compute_queue_page(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    """Every queued job in the order the scheduler starts them, with its priority to change."""
+    lines: dict[str, list[dict]] = {}
+    for job, priority in queue_priority.queue(db_session):
+        info = providers.info(job.provider)
+        line = {"job": job, "priority": priority, "project": queue_priority.of_project(db_session, job.project)}
+        lines.setdefault(info.title if info is not None else job.provider, []).append(line)
+    context = {"queues": lines, "priorities": queue_priority.LEVELS}
+    return templates.TemplateResponse(request, "admin/compute_queue.html", context)
+
+
+@router.post("/admin/compute/queue/{job_id}", dependencies=[Depends(verify_csrf_token)])
+def update_job_priority(
+    request: Request,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    priority: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """Give one job a priority of its own, or its project's again (`queue_priority.set_for_job`)."""
+    job = db_session.get(ComputeJob, job_id)
+    if job is None:
+        raise NotFound("No such job.")
+    try:
+        queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message, "error")
+    else:
+        db_session.commit()
+        level = queue_priority.LEVELS[queue_priority.of_job(db_session, job)]
+        flash(request, f"Saved: {job.name} has {level} priority.", "success")
+    return RedirectResponse("/admin/compute/queue", status_code=303)
+
+
 def _provider_or_404(name: str) -> providers.ProviderInfo:
     info = providers.registered().get(name)
     if info is None:
@@ -641,6 +746,10 @@ def update_provider_settings(
     concurrent = provider_settings.UNCHANGED
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
+    # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
+    for field in ("machine_hour", "max_runtime"):
+        if field in form:
+            posted[field] = str(form.get(field, "")).strip()
     try:
         multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
         try:
@@ -663,6 +772,12 @@ def update_provider_settings(
             transfer_cap_microusd_per_gb=cap,
             reason=posted["reason"],
             max_concurrent_per_project=concurrent,
+            machine_hour_microusd=_parse_machine_hour(posted["machine_hour"])
+            if "machine_hour" in posted
+            else provider_settings.UNCHANGED,
+            max_runtime_minutes=_parse_days(posted["max_runtime"])
+            if "max_runtime" in posted
+            else provider_settings.UNCHANGED,
         )
     except ValidationFailed as exc:
         db_session.rollback()

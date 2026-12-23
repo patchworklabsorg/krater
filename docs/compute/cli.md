@@ -81,7 +81,11 @@ price a job:
 
 `--on-demand` rents a machine nobody can take, with either form: `--limit` is then the most it pays per hour.
 
-Leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
+Where the price is fixed (partner compute), leave it out: `krater submit` asks
+`GET /api/v1/projects/{id}/providers`, and when the job's provider (`--provider`, or the only one the project may use)
+has a fixed price, it queues the job without one. `krater rerun` sends no price there either, so the job pays today's. An older Krater has no such answer (404) and wants a price.
+
+Elsewhere, leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
 model with offers if you named none; on demand with `--on-demand`, otherwise interruptible), explains the options,
 and exits with 2 without queueing anything. `krater prices` is the whole list, cheapest first, with only the models that have offers now unless
 you pass `--all`, and `--gpu 4090` narrows it to names containing that.
@@ -210,7 +214,7 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 
 `krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
-job has cost, a runtime outside 1 to 10,080 minutes, and a smoke test's runtime (`compute_jobs.change_limits`).
+job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
 
 `submit` and `--estimate` print the image warnings Krater returns (`warnings`, `docs/compute/images.md`).
 `--code` adds its own when the folder builds CUDA code (`code.builds_cuda`: `load_inline`, `cpp_extension`, `.cu`

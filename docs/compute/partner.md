@@ -73,15 +73,15 @@ neither. So a copied token never gives one site's machines and jobs to another.
 ## Several partners
 
 Every site has its own token, time zone, windows, blackouts and busy source, and its own machines. One site's token
-can't see, take, report on or end another site's jobs, also when both sites use the same `machine` id. Offers and
-notional rates follow each machine's own GPU model, count, memory, CUDA version and disk.
+can't see, take, report on or end another site's jobs, also when both sites use the same `machine` id. Offers
+follow each machine's own GPU model, count, memory, CUDA version and disk. The price is one for all of them.
 
 **To add a partner**, no code changes:
 
 1. Run the command above, add the entry to the sites file, and give the site's agents their token.
 2. Set up each machine and start its agent. A machine appears in Krater on its first poll with a live site's token: no
    admin adds it, and a poll without such a token is refused. It gets jobs from then on, while its site is open.
-3. See that `/admin/compute/partner` lists the machines, and that none says "No price".
+3. See that `/admin/compute/partner` lists the machines.
 
 To end a partner, set `"ended": true`. Its token stops working and its jobs move. Leave the entry in the file.
 
@@ -143,14 +143,16 @@ live site.
 
 ## Notional value
 
-Partner compute costs Patchwork nothing, but each GPU-hour has a notional value, so a project can't use unlimited free
-compute and grant reports can say what it was worth.
+Partner compute costs Patchwork nothing, but each hour of a machine has a notional value, so a project can't use
+unlimited free compute and grant reports can say what it was worth.
 
-- **The rate** (`krater.partner.notional`) is the median interruptible price of the same GPU model in Krater's price
-  history (`/pricing/history`) over the day before the rental, or the latest price in the 30 days before. The price
-  history's figures include its basis disk (32 GB). Krater offers no machine of a model with no price.
-- **Each rental stores its rate** on its `compute_instances` row (`gpu_microusd`), as for every provider. A job asking
-  for 2 GPUs pays twice the rate. Disk and data are free.
+- **The rate** (`krater.partner.notional`) is one fixed price for an hour of any machine: $0.15 until an admin sets
+  another under **Providers** on `/admin/compute` (decided 2026-12-23; before, it was the GPU model's median price on
+  Vast). It is for the machine: a job that uses one of its GPUs pays the same as a job that uses all of them, and jobs
+  that share a machine each pay it. Disk and data are free. A machine of a GPU model without price history gets jobs
+  too.
+- **Each rental stores its rate** on its `compute_instances` row (`gpu_microusd`), as for every provider, so a new
+  price doesn't change a running job's or a past month's.
 - **Budgets.** The notional spend counts against the project's budget like real spend: Krater holds budget before it
   starts a job and stops the project's jobs at its budget. Because the provider's funding is `credits`, it stays out of
   cash spend (`spend_snapshots.cash_spend_cents`), so Quilt sees no cash for it.
@@ -452,8 +454,7 @@ the rental accrued at its stored rate.
   project has used it. Members never see a site code: the machine id is on no page they can open.
 - **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
   jobs and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
-  started, all of it. A machine marked "No price" has a GPU model that Krater's price history doesn't know, so it gets
-  no jobs.
+  started, all of it. The price of a machine is at the top.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

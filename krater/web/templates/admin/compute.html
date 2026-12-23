@@ -15,6 +15,7 @@
   <div class="page-actions">
     <a class="button" href="/admin/compute/overview">Spend and storage</a>
     <a class="button" href="/admin/compute/partner">Partner compute</a>
+    <a class="button" href="/admin/compute/queue">Queue and priorities</a>
     <a class="button" href="/admin/live">Live compute</a>
     <a class="button" href="/help/compute-runbook">Runbook</a>
   </div>
@@ -184,6 +185,20 @@
             <input type="text" inputmode="decimal" id="{{ row.name }}-transfer-cap" name="transfer_cap" value="{{ row.transfer_cap }}" placeholder="{{ global_transfer_cap }}">
             <p class="field-hint">Blank uses the global cap (${{ global_transfer_cap }} per TB). Compared with the multiplied price.</p>
             {% if row.errors.transfer_cap %}<p class="field-error">{{ row.errors.transfer_cap }}</p>{% endif %}
+          </div>
+          {% if row.default_machine_hour %}
+            <div class="field">
+              <label for="{{ row.name }}-machine-hour">Price of a machine (USD per hour)</label>
+              <input type="text" inputmode="decimal" id="{{ row.name }}-machine-hour" name="machine_hour" value="{{ row.machine_hour }}" placeholder="{{ row.default_machine_hour }}">
+              <p class="field-hint">One price for any machine, however many of its GPUs a job uses. Queued jobs start at the new price; running ones keep theirs. The multiplier applies to it. Blank: ${{ row.default_machine_hour }}.</p>
+              {% if row.errors.machine_hour %}<p class="field-error">{{ row.errors.machine_hour }}</p>{% endif %}
+            </div>
+          {% endif %}
+          <div class="field">
+            <label for="{{ row.name }}-max-runtime">Longest max runtime (days)</label>
+            <input type="text" inputmode="decimal" id="{{ row.name }}-max-runtime" name="max_runtime" value="{{ row.max_runtime }}" placeholder="{{ row.default_max_runtime }}">
+            <p class="field-hint">The most a job may ask for. Jobs already queued or running keep theirs. Blank: {{ row.default_max_runtime }}.</p>
+            {% if row.errors.max_runtime %}<p class="field-error">{{ row.errors.max_runtime }}</p>{% endif %}
           </div>
           {% if row.free %}
             <div class="field">

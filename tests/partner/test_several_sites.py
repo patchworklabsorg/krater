@@ -17,7 +17,7 @@ from krater.partner.sites import BusyTimes, Sites
 from krater.providers import Launch
 from krater.providers.types import OfferQuery
 from krater.services.errors import NotAllowed
-from tests.partner.support import STORE, Clock, make_client, price
+from tests.partner.support import STORE, Clock, make_client
 
 #: Tuesday 2026-10-13, 12:00 UTC.
 NOW = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
@@ -85,7 +85,6 @@ def _give(client, machine: str, label: str, num_gpus: int = 1) -> str:
 @pytest.fixture
 def three(db_session):
     """Three sites whose machines all call themselves `m-1`, each with one RTX 4090."""
-    price(db_session, NOW - timedelta(hours=1), "RTX 4090", 300_000)
     found = _sites()
     for code in (TOKYO, ALWAYS, BERLIN):
         _poll(db_session, found, code)
@@ -564,9 +563,8 @@ def test_a_site_cant_take_back_or_free_another_sites_machine(db_session, three) 
 # -- Mixed machines --------------------------------------------------------------------------------------------------
 
 
-def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> None:
+def test_offers_follow_each_machines_own_gpu_at_one_price(db_session, three) -> None:
     found, client = three
-    price(db_session, NOW - timedelta(hours=1), "A100", 900_000)
     _poll(db_session, found, ALWAYS, machine="big", gpu="NVIDIA A100-SXM4-80GB", gpus=4, memory=81_920, cuda="12.8")
     _poll(db_session, found, ALWAYS, machine="old", gpus=2, cuda="11.8", disk_free_gb=20)
 
@@ -574,7 +572,6 @@ def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> Non
         return sorted(o.machine_id for o in client.search_offers(OfferQuery(rental_type="bid", **query)))
 
     big = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "big"))
-    price(db_session, NOW - timedelta(hours=1), big.gpu_name, 1_000_000)
     assert names(min_gpu_ram_gb=48) == [f"{ALWAYS}/big"]
     assert names(num_gpus=2) == [f"{ALWAYS}/big", f"{ALWAYS}/old"]
     assert names(num_gpus=2, disk_gb=100) == [f"{ALWAYS}/big"]
@@ -582,16 +579,11 @@ def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> Non
     assert f"{ALWAYS}/old" not in names(min_cuda=12.0)
     assert names(gpu_names=(big.gpu_name,)) == [f"{ALWAYS}/big"]
     offers = {o.machine_id: o.interruptible_price for o in client.search_offers(OfferQuery(num_gpus=2))}
-    assert offers[f"{ALWAYS}/old"] == 2 * client.search_offers(OfferQuery())[0].interruptible_price
-    assert offers[f"{ALWAYS}/big"] > offers[f"{ALWAYS}/old"]
+    assert set(offers.values()) == {client.search_offers(OfferQuery())[0].interruptible_price}
 
 
-def test_a_model_with_no_price_gets_no_work_and_the_others_do(db_session, three, monkeypatch) -> None:
+def test_a_model_without_price_history_gets_work_too(db_session, three) -> None:
     found, client = three
-    warned = []
-    monkeypatch.setattr("krater.partner.client.logger.warning", lambda text, *args: warned.append(text % args))
     _poll(db_session, found, BERLIN, machine="rare", gpu="Rare GPU 9000")
 
-    assert _codes(client) == [TOKYO, ALWAYS, BERLIN]  # their RTX 4090s
-    [warning] = warned
-    assert BERLIN in warning and "no price history for Rare GPU 9000" in warning
+    assert _codes(client).count(BERLIN) == 2

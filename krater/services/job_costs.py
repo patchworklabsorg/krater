@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeJob, GpuPriceSample
-from krater.services import smoke
+from krater.services import provider_settings, smoke
 
 MICROUSD_PER_CENT = 10_000
 BYTES_PER_GB = 1_000_000_000
@@ -61,6 +61,8 @@ class JobEstimate:
     # The member's data estimate at the transfer price cap: the most it costs. 0 without an estimate.
     data_cents: int
     market: MarketPrice | None
+    # Its provider has one price for every machine, with the data in it: no max price, no market.
+    fixed: bool = False
 
     @property
     def total_up_to_cents(self) -> int:
@@ -89,6 +91,11 @@ class JobEstimate:
 
     def summary(self) -> str:
         """One plain sentence or two, for the CLI and notices."""
+        if self.fixed:
+            return (
+                f"Up to ${self.up_to_cents / 100:,.2f} if it runs its full {_hours(self.runtime_hours)}, at the fixed "
+                f"price of ${self.max_hourly_microusd / 1_000_000:.2f} an hour for the machine."
+            )
         text = (
             f"Up to ${self.up_to_cents / 100:,.2f} if it runs its full {_hours(self.runtime_hours)} at its max price"
             + (f", plus up to ${self.data_cents / 100:,.2f} of data at the price cap" if self.data_cents else "")
@@ -150,6 +157,7 @@ def estimate(
     inputs_bytes: int | None = None,
 ) -> JobEstimate:
     """`inputs_bytes`: the size of the project inputs it copies in (a queued job's own `inputs_bytes` by default)."""
+    fixed = provider_settings.machine_rate(session, getattr(job, "provider", None) or "vast") is not None
     minutes = smoke.runtime_cap_minutes(job)  # a smoke test is priced at its own short cap
     runtime_hours = Decimal(minutes) / 60
     up_to = math.ceil(job.max_microusd * minutes / 60 / MICROUSD_PER_CENT)
@@ -162,8 +170,9 @@ def estimate(
         max_hourly_microusd=job.max_microusd,
         runtime_hours=runtime_hours,
         up_to_cents=up_to,
-        data_cents=data,
-        market=market_price(session, job, now=now),
+        data_cents=0 if fixed else data,
+        market=None if fixed else market_price(session, job, now=now),
+        fixed=fixed,
     )
 
 

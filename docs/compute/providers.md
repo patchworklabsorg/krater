@@ -143,7 +143,14 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
 - **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
   project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
   on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
-  says why a project may not use it. Submit refuses a provider the project may not use with that reason.
+  says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see
+  only the ones it may use (`provider_settings.usable`): on the form, and in `GET /api/v1/projects/{id}/providers`,
+  which gives each one's fixed price and longest max runtime.
+- **The form follows the provider.** Each field says what it needs (`data-needs`, for example `bids` or `boxes`), each
+  provider what it has (`_provider_shape` in `krater/web/routers/compute.py`), and `compute-form.js` hides and leaves
+  out the fields that don't count. Without the script the whole form still works: `_follow_provider` ignores them.
+- **A fixed price** (`ProviderInfo.machine_hour_microusd`, which admins can change) is for an hour of a machine.
+  `compute_jobs.prepare` sets it as the job's target and max, and the provider's offers ask the same.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 

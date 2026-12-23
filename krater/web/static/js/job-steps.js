@@ -36,7 +36,7 @@
 
   // Shown by the form's own choices, whichever step is open: a box's command or the other order's price isn't.
   function applies(el) {
-    var hidden = el.closest("[data-kind][hidden], [data-machine][hidden], [data-order][hidden]");
+    var hidden = el.closest("[data-kind][hidden], [data-machine][hidden], [data-order][hidden], [data-needs][hidden]");
     return !hidden && !el.disabled;
   }
 
@@ -71,7 +71,7 @@
 
     function value(name) {
       var el = form.elements[name];
-      return el && el.value ? el.value.trim() : "";
+      return el && el.value && !el.disabled ? el.value.trim() : "";
     }
 
     function checked(name) {
@@ -91,6 +91,12 @@
       var all = form.querySelectorAll('input[type="radio"][name="provider"]');
       var el = Array.prototype.filter.call(all, function (each) { return each.checked; })[0];
       return all.length > 1 && el ? el.closest("label").textContent.trim().replace(/\s+/g, " ") : "";
+    }
+
+    // The price of a provider with one price for any machine ("" for the others).
+    function fixedPrice() {
+      var el = Array.prototype.filter.call(form.querySelectorAll('[data-role="fixed-price"]'), applies)[0];
+      return el ? el.textContent.trim() + " for the machine" : "";
     }
 
     function minutes(name) {
@@ -115,7 +121,7 @@
         ["Where", provider()],
         ["Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
           ", " + value("disk_gb") + " GB disk"],
-        ["Pays", (value("order") === "range"
+        ["Pays", fixedPrice() || (value("order") === "range"
           ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
           : "at most $" + (value("limit") || "?")) + " per hour, " +
           (checked("interruptible").length ? "interruptible" : "on demand")],
@@ -132,6 +138,12 @@
       list.hidden = false;
     }
 
+    // Where a "one of these" field is filled in: in it, or in the first field it names.
+    function firstOf(el) {
+      var name = el.dataset.needsOne.split(" ")[0];
+      return el.querySelector("input:not([type=hidden])") || form.querySelector('[name="' + name + '"]') || el;
+    }
+
     // What a step still needs before the next one. Only the blanks: the server checks what the values mean.
     function missing(index) {
       var found = null;
@@ -141,7 +153,7 @@
         var blank = el.dataset.needsOne
           ? !el.dataset.needsOne.split(" ").some(function (name) {
               var field = form.querySelector('[name="' + name + '"]');
-              return field.type === "checkbox" ? checked(name).length : value(name);
+              return field && (field.type === "checkbox" ? checked(name).length : value(name));
             })
           : !el.value.trim();
         if (!blank) return;
@@ -149,7 +161,7 @@
         note.setAttribute("data-blank", "");
         note.setAttribute("role", "alert");
         (el.closest(".field") || el).appendChild(note);
-        found = found || (el.dataset.needsOne ? el.querySelector("input") : el);
+        found = found || (el.dataset.needsOne ? firstOf(el) : el);
       });
       return found;
     }

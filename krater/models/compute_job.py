@@ -137,6 +137,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     wait_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Since when Krater itself keeps it from renting (`Scheduler._pulls_short`): its max wait stands still meanwhile.
     held_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # An admin's priority for this job alone (`krater.services.queue_priority`). Null: its project's.
+    queue_priority: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
     # Passes in a row in which the registry didn't say which image it names.
     image_lookup_failures: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

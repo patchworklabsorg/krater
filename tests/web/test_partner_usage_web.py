@@ -13,7 +13,6 @@ from krater.config import get_settings
 from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
-from tests.partner.support import price
 from tests.web.test_compute_pages import _job
 
 
@@ -175,22 +174,10 @@ def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_
     ]
 
 
-def test_a_machine_whose_gpu_has_no_price_says_so(client: TestClient, login_as, db_session) -> None:
+def test_the_page_says_what_a_machine_costs(client: TestClient, login_as) -> None:
     login_as(ADMIN_SUB)
-    now = datetime.now(UTC)
-    price(db_session, now - timedelta(hours=1), "RTX 4090")
-    for code, gpu in (("PTN-4821", "RTX 4090"), ("PTN-0093", "Rare GPU 9000")):
-        db_session.add(
-            PartnerMachine(
-                site_code=code, machine_key="m-1", gpu_name=gpu, num_gpus=1, first_seen_at=now, last_seen_at=now
-            )
-        )
-    db_session.flush()
-
-    lines = {line.machine.site_code: line.rate_microusd for line in partner_usage.machines(db_session, now=now)}
-
-    assert lines["PTN-0093"] is None and lines["PTN-4821"] > 0
-    assert client.get("/admin/compute/partner").text.count("No price") == 1
+    page = client.get("/admin/compute/partner").text
+    assert "$0.15" in page and "/admin/compute#provider-partner" in page
 
 
 def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:

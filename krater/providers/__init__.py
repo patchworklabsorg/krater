@@ -140,6 +140,10 @@ class ComputeProvider(Protocol):
         ...
 
 
+#: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
+DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60
+
+
 @dataclass(frozen=True)
 class ProviderInfo:
     #: The value of `KRATER_COMPUTE_MODE` that selects it.
@@ -195,6 +199,12 @@ class ProviderInfo:
     #: How long a machine may take from its create until it runs the job, while it says it's downloading the image
     #: (`Instance.fetching`). Any other machine has the scheduler's `PROVISION_TIMEOUT`, which is also the default.
     fetch_limit: timedelta = timedelta(minutes=30)
+    #: One price for an hour of any of its machines, micro-dollars, however many of its GPUs a job uses. There is then
+    #: no price to choose, no bid and no charge for data. This is the default; admins set it
+    #: (`provider_settings.machine_rate`). `None`: each machine has its own price.
+    machine_hour_microusd: int | None = None
+    #: The longest max runtime a job may ask for: the default, which admins set (`provider_settings.max_runtime`).
+    max_runtime_minutes: int = DEFAULT_MAX_RUNTIME_MINUTES
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -369,8 +379,8 @@ def _partner_client(settings: Settings) -> ComputeProvider | None:
 
 
 #: Partner compute (docs/compute/partner.md): a partner's idle GPU machines, inside the windows its sites file gives.
-#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each GPU-hour is
-#: priced at a notional rate from Krater's price history and counted against the project's budget, never as cash.
+#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each hour of a
+#: machine has a fixed price that counts against the project's budget, never as cash.
 #: Only projects an admin turns it on for may use it, and only with an Apptainer image (#132).
 register(
     ProviderInfo(
@@ -396,5 +406,7 @@ register(
         opt_in=True,
         # A SIF is 5 to 10 GB, and many machines may download at once over one link.
         fetch_limit=timedelta(hours=3),
+        machine_hour_microusd=150_000,
+        max_runtime_minutes=30 * 24 * 60,
     )
 )

@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 
 from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
 from krater.partner.agent import polling
-from krater.partner.notional import rate_microusd
 
 PROVIDER = "partner"
 TITLE = "Partner compute"
@@ -110,15 +109,12 @@ class MachineLine:
     machine: PartnerMachine
     jobs: int
     gpus_in_use: int
-    #: The notional rate of one of its GPUs now, or `None` when the price history has none: it gets no work then.
-    rate_microusd: int | None
     #: Whether its agent reported so lately that the scheduler gives it new jobs.
     polling: bool
 
 
 def machines(session: Session, *, now: datetime) -> list[MachineLine]:
-    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs and its GPU's
-    notional rate."""
+    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs."""
     live = {
         machine_id: (count, gpus)
         for machine_id, count, gpus in session.execute(
@@ -134,8 +130,12 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     rows = session.scalars(
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
-    rates = {name: rate_microusd(session, name, now) for name in {row.gpu_name for row in rows}}
-    return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], polling(row, now)) for row in rows]
+    return [MachineLine(row, *live.get(row.id, (0, 0)), polling(row, now)) for row in rows]
+
+
+def gpu_models(session: Session) -> list[str]:
+    """The GPU models of the machines whose agents have ever polled, for the job form."""
+    return list(session.scalars(sa.select(PartnerMachine.gpu_name).distinct().order_by(PartnerMachine.gpu_name)))
 
 
 __all__ = [
@@ -146,6 +146,7 @@ __all__ = [
     "Usage",
     "by_month",
     "for_project",
+    "gpu_models",
     "machines",
     "site_code",
 ]

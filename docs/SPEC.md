@@ -40,7 +40,9 @@ runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [comp
 Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
 the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
 project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
-members.
+members. A provider the project may not use is never shown to them (decided Dec 23, 2026), and the job form asks only
+for what the chosen provider can do. "Run again" on a job whose provider the project has lost asks where to run it, so a
+job never moves to another provider, and its price, by itself.
 
 A job may be CPU only (added Nov 27, 2026): no GPU (`num_gpus = 0`), with the CPU cores it needs (1 to 512) and,
 optionally, at least so much memory. Only a provider with CPU-only machines (`ProviderInfo.cpu_only`) runs one; Vast
@@ -599,6 +601,14 @@ served publicly.
   pays: at 0.2× a $1.00/h machine costs the budget $0.20/h. A rental keeps the multiplier it was rented at. Budgets,
   holds, a job's target and max, and its spend cap count the multiplied price; the organization's spending caps and
   the credit reserve count the provider's own. Vast takes bids, so it stays at 1.00×.
+- **Fixed price** (decided Dec 23, 2026). A provider can have one price for an hour of a machine, whatever its GPUs and
+  however many of them a job uses, and nothing else to pay: partner compute, $0.15 until an admin sets another. The
+  member names no price there. A queued job starts at the price of that moment; a running one keeps its own.
+- **Longest max runtime** (decided Dec 23, 2026). Set per provider by admins: 30 days on partner compute and 7 days
+  elsewhere by default. Jobs already queued or running keep theirs.
+- **Priorities** (decided Dec 23, 2026). Admins give a project's jobs, or one job, one of five priorities, from Lowest
+  to Highest, with a reason. Queued jobs start by priority, then by the longest wait. A priority never stops a running
+  job.
 - **Who pays** (added Nov 26, 2026). Each provider is funded by `cash` (Vast), `credits` (a cloud's credits) or is
   `free` (nothing billed). Cash and credits spend both count against the budget: the ceiling, the warnings and the
   stop read the total. Quilt hears only the cash part. A free provider's machines accrue nothing and hold no budget, so
