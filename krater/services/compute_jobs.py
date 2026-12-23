@@ -329,6 +329,8 @@ def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> i
 
 
 def _can_launch_for(actor: Actor, project: Project) -> bool:
+    if project.admin_test and not actor.is_admin:
+        return False  # they were an admin when it was made (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id)
 
 

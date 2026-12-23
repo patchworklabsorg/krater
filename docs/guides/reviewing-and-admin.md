@@ -348,6 +348,9 @@ the finished project's other files. The rules are in [sif-uploads.md](../compute
 
 ## Watching compute
 
+- **Test runs** (`/admin/compute/tests`) rents a real machine of any kind Krater can and runs a short job or a box on it,
+  one kind or all at once, and shows how the last test of each went. Use it after a deploy or when a provider was down.
+  Tests spend your own small test budget, which only another admin can add to.
 - **Live compute** (`/admin/live`) lists every queued job and every machine Krater holds, on every project.
 - **Spend and storage** (`/admin/compute/overview`) shows, for the last 7 or 30 days, this month or all time, what
   each project spent, its budget left, its machines and queue, its storage against its quota, and its last check

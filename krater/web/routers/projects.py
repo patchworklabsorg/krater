@@ -1054,11 +1054,11 @@ def _build_detail_context(
         "is_team": is_team,
         "team": team,
         "my_invitation": my_invitation,
-        "can_invite": team_open and (is_team or actor.is_admin),
+        "can_invite": team_open and not project.admin_test and (is_team or actor.is_admin),
         "is_admin": actor.is_admin,
         "show_compute_off_notice": not compute_on and project.status in LAUNCHABLE_STATUSES,
         # Before a first approval there's no budget to run on, so the page doesn't point at Compute.
-        "compute_on": compute_on and project.approved_revision_id is not None,
+        "compute_on": compute_on and (project.approved_revision_id is not None or project.admin_test),
         # A definition file may go to the reviewers with the proposal, so this doesn't wait for the approval.
         "definitions_on": compute_on and definition_files.enabled(),
         "has_draft": has_draft,
@@ -1070,14 +1070,16 @@ def _build_detail_context(
         "can_submit_completion": is_team and has_draft and current.kind is RevisionKind.COMPLETION,
         "can_edit_in_review": team_edits.can_edit(actor, project),
         "can_start_amendment": is_team
+        and not project.admin_test
         and project.status is ProjectStatus.APPROVED
         and not has_draft
         and not project_service.amendment_in_review(project),
         "can_start_completion": is_team
+        and not project.admin_test
         and project.status is ProjectStatus.APPROVED
         and not has_draft
         and not project_service.amendment_in_review(project),
-        "can_withdraw": is_lead and project.status not in _TERMINAL_STATUSES,
+        "can_withdraw": is_lead and not project.admin_test and project.status not in _TERMINAL_STATUSES,
         "can_review": can_review,
         # A proposal or amendment approval may be held for funding (`krater.services.funding_holds`).
         # A partner-funded project takes no Krater budget, so there's nothing to hold.
@@ -1110,7 +1112,7 @@ def _build_detail_context(
         "can_admin_adjust_budget": actor.is_admin
         and project.status in (ProjectStatus.APPROVED, ProjectStatus.PENDING_COMPLETION_REVIEW),
         "can_admin_reclaim": actor.is_admin and summary.ceiling_cents > 0,
-        "can_admin_withdraw": actor.is_admin and project.status not in _TERMINAL_STATUSES,
+        "can_admin_withdraw": actor.is_admin and not project.admin_test and project.status not in _TERMINAL_STATUSES,
         "hourly_cap_cents": hourly_cap_cents(project, get_settings()),
         "hourly_cap_is_default": project.max_hourly_cost_cents is None,
         "hourly_cap_input": ""

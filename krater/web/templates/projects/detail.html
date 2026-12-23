@@ -50,6 +50,9 @@
       <a class="back-link" href="/">&larr; My projects</a>
     {% endif %}
     <h1>{{ project.title or "Untitled proposal" }} {{ macros.status_badge(project.status, approval_hold) }}</h1>
+    {% if project.admin_test and is_admin %}
+      <p class="page-subtitle">An admin's own project for <a href="/admin/compute/tests">test runs</a>.</p>
+    {% endif %}
     {% if project.repo_url %}
       <p class="page-subtitle project-link"><a href="{{ project.repo_url }}">{{ project.repo_url }}</a></p>
     {% endif %}

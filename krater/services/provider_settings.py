@@ -289,7 +289,10 @@ def choices(
     """Every enabled provider, in the order configured, with what stops `project` using it: the project's allowed
     list (an `opt_in` provider needs the project's own list to name it), then the provider's own gates
     (`ProviderInfo.gates`)."""
-    allowed = allowed_for(session, project)
+    # An admin's test project may use every provider: trying each one is what it's for (`krater.services.admin_tests`).
+    allowed = [info.name for info in providers.enabled(settings or get_settings())] if project.admin_test else None
+    if allowed is None:
+        allowed = allowed_for(session, project)
     found = []
     for info in providers.enabled(settings or get_settings()):
         title = info.title_for(session, project)
