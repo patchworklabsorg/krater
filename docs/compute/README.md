@@ -13,7 +13,7 @@ behaviours that cost money to get wrong. Only the worker builds a client. See [v
 
 **Providers** (`krater/providers/`). The seam a second provider plugs into: capabilities Krater branches on, the
 protocol the scheduler calls, neutral errors, and `KRATER_COMPUTE_MODE` naming the provider. Vast is the only one.
-[providers.md](providers.md) says how to add one, maps AWS and GCP onto it, and summarises the OSPool; [ospool.md](ospool.md) is the full integration report. [azure.md](azure.md) covers Azure, for jobs with no GPU. [lambda.md](lambda.md) has Lambda's API facts, what a live machine
+[providers.md](providers.md) says how to add one, maps AWS and GCP onto it, and summarises the OSPool; [ospool.md](ospool.md) is the full integration report. [azure.md](azure.md) covers Azure: jobs with no GPU, and the machines that build definition files. [lambda.md](lambda.md) has Lambda's API facts, what a live machine
 showed, and how Krater runs jobs there.
 
 **Images** (`krater/registry/`). The only code that talks to container registries: the digest each machine got,

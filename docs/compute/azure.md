@@ -163,9 +163,32 @@ else (**unverified**).
   that must not be on a rented machine. So `self_stop` is off, as on Lambda: **while Krater is down, Azure machines keep
   billing** until it is back, or until someone deletes the `krater-…` resource groups in the portal.
 
+## Definition builds
+
+`KRATER_COMPUTE_DEFINITION_BUILDER=azure` has Krater build approved definition files on Azure. How that works, and how
+Krater makes sure no machine stays behind, is in [definition-files.md](definition-files.md#automatic-builds). Here is what
+belongs to Azure (`krater/azure/builder.py`).
+
+1. Set up the **second subscription** with its own service principal and the custom role, as in steps 1 to 5 above. A
+   build runs code that a team wrote, so nothing else may be in it. Krater refuses the jobs' subscription there.
+2. Give the worker `KRATER_AZURE_BUILD_CREDENTIALS_FILE`. `KRATER_AZURE_BUILD_REGIONS` is `KRATER_AZURE_REGIONS` when
+   blank. Builds don't need `azure` in `KRATER_COMPUTE_PROVIDERS`, or a transfer cap.
+3. Quota for 16 vCPUs in one region is enough for two builds at once: 8 vCPUs each, Spot for the first try and on demand
+   after it.
+4. Set `KRATER_COMPUTE_DEFINITION_BUILDER=azure` on the portal and the worker, and
+   `KRATER_COMPUTE_BUILD_MONTHLY_LIMIT_CENTS` (2000 by default).
+
+**The machine** is one of the same VMs, `Standard_D8als_v6` at first: about $0.08 an hour on Spot and $0.34 on demand in
+`eastus2`, with its disk and address. It has no Docker. Its resource group starts with `build-` and Krater's label
+prefix. The build's firewall also refuses 168.63.129.16, Azure's own address for DNS and its agent, so Azure's portal can
+show the agent as not ready. That this disturbs nothing else is **unverified**.
+
+**To stop:** set the builder back to `by_hand`. No new build starts, and open ones finish. Keep the credentials until no
+`build-…` group is left: without them, Krater can't delete any.
+
 ## The first paid run
 
-A CPU-only job of a few minutes on staging, on demand and then on Spot. Look at:
+First a definition build of a small file (`From: alpine`, one line in `%post`), then a CPU-only job of a few minutes on staging, on demand and then on Spot. Look at:
 
 1. That the VM boots from NVMe, and that Docker is installed and the runner starts in time (`/var/log/krater-launch.log`
    on the machine isn't reachable: the job's events and log are what there is).
@@ -173,3 +196,9 @@ A CPU-only job of a few minutes on staging, on demand and then on Spot. Look at:
 3. That the resource group is gone from the portal a few minutes after the job ends.
 4. Azure's cost for the day against the job's cost in Krater.
 5. That the worker's log has no "no eviction rates" line, and what `evictionRate` looks like in Resource Graph Explorer.
+6. For the build: that the page goes through its steps to "Ready", and that the group is gone within minutes. Then cancel
+   a second build while it runs, and look again.
+
+The two scripts that machines run at their first boot ran on 2026-12-23 in Ubuntu 24.04 containers on a PC, not on a VM:
+the job's with systemd and Docker, and the build's with a real Apptainer build of a small file. That showed the address
+block, the container's start and the upload. It showed nothing about Azure.

@@ -252,6 +252,8 @@ The provider `azure` ([azure.md](azure.md)): plain VMs with no GPU, on demand or
   (`krater/compute/interruptions.py`), and the ranking adds what the interruptions would cost.
 - `Offer.fixed_hourly` (a public IP's price) is now in a rental's price and bill, with the disk. It was only used to sort
   a search before.
+- `krater.providers.build_machines(settings)` gives the machines that build definition files (`BuildMachines` in
+  `krater/providers/builds.py`: offers, create, list, delete), apart from those for jobs. Azure's is the only one.
 - Where the provider sets an interruptible machine's price, a rental is counted at exactly that price, not rounded up to
   a bid.
 

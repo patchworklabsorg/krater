@@ -308,7 +308,14 @@ The page also shows Vast's daily search quota and any hourly spend check that di
 
 ## Build a definition file
 
-For an approved [definition file](compute-jobs.md#definition-files) of an approved project with a verified team:
+Where Krater builds them itself, approving a [definition file](compute-jobs.md#definition-files) as an admin also builds
+it, on a machine that Krater rents and deletes. After another reviewer's approval, press **Start a build** on the version's
+page. An admin on the project's team can't. The page shows the step it is at, or why it waits: Krater starts it by itself
+once that is over. If the build fails, the page says at which step, but not what Apptainer printed: the team has to build
+the file on its own computer to see that.
+
+If the page shows a command and a ticket when you press **Start a build**, you make the machine. For an approved file of an
+approved project with a verified team:
 
 1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
    the spend approved first. It must have no cloud role, no private network and no other use.

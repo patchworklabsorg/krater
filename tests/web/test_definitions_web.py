@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import logging
@@ -13,9 +14,11 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater import providers
+from krater.azure.builder import AzureBuildMachines
+from krater.azure.fake import FakeAzure
 from krater.compute import build_machine, definition_build, definition_text
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeJobState, DefinitionBuild, DefinitionFile
+from krater.models import ComputeJob, ComputeJobState, DefinitionBuild, DefinitionFile, OpsAlert
 from krater.registry import FakeRegistry, get_registry
 from krater.services import definition_files
 from krater.storage import StorageUnavailableError
@@ -495,3 +498,150 @@ def test_a_version_that_a_newer_rule_refuses_can_still_be_revoked(
     login_as(ADMIN_SUB)
     answer = _post(client, _url(definition), f"{_url(definition)}/builds/start")
     assert answer.status_code == 303 and "refuse this text today" in client.get(_url(definition)).text
+
+
+# -- Builds that Krater does itself -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def task(monkeypatch, db_session) -> None:
+    """The worker's tasks run in the test's own session."""
+    monkeypatch.setattr(worker_app, "get_sessionmaker", lambda: lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+
+
+@pytest.fixture
+def auto(monkeypatch, task):
+    monkeypatch.setattr(get_settings(), "compute_definition_builder", "azure")
+    monkeypatch.setattr("krater.worker.app.get_compute_store", lambda: FakeObjectStore())
+
+
+class _Azure:
+    def __init__(self) -> None:
+        self.fake = FakeAzure()
+        self.machines = AzureBuildMachines(self.fake.client(), prefix="build-krater-test-")
+
+    def ticket(self, build) -> str:
+        """The one on the build's machine."""
+        self.fake.settle()
+        script = base64.b64decode(self.fake.vm(build.builder_ref).custom_data).decode()
+        return re.search(r"KRATER_TICKET_END'\n(\S+)\n", script)[1]
+
+
+@pytest.fixture
+def azure(monkeypatch, auto) -> _Azure:
+    found = _Azure()
+    monkeypatch.setattr("krater.worker.app.providers.build_machines", lambda settings: found.machines)
+    return found
+
+
+def test_an_admins_approval_starts_the_build_and_the_page_follows_it(
+    client: TestClient, login_as, definition, store, db_session, auto, azure
+) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get(_url(definition)).text
+    assert "When you approve it, Krater also builds it" in page
+    assert _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it").status_code == 303
+    page = client.get(_url(definition)).text
+    assert "A build is waiting to start" in page and "within a few minutes" in page and "Start a build" not in page
+
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+    (build,) = definition.builds
+    ticket = azure.ticket(build)
+    page = client.get(_url(definition)).text
+    assert "Starting the machine." in page and "ticket ends" not in page and ticket not in page
+    headers = {"Authorization": f"Bearer {ticket}"}
+    assert client.post("/build/v1/progress", headers=headers, json={"stage": "building"}).json() == {"ok": True}
+    login_as(MEMBER_SUB)  # the team sees it too
+    page = client.get(_url(definition)).text
+    assert "Building." in page and "Cancel the open build" not in page
+
+    _build(client, store, ticket)
+    assert client.post("/build/v1/progress", headers=headers, json={"stage": "building"}).status_code == 403
+    worker_app.definition_build_machines(0)
+    azure.fake.settle()
+    assert azure.fake.groups == {}
+
+
+def test_a_machines_failure_is_on_the_page_in_kraters_words(
+    client: TestClient, login_as, definition, store, db_session, auto, azure
+) -> None:
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it")
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+    headers = {"Authorization": f"Bearer {azure.ticket(definition.builds[0])}"}
+
+    assert client.post("/build/v1/progress", json={"failed": "build"}).status_code == 403
+    assert client.post("/build/v1/progress", headers=headers, json={"failed": "<b>ha</b>"}).status_code == 422
+    assert client.post("/build/v1/progress", headers=headers, json={"failed": "build"}).status_code == 200
+
+    page = client.get(_url(definition)).text
+    assert "Apptainer couldn&#39;t build the file" in page and "Start a build" in page
+
+
+def test_the_button_has_krater_build_it_and_shows_no_ticket(
+    client: TestClient, login_as, definition, store, db_session, auto
+) -> None:
+    _approve(client, login_as, definition)
+    assert "Krater does the rest" in client.get(_url(definition)).text
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/start").status_code == 403
+    login_as(ADMIN_SUB)
+    answer = _post(client, _url(definition), f"{_url(definition)}/builds/start")
+    assert answer.status_code == 303 and definition.build_wanted_at is not None
+    assert "Krater starts the build within a few minutes" in client.get(_url(definition)).text
+    assert "building" in client.get(f"/projects/{definition.project_id}/definitions").text
+
+    login_as(REVIEWER_SUB)
+    assert "stop-waiting" not in client.get(_url(definition)).text
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/stop-waiting").status_code == 403
+    login_as(ADMIN_SUB)
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/stop-waiting").status_code == 303
+    assert definition.build_wanted_at is None
+    assert _post(client, _url(definition), f"{_url(definition)}/builds/stop-waiting").status_code == 303
+    assert "No build of this version is waiting" in client.get(_url(definition)).text
+
+
+def test_a_build_that_cant_start_says_why(
+    client: TestClient, login_as, definition, store, db_session, auto, monkeypatch, azure
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_store_capacity_gb", 0)
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it")
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+
+    assert "know how big the storage for images is" in client.get(_url(definition)).text
+    assert azure.fake.groups == {}
+
+
+def test_the_task_without_build_machines_tells_the_page_and_the_admins(
+    client: TestClient, login_as, definition, store, db_session, auto, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "azure_mode", "live")
+    worker_app.definition_build_machines(0)
+    alert = db_session.get(OpsAlert, "build_machines")
+    assert alert is None, alert.message  # nothing waits for one
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it")
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+
+    assert "build machines aren&#39;t set up" in client.get(_url(definition)).text
+    assert db_session.get(OpsAlert, "build_machines").failures == 1
+
+
+def test_the_task_reports_a_provider_that_doesnt_answer(
+    client: TestClient, login_as, definition, store, db_session, auto, azure
+) -> None:
+    azure.fake.throttle()
+    worker_app.definition_build_machines(0)
+    db_session.expire_all()
+    assert "Azure rate-limited" in db_session.get(OpsAlert, "build_machines").message
+
+
+def test_the_task_does_nothing_by_hand(db_session, monkeypatch, task) -> None:
+    monkeypatch.setattr("krater.worker.app.auto_build.run", lambda *a, **k: pytest.fail("ran"))
+    worker_app.definition_build_machines(0)
+    assert db_session.get(OpsAlert, "build_machines") is None

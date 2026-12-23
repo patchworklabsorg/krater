@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
+from krater.providers.builds import BuildMachines, BuildOffer
 from krater.providers.errors import (
     ProviderError,
     ProviderRateLimitedError,
@@ -47,6 +48,8 @@ __all__ = [
     "FUNDING_CREDITS",
     "FUNDING_FREE",
     "FUNDING_KINDS",
+    "BuildMachines",
+    "BuildOffer",
     "Capabilities",
     "ComputeProvider",
     "Launch",
@@ -58,6 +61,7 @@ __all__ = [
     "ProviderSearchQuotaError",
     "ProviderUnavailableError",
     "active",
+    "build_machines",
     "client_for",
     "enabled",
     "get_provider",
@@ -363,6 +367,15 @@ register(
         bills_up_to_terminate=True,
     )
 )
+
+
+def build_machines(settings: Settings) -> BuildMachines | None:
+    """The machines that build definition files (`krater.compute.auto_build`), for the worker only, or `None` when none
+    are set up. Also with `compute_definition_builder` switched back to `by_hand`, while the credentials are there: what
+    is left there must still be deleted."""
+    from krater.azure.builder import get_build_machines
+
+    return get_build_machines(settings)
 
 
 def _azure_client(settings: Settings) -> ComputeProvider | None:

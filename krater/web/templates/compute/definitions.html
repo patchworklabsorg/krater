@@ -30,7 +30,7 @@
                 {% if each.note %}<span class="cell-sub">{{ each.note | truncate(120) }}</span>{% endif %}
               </td>
               <td><span class="badge badge--definition-{{ each.state }}">{{ each.state | capitalize }}</span></td>
-              <td>{{ "yes" if built else ("building" if each.builds | selectattr("open") | list else "no") }}</td>
+              <td>{{ "yes" if built else ("building" if each.build_wanted_at or each.builds | selectattr("open") | list else "no") }}</td>
               <td class="nowrap">{{ each.created_at | when }}</td>
             </tr>
           {% endfor %}

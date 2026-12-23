@@ -1001,7 +1001,7 @@ def _definition_json(definition) -> dict:
         "reason": definition.reason,
         "submitted_at": _iso(definition.created_at),
         "built": bool(ready),
-        "building": any(build.open for build in definition.builds),
+        "building": definition.build_wanted_at is not None or any(build.open for build in definition.builds),
         "built_bytes": ready[0].sif_bytes if ready else None,
     }
 

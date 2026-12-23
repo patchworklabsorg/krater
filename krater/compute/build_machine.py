@@ -5,13 +5,18 @@ Run as root on that machine, from the command that Krater shows (docs/compute/de
 
     sudo python3 krater-build.py https://krater.example
 
+Or, on a machine that Krater rented (`krater.compute.auto_build`), from its first boot's script and with nobody there:
+
+    python3 krater-build.py auto https://krater.example /root/krater-ticket
+
 It uses only Python's standard library, because Krater serves this file as it is. The definition file's `%post` runs any
 code its author likes. What this script does about that:
 
 - `%post` runs as a user without root, in a PID namespace that ends with the build, so nothing it starts lives on.
 - The firewall refuses private, link-local and metadata addresses. The script checks it before the build and after.
 - The build ticket isn't on the machine during the build. A short-lived process asks for it before, to fetch the text,
-  and another asks for it again after, to upload.
+  and another asks for it again after, to upload. With `auto` it is, but only in this process's memory, which the
+  build's user can't read: every copy on the disk is deleted first.
 
 A `%post` that breaks out of all of this to root can cheat the check after the build too. That's why the machine has no
 credential, no cloud role and no private network, and why it is deleted."""
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import getpass
+import glob
 import hashlib
 import http.client
 import ipaddress
@@ -53,6 +59,10 @@ WIDTH = 60
 #: The exit code of a step that can be tried again.
 RETRY = 3
 BUILD_SECONDS = 3 * 60 * 60
+#: With less than this free after a build that failed, the disk was the reason.
+FULL_BYTES = 1 << 30
+#: Seconds between the tries of an upload that nobody watches.
+UPLOAD_WAITS = (60, 120, 300, 600)
 USER = "krater-build"
 WORK = "/var/lib/krater-build"
 RESOLVERS = ("1.1.1.1", "9.9.9.9")
@@ -82,8 +92,26 @@ table inet {TABLE} {{
 """
 
 
+#: Where a first boot's script, with the ticket in it, is kept: by cloud-init, and by Azure's agent.
+SCRIPT_COPIES = (
+    "/var/lib/cloud/instances/*/user-data.txt*",
+    "/var/lib/cloud/instances/*/vendor-data*.txt*",
+    "/var/lib/cloud/instances/*/obj.pkl",
+    "/var/lib/cloud/instances/*/scripts/*",
+    "/var/lib/cloud/instances/*/cloud-config.txt",
+    "/run/cloud-init/instance-data-sensitive.json",
+    "/var/lib/waagent/ovf-env.xml",
+    "/var/lib/waagent/CustomData",
+)
+
+
 class Stop(Exception):
-    """The build can't go on. The message says what to do."""
+    """The build can't go on. The message says what to do. `code` is for Krater, one of `auto_build.FAILURES`, when it
+    says more than which step this is. `status` is Krater's answer, when that is why."""
+
+    def __init__(self, message: str, *, code: str | None = None, status: int | None = None) -> None:
+        super().__init__(message)
+        self.code, self.status = code, status
 
 
 def say(text: str) -> None:
@@ -106,13 +134,21 @@ def prepare() -> None:
         raise Stop("This machine already ran a build. Use a new machine for each one.")
     say(f"Installing Apptainer {APPTAINER_VERSION}")
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-    run("apt-get", "update", "-qq", env=env)
-    run("apt-get", "install", "-y", "-qq", "--no-install-recommends", *PACKAGES, env=env, stdout=subprocess.DEVNULL)
+    for wait in (15, 30, 60, 120, None):  # a new machine may still be updating itself
+        try:
+            run("apt-get", "update", "-qq", env=env)
+            break
+        except subprocess.CalledProcessError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    install = ("apt-get", "-o", "DPkg::Lock::Timeout=300", "install", "-y", "-qq", "--no-install-recommends")
+    run(*install, *PACKAGES, env=env, stdout=subprocess.DEVNULL)
     package = "/root/apptainer.deb"
     urllib.request.urlretrieve(APPTAINER_URL, package)
     if (found := sha256_of(package)) != APPTAINER_SHA256:
         raise Stop(f"The Apptainer download has sha256 {found}, not {APPTAINER_SHA256}.")
-    run("apt-get", "install", "-y", "-qq", "--no-install-recommends", package, env=env, stdout=subprocess.DEVNULL)
+    run(*install, package, env=env, stdout=subprocess.DEVNULL)
     run("useradd", "--create-home", "--home-dir", WORK, "--shell", "/usr/sbin/nologin", USER)
     os.chmod(WORK, 0o711)
 
@@ -146,13 +182,17 @@ def check_network(expected: str) -> None:
         raise Stop(
             "THE FIREWALL RULES CHANGED DURING THE BUILD, SO ITS %post GOT ROOT ON THIS MACHINE. Nothing was "
             "uploaded. Don't paste the ticket. Cancel the build in Krater, delete this machine, revoke the file's "
-            "approval, and report it to the other admins."
+            "approval, and report it to the other admins.",
+            code="firewall",
         )
     try:
         socket.create_connection(METADATA, timeout=5).close()
     except OSError:
         return
-    raise Stop("This machine still reaches its cloud's metadata address. Nothing was uploaded. Delete the machine.")
+    raise Stop(
+        "This machine still reaches its cloud's metadata address. Nothing was uploaded. Delete the machine.",
+        code="metadata",
+    )
 
 
 # -- The build ------------------------------------------------------------------------------------------------------
@@ -195,7 +235,9 @@ def build(definition: str, sif: str) -> None:
     try:
         code = process.wait(timeout=BUILD_SECONDS)
     except subprocess.TimeoutExpired:
-        raise Stop(f"The build took longer than {BUILD_SECONDS // 3600} hours. Nothing was uploaded.") from None
+        raise Stop(
+            f"The build took longer than {BUILD_SECONDS // 3600} hours. Nothing was uploaded.", code="too_long"
+        ) from None
     finally:
         # The group, not only `unshare`: the namespace's first process is in it, and all of the namespace ends with it.
         with contextlib.suppress(ProcessLookupError):
@@ -204,7 +246,11 @@ def build(definition: str, sif: str) -> None:
         end_user_processes()
         printer.join(timeout=10)  # the last lines say why a build failed
     if code != 0:
-        raise Stop("Apptainer couldn't build the file; its output is above. Nothing was uploaded.")
+        full = shutil.disk_usage(WORK).free < FULL_BYTES
+        raise Stop(
+            "Apptainer couldn't build the file; its output is above. Nothing was uploaded.",
+            code="disk_full" if full else None,
+        )
     print(f"Built in {(time.monotonic() - started) / 60:.0f} minutes.")
 
 
@@ -289,7 +335,7 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
                 said = ""
             if exc.code < 500 or wait is None:
                 said = said or "It gave no reason, so something in front of Krater may have refused."
-                raise Stop(f"Krater answered {exc.code}. {said}") from None
+                raise Stop(f"Krater answered {exc.code}. {said}", status=exc.code) from None
         except (OSError, http.client.HTTPException, ValueError) as exc:
             if wait is None:
                 raise Stop(f"Krater didn't answer ({type(exc).__name__}).") from None
@@ -297,8 +343,8 @@ def call(url: str, ticket: str, body: dict | None = None) -> dict:
     raise AssertionError
 
 
-def fetch(base: str, path: str) -> None:
-    ticket = ask_ticket()
+def fetch(base: str, path: str, ticket: str | None = None) -> None:
+    ticket = ticket or ask_ticket()
     answer = call(f"{base}/build/v1/definition", ticket)
     content = answer["content"].encode()
     digest = hashlib.sha256(content).hexdigest()
@@ -325,11 +371,11 @@ def test_upload(base: str, ticket: str) -> None:
     print("A test upload to Krater's storage worked.")
 
 
-def upload(base: str, path: str, built_from: str, word: str) -> None:
+def upload(base: str, path: str, built_from: str, word: str = "", ticket: str | None = None) -> None:
     # Not through a link: `%post` could make its output one to another file of this machine.
     with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
         size = os.fstat(file.fileno()).st_size
-        ticket = ask_ticket(word)
+        ticket = ticket or ask_ticket(word)
         # After a retry it can be the ticket of another build, which must be of the same text.
         if call(f"{base}/build/v1/definition", ticket)["sha256"] != sha256_of(built_from):
             raise Stop("This ticket is for another definition file than the one that was built here.")
@@ -367,9 +413,79 @@ def put(url: str, chunk: bytes) -> str:
     raise AssertionError
 
 
+# -- With nobody there ----------------------------------------------------------------------------------------------
+
+
+def take_ticket(path: str) -> str:
+    """Read the ticket and delete every copy of it on this machine's disk, before the build can look for one."""
+    with open(path) as file:
+        ticket = file.read().strip()
+    for name in (path, *(each for pattern in SCRIPT_COPIES for each in glob.glob(pattern))):
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError):
+            os.unlink(name)
+    if not ticket:
+        raise Stop("No ticket.")
+    return ticket
+
+
+def report(base: str, ticket: str, body: dict) -> None:
+    """Tell Krater how far this is. Krater that doesn't answer stops nothing; one that refuses the ticket does: the
+    build was cancelled, or the approval revoked."""
+    try:
+        call(f"{base}/build/v1/progress", ticket, body)
+    except Stop as exc:
+        if exc.status == 403:
+            raise
+        print(f"Couldn't report {body}: {exc}", flush=True)
+
+
+def auto(base: str, ticket_file: str) -> int:
+    """The whole build, without a person: every step once, and Krater hears which one it is and which one failed. It
+    tries nothing again that a new machine would do better: Krater rents another one."""
+    ticket = take_ticket(ticket_file)
+    os.umask(0o022)  # the script that starts this hides its files, and the build's user must read what comes now
+    definition, sif = "/root/krater.def", f"{WORK}/tmp/image.sif"
+    step = "install"
+    try:
+        report(base, ticket, {"stage": "installing"})
+        prepare()
+        rules = block_private_networks()
+        step = "fetch"
+        report(base, ticket, {"stage": "fetching"})
+        fetch(base, definition, ticket)
+        shutil.copyfile(definition, f"{WORK}/krater.def")
+        step = "build"
+        report(base, ticket, {"stage": "building"})
+        build(f"{WORK}/krater.def", sif)
+        step = "upload"
+        check_network(rules)
+        report(base, ticket, {"stage": "uploading"})
+        for wait in (*UPLOAD_WAITS, None):  # a short outage must not cost a build of hours
+            try:
+                check_network(rules)
+                upload(base, sif, definition, ticket=ticket)
+                break
+            except Stop as exc:
+                if wait is None or exc.code is not None or exc.status in (403, 422):
+                    raise
+                print(f"\n{exc}\nTrying again in {wait} seconds.", flush=True)
+                time.sleep(wait)
+    except (Stop, OSError, http.client.HTTPException, subprocess.SubprocessError, LookupError, ValueError) as exc:
+        print(f"\nSTOPPED at {step!r}: {exc if isinstance(exc, Stop) else type(exc).__name__}", flush=True)
+        status = getattr(exc, "status", None)
+        if status != 403:
+            code = "refused" if status == 422 else getattr(exc, "code", None) or step
+            with contextlib.suppress(Stop):
+                report(base, ticket, {"failed": code})
+        return 1
+    return 0
+
+
 def main(arguments: list[str]) -> int:
     try:
         match arguments:
+            case ["auto", base, ticket_file]:
+                return auto(base.rstrip("/"), ticket_file)
             case ["fetch", base, path]:
                 fetch(base, path)
             case ["upload", base, path, built_from, word]:

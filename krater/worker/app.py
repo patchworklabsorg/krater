@@ -15,7 +15,15 @@ from datetime import UTC, datetime
 import procrastinate
 
 from krater import net_errors, providers
-from krater.compute import checkpoint_watch, definition_build, egress_guard, image_cleanup, image_scan, sif_upload
+from krater.compute import (
+    auto_build,
+    checkpoint_watch,
+    definition_build,
+    egress_guard,
+    image_cleanup,
+    image_scan,
+    sif_upload,
+)
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
@@ -25,6 +33,7 @@ from krater.compute import scheduler as compute_scheduler
 from krater.compute import search_quota as compute_search_quota
 from krater.compute import ssh_reach as compute_ssh_reach
 from krater.compute import storage_cleanup as compute_storage
+from krater.compute.image_room import room_for
 from krater.compute.image_scanner import TrivyScanner
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
@@ -634,6 +643,56 @@ def definition_builds(timestamp: int) -> None:
         logger.error("krater.definition_builds failed (%s)", type(exc).__name__)
         session.rollback()
         _report_failure("definition_build", f"The definition build task stopped on a {type(exc).__name__}.")
+    finally:
+        session.close()
+
+
+BUILD_MACHINES_LOCK = "definition_build_machines"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="definition_build_machines", lock=BUILD_MACHINES_LOCK, queueing_lock=BUILD_MACHINES_LOCK)
+def definition_build_machines(timestamp: int) -> None:
+    """Every minute, with build machines set up: start the builds that admins want, rent their machines, and delete each
+    one that no open build is on (`krater.compute.auto_build`). Also with `KRATER_COMPUTE_DEFINITION_BUILDER` switched
+    back, for what is left. Not on the `images` queue: a machine that costs money can't wait for an import."""
+    del timestamp
+    settings = get_settings()
+    session = get_sessionmaker()()
+    try:
+        machines = providers.build_machines(settings)
+        if machines is None:
+            if auto_build.on() and auto_build.not_set_up(session):
+                _report_failure("build_machines", "No usable credentials for build machines (docs/compute/azure.md).")
+            return
+        result = auto_build.run(
+            session,
+            settings,
+            machines,
+            weave_client=get_weave_client(),
+            store=get_job_image_store(),
+            files=get_compute_store(),
+            room=room_for(settings),
+            clock=lambda: datetime.now(UTC),
+        )
+        if result.problems:
+            _report_failure("build_machines", "; ".join(result.problems))
+        if result.started or result.rented or result.destroyed:
+            logger.info(
+                "krater definition_build_machines: started %d, rented %d, destroyed %d",
+                result.started,
+                len(result.rented),
+                len(result.destroyed),
+            )
+    except providers.ProviderError as exc:
+        logger.warning("krater.definition_build_machines: %s", exc)
+        session.rollback()
+        _report_failure("build_machines", f"Krater can't see its build machines: {exc}")
+    except Exception as exc:
+        # Only the kind of error: a database error's text quotes the row.
+        logger.error("krater.definition_build_machines failed (%s)", type(exc).__name__)
+        session.rollback()
+        _report_failure("build_machines", f"The task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 

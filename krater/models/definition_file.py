@@ -66,6 +66,14 @@ class DefinitionFile(UUIDPrimaryKeyMixin, Base):
     )
     decided_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    # A build that an admin wants and that Krater starts by itself once it can (`krater.compute.auto_build`): since
+    # when, who may start it, why it waits, and when Krater last tried. All blank once it has started.
+    build_wanted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    build_wanted_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=True
+    )
+    build_wait: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    build_checked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     project: Mapped[Project] = relationship()
     builds: Mapped[list[DefinitionBuild]] = relationship(
@@ -114,6 +122,21 @@ class DefinitionBuild(UUIDPrimaryKeyMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     # The builder's own name for the machine, for one that Krater started.
     builder_ref: Mapped[str | None] = mapped_column(sa.String(200), nullable=True)
+    # Krater rents the machine itself (`krater.compute.auto_build`). The rest of this block is for such a build only.
+    auto: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # How many machines it needed: one more for each that was lost.
+    attempt: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=1, server_default="1")
+    # What the machine said last, one of `auto_build.STAGES`, or why there is no machine; and since when.
+    stage: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
+    stage_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # What Krater rented (`providers.BuildOffer.id`), and the offers that had no machine: {"id", "at"}.
+    offer: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
+    unavailable: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    # Krater's own estimate of the bill, for the monthly limit: the machine's price, until when it is counted (blank
+    # with no machine), and the total of every attempt.
+    hourly_microusd: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    accrued_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    cost_microusd: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
     # The upload in progress: storage's id for it, and the size the build machine said the file has.
     upload_id: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
     upload_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
