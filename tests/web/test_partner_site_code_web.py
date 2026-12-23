@@ -33,6 +33,16 @@ from tests.web.conftest import actor_for
 CODE = "PTN-1234"
 #: Inside the test site's window (every day, 06:00 to 14:00 UTC).
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
+SPEC = JobSpec(
+    name="train",
+    image="ghcr.io/alice/train:v3",
+    command="python train.py",
+    gpu_names=("RTX 3090",),
+    target_microusd=200_000,
+    max_microusd=300_000,
+    on_outbid=ComputeOutbid.MOVE,
+    provider="partner",
+)
 
 
 @pytest.fixture
@@ -50,18 +60,8 @@ def job(monkeypatch, db_session, login_as, approved_project, weave_stub) -> Comp
     price(db_session, NOW - timedelta(hours=1))
     sites = make_sites(code=CODE)
     poll(db_session, sites, NOW)
-    spec = JobSpec(
-        name="train",
-        image="ghcr.io/alice/train:v3",
-        command="python train.py",
-        gpu_names=("RTX 3090",),
-        target_microusd=200_000,
-        max_microusd=300_000,
-        on_outbid=ComputeOutbid.MOVE,
-        provider="partner",
-    )
     queued = compute_jobs.submit_job(
-        db_session, actor_for(member), project=project, spec=spec, cap_cents=500, now=NOW, weave_client=weave_stub
+        db_session, actor_for(member), project=project, spec=SPEC, cap_cents=500, now=NOW, weave_client=weave_stub
     )
     scheduler.run_all(
         db_session,
@@ -190,3 +190,42 @@ def test_what_krater_writes_about_the_job_never_has_the_code(db_session, job) ->
     assert {"queued", "renting"} <= {event.kind for event in events}
     assert not [event for event in events if "PTN-" in f"{event.message} {event.payload}"]
     assert "PTN-" not in job.state_reason
+
+
+def test_a_refused_rental_never_names_the_machine(client: TestClient, login_as, db_session, job, weave_stub) -> None:
+    """The partner takes the machine back between Krater's search and its rental: the refusal is in the job's events."""
+    sites, later = make_sites(code=CODE), NOW + timedelta(minutes=1)
+    member = login_as(MEMBER_SUB)
+    second = compute_jobs.submit_job(
+        db_session,
+        actor_for(member),
+        project=job.project,
+        spec=dataclasses.replace(SPEC, name="second"),
+        cap_cents=500,
+        now=NOW,
+        weave_client=weave_stub,
+    )
+    partner = make_client(db_session, sites, Clock(later))
+    create = partner.create_instance
+
+    def taken_back(offer_id, request):
+        poll(db_session, sites, later, available=False)
+        return create(offer_id, request)
+
+    partner.create_instance = taken_back
+    poll(db_session, sites, later)
+    scheduler.run_all(
+        db_session,
+        get_settings(),
+        now=later,
+        runner_sha256="ab" * 32,
+        weave_client=weave_stub,
+        clients={"partner": partner},
+    )
+
+    page = client.get(_page(second)).text
+    headers = {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(MEMBER_SUB)}"}
+    answer = client.get(f"/api/v1/jobs/{second.id}", headers=headers).text
+    for text in (page, answer):
+        assert "refused the rental: partner compute: the machine has no 1 free GPUs now" in text
+        assert "PTN-" not in text and "m-1" not in text

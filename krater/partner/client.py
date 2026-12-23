@@ -242,8 +242,10 @@ class PartnerClient:
             free = [index for index in range(machine.num_gpus) if index not in taken]
             wanted = max(launch.num_gpus, 1)
             if not machine.available or len(free) < wanted:
+                logger.info("krater.partner: %s: no %s free GPUs for %s", machine.site_code, wanted, launch.label)
+                # Never the machine's name: members read this in the job's events.
                 raise PartnerRequestFailedError(
-                    f"partner compute: {machine.name} has no {wanted} free GPUs now", status_code=409, error="taken"
+                    f"partner compute: the machine has no {wanted} free GPUs now", status_code=409, error="taken"
                 )
             assignment = PartnerAssignment(
                 machine_id=machine.id,
