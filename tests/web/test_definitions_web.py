@@ -204,6 +204,31 @@ def test_a_file_isnt_found_under_another_project(client: TestClient, login_as, d
     assert client.get(f"/projects/{other.id}/definitions/{definition.id}").status_code == 404
 
 
+def test_the_home_page_counts_it_for_whoever_may_decide(
+    client: TestClient, login_as, db_session, submitted_project, definition
+) -> None:
+    login_as(REVIEWER_SUB)
+    assert "Review queue (1)" in client.get("/").text
+    assert "Nothing waiting on your review." not in client.get("/reviews").text  # it lists the file
+
+    submitted_project(login_as(MEMBER_SUB))
+    db_session.commit()
+    login_as(REVIEWER_SUB)
+    assert "Review queue (2)" in client.get("/").text
+
+    definition.state = "approved"
+    db_session.commit()
+    assert "Review queue (1)" in client.get("/").text
+
+    login_as(MEMBER_SUB)
+    assert "Review queue" not in client.get("/").text
+
+
+def test_an_empty_reviews_page_says_so(client: TestClient, login_as) -> None:
+    login_as(REVIEWER_SUB)
+    assert "Nothing waiting on your review." in client.get("/reviews").text
+
+
 def test_the_reviews_page_lists_it_until_it_is_decided(client: TestClient, login_as, definition) -> None:
     login_as(REVIEWER_SUB)
     assert _url(definition) in client.get("/reviews").text
