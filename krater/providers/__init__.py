@@ -159,6 +159,7 @@ class ProviderInfo:
     create_request: Callable[[Launch], Any]
     #: The GPU models it has, by canonical name (`krater.providers.gpus`). A job naming one it lacks is refused at
     #: submit. `None` means any name: Vast's market changes too often to list, and its names are the canonical ones.
+    #: Empty: no GPUs at all.
     gpu_names: frozenset[str] | None = None
     #: Why `project` may not use the provider, or `None` when it may: `(session, weave_client, project) -> str | None`.
     #: Checked at submit, on top of the project's allowed providers. `None`: no gate (Vast).
@@ -195,6 +196,9 @@ class ProviderInfo:
     #: How long a machine may take from its create until it runs the job, while it says it's downloading the image
     #: (`Instance.fetching`). Any other machine has the scheduler's `PROVISION_TIMEOUT`, which is also the default.
     fetch_limit: timedelta = timedelta(minutes=30)
+    #: How much longer than the project's `runner_start_minutes` a new machine's runner may take: a plain VM says it
+    #: runs before it has installed Docker and pulled the job's image.
+    setup_time: timedelta = timedelta(0)
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -357,6 +361,51 @@ register(
         cpu_only=True,
         funding="credits",
         bills_up_to_terminate=True,
+    )
+)
+
+
+def _azure_client(settings: Settings) -> ComputeProvider | None:
+    # Imported here: `krater.azure` builds on this package's errors.
+    from krater.azure import get_azure_client
+
+    return get_azure_client(settings)
+
+
+def _azure_create_request(launch: Launch) -> Any:
+    from krater.azure.launch import create_request
+
+    return create_request(launch)
+
+
+#: Microsoft Azure (docs/compute/azure.md): VMs with no GPU, on demand or as Spot VMs. Azure sets the Spot price and
+#: deletes a Spot VM that it takes back, so there are no bids and no pauses. No self-stop: a VM shut down from inside
+#: still bills, and a key that can end one VM must not be on a member's machine, so Krater's reaper and caps end its
+#: machines, as on Lambda. Paid from Azure's credits, not cash.
+register(
+    ProviderInfo(
+        name="azure",
+        title="Azure",
+        capabilities=Capabilities(
+            on_demand=True,
+            interruptible=True,
+            bids=False,
+            outbid_pauses=False,
+            stop_start=False,
+            ssh=False,
+            self_stop=False,
+            charges=False,
+            search_quota=False,
+        ),
+        self_stop_method=None,
+        client=_azure_client,
+        create_request=_azure_create_request,
+        gpu_names=frozenset(),
+        machine_is_host=False,
+        cpu_only=True,
+        funding="credits",
+        bills_up_to_terminate=True,
+        setup_time=timedelta(minutes=15),
     )
 )
 

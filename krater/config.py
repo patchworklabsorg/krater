@@ -223,6 +223,15 @@ class Settings(BaseSettings):
     lambda_ssh_key_name: str = ""
     lambda_regions: Annotated[list[str], NoDecode] = []
     lambda_timeout_seconds: float = 30.0
+    # Azure, for Krater Compute's jobs with no GPU (docs/compute/azure.md). Like Vast's key, only the worker reads the
+    # service principal: `azure_credentials_file` is JSON with `tenant_id`, `client_id`, `client_secret` and
+    # `subscription_id`. `azure_regions` are the regions Krater rents in. `fake` serves an in-memory Azure
+    # (`krater.azure.fake.FakeAzure`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS names
+    # `azure`.
+    azure_mode: Literal["fake", "live"] = "fake"
+    azure_credentials_file: str = ""
+    azure_regions: Annotated[list[str], NoDecode] = Field(default=["eastus2"], min_length=1)
+    azure_timeout_seconds: float = 30.0
     # Partner compute (docs/compute/partner.md): the private file of partner sites, their agent tokens' hashes and the
     # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the
     # worker (windows) read it. It never goes in this repository. Blank: no sites.
@@ -340,7 +349,7 @@ class Settings(BaseSettings):
         """Whether Krater Compute runs, with any provider."""
         return bool(self.compute_provider_names)
 
-    @field_validator("compute_providers", "lambda_regions", "slack_extra_member_ids", mode="before")
+    @field_validator("compute_providers", "lambda_regions", "azure_regions", "slack_extra_member_ids", mode="before")
     @classmethod
     def _split_list(cls, value: object) -> object:
         if isinstance(value, str):
@@ -359,6 +368,15 @@ class Settings(BaseSettings):
         if len(set(names)) != len(names):
             raise ValueError("KRATER_COMPUTE_PROVIDERS names a provider twice")
         return names
+
+    @field_validator("azure_regions")
+    @classmethod
+    def _regions_are_names(cls, value: list[str]) -> list[str]:
+        for region in value:
+            # They go into Azure's query texts.
+            if not re.fullmatch(r"[a-z0-9]+", region):
+                raise ValueError(f"KRATER_AZURE_REGIONS: {region!r} is not a region's name like 'eastus2'")
+        return value
 
     @field_validator("slack_extra_member_ids")
     @classmethod
@@ -469,6 +487,8 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "KRATER_LAMBDA_MODE must be 'live' when Krater Compute rents from Lambda in production"
                 )
+            if "azure" in self.compute_provider_names and self.azure_mode != "live":
+                raise ValueError("KRATER_AZURE_MODE must be 'live' when Krater Compute rents from Azure in production")
             if self.compute_on and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
                 # The scheduler destroys unknown instances with its prefix: two Kraters on one Vast account with the
                 # same prefix would destroy each other's machines.

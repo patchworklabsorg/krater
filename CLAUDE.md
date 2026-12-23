@@ -47,6 +47,7 @@ krater/
   providers/       the compute-provider seam: capabilities, protocol, errors, registry (docs/compute/providers.md)
   vast/            Vast.ai client and its in-memory fake (the only code that knows Vast's URLs; worker only)
   lambda_cloud/    Lambda's GPU cloud: client, fake, cloud-init launch (docs/compute/lambda.md; worker only)
+  azure/           Microsoft Azure: client, fake, prices, launch, for jobs with no GPU (docs/compute/azure.md; worker only)
   compute/         Krater Compute: scheduler, spend, reconciliation, runner API, launch (docs/compute/)
   pricing/         the public GPU price catalog behind /pricing and the budget estimator
   web/             FastAPI app factory, routers, deps (current user, authz), templates/, static/

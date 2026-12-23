@@ -66,6 +66,9 @@ class Offer:
     #: `gpu_name` `krater.providers.gpus.CPU`.
     cpu_cores: int | None = None
     memory_gb: float | None = None
+    #: How often the provider takes such an interruptible machine back, as a share of them per hour, when it says.
+    #: Krater adds what its own rentals saw (`krater.compute.interruptions`) and prefers machines that last.
+    interruption_rate: float | None = None
 
     def gpu_price(self, rental_type: RentalType) -> Decimal:
         """The GPU's own hourly price: the interruptible price for an interruptible rental, the on-demand price on
@@ -115,6 +118,9 @@ class Instance:
     #: When the provider takes the machine back, if it says ahead (a partner's window closing). The scheduler saves a
     #: running job's checkpoints in time, then ends the machine and queues the job again.
     ends_at: datetime | None = None
+    #: With `Phase.GONE`: the provider accepted the create and then had no machine of this kind to give. The offer is
+    #: left out for a while, as when it refuses at once (`ProviderRequestFailedError.unavailable`).
+    no_capacity: bool = False
     #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
     fetching: bool = False
 
