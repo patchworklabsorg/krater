@@ -570,3 +570,213 @@ func TestAStepThatTheJobDeletedLeavesStorageOnceALaterOneIsThere(t *testing.T) {
 		}
 	}
 }
+
+// writeSteps writes the model and then the DONE of each step's folder.
+func writeSteps(t *testing.T, dir string, steps ...int) {
+	t.Helper()
+	for _, n := range steps {
+		folder := filepath.Join(dir, fmt.Sprintf("step-%d", n))
+		must(t, os.MkdirAll(folder, 0o755))
+		for _, name := range []string{"model", "DONE"} {
+			must(t, os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o644))
+		}
+	}
+}
+
+func dropStep(t *testing.T, dir string, n int) {
+	t.Helper()
+	must(t, os.RemoveAll(filepath.Join(dir, fmt.Sprintf("step-%d", n))))
+}
+
+func stepSyncer(f *fakeKrater, dir string) *Syncer {
+	api := &API{BaseURL: f.server.URL, Token: f.token, HTTP: http.DefaultClient}
+	s := NewSyncer(api, "checkpoints", dir, http.DefaultClient)
+	s.Steps = true
+	return s
+}
+
+func pushed(t *testing.T, s *Syncer) {
+	t.Helper()
+	if _, err := s.Push(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantStored(t *testing.T, f *fakeKrater, want ...string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var got []string
+	for name := range f.objects {
+		got = append(got, strings.TrimPrefix(name, "checkpoints/"))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("stored are %v, not %v", got, want)
+	}
+}
+
+func refuseUpload(f *fakeKrater, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuse = name
+}
+
+// With a full quota the new step doesn't go up, and the old ones are what takes the room.
+func TestOldStepsLeaveStorageThoughAnUploadFails(t *testing.T) {
+	for _, full := range []string{"step-300/model", "step-300/DONE"} {
+		f := newFakeKrater(t)
+		s := stepSyncer(f, t.TempDir())
+		writeSteps(t, s.Dir, 100, 200)
+		pushed(t, s)
+		dropStep(t, s.Dir, 100)
+		writeSteps(t, s.Dir, 300)
+		refuseUpload(f, full)
+		if _, err := s.Push(context.Background()); err == nil {
+			t.Errorf("%s: the refused upload isn't reported", full)
+		}
+		want := []string{"step-200/model", "step-200/DONE"}
+		if full == "step-300/DONE" {
+			want = append(want, "step-300/model")
+		}
+		wantStored(t, f, want...)
+		refuseUpload(f, "")
+		pushed(t, s)
+		wantStored(t, f, "step-200/model", "step-200/DONE", "step-300/model", "step-300/DONE")
+	}
+}
+
+// Both new steps came between two pushes, and only the first fits.
+func TestAStepIsFinishedThoughALaterOneDoesNotFit(t *testing.T) {
+	f := newFakeKrater(t)
+	s := stepSyncer(f, t.TempDir())
+	writeSteps(t, s.Dir, 100)
+	pushed(t, s)
+	dropStep(t, s.Dir, 100)
+	writeSteps(t, s.Dir, 200, 300)
+	refuseUpload(f, "step-300/model")
+	if _, err := s.Push(context.Background()); err == nil {
+		t.Error("the refused upload isn't reported")
+	}
+	wantStored(t, f, "step-200/model", "step-200/DONE")
+}
+
+func TestOnlyDigitsMakeAStep(t *testing.T) {
+	for name, want := range map[string]bool{
+		"step-5/DONE": true, "step-007/a": true, "step-+5/a": false, "step--0/a": false, "step-/a": false, "step-5": false,
+	} {
+		if _, _, ok := stepOf(name); ok != want {
+			t.Errorf("%s: %v", name, ok)
+		}
+	}
+}
+
+func TestAStepThatDidNotGoUpWholeDeletesNothing(t *testing.T) {
+	for _, full := range []string{"step-200/model", "step-200/DONE"} {
+		f := newFakeKrater(t)
+		s := stepSyncer(f, t.TempDir())
+		writeSteps(t, s.Dir, 100)
+		pushed(t, s)
+		dropStep(t, s.Dir, 100)
+		writeSteps(t, s.Dir, 200)
+		refuseUpload(f, full)
+		for range 2 {
+			if _, err := s.Push(context.Background()); err == nil {
+				t.Errorf("%s: the refused upload isn't reported", full)
+			}
+		}
+		if len(f.deleted) != 0 {
+			t.Errorf("%s: no newer step is whole, and %v went", full, f.deleted)
+		}
+	}
+}
+
+func TestAFailedDeleteOfAStepIsTriedAgain(t *testing.T) {
+	f := newFakeKrater(t)
+	s := stepSyncer(f, t.TempDir())
+	writeSteps(t, s.Dir, 100)
+	pushed(t, s)
+	dropStep(t, s.Dir, 100)
+	writeSteps(t, s.Dir, 200)
+	f.mu.Lock()
+	f.deleteFails = 1
+	f.mu.Unlock()
+	pushed(t, s)
+	wantStored(t, f, "step-100/model", "step-100/DONE", "step-200/model", "step-200/DONE")
+	pushed(t, s)
+	wantStored(t, f, "step-200/model", "step-200/DONE")
+}
+
+// In a jail the Syncer forgets the files that are gone. A step's stay known until they have left storage.
+func TestADeletedStepStaysKnownThroughAPartWalk(t *testing.T) {
+	f := newFakeKrater(t)
+	jailedOne, dir, _ := jailedSyncer(t, f)
+	jailedOne.Steps = true
+	writeSteps(t, dir, 100)
+	pushed(t, jailedOne)
+	dropStep(t, dir, 100)
+	writeSteps(t, dir, 200)
+	must(t, os.MkdirAll(filepath.Join(dir, "a", "b", "c"), 0o755))
+	lower(t, &jailMaxDepth, 2)
+	if _, err := jailedOne.Push(context.Background()); !errors.Is(err, errPartWalked) {
+		t.Fatalf("Push = %v, want errPartWalked", err)
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("part of the folder wasn't looked at, and %v went", f.deleted)
+	}
+	wantStored(t, f, "step-100/model", "step-100/DONE", "step-200/model", "step-200/DONE")
+	must(t, os.RemoveAll(filepath.Join(dir, "a")))
+	pushed(t, jailedOne)
+	wantStored(t, f, "step-200/model", "step-200/DONE")
+}
+
+func TestADeletedStepStaysKnownUntilALaterOneIsDone(t *testing.T) {
+	f := newFakeKrater(t)
+	s, dir, _ := jailedSyncer(t, f)
+	s.Steps = true
+	writeSteps(t, dir, 100)
+	pushed(t, s)
+	dropStep(t, dir, 100)
+	writeSteps(t, dir, 200)
+	must(t, os.Remove(filepath.Join(dir, "step-200", "DONE")))
+	pushed(t, s)
+	writeSteps(t, dir, 200)
+	pushed(t, s)
+	wantStored(t, f, "step-200/model", "step-200/DONE")
+}
+
+// Only step-<n>/DONE finishes a step. A file DONE deeper in the folder is one of its files like any other.
+func TestADeeperDoneNeitherFinishesAStepNorIsLeftOut(t *testing.T) {
+	f := newFakeKrater(t)
+	s := stepSyncer(f, t.TempDir())
+	writeSteps(t, s.Dir, 100)
+	pushed(t, s)
+	deeper := filepath.Join(s.Dir, "step-200", "sub", "DONE")
+	must(t, os.MkdirAll(filepath.Dir(deeper), 0o755))
+	must(t, os.WriteFile(deeper, []byte("x"), 0o644))
+	dropStep(t, s.Dir, 100)
+	pushed(t, s)
+	if len(f.deleted) != 0 {
+		t.Errorf("step 200 has no DONE, and %v went", f.deleted)
+	}
+
+	// One that was written again, and is held back because a file beside it was refused, isn't stored as it is.
+	f = newFakeKrater(t)
+	s = stepSyncer(f, t.TempDir())
+	writeSteps(t, s.Dir, 100, 200)
+	deeper = filepath.Join(s.Dir, "step-200", "sub", "DONE")
+	must(t, os.MkdirAll(filepath.Dir(deeper), 0o755))
+	must(t, os.WriteFile(deeper, []byte("x"), 0o644))
+	pushed(t, s)
+	must(t, os.WriteFile(deeper, []byte("again"), 0o644))
+	must(t, os.WriteFile(filepath.Join(filepath.Dir(deeper), "model"), []byte("x"), 0o644))
+	dropStep(t, s.Dir, 100)
+	refuseUpload(f, "step-200/sub/model")
+	if _, err := s.Push(context.Background()); err == nil {
+		t.Error("the refused upload isn't reported")
+	}
+	if len(f.deleted) != 0 {
+		t.Errorf("step 200 isn't stored as it is, and %v went", f.deleted)
+	}
+}

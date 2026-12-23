@@ -474,7 +474,8 @@ func stepOf(name string) (step int64, file string, ok bool) {
 	folder, file, inside := strings.Cut(name, "/")
 	number, named := strings.CutPrefix(folder, "step-")
 	n, err := strconv.ParseInt(number, 10, 64)
-	return n, file, inside && named && err == nil && n >= 0 && n < 1<<62
+	digits := strings.Trim(number, "0123456789") == "" // not +5 or -0: Krater doesn't take them for steps
+	return n, file, inside && named && digits && err == nil && n < 1<<62
 }
 
 // doneFiles are the files step-<n>/DONE in the checkpoints, by name, with their step. A job writes one when the rest of

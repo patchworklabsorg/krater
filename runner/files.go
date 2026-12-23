@@ -263,6 +263,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	var names []string
 	stamps := map[string]fileStamp{}
 	still := map[string]fileStamp{} // of `uploaded`, what is still there
+	here := map[int64]bool{}        // the steps with files here: true when its DONE is stored as it is now
 	walkErr := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -287,9 +288,16 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			return nil
 		}
 		stamp := stampOf(info)
+		n, file, ofStep := stepOf(name)
+		if ofStep {
+			here[n] = here[n]
+		}
 		if prev, ok := s.uploaded[name]; ok {
 			still[name] = prev
 			if prev == stamp {
+				if ofStep && file == stepDone {
+					here[n] = true
+				}
 				return nil
 			}
 		}
@@ -297,23 +305,27 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		stamps[name] = stamp
 		return nil
 	})
-	var given []string
-	if s.Steps && walkErr == nil {
-		given = s.stepsGiven(still, stamps)
-		for _, name := range given {
-			still[name] = s.uploaded[name] // until it is gone from storage
+	if s.Steps {
+		for name, stamp := range s.uploaded { // a step's file is known until it is gone from storage
+			if _, _, ok := stepOf(name); ok {
+				if _, is := still[name]; !is {
+					still[name] = stamp
+				}
+			}
 		}
 	}
 	if walkErr != nil && !errors.Is(walkErr, errPartWalked) {
 		return 0, walkErr
 	}
 	if s.Files != nil {
-		s.uploaded = still // a job could otherwise fill the runner's memory with names it used once
+		s.uploaded = still // else a job fills the memory with names it used once; a step's stay while they are stored
 	}
 	if len(names) > 0 && ctx.Err() != nil { // with nothing left to save, a cut-off changes nothing
 		return 0, ctx.Err()
 	}
-	// A DONE says that the rest of its folder is there. So these go up last, and only when all others did.
+	// A DONE says that the rest of its folder is there. So these go up last, and each only when all of its folder did.
+	// Another folder's failure doesn't count: with a full quota the newest step fails each time, and an older one that is
+	// up must still be finished, so that the steps before it can go.
 	sort.Slice(names, func(i, j int) bool {
 		if a, b := path.Base(names[i]) == stepDone, path.Base(names[j]) == stepDone; a != b {
 			return b
@@ -334,19 +346,32 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		return errs
 	}
 	errs := upload(names[:last])
-	if last < len(names) && !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !vanished(err) }) {
+	if last < len(names) && ctx.Err() == nil {
+		var missing []string
+		for i, err := range errs {
+			if err != nil && !vanished(err) {
+				missing = append(missing, names[i])
+			}
+		}
 		s.dones.Lock()
-		// One that was written again meanwhile speaks for files that aren't up yet.
 		same := slices.DeleteFunc(slices.Clone(names[last:]), func(name string) bool {
+			folder := strings.TrimSuffix(name, stepDone)
+			if slices.ContainsFunc(missing, func(other string) bool { return strings.HasPrefix(other, folder) }) {
+				return true
+			}
+			// One that was written again meanwhile speaks for files that aren't up yet.
 			local, _ := s.localPath(name)
 			info, err := s.files().Stat(local)
 			return err != nil || stampOf(info) != stamps[name]
 		})
-		if len(same) < len(names)-last {
-			given = nil // the newest step may not be stored yet
-		}
 		names = append(names[:last:last], same...)
-		errs = append(errs, upload(same)...)
+		sent := upload(same)
+		errs = append(errs, sent...)
+		for i, name := range same {
+			if n, file, ok := stepOf(name); ok && file == stepDone && sent[i] == nil {
+				here[n] = true
+			}
+		}
 		s.dones.Unlock()
 	}
 	names = names[:len(errs)]
@@ -371,17 +396,25 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		s.uploaded[name] = stamps[name]
 		pushed++
 	}
+	for name, stamp := range stamps { // failed, or held back
+		if n, _, ok := stepOf(name); ok && s.uploaded[name] != stamp {
+			here[n] = false // not all of it is stored
+		}
+	}
 	if failed > maxFailureLines {
 		logf("uploading %d more %s files failed", failed-maxFailureLines, s.Area)
 	}
-	if firstErr == nil && len(given) > 0 {
-		if err := s.deleteStored(ctx, given); err == nil {
-			for _, name := range given {
-				delete(s.uploaded, name)
+	// Also when something didn't go up: these make room for it.
+	if s.Steps && walkErr == nil && ctx.Err() == nil {
+		if given := s.stepsGiven(here); len(given) > 0 {
+			if err := s.deleteStored(ctx, given); err == nil {
+				for _, name := range given {
+					delete(s.uploaded, name)
+				}
+				s.saveStamps()
+			} else if ctx.Err() == nil {
+				logf("deleting old checkpoints from storage failed: %v", oneLine(err)) // the next push tries again
 			}
-			s.saveStamps()
-		} else if ctx.Err() == nil {
-			logf("deleting old checkpoints from storage failed: %v", oneLine(err)) // the next push tries again
 		}
 	}
 	if pushed > 0 {
@@ -393,24 +426,21 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	return pushed, firstErr
 }
 
-// stepsGiven are the stored files of the steps whose folder the job deleted, before the newest step that is here and
-// whole. `still` are the uploaded files that are here, `changed` those that go up now.
-func (s *Syncer) stepsGiven(still, changed map[string]fileStamp) []string {
-	here, newest := map[int64]bool{}, int64(-1)
-	for _, files := range []map[string]fileStamp{still, changed} {
-		for name := range files {
-			if n, file, ok := stepOf(name); ok {
-				here[n] = true
-				if file == stepDone {
-					newest = max(newest, n)
-				}
-			}
+// stepsGiven are the stored files of the steps whose folder isn't here, before the newest step that is here and stored
+// as it is. `here` has the steps with a folder, and says for each if all of it is stored.
+func (s *Syncer) stepsGiven(here map[int64]bool) []string {
+	newest := int64(-1)
+	for n, stored := range here {
+		if stored {
+			newest = max(newest, n)
 		}
 	}
 	var given []string
 	for name := range s.uploaded {
-		if n, _, ok := stepOf(name); ok && n < newest && !here[n] {
-			given = append(given, name)
+		if n, _, ok := stepOf(name); ok && n < newest {
+			if _, is := here[n]; !is {
+				given = append(given, name)
+			}
 		}
 	}
 	return given
