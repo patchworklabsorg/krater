@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from krater.models import ImageFact
 from krater.registry import ImageDetails, ImageUnavailable, Registry, RegistryError, WrongPlatform
+from krater.services import base_images
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,7 @@ def warnings_for(
         said.append(
             f"{', '.join(blackwell)} need{'s' if len(blackwell) == 1 else ''} an image built for CUDA 12.8 or later, "
             f'and this one is CUDA {cuda[0]}.{cuda[1]}: the job would fail with "no kernel image is available" on '
-            "them. Use a newer image (pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime) or leave those GPUs out."
+            f"them. Use a newer image ({base_images.PYTORCH}) or leave those GPUs out."
         )
     if details is None:
         return said
@@ -160,7 +161,7 @@ def warnings_for(
     if _USES_PYTHON.search(command) and not python:
         said.append(
             "The command runs Python, but this image doesn't look like it has Python. Use an image that does, such "
-            "as pytorch/pytorch or python:3.12."
+            f"as {base_images.PYTORCH} or python:3.12."
         )
     if (
         python

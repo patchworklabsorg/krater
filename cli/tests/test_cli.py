@@ -2638,6 +2638,15 @@ def test_the_initialised_job_file_runs_its_own_folder(http, fake, tmp_path) -> N
     assert {name.rsplit("/", 1)[-1] for name in fake.inputs} >= {"train.py", "job.toml", "README.md"}
 
 
+def test_the_default_image_is_kraters() -> None:
+    """The CLI and the portal are two packages, and the starter's Dockerfile is a third place that names the image."""
+    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    with open(os.path.join(root, "krater", "services", "base_images.py")) as file:
+        assert f'PYTORCH = "{main.code_mod.DEFAULT_IMAGE}"' in file.read()
+    with open(os.path.join(root, "examples", "starter", "Dockerfile")) as file:
+        assert f"FROM {main.code_mod.DEFAULT_IMAGE}\n" in file.read()
+
+
 def test_the_packaged_starter_matches_examples_starter() -> None:
     """`krater init` ships its own copy of the repo's examples/starter: they must not drift apart."""
     root = os.path.join(os.path.dirname(__file__), "..", "..", "examples", "starter")

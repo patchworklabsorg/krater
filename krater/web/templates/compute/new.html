@@ -106,7 +106,13 @@
       <div class="field">
         <label for="job-image">Container image</label>
         <input type="text" id="job-image" name="image" placeholder="{{ default_image }}" value="{{ posted.image if 'image' in posted else default_image }}" autocomplete="off" spellcheck="false">
-        <p class="field-hint">A public image's name, as <code>docker pull</code> takes it, not a web link: <code>{{ default_image }}</code> (PyTorch with CUDA), <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
+        <p class="field-hint">Patchwork's own images, with security updates every week:</p>
+        <ul class="field-hint">
+          {% for has, name in base_images %}
+            <li>{{ has }}: <code>{{ name }}</code> <button class="link-button" type="button" data-image="{{ name }}" aria-label="Use {{ name }}" hidden>Use</button></li>
+          {% endfor %}
+        </ul>
+        <p class="field-hint">Or another public image's name, as <code>docker pull</code> takes it, not a web link: <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
         {% if errors.image %}<p class="field-error">{{ errors.image }}</p>{% endif %}
       </div>
       {% if definitions or posted.definition %}

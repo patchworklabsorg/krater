@@ -17,9 +17,11 @@ import os
 import re
 from dataclasses import dataclass
 
-#: The image a `--code` job runs on when it names none: Krater's form default, PyTorch with CUDA 12.8 (runs on every
-#: GPU Krater rents, the RTX 50 series included). Keep in step with `krater.services.compute_jobs.DEFAULT_IMAGE`.
-DEFAULT_IMAGE = "pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime"
+#: The image a `--code` job runs on when it names none: Krater's form default, Patchwork's own PyTorch with CUDA.
+#: Keep in step with `krater.services.compute_jobs.DEFAULT_IMAGE`.
+DEFAULT_IMAGE = "ghcr.io/patchworklabsorg/pytorch:latest"
+#: One with the CUDA toolkit, for code that builds CUDA code on the machine. Patchwork has none of its own.
+TOOLKIT_IMAGE = "pytorch/pytorch:2.16.0-cuda13.2-cudnn9-devel"
 #: The folder of the project's inputs that code goes under.
 INPUTS_PREFIX = "code"
 SKIP_DIRS = frozenset(

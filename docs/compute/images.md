@@ -47,8 +47,11 @@ An inspection costs a few registry calls and Docker Hub counts manifest GETs aga
 is kept by digest in `image_facts`: the next job on the same digest asks only for the digest (a HEAD, which Docker
 Hub doesn't count). A registry that can't say still gets the tag-based checks.
 
-The form starts with `compute_jobs.DEFAULT_IMAGE` (`pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime`), a public image
-with a shell and Python, so the example on the form works as it is.
+The form lists Patchwork's own images first (`krater.services.base_images`), built in
+[base-images](https://github.com/patchworklabsorg/base-images) (a private repository), and starts with the PyTorch one
+(`compute_jobs.DEFAULT_IMAGE`). They are public, with a shell and Python, so the example on the form works as it is.
+They have CUDA 13, so `min_cuda_major` is 13 for a job on the PyTorch or JAX one. Lambda takes no such job while
+`krater.lambda_cloud.types.IMAGE_CUDA` is 12.8.
 
 ## The digest each machine got
 
