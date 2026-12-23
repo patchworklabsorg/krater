@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.compute import clusters
+from krater.compute.sif import Sif
 from krater.db import get_session
 from krater.models import (
     AuditEvent,
@@ -501,6 +502,69 @@ def test_a_new_runner_beside_old_ones_gets_all_from_storage_first(db_session, me
     assert clusters.join(db_session, other, body, now=site.now)["state"] == "restore"
     answer = clusters.join(db_session, other, {**body, "steps": [100], "fetches": False}, now=site.now)
     assert answer["state"] in ("wait", "ready") and db_session.get(ComputeClusterLink, row.id).fetches is False
+
+
+# -- The image in advance ----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def image(monkeypatch) -> Sif:
+    found = Sif(key="images/x.sif", sha256="ab" * 32, bytes=5 << 30)
+    monkeypatch.setattr("krater.compute.sif.for_job", lambda job: found)
+    return found
+
+
+def test_the_next_machines_get_a_running_clusters_image(db_session, member, project, fleet, image) -> None:
+    site = fleet(5)
+    for machine in site.machines.values():
+        machine.images = []
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(5)
+    theirs = {site.where(job) for job in cluster.members}
+    offered = {name: machine.ahead for name, machine in site.machines.items() if machine.ahead}
+    assert len(offered) == 2 and not offered.keys() & theirs
+    assert cluster.spares == [f"PTN-4821/{name}" for name in sorted(offered)]
+    [link] = next(iter(offered.values()))
+    assert (link["sha256"], link["bytes"]) == (image.sha256, image.bytes) and image.key in link["url"]
+    # One has it now: no more links for it, and it comes before the other when a machine is lost.
+    has = max(offered)
+    site.machines[has].images = [image.sha256]
+    site.run(2)
+    assert site.machines[has].ahead == [] and has in cluster.spares[0]
+    site.runner(2).machine.on = False
+    site.run(5)
+    assert cluster.state is RUNNING and site.where(cluster.members[1]) == has
+
+
+def test_an_image_goes_to_no_machine_without_a_reason(db_session, member, project, fleet, image) -> None:
+    site = fleet(4)
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(4)
+    spare = next(m for m in site.machines.values() if not m.jobs)
+    assert len(cluster.spares) == 2 and spare.ahead == []  # its agent is from before images in advance
+    spare.images, spare.available = [], False
+    site._poll(spare)
+    assert spare.ahead == []  # the partner uses it
+    spare.available = True
+    site.run(2)
+    assert spare.ahead
+    for runner in site.runners():
+        runner.end(0)
+    site.run(3)
+    assert cluster.is_final and spare.ahead == []
+
+
+def test_a_machine_that_would_have_to_make_room_gets_the_image_too(
+    db_session, admin, member, project, fleet, image
+) -> None:
+    """The one that a lost machine's place would go to is known before, also when a small job runs there."""
+    site = fleet(3)
+    site.machines["m-03"].images = []
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(3)
+    _job(db_session, member, project, now=site.now)
+    site.run(3)
+    assert site.machines["m-03"].jobs and cluster.spares == ["PTN-4821/m-03"] and site.machines["m-03"].ahead
 
 
 @pytest.mark.parametrize(

@@ -66,6 +66,8 @@ class ComputeCluster(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # The step that its machines copy to each other now, and since when.
     copy_step: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     copy_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # The machines that would replace the first one it loses, by their provider's ids: they get its image in advance.
+    spares: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     # Since when it is short of a machine that it had. It goes before everything else in the queue then.
     degraded_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # While it waits: how many machines Krater keeps free for it, and when the last of them is free at the latest.

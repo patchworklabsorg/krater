@@ -569,8 +569,20 @@ class Scheduler:
             )
         else:
             self._start_queued()
+        if not self.only_clusters:
+            self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
         self.session.commit()
+
+    def _name_spares(self) -> None:
+        """Which machines get a running cluster's image in advance. Only a help: when it fails, all else goes on."""
+        try:
+            cluster_schedule.name_spares(self)
+            self.session.commit()
+        except Exception as exc:
+            self.session.rollback()
+            logger.exception("krater.compute: naming the clusters' spare machines failed")
+            self._note_error("naming the clusters' spare machines", exc)
 
     def _settle_clusters(self) -> None:
         for cluster_id in clusters.unsettled(self.session):

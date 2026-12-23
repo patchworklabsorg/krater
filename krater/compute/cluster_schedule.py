@@ -13,13 +13,14 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, offers, spend
+from krater.compute import clusters, offers, sif, spend
 from krater.compute.cluster_plan import Machine, Need, Placement, Work, place
 from krater.models import (
     ComputeCluster,
     ComputeClusterState,
     ComputeEvent,
     ComputeInstance,
+    ComputeJob,
     ComputeJobKind,
     ComputeJobState,
     Project,
@@ -39,6 +40,8 @@ MICROUSD_PER_CENT = 10_000
 #: To start a cluster, jobs are stopped only when they ran this long, and not this often within the window.
 STOP_AFTER = timedelta(hours=1)
 STOPS_MAX, STOPS_WINDOW = 2, timedelta(hours=24)
+#: How many machines get a running cluster's image in advance.
+SPARES = 2
 #: The event of a job that is told to make room.
 ASKED = "asked_to_make_room"
 
@@ -84,30 +87,9 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     rental_type, limit = plan or ("bid", lead.max_microusd)
     policy = sched._policy(cluster.project)
     cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
-    query = offers.shape_query(
-        rental_type=rental_type,
-        gpu_names=tuple(lead.gpu_names),
-        min_gpu_ram_gb=lead.min_gpu_ram_gb,
-        num_gpus=lead.num_gpus,  # once it had a machine, as many as that one had (`Scheduler._prepare_rental`)
-        disk_gb=lead.disk_gb,
-        box=False,
-        reliability_floor=policy.reliability_floor,
-        transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
-        limit=SEARCH_RESULT_CAP,
-        max_price_microusd=min(limit, cap),
-        min_cuda_major=lead.min_cuda_major,
-        multiplier_bp=sched.provider_settings.price_multiplier_bp,
-        min_cpu_cores=lead.cpu_cores,
-        min_memory_gb=lead.memory_gb,
-    )
     if often := clusters.often_lost(session, sched.provider.name, now=now):
         sched.client.bench(often)
-    bad = sched._bad_machines()
-    found = {
-        machine.offer.machine_id: machine
-        for machine in sched.client.cluster_machines(query)
-        if machine.offer.machine_id not in bad | set(sched.held_machines) and machine.offer.id not in taken
-    }
+    found = _fitting(sched, lead, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
     work = _work(session, found.values(), now=now)
     settings = sched.provider_settings
     need = Need(
@@ -171,6 +153,71 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     return stop
 
 
+def _fitting(
+    sched: Scheduler, lead: ComputeJob, *, rental_type: str, price_microusd: int, taken: set[str]
+) -> dict[str, ClusterMachine]:
+    """The machines that could each take one place of `lead`'s cluster, by id, but for those held for another one."""
+    policy = sched._policy(lead.project)
+    query = offers.shape_query(
+        rental_type=rental_type,
+        gpu_names=tuple(lead.gpu_names),
+        min_gpu_ram_gb=lead.min_gpu_ram_gb,
+        num_gpus=lead.num_gpus,  # once it had a machine, as many as that one had (`Scheduler._prepare_rental`)
+        disk_gb=lead.disk_gb,
+        box=False,
+        reliability_floor=policy.reliability_floor,
+        transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
+        limit=SEARCH_RESULT_CAP,
+        max_price_microusd=price_microusd,
+        min_cuda_major=lead.min_cuda_major,
+        multiplier_bp=sched.provider_settings.price_multiplier_bp,
+        min_cpu_cores=lead.cpu_cores,
+        min_memory_gb=lead.memory_gb,
+    )
+    bad = sched._bad_machines()
+    return {
+        machine.offer.machine_id: machine
+        for machine in sched.client.cluster_machines(query)
+        if machine.offer.machine_id not in bad | set(sched.held_machines) and machine.offer.id not in taken
+    }
+
+
+def name_spares(sched: Scheduler) -> None:
+    """For each cluster that has its machines, the ones that would replace the first it loses. They download its image
+    in advance (`krater.partner.agent`), so that the cluster waits for minutes less. They are found as a replacement is,
+    and named only: whatever runs on them runs on, and any other job may start there."""
+    session, now = sched.session, sched.now
+    stmt = sa.select(ComputeCluster).where(
+        ComputeCluster.provider == sched.provider.name,
+        ComputeCluster.state.in_([ComputeClusterState.STARTING, ComputeClusterState.RUNNING]),
+    )
+    for cluster in session.scalars(stmt.order_by(ComputeCluster.created_at)):
+        members = clusters.members_of(session, cluster)
+        lead, spares = members[0], []
+        if sif.for_job(lead) is not None:
+            rows = [row for job in members if (row := clusters.current(job)) is not None]
+            cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
+            price = min(lead.max_microusd, cap)
+            found = _fitting(sched, lead, rental_type="bid", price_microusd=price, taken=set())
+            theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
+            work = _work(session, found.values(), now=now)
+            machines = [_machine(each, work, cluster) for name, each in found.items() if name not in theirs]
+            need = Need(
+                machines=1,
+                priority=queue_priority.of_job(session, lead),
+                site=_site(rows),
+                stop_jobs=sched.provider_settings.cluster_stops_to_replace,
+            )
+            while len(spares) < SPARES:
+                plan = place((each for each in machines if each.id not in spares), need, now=now)
+                if not (next_one := plan.start or plan.hold):
+                    break
+                spares.append(next_one[0])
+        if spares != cluster.spares:
+            cluster.spares = spares
+    session.flush()
+
+
 def _by_number(missing: list, machines: tuple[str, ...], last: dict[int, str]) -> list[str]:
     """The machines in the order of the numbers that they get: each number goes where it was, if it can, because its
     checkpoints may still be there."""
@@ -216,6 +263,7 @@ def _work(session: Session, machines, *, now: datetime) -> dict[str, tuple[Compu
 
 
 def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]], cluster: ComputeCluster) -> Machine:
+    image = sif.for_job(cluster.members[0])
     known = [work[label] for label in found.labels if label in work]
     leaving = [
         row.make_room_at is not None or row.destroy_requested_at is not None or row.job.state in FINISHED_JOB_STATES
@@ -229,7 +277,7 @@ def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]
         site=found.site,
         work=stays,
         clearing=clearing,
-        rank=0 if str(cluster.id) in found.clusters else 1,
+        rank=0 if str(cluster.id) in found.clusters else 1 if image is not None and image.sha256 in found.images else 2,
     )
 
 

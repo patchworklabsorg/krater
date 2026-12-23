@@ -234,6 +234,7 @@ class PartnerClient:
                         labels=tuple(sorted(row.label for row in rows if row.ended_at is None)),
                         clearing=any(row.ended_at is not None for row in rows),
                         clusters=frozenset(machine.clusters),
+                        images=frozenset(machine.images),
                     )
                 )
             return found

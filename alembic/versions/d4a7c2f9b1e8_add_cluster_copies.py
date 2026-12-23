@@ -30,6 +30,7 @@ def upgrade() -> None:
     op.add_column("compute_clusters", _json("resumes", "[]"))
     op.add_column("compute_clusters", _json("fetch", "[]"))
     op.add_column("compute_clusters", _json("failed_copies", "[]"))
+    op.add_column("compute_clusters", _json("spares", "[]"))
     op.add_column("compute_clusters", sa.Column("copy_step", sa.BigInteger(), nullable=True))
     op.add_column("compute_clusters", sa.Column("copy_since", sa.DateTime(timezone=True), nullable=True))
     op.add_column("compute_cluster_links", _json("stored", "[]"))
@@ -37,12 +38,14 @@ def upgrade() -> None:
     for name in ("fetches", "keeps"):
         op.add_column("compute_cluster_links", sa.Column(name, sa.Boolean(), nullable=False, server_default="false"))
     op.add_column("partner_machines", _json("clusters", "[]"))
+    op.add_column("partner_machines", _json("images", "[]"))
 
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_column("partner_machines", "clusters")
+    for name in ("images", "clusters"):
+        op.drop_column("partner_machines", name)
     for name in ("keeps", "fetches", "copies", "stored"):
         op.drop_column("compute_cluster_links", name)
-    for name in ("copy_since", "copy_step", "failed_copies", "fetch", "resumes"):
+    for name in ("copy_since", "copy_step", "spares", "failed_copies", "fetch", "resumes"):
         op.drop_column("compute_clusters", name)

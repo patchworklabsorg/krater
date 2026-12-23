@@ -97,6 +97,8 @@ type Agent struct {
 	doubts     int // how often doubt or relayGone was called: a test that began before says nothing about it
 	// Projects whose shared folder is full. Their next job waits until it is emptied.
 	full map[string]bool
+
+	ahead aheadImages
 }
 
 // machine is what Krater calls one: GPUs of one model on this host.
@@ -145,6 +147,7 @@ type pollRequest struct {
 	Jobs         []pollJob `json:"jobs"`
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
+	Images   []string `json:"images"` // the whole ones, by their sums
 }
 
 type assignment struct {
@@ -167,6 +170,8 @@ type pollAnswer struct {
 	Jobs        []assignment `json:"jobs"`
 	// Of the clusters in the report, those that are over: their copies can go.
 	Forget []string `json:"forget_clusters"`
+	// Images that a job may soon need here (Agent.fetchAhead).
+	Prefetch []SIF `json:"prefetch"`
 }
 
 const (
@@ -175,6 +180,7 @@ const (
 	maxGPUs     = 16               // of one machine in a poll
 	maxPollJobs = 16
 	maxClusters = 64
+	maxImages   = 64
 
 	// How long a cluster's copies stay when Krater doesn't say that it is over.
 	clusterKeepDays = 14
@@ -394,6 +400,7 @@ func (a *Agent) setBusy(why string) {
 	a.busy = why
 	a.mu.Unlock()
 	if why != "" {
+		a.fetchAhead(nil, nil)
 		for _, j := range a.held(nil) {
 			a.stop(j.ID, why)
 		}
@@ -527,7 +534,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
-		Clusters: a.clusters.Names(maxClusters)}
+		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages)}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
@@ -650,6 +657,7 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 			a.assign(m, job)
 		}
 	}
+	a.fetchAhead(m, answer.Prefetch)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
 }
 

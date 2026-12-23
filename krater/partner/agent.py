@@ -29,8 +29,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters
-from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.compute import clusters, sif
+from krater.models import ComputeCluster, ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Sites
 from krater.providers import gpus
@@ -54,6 +55,8 @@ MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_GPUS = 16
 MAX_JOBS = 16
 MAX_CLUSTERS = 64
+MAX_IMAGES = 64
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
 #: The largest GPU memory (MB) and free disk (GB) Krater records; past them a figure is surely wrong.
@@ -86,6 +89,8 @@ class Poll:
     jobs: tuple[Report, ...]
     #: The clusters whose checkpoint copies are on it. An older agent has none.
     clusters: tuple[uuid.UUID, ...] = ()
+    #: The images on its disk. `None`: an older agent, which also gets none in advance.
+    images: tuple[str, ...] | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -113,6 +118,10 @@ def _ids(value: object, most: int) -> tuple[uuid.UUID, ...]:
         except (ValueError, AttributeError, TypeError):
             continue
     return tuple(found)
+
+
+def _sums(value: list) -> tuple[str, ...]:
+    return tuple(sorted({s for s in value[:MAX_IMAGES] if isinstance(s, str) and SHA256_RE.fullmatch(s)}))
 
 
 def parse(body: dict[str, Any]) -> Poll:
@@ -168,6 +177,7 @@ def parse(body: dict[str, Any]) -> Poll:
         agent_version=_text(body.get("agent_version"), 32),
         jobs=tuple(reports),
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
+        images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
     )
 
 
@@ -200,6 +210,7 @@ def poll(
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
+    machine.images = list(report.images or ())
     session.flush()
 
     live = {
@@ -276,12 +287,14 @@ def poll(
             job["env"] = row.launch_env
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
+    ahead = _prefetch(session, machine, store) if report.images is not None and report.available and closes else []
     session.commit()
     return {
         "poll_seconds": HURRY_SECONDS if clusters.waits_for_machines(session) else POLL_SECONDS,
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
+        "prefetch": ahead,
         "forget_clusters": sorted(str(each) for each in over),
     }
 
@@ -310,7 +323,8 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
     """The job's image as the agent gets it: what to check the file against, and until the job runs a `link` to it.
 
     The link is made for each answer and is nowhere else, neither in the database nor in the log: whoever has it can
-    read a private image until it expires. It reads that one file, and only a live job's own machine gets it."""
+    read a private image until it expires. It reads that one file, and only a live job's own machine gets it, and the
+    ones that would replace a machine of a cluster (`_prefetch`)."""
     key = row.launch.get("sif_key")
     if key is None:
         return None
@@ -326,6 +340,31 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
         "url": url,
         "url_expires_at": (now + timedelta(seconds=SIF_URL_SECONDS)).isoformat() if url is not None else None,
     }
+
+
+def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
+    """The images that the machine should have before it gets a job with them: those of the running clusters that would
+    turn to it if they lost a machine (`cluster_schedule.name_spares`). Until it has one, each answer has a new link."""
+    ahead = []
+    for cluster in session.scalars(
+        sa.select(ComputeCluster)
+        .where(
+            ComputeCluster.provider == "partner",
+            ComputeCluster.state.in_(ACTIVE_CLUSTER_STATES),
+            ComputeCluster.spares.contains([machine.name]),
+        )
+        .order_by(ComputeCluster.created_at)
+    ):
+        image = sif.for_job(cluster.members[0])
+        if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in ahead):
+            continue
+        try:
+            url = store.presign_download(image.key, expires=SIF_URL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - as in `_sif`
+            logger.error("krater.partner: %s: no link to an image in advance (%s)", machine.name, type(exc).__name__)
+            continue
+        ahead.append({"sha256": image.sha256, "bytes": image.bytes, "url": url})
+    return ahead
 
 
 def _machine(session: Session, code: str, report: Poll, now: datetime) -> PartnerMachine:

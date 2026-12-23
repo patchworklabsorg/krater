@@ -143,6 +143,8 @@ class ClusterMachine:
     clearing: bool
     #: The clusters whose checkpoint copies are on it, by id.
     clusters: frozenset[str] = frozenset()
+    #: The SIF files on its disk, by their sha256.
+    images: frozenset[str] = frozenset()
 
     @property
     def free(self) -> bool:

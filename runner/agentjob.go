@@ -140,6 +140,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 	var ctx context.Context
 	ctx, j.cancel = context.WithCancel(context.Background())
 	a.images.hold(j.sif.SHA256, 1)
+	a.lookAhead() // a job's download comes first
 	go a.live(ctx, j, job, folder)
 }
 
