@@ -428,6 +428,9 @@ func TestTheRulesLetAClusterToItsOwnMachinesOnly(t *testing.T) {
 	if strings.Count(script, clusterLink) != 2 || !strings.Contains(script, `iifname "krater1" ip saddr 198.19.0.0/24 accept`) {
 		t.Errorf("the link has other rules than its two:\n%s", script)
 	}
+	if port := strings.Index(script, "tcp dport 21100 meta mark != 0x00006b72 drop"); port < 0 || port > strings.Index(script, `oifname "lo" accept`) || strings.Contains(alone, "21100") {
+		t.Errorf("the runners' port is open to the job:\n%s", script)
+	}
 	if err := plan.check(strings.Replace(alone, "flush ruleset\n", "", 1)); err == nil {
 		t.Error("rules without the cluster's pass for the right ones")
 	}

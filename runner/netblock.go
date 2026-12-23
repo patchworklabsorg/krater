@@ -122,7 +122,12 @@ const refuse = "reject with icmpx admin-prohibited"
 // outRules are the output chain's rules in order. Everything that no rule accepts is dropped: IPv6, ICMP and all
 // other protocols, and mail to port 25 so that nobody sends spam from the relay's address.
 func (p netPlan) outRules() []string {
-	rules := []string{`oifname "lo" accept`}
+	var rules []string
+	if p.Cluster {
+		// The runners' own port, on this machine and the others: first, and also for what stays on this machine.
+		rules = append(rules, fmt.Sprintf("tcp dport %d meta mark != 0x%08x drop", runnerPort, runnerMark))
+	}
+	rules = append(rules, `oifname "lo" accept`)
 	if p.Cluster {
 		// Before the refusals, whose ranges have these addresses. At the other end is a job's namespace like this one.
 		rules = append(rules, `oifname "`+clusterLink+`" ip daddr `+clusterRange.String()+` accept`)

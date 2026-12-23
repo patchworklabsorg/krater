@@ -94,7 +94,9 @@ type apptainerBox struct {
 	aborted  bool
 	links    *jobLinks
 	peers    peerLinks       // of links, while the command runs
-	team     *clusterPlan    // the other machines of a cluster job; nil: none
+	linked   func(context.Context, peerNetwork) error
+	cancel   context.CancelFunc // of what `linked` does now
+	team     *clusterPlan       // the other machines of a cluster job; nil: none
 	copied   <-chan struct{} // closed when all output has been passed on
 	keeper   *keeper
 }
@@ -179,6 +181,9 @@ func (b *apptainerBox) Abort() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.aborted = true
+	if b.cancel != nil {
+		b.cancel()
+	}
 	if b.starting {
 		_ = b.Cgroup.child("box").write("cgroup.kill", "1")
 	}
@@ -312,6 +317,12 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		}
 		_ = cmd.Wait()
 		return nil, true, err
+	}
+	if team != nil {
+		if err := b.meet(links); err != nil {
+			cmd, _, err := refuse(err)
+			return cmd, false, err // the image has nothing to do with it
+		}
 	}
 	// Nothing in the sandbox is believed before the host itself has seen that the runner's own program is what waits
 	// there, with every protection on and no program of the image's beside it. Only then it gets the order, with the

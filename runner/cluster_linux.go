@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +33,7 @@ const noPeersWord = "no peers"
 type stageCluster struct {
 	WireGuard string `json:"wireguard"`
 	Address   string `json:"address"`
+	Number    int    `json:"number"`
 	Peers     []int  `json:"peers"` // in the order in which their sockets are given
 }
 
@@ -39,6 +41,33 @@ func (b *apptainerBox) Join(plan *clusterPlan) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.team = plan
+}
+
+// Linked sets what is done at each start when the links are up and before the command runs. Its context ends when the
+// job is stopped.
+func (b *apptainerBox) Linked(do func(context.Context, peerNetwork) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.linked = do
+}
+
+// meet does it. The links count as up meanwhile, so that Krater hears when another machine goes away.
+func (b *apptainerBox) meet(links *jobLinks) error {
+	b.mu.Lock()
+	do := b.linked
+	if do == nil || links.runners == nil {
+		b.mu.Unlock()
+		return nil
+	}
+	b.peers = links.peers
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	if b.aborted {
+		cancel()
+	}
+	b.mu.Unlock()
+	defer cancel()
+	return do(ctx, links.runners)
 }
 
 func (b *apptainerBox) Silent() ([]int, bool) {
@@ -355,6 +384,38 @@ func (c *stageCluster) enter() error {
 		}
 	}
 	return nil
+}
+
+// giveRunnerSockets gives the runner its own sockets in the job's network, now that krater1 has its address.
+func (c *stageCluster) giveRunnerSockets(to int) error {
+	sockets, err := runnerSocketsInside(c.Number)
+	if err != nil {
+		return fmt.Errorf("can't open the runners' port: %w", err)
+	}
+	defer closeAll(sockets)
+	return syscall.Sendmsg(to, []byte{0}, syscall.UnixRights(sockets...), nil, 0)
+}
+
+// takeRunnerSockets is the other end. `said` is what the stage says instead, when something is wrong.
+func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
+	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets)))
+	var n, on int
+	err = uninterrupted(func() (err error) {
+		n, on, _, _, err = syscall.Recvmsg(from, data, rights, syscall.MSG_CMSG_CLOEXEC)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var fds []int
+	if messages, err := syscall.ParseSocketControlMessage(rights[:on]); err == nil && len(messages) == 1 {
+		fds, _ = syscall.ParseUnixRights(&messages[0])
+	}
+	if len(fds) == 0 {
+		return strings.TrimSpace(string(data[:n])), errors.New("it gave no sockets")
+	}
+	l.runners, err = newJobNetwork(fds)
+	return "", err
 }
 
 var peerPatience = 40 * time.Second // the machines start within seconds of each other

@@ -409,6 +409,9 @@ func (stage netStage) enter(plan netPlan) error {
 		if err := stage.Cluster.enter(); err != nil {
 			return err
 		}
+		if err := stage.Cluster.giveRunnerSockets(3); err != nil {
+			return err
+		}
 	}
 	end := time.Now().Add(20 * time.Second)
 	// The relay ends what this place's last job left open, and then answers. Before the rules, which keep the job from
@@ -523,11 +526,15 @@ func dropCapabilities() error {
 
 // jobLinks are the runner's side of all the links that a job has.
 type jobLinks struct {
-	relay *tunnel
-	peers peerLinks
+	relay   *tunnel
+	peers   peerLinks
+	runners *jobNetwork // to the runners of a cluster's other machines; nil: this job has none
 }
 
 func (l *jobLinks) Close() {
+	if l.runners != nil {
+		l.runners.Close()
+	}
 	l.relay.stopCopying()
 	l.peers.Close()
 	l.relay.Close()
@@ -604,7 +611,7 @@ func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env 
 	}
 	stage := netStage{Argv: argv, Env: env, WireGuard: b.Relay.config, Address: b.Relay.address.String()}
 	if team != nil {
-		stage.Cluster = &stageCluster{WireGuard: team.config(), Address: clusterAddress(team.Number).String()}
+		stage.Cluster = &stageCluster{WireGuard: team.config(), Address: clusterAddress(team.Number).String(), Number: team.Number}
 		for _, peer := range team.Peers {
 			stage.Cluster.Peers = append(stage.Cluster.Peers, peer.Number)
 		}
@@ -651,6 +658,9 @@ func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env 
 	if team != nil {
 		for i, peer := range team.Peers {
 			links.peers = append(links.peers, startPeerLink(peer.Number, inner[i+1], outers[i+1]))
+		}
+		if said, err := links.takeRunnerSockets(pair[0]); err != nil {
+			return abandon(gone("the job's network didn't come up: "+said, err))
 		}
 	}
 
