@@ -12,6 +12,16 @@
 // the import below.
 import "/static/vendor/needle/needle.js";
 
+// Signing out by the top bar's button, not through the bar's own row. The bar drops the recent picks for
+// its own row; every other way out has to say so, or the next person at this browser opens the bar and
+// reads the last one's rows (needle docs/PROTOCOL.md, "The element").
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  if (new URL(form.action, window.location.href).pathname !== "/logout") return;
+  document.querySelector("pw-command-bar")?.forgetRecent?.();
+});
+
 document.addEventListener("command-bar:command", (event) => {
   switch (event.detail.command) {
     case "theme":

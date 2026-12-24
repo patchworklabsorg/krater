@@ -80,3 +80,6 @@ templates.env.globals["submission_criteria_url"] = lambda: get_settings().submis
 # The apps the ⌘K command bar may ask, for the environment this deployment runs in. The server picks it, so the
 # browser never chooses its own peers (see krater.web.command_bar).
 templates.env.globals["command_bar_registry"] = lambda: command_bar.page_json(get_settings())
+# Who the bar keeps its recent picks for. A digest of the Krater user id, so one person's picks are
+# never read by the next person at this browser (see krater.web.command_bar.person_key).
+templates.env.globals["command_bar_person"] = command_bar.person_key

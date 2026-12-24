@@ -17,6 +17,7 @@ never picks its own peers.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -88,13 +89,40 @@ def allowed_origin(settings: Settings, origin: str | None) -> bool:
     return origin in origins(settings)
 
 
+def person_key(user_id: str | None) -> str:
+    """What the bar stores its recent picks under: stable for this person in this browser, and nothing
+    anywhere else.
+
+    The picks carry the label and the hint of each row (a project's status, and from a peer a member's
+    email and public id), so the next person to sign in at this browser must read none of them. The bar
+    keeps a copy only while this value is the same, and removes it as soon as it is not (see needle's
+    docs/PROTOCOL.md). A digest, not the id itself: equality is all the bar needs, and the value sits in
+    localStorage where the page's own scripts can read it. Empty for nobody, and then nothing is stored.
+    """
+    if not user_id:
+        return ""
+    return hashlib.sha256(f"needle:{user_id}".encode()).hexdigest()[:16]
+
+
 def page_json(settings: Settings) -> str:
     """What the page embeds: the apps for this environment and nothing else.
 
     A key starting with `$` is a note to whoever reads the registry, not a field. They are dropped here:
     the browser has no use for them, and they are the only part of the file written in prose.
+
+    Krater's own entry loses its `search`, and keeps the rest. The bar asks this app through
+    `local-search` and decides a peer by comparing the entry's origin with `window.location.origin`, so
+    an entry with a `search` becomes a peer of Krater itself whenever the page is served anywhere other
+    than the registry's origin: `127.0.0.1` in place of `localhost`, a tunnel, a preview host. The bar
+    would then ask Krater over an origin that `connect-src` does not hold, show Krater twice and say one
+    of them did not answer. The entry's `prefixes` stay, because a pasted Krater id is still Krater's.
     """
-    trimmed = [{key: value for key, value in app.items() if not key.startswith("$")} for app in apps(settings)]
+    trimmed = []
+    for app in apps(settings):
+        row = {key: value for key, value in app.items() if not key.startswith("$")}
+        if row.get("key") == KEY:
+            row.pop("search", None)
+        trimmed.append(row)
     text = json.dumps({"apps": trimmed}, separators=(",", ":"))
     # The template writes this into a <script> block with `| safe`, so Jinja does not escape it. `</script>`
     # inside a string would close the block early; `\u003c` is the same string to JSON.parse and cannot.
@@ -113,4 +141,5 @@ __all__ = [
     "own_origin",
     "page_json",
     "peer_origins",
+    "person_key",
 ]

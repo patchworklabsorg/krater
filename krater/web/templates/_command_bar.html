@@ -9,7 +9,10 @@
     right here: the page behind each link checks Weave fresh. #}
 {% set is_admin = nav_is_admin(request) %}
 {% set is_reviewer = nav_is_reviewer(request) %}
-<pw-command-bar app-name="Krater" app-hue="sky" local-search="/search.json">
+{#- `person` is who the bar keeps recent picks for: a digest, so the next person to sign in at this
+    browser reads none of the last one's rows. #}
+<pw-command-bar app-name="Krater" app-hue="sky" local-search="/search.json"
+                person="{{ command_bar_person(request.session.get('user_id')) }}">
   {#- Which apps this bar may ask, and which origins a result may point at. Written by the server for the
       environment it is running in, so the browser never chooses its own peers. A JSON data block is not a
       script, so `default-src 'self'` does not block it. #}
@@ -65,7 +68,7 @@
         <div class="cmdk-section">
           <div class="cmdk-section-title">Preferences</div>
           <button type="button" class="cmdk-item" role="option" data-command="theme" data-keywords="dark light mode appearance">
-            <span class="cmdk-item-label">Theme: device, light or dark</span>
+            <span class="cmdk-item-label">Theme: light or dark</span>
           </button>
           <button type="button" class="cmdk-item" role="option" data-command="signout" data-keywords="log out exit">
             <span class="cmdk-item-label">Sign out</span>

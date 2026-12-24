@@ -177,3 +177,49 @@ def test_the_page_cannot_close_the_script_block(client: TestClient, login_as, mo
 
     assert "</script>" not in text
     assert json.loads(text)["apps"][0]["name"] == "</script><img src=x>"
+
+
+def test_the_page_does_not_let_krater_be_its_own_peer() -> None:
+    """The bar asks this app through `local-search` and calls an entry a peer when its origin is not
+    `window.location.origin`. Krater's own entry with a `search` in it becomes a peer of Krater whenever the
+    page is served anywhere else: `127.0.0.1` for `localhost`, a tunnel, a preview host. The rest of the
+    entry stays, because a pasted Krater id is still Krater's."""
+    page = json.loads(command_bar.page_json(get_settings()))
+    own = next(app for app in page["apps"] if app["key"] == command_bar.KEY)
+
+    assert "search" not in own
+    assert "search" in next(app for app in command_bar.apps(get_settings()) if app["key"] == command_bar.KEY)
+    assert all("search" in app for app in page["apps"] if app["key"] != command_bar.KEY)
+    assert own["origin"] == command_bar.own_origin(get_settings())
+
+
+def test_the_person_key_is_stable_and_is_not_the_id() -> None:
+    """The bar stores it in localStorage, where the page's own scripts read it, and only compares it with
+    itself. A digest gives it everything it needs and says nothing about the person."""
+    user_id = "5f6f0a2c-6a6b-4b5a-9a1e-3f1d6c9b2e77"
+
+    assert command_bar.person_key(user_id) == command_bar.person_key(user_id)
+    assert command_bar.person_key(user_id) != command_bar.person_key(user_id[:-1] + "8")
+    assert user_id not in command_bar.person_key(user_id)
+    assert command_bar.person_key(None) == ""
+    assert command_bar.person_key("") == ""
+
+
+def test_the_page_names_the_person_for_the_recent_picks(client: TestClient, login_as) -> None:
+    """Without the attribute the bar keeps no recent picks at all, and warns in the console. With the wrong
+    one it would keep the last person's."""
+    user = login_as("PWLMEMBERONE")
+
+    page = client.get("/").text
+
+    assert f'person="{command_bar.person_key(str(user.id))}"' in page
+
+
+def test_the_vendored_copy_reads_the_person_attribute() -> None:
+    """The page sets `person`, and only a copy of needle from v0.1.3 or later reads it. On an older copy
+    the attribute is ignored, one list is kept for the whole browser, every hash check still passes and
+    nothing warns, so this is the one check that catches a copy vendored out of order."""
+    needle_js = (command_bar.REGISTRY_PATH.parent / "needle.js").read_text()
+
+    assert 'getAttribute("person")' in needle_js
+    assert "forgetRecent" in needle_js
