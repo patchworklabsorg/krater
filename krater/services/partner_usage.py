@@ -28,6 +28,7 @@ from krater.models import (
     Project,
 )
 from krater.partner.agent import polling
+from krater.partner.machine_tokens import fingerprint
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -138,8 +139,15 @@ class MachineLine:
     gpus_in_use: int
     #: Whether its agent reported so lately that the scheduler gives it new jobs.
     polling: bool
+    #: Whether it has had a job: `krater.partner.machine_tokens.remove` keeps such a machine.
+    had_jobs: bool
     #: Its newest use in one short line; None without a reading from now.
     use: str | None = None
+
+    @property
+    def fingerprint(self) -> str | None:
+        """Of the token it asks for, for the admin who compares it with the machine's journal."""
+        return fingerprint(self.machine.asked_sha256) if self.machine.asked_sha256 is not None else None
 
 
 def fresh(machine: PartnerMachine, now: datetime) -> bool:
@@ -182,11 +190,13 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     rows = session.scalars(
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
+    used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
     return [
         MachineLine(
             row,
             *live.get(row.id, (0, 0)),
             polling(row, now),
+            row.id in used,
             _use_line(row.use) if row.use and fresh(row, now) else None,
         )
         for row in rows

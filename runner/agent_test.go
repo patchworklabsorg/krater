@@ -41,21 +41,67 @@ type pollKrater struct {
 	raw      string
 	runner   string
 	image    string
-	served   []string // paths
+	served   []string          // paths
+	own      map[string]string // the sum of each machine's own token
+	newcomer string            // what a machine without one is told; blank: it gets its token
+	cancels  map[string]bool   // sums that an admin cancelled
+	old      bool              // a Krater from before machines had tokens
+	askFails int               // the status of every answer to a machine that asks
+	asked    int
+	asSite   int // polls with the site's token
 	onSIF    func()
 	onRunner func()
 }
 
 func newPollKrater(t *testing.T) *pollKrater {
-	k := &pollKrater{status: 200, runner: "RUNNER", image: "IMAGE", answer: pollAnswer{PollSeconds: 30, StopBy: time.Now().Add(8 * time.Hour).Format(time.RFC3339)}}
+	k := &pollKrater{status: 200, runner: "RUNNER", image: "IMAGE", own: map[string]string{}, cancels: map[string]bool{},
+		answer: pollAnswer{PollSeconds: 30, StopBy: time.Now().Add(8 * time.Hour).Format(time.RFC3339)}}
 	k.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch r.URL.Path {
+		case "/partner/v1/token":
+			var p struct {
+				pollRequest
+				TokenSHA256 string `json:"token_sha256"`
+			}
+			if k.old {
+				w.WriteHeader(404)
+				return
+			}
+			if json.NewDecoder(r.Body).Decode(&p) != nil || len(p.TokenSHA256) != 64 || len(p.GPUs) == 0 || token != siteToken {
+				t.Error("an agent that asks for a token in a way that Krater can't read")
+			}
+			k.asked++
+			if k.askFails != 0 {
+				w.WriteHeader(k.askFails)
+				return
+			}
+			state := k.newcomer
+			switch have := k.own[p.Machine]; {
+			case have == p.TokenSHA256:
+				state = tokenAssigned
+			case k.cancels[p.TokenSHA256]:
+				state = tokenCancelled
+			case have != "":
+				state = tokenTaken
+			case state == "":
+				state, k.own[p.Machine] = tokenAssigned, p.TokenSHA256
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": state})
 		case "/partner/v1/poll":
 			var p pollRequest
-			if json.NewDecoder(r.Body).Decode(&p) != nil || r.Header.Get("Authorization") != "Bearer "+siteToken {
+			if json.NewDecoder(r.Body).Decode(&p) != nil {
 				t.Error("a poll that Krater can't read")
+			}
+			own := !k.old && k.own[p.Machine] == sha(token)
+			if !own && (token != siteToken || (!k.old && k.own[p.Machine] != "")) {
+				w.WriteHeader(403)
+				return
+			}
+			if !own {
+				k.asSite++
 			}
 			k.polls = append(k.polls, p)
 			for name, value := range k.header {
@@ -1655,7 +1701,7 @@ func TestTheLogHasNoSecret(t *testing.T) {
 	if !strings.Contains(text, "Krater doesn't answer") {
 		t.Error("nothing about Krater")
 	}
-	for _, secret := range []string{jobToken, siteToken, "secret-signature", "/partner/v1/poll"} {
+	for _, secret := range []string{jobToken, siteToken, a.machines[0].token, "secret-signature", "/partner/v1/poll"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("%s is in the log:\n%s", secret, text)
 		}

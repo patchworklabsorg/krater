@@ -28,7 +28,7 @@ import (
 
 // agentVersion goes with each poll, for Krater's own staff. Krater compares nothing with it: an agent that is too old for
 // Krater's runner finds that out when the runner doesn't take its job (Agent.misfit).
-const agentVersion = "1.1.0"
+const agentVersion = "1.2.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -69,7 +69,7 @@ type jobProcess interface {
 
 type Agent struct {
 	Config *AgentConfig
-	Token  string
+	Token  string // the site's, to ask for each machine's own
 	State  string // the agent's folder
 	HTTP   *http.Client
 	Host   agentHost
@@ -115,8 +115,12 @@ type machine struct {
 	stopBy time.Time
 	over   time.Time // when its jobs must be gone: stopBy, but never sooner than stopLead after it was learned
 
-	nextAt time.Time // these two are the poll loop's own
-	fails  int
+	// The rest is the poll loop's own.
+	nextAt      time.Time
+	fails       int
+	token       string // this machine's, never logged
+	onSiteToken bool   // Krater has no token for this machine, by its last answer
+	said        string // the last log line about the token
 }
 
 // missing: one look that fails says little, because the driver answers late when it is busy.
@@ -198,7 +202,7 @@ const (
 func (a *Agent) Setup() error {
 	a.jobs, a.full, a.poke = map[string]*agentJob{}, map[string]bool{}, make(chan struct{}, 1)
 	a.use = newUseSampler(func() hostCounters { return a.Host.Counters(a.State) }, a.gpuUse)
-	for _, dir := range []string{"images", "runners", "jobs", "seen"} {
+	for _, dir := range []string{"images", "runners", "jobs", "seen", "tokens"} {
 		if err := os.MkdirAll(filepath.Join(a.State, dir), 0o700); err != nil {
 			return err
 		}
@@ -213,6 +217,9 @@ func (a *Agent) Setup() error {
 		return err
 	}
 	if err := a.findMachines(); err != nil {
+		return err
+	}
+	if err := a.findTokens(); err != nil {
 		return err
 	}
 	places := a.places()
@@ -612,45 +619,56 @@ func btoi(b bool) int {
 	return 0
 }
 
-// poll sends one report and carries out the answer. It returns the wait before the next.
-func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
-	report, ended := a.request(m)
-	body, err := json.Marshal(report)
+// send posts to the partner API with a token, and reads the answer.
+func (a *Agent) send(ctx context.Context, what, token string, content any) (answered, error) {
+	body, err := json.Marshal(content)
 	if err != nil {
-		logf("%v", err)
-		return pollRefused
+		return answered{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Config.KraterURL+"/partner/v1/poll", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Config.KraterURL+"/partner/v1/"+what, bytes.NewReader(body))
 	if err != nil {
-		logf("%v", err)
-		return pollRefused
+		return answered{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := withoutRedirects(a.HTTP).Do(req)
 	if err != nil {
-		a.trouble(m, "Krater doesn't answer: %v", withoutURL(err))
-		return pollEvery
+		return answered{}, fmt.Errorf("Krater doesn't answer: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
-	answeredAt := time.Now()
-	text, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	answer := answered{status: resp.StatusCode, header: resp.Header, at: time.Now()}
+	answer.text, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil && resp.StatusCode == http.StatusOK {
+		return answered{}, fmt.Errorf("Krater's answer broke off: %w", withoutURL(err))
+	}
+	return answer, nil
+}
+
+// poll sends one report and carries out the answer. It returns the wait before the next.
+func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
+	report, ended := a.request(m)
+	resp, err := a.report(ctx, m, report)
+	if err != nil {
+		a.trouble(m, "%v", err)
+		return pollEvery
+	}
+	text := resp.text
 	switch {
-	case resp.StatusCode == http.StatusOK && err == nil:
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
-		a.trouble(m, "Krater refuses this site's token: %s", printable(truncate(string(text), 300)))
+	case resp.status == http.StatusOK:
+	case resp.refused():
+		a.trouble(m, "Krater refuses this agent's token: %s", printable(truncate(string(text), 300)))
 		return pollRefused
-	case resp.StatusCode == http.StatusUnprocessableEntity:
+	case resp.status == http.StatusUnprocessableEntity:
 		a.trouble(m, "Krater can't read this agent's report (version %s): %s", agentVersion, printable(truncate(string(text), 300)))
 		return pollRefused
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case resp.status == http.StatusTooManyRequests:
 		a.trouble(m, "Krater asks for fewer polls")
-		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		seconds, _ := strconv.Atoi(resp.header.Get("Retry-After"))
 		return min(max(time.Duration(seconds)*time.Second, 5*time.Second), time.Hour)
 	default:
-		a.trouble(m, "Krater answered %d", resp.StatusCode)
+		a.trouble(m, "Krater answered %d", resp.status)
 		return pollEvery
 	}
 	var answer pollAnswer
@@ -674,11 +692,11 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	a.mu.Unlock()
 	// By Krater's clock, not this machine's, which may be wrong. What is left goes on this machine's monotonic clock: a
 	// clock that is set while Krater is away moves no deadline.
-	kratersNow, err := http.ParseTime(resp.Header.Get("Date"))
+	kratersNow, err := http.ParseTime(resp.header.Get("Date"))
 	if err != nil {
-		kratersNow = answeredAt
+		kratersNow = resp.at
 	}
-	a.setStopBy(m, answeredAt.Add(stopBy.Sub(kratersNow)))
+	a.setStopBy(m, resp.at.Add(stopBy.Sub(kratersNow)))
 	for _, id := range answer.Forget {
 		if uuidPattern.MatchString(id) {
 			go a.forget(id)

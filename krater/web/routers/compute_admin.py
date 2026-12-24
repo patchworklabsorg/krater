@@ -1,9 +1,8 @@
 """Krater Compute's admin pages: `/admin/compute` (the stop switch, the organization-wide limits and the global
 defaults), `/admin/compute/projects/{id}` (one project's overrides), `/admin/compute/overview` (spend, machines and
-storage by project), `/admin/compute/partner` (partner compute's machines and use, and each machine's own) and
-`/admin/compute/queue` (the queue and its priorities). Admins only; every change needs a reason and writes an
-`AuditEvent`
-(`krater.services.compute_settings`, `krater.services.compute_halt`)."""
+storage by project), `/admin/compute/partner` (partner compute's machines, their tokens and use, and each machine's
+own) and `/admin/compute/queue` (the queue and its priorities). Admins only; every change needs a reason and writes an
+`AuditEvent` (`krater.partner.machine_tokens`, `krater.services.compute_settings`, `krater.services.compute_halt`)."""
 
 from __future__ import annotations
 
@@ -35,6 +34,9 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
+from krater.partner.machine_tokens import approve as approve_machine
+from krater.partner.machine_tokens import cancel as cancel_machine_token
+from krater.partner.machine_tokens import remove as remove_machine
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import SearchQuota
 from krater.services import (
@@ -533,17 +535,56 @@ def partner_compute_page(
             headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
         )
     now = datetime.now(UTC)
+    machines = partner_usage.machines(db_session, now=now)
     return templates.TemplateResponse(
         request,
         "admin/compute_partner.html",
         {
             "periods": periods,
-            "machines": partner_usage.machines(db_session, now=now),
+            "machines": machines,
+            "on_site_token": sum(line.machine.site_token_ok for line in machines),
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
             "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
     )
+
+
+@router.post("/admin/compute/partner/machines", dependencies=[Depends(verify_csrf_token)])
+def decide_partner_machine(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
+):
+    """Approve the token that a partner machine asks for, cancel the one it has, or take the machine off the list."""
+    reason, decision = str(form.get("reason", "")), str(form.get("decision", ""))
+    try:
+        try:
+            machine_id = uuid.UUID(str(form.get("machine_id", "")))
+        except ValueError:
+            raise InvalidState("Choose a machine.") from None
+        if decision == "approve":
+            asked = str(form.get("asked", ""))
+            machine = approve_machine(
+                db_session, actor, machine_id, asked_sha256=asked, reason=reason, now=datetime.now(UTC)
+            )
+            message = f"{machine.name} has its token. It gets jobs from its next poll on."
+        elif decision == "cancel":
+            machine = cancel_machine_token(db_session, actor, machine_id, reason=reason)
+            message = f"The token of {machine.name} is cancelled. Its jobs move within a minute or so."
+        elif decision == "remove":
+            message = f"{remove_machine(db_session, actor, machine_id, reason=reason)} is off the list."
+        else:
+            raise InvalidState("Choose what to do with the machine.")
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        said = " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
+        flash(request, said, "error")
+        return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
+    db_session.commit()
+    flash(request, message, "success")
+    return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
 _GB = 1024**3

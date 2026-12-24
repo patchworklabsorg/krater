@@ -14,6 +14,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
@@ -22,7 +23,10 @@ from krater.models.mixins import UUIDPrimaryKeyMixin
 
 class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "partner_machines"
-    __table_args__ = (sa.UniqueConstraint("site_code", "machine_key", name="uq_partner_machines_site_machine"),)
+    __table_args__ = (
+        sa.UniqueConstraint("site_code", "machine_key", name="uq_partner_machines_site_machine"),
+        sa.UniqueConstraint("token_sha256", name="uq_partner_machines_token_sha256"),
+    )
 
     #: The site's `PTN-` code (`krater.partner.sites`).
     site_code: Mapped[str] = mapped_column(sa.String(16), nullable=False)
@@ -40,6 +44,30 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     agent_version: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    #: The sha256 of the machine's own token (`krater.partner.machine_tokens`). The machine makes the token; Krater
+    #: never sees it before the machine signs in with it.
+    token_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    token_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The token the machine asks for, while that waits for an admin.
+    asked_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    asked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The last token that an admin cancelled: it never works again.
+    cancelled_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    #: When somebody last used the site's token for this machine although it has its own.
+    refused_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The machine is from before machines had tokens: it may use the site's until it asks for its own, which it then
+    #: gets at once. Nothing sets this again.
+    site_token_ok: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+
+    @hybrid_property
+    def trusted(self) -> bool:
+        """Whether Krater gives the machine jobs: it has its own token, or is one that may still use the site's."""
+        return self.token_sha256 is not None or self.site_token_ok
+
+    @trusted.inplace.expression
+    @classmethod
+    def _trusted(cls) -> sa.ColumnElement[bool]:
+        return sa.or_(cls.token_sha256.is_not(None), cls.site_token_ok)
 
     #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
     #: admin clears it. Other jobs still run on it.

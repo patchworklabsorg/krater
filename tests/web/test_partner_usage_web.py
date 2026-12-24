@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from krater.config import get_settings
 from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import always_open, poll
 from tests.web.test_compute_pages import _job
 
@@ -109,6 +109,8 @@ def test_admins_see_use_by_site_and_machines(client: TestClient, login_as, db_se
             num_gpus=2,
             gpu_ram_mb=24_576,
             available=True,
+            token_sha256="a" * 64,
+            token_at=now,
             first_seen_at=now,
             last_seen_at=now,
         )
@@ -132,6 +134,8 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         num_gpus=2,
         gpu_ram_mb=24_576,
         available=True,
+        token_sha256="a" * 64,
+        token_at=now,
         first_seen_at=now,
         last_seen_at=now,
     )
@@ -187,6 +191,80 @@ def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:
 
     assert client.get("/admin/compute/partner").status_code == 403
     assert client.get("/admin/compute/partner?format=csv").status_code == 403
+
+
+# -- Tokens --------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def machine(db_session) -> PartnerMachine:
+    now = datetime.now(UTC)
+    row = PartnerMachine(
+        site_code="PTN-4821", machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, first_seen_at=now, last_seen_at=now
+    )
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+def _decide(client: TestClient, machine: PartnerMachine, decision: str, *, reason: str = "Compared.", **more):
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    data = {"machine_id": str(machine.id), "decision": decision, "reason": reason, "csrf_token": token, **more}
+    return client.post("/admin/compute/partner/machines", data=data)
+
+
+def test_an_admin_approves_then_cancels_a_machines_token(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+    machine.asked_sha256, machine.asked_at = "3f9a0c1d77e2b804" + "0" * 48, datetime.now(UTC)
+    db_session.flush()
+    page = client.get("/admin/compute/partner").text
+    assert "asks to join" in page and "3f9a 0c1d 77e2 b804" in page and "Not approved" in page
+
+    page = _decide(client, machine, "approve", asked=machine.asked_sha256).text
+
+    assert "has its token" in page and "asks to join" not in page and "Its own" in page
+    assert machine.token_sha256 is not None
+
+    page = _decide(client, machine, "cancel").text
+
+    assert "is cancelled" in page and "Not approved" in page and machine.token_sha256 is None
+
+
+def test_a_machine_goes_off_the_list(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+
+    page = _decide(client, machine, "remove").text
+
+    assert "is off the list" in page and "No partner machine has polled" in page
+
+
+def test_a_decision_that_cant_be_made_says_why(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+
+    assert "A reason is required." in _decide(client, machine, "remove", reason=" ").text
+    assert "has no token to cancel" in _decide(client, machine, "cancel").text
+    assert "ask for a token" in _decide(client, machine, "approve", asked="").text
+    assert "Choose what to do" in _decide(client, machine, "dance").text
+    assert "Choose a machine." in _decide(client, machine, "cancel", machine_id="").text
+
+
+def test_the_page_counts_the_machines_on_the_sites_token(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+    assert "shared token" not in client.get("/admin/compute/partner").text
+    machine.site_token_ok = True
+    db_session.flush()
+
+    assert "1 machine still uses the site's shared token" in client.get("/admin/compute/partner").text
+
+
+def test_only_admins_decide_about_machines(client: TestClient, login_as, machine) -> None:
+    login_as(REVIEWER_SUB)
+    token = get_csrf_token(client.get("/").text)
+    data = {"machine_id": str(machine.id), "decision": "remove", "reason": "r"}
+
+    assert client.post("/admin/compute/partner/machines", data={**data, "csrf_token": token}).status_code == 403
+    login_as(ADMIN_SUB)
+    assert client.post("/admin/compute/partner/machines", data=data).status_code == 403
 
 
 def _reporting(db_session, *, ago: int = 0, available: bool = True, **use) -> PartnerMachine:

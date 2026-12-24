@@ -25,12 +25,15 @@ from krater.models import (
     ComputeProviderSettings,
     PartnerMachine,
 )
+from krater.partner import agent
+from krater.providers.types import OfferQuery
 from krater.services import compute_jobs, queue_priority
 from krater.services.errors import InvalidState, ValidationFailed
 from krater.web.app import create_app
 from tests.compute.fleet import Fleet, new_key
 from tests.compute.test_partner_provider import partner as partner_fixture
 from tests.compute.test_scheduler import _submit
+from tests.partner.support import STORE, TOKEN, poll_body
 
 partner = partner_fixture
 
@@ -534,6 +537,23 @@ def test_the_next_machines_get_a_running_clusters_image(db_session, member, proj
     site.runner(2).machine.on = False
     site.run(5)
     assert cluster.state is RUNNING and site.where(cluster.members[1]) == has
+
+
+def test_an_unapproved_machine_gets_no_image_and_no_place(db_session, member, project, fleet, image) -> None:
+    site = fleet(3)
+    for machine in site.machines.values():
+        machine.images = []
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(5)
+    [spare] = cluster.spares
+    row = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == spare.split("/")[1])).one()
+    # An admin cancels its token before the next pass takes it off the cluster's list.
+    row.token_sha256, row.site_token_ok = None, False
+    db_session.flush()
+    body = {**poll_body(row.machine_key), "images": []}
+    answer = agent.poll(db_session, site.sites, TOKEN, body, store=STORE, now=site.now)
+    assert answer["prefetch"] == [] and cluster.spares == [spare]
+    assert spare not in {each.offer.machine_id for each in site.client.cluster_machines(OfferQuery(num_gpus=2))}
 
 
 def test_an_image_goes_to_no_machine_without_a_reason(db_session, member, project, fleet, image) -> None:

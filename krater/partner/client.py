@@ -4,13 +4,15 @@ Nothing here calls out. The agents on the partner's machines ask Krater for work
 it goes; this client reads and writes the same tables (`partner_machines`, `partner_assignments`), so its "API" is the
 database. A database error is `PartnerUnavailableError`, as a cloud's timeout would be.
 
-- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, with
-  enough free GPUs, at a site whose window is open for at least `MIN_WINDOW_LEFT` more. Each has the one fixed
-  price of a machine, however many GPUs the job uses (`krater.partner.notional`), for interruptible rentals only. A
-  machine runs several jobs when it has the GPUs: each gets its own (`gpu_indexes`).
+- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that have a token of their own (or may still
+  use their site's: `krater.partner.machine_tokens`), that the partner lets Krater use, with enough free GPUs, at a
+  site whose window is open for at least `MIN_WINDOW_LEFT` more. Each has the one fixed price of a machine, however
+  many GPUs the job uses (`krater.partner.notional`), for interruptible rentals only. A machine runs several jobs when
+  it has the GPUs: each gets its own (`gpu_indexes`).
 - **Creating** an instance writes an assignment; the agent picks it up on its next poll.
 - **An instance's phase** comes from the agent: provisioning until it runs the job, then running. It is gone when the
-  agent stops reporting, the partner takes the machine back, the job's process ended, or the site's window has closed.
+  agent stops reporting, the partner takes the machine back, an admin cancels the machine's token, the job's process
+  ended, or the site's window has closed.
   While it runs, `Instance.ends_at` says when the window closes, so the scheduler saves the job's checkpoints and ends
   it in time.
 - **Destroying** ends the assignment at once; the agent stops the job on its next poll. Its GPUs stay held until the
@@ -189,7 +191,11 @@ class PartnerClient:
         found = []
         for machine in session.scalars(
             sa.select(PartnerMachine)
-            .where(PartnerMachine.available.is_(True), PartnerMachine.last_seen_at >= now - AGENT_FRESH)
+            .where(
+                PartnerMachine.available.is_(True),
+                PartnerMachine.trusted,
+                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
+            )
             .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
         ):
             if query.machine_id is not None and machine.name != query.machine_id:
@@ -280,7 +286,7 @@ class PartnerClient:
         taken = _gpus_in_use(session, [machine.id]).get(machine.id, set())
         free = [index for index in range(machine.num_gpus) if index not in taken]
         wanted = machine.num_gpus if launch.whole_machine else max(launch.num_gpus, 1)
-        if not machine.available or len(free) < wanted:
+        if not machine.available or not machine.trusted or len(free) < wanted:
             logger.info("krater.partner: %s: no %s free GPUs for %s", machine.site_code, wanted, launch.label)
             # Never the machine's name: members read this in the job's events.
             raise PartnerRequestFailedError(
@@ -320,6 +326,8 @@ class PartnerClient:
             phase, why, silent = Phase.GONE, "the machine stopped reporting", True
         elif not machine.available:
             phase, why = Phase.GONE, "the partner needs the machine"
+        elif not machine.trusted:
+            phase, why = Phase.GONE, "the machine was taken out of use"
         elif assignment.agent_phase in ENDING_PHASES:
             phase, why = Phase.GONE, _ENDED_WHY[assignment.agent_phase]
         elif closes is None:
