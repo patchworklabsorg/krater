@@ -28,6 +28,7 @@
       </table>
     </div>
     <p class="muted">{{ found.stopping }} stop{{ "s" if found.stopping == 1 }} jobs.{% if found.more_rows %} {{ found.more_rows }} more aren't listed here{% if found.more_stopping %}, and {{ found.more_stopping }} of those stop{{ "s" if found.more_stopping == 1 }} jobs{% endif %}.{% endif %}</p>
+    {% if found.with_fix %}<p>{{ found.with_fix }} {{ "has" if found.with_fix == 1 else "have" }} a fix, but only warn{{ "s" if found.with_fix == 1 }}. Update {{ "that package" if found.with_fix == 1 else "those packages" }} when you build the image again.</p>{% endif %}
   {% endif %}
   {% if found.left_out %}<p class="muted">The scan found {{ found.left_out }} more that stop nothing. Krater doesn't keep them.</p>{% endif %}
 {% endmacro %}

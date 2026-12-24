@@ -129,8 +129,9 @@ Things to know:
 - **The image must be public, or on a registry that lets anyone pull it without a login.** Machines pull it from the
   internet, or, when Patchwork has image imports on, Krater makes a private copy first and machines pull that: the
   first job with an image waits for its copy. Don't bake secrets into it: use [project secrets](#secrets) instead.
-  Krater can scan images: then no job starts on one with a private key in any layer, or with a high or critical
-  vulnerability that an update fixes. The job page says what was found.
+  Krater can scan images: then no job starts on one with a private key in any layer. The job page says what was found. It
+  also warns about packages with known high or critical vulnerabilities, and names the version that fixes each one, if
+  there is one: update those when you build the image again. Patchwork can later decide that they stop jobs too.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from.
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed
@@ -315,7 +316,8 @@ reviews it, so an admin has to allow it for your project first: ask one. Then th
 3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, or use `krater submit --sif lab.sif`.
    Choose where the job runs too: a machine that runs only Docker images can't run a SIF. The container image on the
    form is then not used. The first job waits until Krater has scanned the file, and fails if the scan finds a private
-   key, or a high or critical vulnerability that an update fixes.
+   key. Known vulnerabilities give a warning on the job's page: Patchwork can later
+   decide that those with a fix stop jobs too.
 
 Good to know:
 

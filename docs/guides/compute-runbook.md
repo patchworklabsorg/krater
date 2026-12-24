@@ -139,13 +139,14 @@ that disk (`KRATER_COMPUTE_IMAGE_WORK_DIR`).
 
 ## "Stored job images have new findings that block jobs"
 
-A scan found a fixable vulnerability, or a private key, in an image that jobs ran, or could run, before. Running jobs go on, and
-new ones on that image fail.
+A scan found a private key in an image that jobs ran, or could run, before. With
+`KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` on, it can also be a vulnerability with a fix. Running jobs go on, and new ones
+on that image fail.
 
-1. Open **Scans** on `/admin/images`. The blocked images come first.
-2. Ask the team to update the packages and push the image again. If jobs must run on it meanwhile, an admin who isn't on
-   the team can allow the image there, with a reason.
-3. For a private key there is no override: tell the team to replace that key at once
+1. Open **Scans** on `/admin/images`. The images that a scan blocked come first.
+2. For vulnerabilities, ask the team to update the packages and push the image again. If jobs must run on it
+   meanwhile, an admin who isn't on the team can allow the image there, with a reason.
+3. For a private key, there is no override: tell the team to replace that key at once
    ([images.md](../compute/images.md#scanning)).
 
 ## "Machines can't get their images from Krater"
