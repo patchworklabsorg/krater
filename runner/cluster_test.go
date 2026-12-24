@@ -538,6 +538,19 @@ func aPlan(machines int) *clusterPlan {
 	return p
 }
 
+func TestTheEndsOfALinkDontAskAtTheSameTimeForever(t *testing.T) {
+	every := func(number, peer int) string {
+		p := &clusterPlan{Number: number, Machines: 3, Peers: []clusterPeer{{Number: peer, PublicKey: "k"}}}
+		_, after, _ := strings.Cut(p.config(), "PersistentKeepalive = ")
+		return strings.TrimSpace(after)
+	}
+	for _, ends := range [][2]int{{1, 2}, {1, 3}, {2, 3}} {
+		if one, other := every(ends[0], ends[1]), every(ends[1], ends[0]); one == other || one != "5" || other != "6" {
+			t.Errorf("machines %v: %s and %s", ends, one, other)
+		}
+	}
+}
+
 func TestAPlanThatCantBeRightIsRefused(t *testing.T) {
 	if err := aPlan(15).check(); err != nil {
 		t.Fatal(err)

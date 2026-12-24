@@ -468,9 +468,7 @@ func linkedBoxes(t *testing.T) []*apptainerBox {
 	return boxes
 }
 
-// startLinked starts one of the linked boxes. Two machines that ask each other for a handshake at the same instant both
-// throw the answer away, and ask again 5 s later. On one computer they have one clock, so that can go on until the wait is
-// over. The runners then begin another round, and this does the same.
+// startLinked starts one of the linked boxes, and again if another doesn't answer, as the runners do.
 func startLinked(box *apptainerBox, command string, out io.Writer) (*exec.Cmd, error) {
 	cmd, err := box.Start(command, nil, out)
 	if missing := (errPeers{}); errors.As(err, &missing) {

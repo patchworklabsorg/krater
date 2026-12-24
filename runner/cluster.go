@@ -131,12 +131,19 @@ func (p *clusterPlan) check() error {
 }
 
 // config is krater1's, for `wg setconf`. Each peer's encrypted side is a socket on namespace A's loopback.
+//
+// The two ends of a link have different keepalives. Two machines that ask each other for a handshake at the same instant
+// both throw the answer away, and the next keepalive asks again: with the same one they could go on like that.
 func (p *clusterPlan) config() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nListenPort = %d\n", p.Private, insideClusterPort)
 	for _, peer := range p.Peers {
+		keepalive := clusterKeepalive
+		if p.Number > peer.Number {
+			keepalive += time.Second
+		}
 		fmt.Fprintf(&b, "[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\nEndpoint = 127.0.0.1:%d\nPersistentKeepalive = %d\n",
-			peer.PublicKey, clusterAddress(peer.Number), outsideClusterPort+peer.Number, int(clusterKeepalive/time.Second))
+			peer.PublicKey, clusterAddress(peer.Number), outsideClusterPort+peer.Number, int(keepalive/time.Second))
 	}
 	return b.String()
 }
@@ -162,7 +169,7 @@ const (
 	// fixed, so a firewall that lets answers in lets these in. Below 32768, where systems begin to give ports out.
 	hostClusterPort = 21000
 
-	clusterKeepalive = 5 * time.Second
+	clusterKeepalive = 5 * time.Second // and a second more at the end with the higher number
 	// How long nothing came from a machine before this one says so: some keepalives.
 	clusterSilence = 20 * time.Second
 	boxName        = "krater"
