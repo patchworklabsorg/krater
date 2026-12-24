@@ -985,6 +985,14 @@ def _others_held(session: Session, job: ComputeJob) -> int:
     return sum(max(0, hold - (spent or 0)) for hold, spent in rows)
 
 
+def _ran_minutes(jobs: list[ComputeJob]) -> int:
+    """Whole minutes, rounded up, that count towards the max runtime of `jobs`' machines now. The longest of them. A
+    machine that Krater stopped (a box) starts a new run when it is resumed."""
+    rows = [one for job in jobs if (one := _live_instance(job)) is not None]
+    seconds = [row.run_seconds or 0 for row in rows if row.state is not ComputeInstanceState.STOPPED]
+    return math.ceil(max(seconds, default=0) / 60)
+
+
 def change_limits(
     session: Session,
     actor: Actor,
@@ -1011,6 +1019,10 @@ def change_limits(
             errors["max_runtime_minutes"] = "A smoke test stops after its own minutes; rerun it without --smoke."
         elif too_long := _runtime_error(max_runtime_minutes, provider_settings.max_runtime(session, job.provider)):
             errors["max_runtime_minutes"] = too_long
+        elif max_runtime_minutes <= (ran := _ran_minutes(cluster.members if cluster is not None else [job])):
+            errors["max_runtime_minutes"] = (
+                f"It has already run {ran} minute{'' if ran == 1 else 's'}: give more than that, or cancel it."
+            )
         else:
             changed.append(f"max runtime {job.max_runtime_minutes} → {max_runtime_minutes} minutes")
     if max_spend_cents is not UNCHANGED and max_spend_cents != capped.max_spend_cents:
