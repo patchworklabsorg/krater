@@ -325,6 +325,7 @@ def test_a_bad_size_and_a_storage_outage(client: TestClient, login_as, definitio
     for size in (None, "9", -1, definition_build.MAX_SIF_BYTES + 1):
         assert client.post("/build/v1/upload", headers=headers, json={"size": size}).status_code == 422
     assert client.post("/build/v1/upload", headers=headers, content=b"[1]").status_code == 422
+    assert client.post("/build/v1/upload", headers=headers, content=b"[" * 1_000_000).status_code == 422
 
     def down(*args, **kwargs):
         raise StorageUnavailableError("private detail")

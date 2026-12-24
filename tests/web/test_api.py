@@ -84,6 +84,12 @@ def test_a_weave_user_who_never_signed_in_to_krater_is_asked_to(client: TestClie
     assert response.status_code == 403 and "browser" in response.json()["error"]
 
 
+def test_a_body_that_isnt_an_object_is_refused(client: TestClient, project) -> None:
+    for body in (b"{", b"[1]", b"[" * 1_000_000):  # the last is too deep for Python to read
+        response = client.post(f"/api/v1/projects/{project.id}/jobs", content=body, headers=_as(MEMBER_SUB))
+        assert response.status_code == 400, response.text
+
+
 def test_a_member_sees_their_projects_and_queues_a_job(client: TestClient, project, db_session) -> None:
     me = client.get("/api/v1/me", headers=_as(MEMBER_SUB)).json()
     assert me["member"] is True

@@ -490,7 +490,7 @@ def _workspace_spec(body: dict, session: Session | None, project: Project | None
 async def _body(request: Request) -> dict | None:
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):  # the second for one that is too deep
         return None
     return body if isinstance(body, dict) else None
 
