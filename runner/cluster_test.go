@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"math"
 	"net"
@@ -864,6 +866,22 @@ func TestOnlyDigitsMakeAStep(t *testing.T) {
 		if _, _, ok := stepOf(name); ok != want {
 			t.Errorf("%s: %v", name, ok)
 		}
+	}
+}
+
+func TestAStepWithZerosInFrontIsSaidOnceInTheLog(t *testing.T) {
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	team := &clusterTeam{}
+	team.warnOfZeros(map[string]int64{"step-7/DONE": 7, "step-0/DONE": 0})
+	if said.Len() != 0 {
+		t.Errorf("a right name is complained about: %s", said.String())
+	}
+	team.warnOfZeros(map[string]int64{"step-007/DONE": 7})
+	team.warnOfZeros(map[string]int64{"step-007/DONE": 7, "step-008/DONE": 8})
+	if got := said.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "step-007 isn't copied") || !strings.Contains(got, "in front, step-7") {
+		t.Errorf("the log says %q", got)
 	}
 }
 

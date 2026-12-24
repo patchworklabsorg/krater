@@ -258,6 +258,8 @@ type clusterTeam struct {
 
 	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
 	carriedAt time.Time
+
+	zeros sync.Once // warnOfZeros
 }
 
 var (
@@ -296,11 +298,28 @@ func (t *clusterTeam) beat() map[string]any {
 	return have
 }
 
+// warnOfZeros says once, in the job's log, that a step's folder has a name which isn't copied to other machines.
+func (t *clusterTeam) warnOfZeros(done map[string]int64) {
+	for name, n := range done {
+		folder, _, _ := strings.Cut(name, "/")
+		if folder == stepName(n) {
+			continue
+		}
+		t.zeros.Do(func() {
+			logf("the checkpoint %s isn't copied to another machine, only stored in Krater: write its number without zeros in front, %s",
+				folder, stepName(n))
+		})
+		return
+	}
+}
+
 const stepsSaid = 20 // the newest, in each heartbeat
 
 // have is which finished checkpoints are where, as far as this machine knows.
 func (t *clusterTeam) have(most int) map[string]any {
-	steps := finishedSteps(t.checkpoints.files(), t.checkpoints.Dir)
+	done := doneFiles(t.checkpoints.files(), t.checkpoints.Dir)
+	t.warnOfZeros(done)
+	steps := stepsOf(done)
 	out := map[string]any{"steps": steps[max(len(steps)-most, 0):]}
 	if !t.info.Fetches {
 		return out
@@ -691,9 +710,11 @@ func doneFiles(files tree, dir string) map[string]int64 {
 
 // finishedSteps are the steps with a DONE. After a loss, machines have different ones; Krater finds the newest that all
 // have.
-func finishedSteps(files tree, dir string) []int64 {
+func finishedSteps(files tree, dir string) []int64 { return stepsOf(doneFiles(files, dir)) }
+
+func stepsOf(done map[string]int64) []int64 {
 	steps := []int64{}
-	for _, n := range doneFiles(files, dir) {
+	for _, n := range done {
 		steps = append(steps, n)
 	}
 	slices.Sort(steps)

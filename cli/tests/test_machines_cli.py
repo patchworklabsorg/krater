@@ -118,3 +118,12 @@ def test_the_price_of_a_job_on_several_machines_is_for_all_of_them() -> None:
     assert _job_price(job) == "$0.4500"
     assert _job_price(job, long=True) == "$0.1500/h for each of its 3 machines ($0.4500/h together)"
     assert _job_price({**job, "machines": 1}, long=True) == "$0.1500/h"
+
+
+def test_it_says_that_a_cluster_gets_all_gpus(http, fake) -> None:
+    _login(http, [])
+    for machines, says in (("2", True), ("1", False)):
+        lines: list[str] = []
+        args = [*SUBMIT, "--limit", "0.1", "--machines", machines, "--gpus", "1"]
+        assert run(args, http=http, say=lines.append) == 0
+        assert any("all GPUs of each machine" in line for line in lines) is says

@@ -172,7 +172,12 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--box", action="store_true", help="an interactive SSH box instead of a job")
     parser.add_argument("--gpu", action="append", default=[], help="a GPU model you accept (repeatable)")
     parser.add_argument("--min-vram", type=int, help="or: any GPU with at least this many GB")
-    parser.add_argument("--gpus", type=int, help="GPUs on the machine (default 1)")
+    parser.add_argument(
+        "--gpus",
+        type=int,
+        help="GPUs on the machine (default 1); with --machines at least this many, "
+        "since the job gets all GPUs of each machine",
+    )
     parser.add_argument(
         "--cpu-only",
         action="store_true",
@@ -894,6 +899,8 @@ def _queue(
         def one() -> None:
             on = f" on {job['machines']} machines" if job.get("machines", 1) > 1 else ""
             say(f"Queued {job['kind']} {job['id']}{on}: {job['state_reason'] or job['state']}")
+            if on:
+                say("The job gets all GPUs of each machine, not only the number it asked for.")
             if job.get("estimate"):
                 say(job["estimate"]["summary"])
             if job.get("smoke_minutes"):
@@ -1536,8 +1543,10 @@ def run(
             latest = data.get("latest_attempt")
             if args.attempt is None and latest and data["attempt"] is not None and latest > data["attempt"]:
                 say(f"[attempt {latest} has no output yet; showing attempt {data['attempt']}]")
+                if data.get("preparing"):
+                    say(f"[{data['preparing']}]")
             if not data["text"]:
-                say("No output yet.")
+                say(" ".join(["No output yet.", data.get("preparing") or ""]).rstrip())
                 return
             if data["truncated"]:
                 say(f"[the last part of attempt {data['attempt']}'s output; krater download {args.job} --only logs]")

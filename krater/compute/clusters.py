@@ -114,6 +114,18 @@ def lock(session: Session, cluster_id: uuid.UUID) -> ComputeCluster:
     )
 
 
+def lock_if_free(session: Session, cluster_id: uuid.UUID) -> ComputeCluster | None:
+    """`lock`, or None when another transaction holds the row. For a heartbeat that has written its machine's own row:
+    who holds the cluster's may want that one next, and each would wait for the other."""
+    session.flush()
+    return session.scalar(
+        sa.select(ComputeCluster)
+        .where(ComputeCluster.id == cluster_id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+
+
 def members_of(session: Session, cluster: ComputeCluster) -> list[ComputeJob]:
     """The rows of its machines as they are now, by number."""
     session.flush()  # before a read that replaces what this session holds
@@ -162,6 +174,11 @@ def _links(session: Session, cluster: ComputeCluster) -> dict[int, ComputeCluste
         )
     )
     return dict(sorted((number, link) for number, link in rows))
+
+
+def ready(session: Session, cluster: ComputeCluster) -> set[int]:
+    """The numbers of the machines that are ready for the round that begins next, or runs."""
+    return set(_links(session, cluster))
 
 
 def _events_since(session: Session, cluster: ComputeCluster, kind: str, since: datetime) -> int:
@@ -491,8 +508,9 @@ def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: date
             _have(link, said, cluster)
             copying = _copying(session, cluster, instance.job.cluster_number, now=now)
         session.flush()
-        if silent or _crashed(_links(session, cluster)):
-            cluster = lock(session, cluster.id)
+        # `lock_to_judge` has the cluster already, unless a command crashed since: then the next heartbeat judges.
+        judge = silent or _crashed(_links(session, cluster))
+        if judge and lock_if_free(session, cluster.id) is not None:
             _judge(session, cluster, now=now)
     elif link is not None and link.speeds is not None:
         # Its round is over. Only its own row: the others' heartbeats lock theirs before the cluster's.
@@ -518,10 +536,10 @@ def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: dat
 
     if choose() != cluster.copy_step:
         round_ = cluster.round
-        lock(session, cluster.id)
+        locked = lock_if_free(session, cluster.id) is not None  # else the next heartbeat chooses
         if cluster.round != round_:
             return {}
-        if (step := choose()) != cluster.copy_step:
+        if locked and (step := choose()) != cluster.copy_step:
             cluster.copy_step, cluster.copy_since = step, now if step is not None else None
     step = cluster.copy_step
     order = {"step": step, "to": cluster_copies.holder_for(held, number)} if step is not None else None

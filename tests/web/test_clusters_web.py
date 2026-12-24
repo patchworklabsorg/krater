@@ -406,3 +406,15 @@ def test_only_admins_see_how_fast_a_clusters_links_are(client, login_as, project
         assert answer.status_code == 200
         assert "Links in" not in answer.text and "Slowest link" not in answer.text and "MB/s" not in answer.text
     assert "speeds" not in client.get(f"/api/v1/jobs/{cluster.members[0].id}", headers=_as(MEMBER_SUB)).text
+
+
+def test_the_page_and_the_api_say_what_a_preparing_machine_does(
+    client, login_as, project, cluster, monkeypatch
+) -> None:
+    login_as(MEMBER_SUB)
+    monkeypatch.setattr("krater.compute.preparing.words", lambda session, job: "It fetches files.")
+    job = cluster.members[0]
+    assert "Nothing yet. It fetches files. The output" in client.get(f"/projects/{project.id}/compute/{job.id}").text
+    logs = f"/api/v1/jobs/{job.id}/logs"
+    assert client.get(logs, headers=_as(MEMBER_SUB)).json()["preparing"] == "It fetches files."
+    assert client.get(f"{logs}?attempt=7", headers=_as(MEMBER_SUB)).json()["preparing"] is None

@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, image_scan, sif_upload
+from krater.compute import clusters, image_scan, preparing, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -990,6 +990,7 @@ def job_page(
             "longest_runtime": provider_settings.max_runtime(db_session, job.provider),
             "image_findings": image_scan.for_page(scan) if scan is not None else None,
             "instance": instance,
+            "preparing": preparing.words(db_session, job),
             "box": box,
             "transfer_charged_cents": -(-sum(charged) // compute_jobs.MICROUSD_PER_CENT) if charged else None,
             "estimate": estimate,
