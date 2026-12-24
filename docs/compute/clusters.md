@@ -93,7 +93,8 @@ the copies that it keeps.
 **Lost.** A runner of a cluster reports every 10 seconds. A machine is lost when Krater hasn't heard it for 45 seconds
 *and* the other machines don't hear it either. While they hear it, it runs on, so a deploy of the portal loses nothing.
 Machines that are lost together are replaced together. When most of a cluster's machines go quiet, Krater or the site's
-network was away: those that it gave up meanwhile count neither as losses of the cluster nor against the machines.
+network was away: those that it gave up meanwhile count neither as losses of the cluster nor against the machines. The
+same goes for machines that left because an admin stopped compute, when it is started again before all have left.
 
 **A link that is down.** Machines that report but don't hear each other for 60 seconds start again together. If that
 happens again within an hour, the machine that most of them don't hear is replaced. A machine that has no address in a

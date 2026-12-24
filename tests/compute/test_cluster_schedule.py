@@ -19,7 +19,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.partner.client import PartnerRequestFailedError
-from krater.services import budget, queue_priority
+from krater.services import budget, compute_halt, queue_priority
 from tests.compute.test_clusters import QUEUED, RUNNING, _cluster, _job, _kinds, _running, fleet, on, partner
 
 __all__ = ["fleet", "on", "partner"]
@@ -233,6 +233,30 @@ def test_an_outage_that_ends_while_some_were_given_up_ends_no_cluster(db_session
     _outage(site, 4 + 5 / 6)
     assert sum(job.state is ComputeJobState.QUEUED for job in cluster.members) == 5
     site.run(6)
+    assert cluster.state is RUNNING, cluster.state_reason
+    assert clusters.LOST_EVENT not in _kinds(db_session, cluster)
+
+
+def test_a_stop_of_all_compute_that_is_taken_back_ends_no_cluster(
+    db_session, admin, member, project, fleet, monkeypatch
+) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 6, 0)
+    slow = site.runner(6)
+    step = slow._step
+
+    def beats() -> None:
+        row = db_session.get(ComputeInstance, slow._instance().id)
+        if row.stop_requested_at is None:
+            step()
+        else:
+            row.last_heartbeat_at = site.now  # it doesn't confirm that it saved
+
+    monkeypatch.setattr(slow, "_step", beats)
+    compute_halt.pause(db_session, admin, reason="Off.", now=site.now)
+    site.run(3)
+    assert [job.state is ComputeJobState.QUEUED for job in cluster.members] == [True] * 5 + [False]
+    compute_halt.resume(db_session, admin, reason="Back on.", now=site.now)
+    site.run(5)
     assert cluster.state is RUNNING, cluster.state_reason
     assert clusters.LOST_EVENT not in _kinds(db_session, cluster)
 

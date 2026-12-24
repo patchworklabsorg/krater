@@ -222,7 +222,7 @@ NETWORK_HOLD_REMINDER = timedelta(hours=1)
 #: `destroy_reason` of a box the member asked to start again elsewhere.
 MOVED_BY_MEMBER = "moved by member"
 #: `destroy_reason` of a machine Krater destroyed because compute was halted. Its job goes back in the queue.
-HALTED = "compute stopped"
+HALTED = interruptions.STOPPED_ALL
 #: `destroy_reason` of a machine the provider ended for good (`Phase.GONE`). Its job goes back in the queue.
 ENDED_BY_PROVIDER = interruptions.TAKEN_BACK
 #: How long before a provider takes a machine back (`Instance.ends_at`) a job saves and moves, at most.

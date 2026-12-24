@@ -34,7 +34,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies, metrics
+from krater.compute import cluster_copies, interruptions, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -79,7 +79,8 @@ MACHINE_LOST = "lost by its cluster"
 #: against neither the machine nor the cluster.
 SITE_QUIET = "its site went quiet"
 LOST_EVENT = "cluster_machine_lost"
-QUIET_EVENT = "cluster_machine_quiet"
+#: Its machine is gone, and that doesn't count as a loss (`MAX_LOSSES`).
+GONE_EVENT = "cluster_machine_gone"
 #: How long after a machine was given up it still says something about the others: a pass or two.
 JUST_GONE = timedelta(minutes=2)
 FAULT_EVENT = "cluster_links_down"
@@ -765,8 +766,9 @@ def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, w
 def _count_loss(session: Session, job: ComputeJob, why: str, *, now: datetime, instance=None) -> None:
     words = f"Machine {job.cluster_number} was lost: {why}. Krater looks for another one."
     last = instance or max(job.instances, key=lambda row: row.attempt, default=None)
-    quiet = last is not None and last.destroy_reason == SITE_QUIET
-    event(session, job, QUIET_EVENT if quiet else LOST_EVENT, words, now=now, instance=instance)
+    # An outage, or a stop of all compute that was taken back before all of them had left.
+    blameless = last is not None and last.destroy_reason in (SITE_QUIET, interruptions.STOPPED_ALL)
+    event(session, job, GONE_EVENT if blameless else LOST_EVENT, words, now=now, instance=instance)
 
 
 def _degrade(
