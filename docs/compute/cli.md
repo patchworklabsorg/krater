@@ -21,7 +21,7 @@ krater prices --gpu 4090               # what an hour costs now (--all adds mode
 krater init my-job --project <project>  # a starter job to copy: train.py and job.toml
 krater submit <project> --name train --image ghcr.io/me/train:v3 --command "python train.py" --gpu "RTX 4090" --limit 0.35 --max-runtime 240
 krater submit <project> --name train --code . --command "python train.py" --gpu "RTX 4090" --limit 0.35   # no image to build
-krater jobs <project>
+krater jobs <project> [--active] [-n N]
 krater show <job>
 krater logs <job>                      # what the command printed (the end of it)
 krater logs <job> -f                   # keep printing until the job is finished (--interval 5)
@@ -133,7 +133,7 @@ submit.
 - `--machines N` and `--command-for NUMBER COMMAND` (`machines` and a table `[command-for]` in a job file) queue one job
   on several machines ([clusters.md](clusters.md)). A sweep's variables go in front of every machine's command. A Krater
   from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
-  `krater logs` and `krater download` take `--machine N`; `krater show` lists the machines. The API reports such a job as
+  `krater logs` and `krater download` take `--machine N` (`krater logs --machine all` shows the end of each); `krater show` lists the machines. The API reports such a job as
   finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test

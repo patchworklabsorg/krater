@@ -33,7 +33,7 @@ from krater.models import (
     PartnerName,
     Project,
 )
-from krater.partner.agent import polling
+from krater.partner.agent import AGENT_FRESH, polling
 from krater.partner.machine_tokens import fingerprint
 from krater.services import audit
 from krater.services.actor import Actor
@@ -284,6 +284,23 @@ def use_of(session: Session, machine_id: uuid.UUID, *, now: datetime) -> Machine
         fresh=fresh(machine, now),
         rows=machine_use.history(session, machine, since=now - timedelta(hours=USE_HOURS)),
     )
+
+
+def kept_from_clusters(session: Session, job: ComputeJob, *, now: datetime) -> int:
+    """How many machines that `job`'s cluster could use, and that are there, get no cluster work until an admin says so
+    (`PartnerMachine.cluster_benched_at`): a cluster that waits may wait for them."""
+    fits = [
+        PartnerMachine.cluster_benched_at.is_not(None),
+        PartnerMachine.trusted,
+        PartnerMachine.available,
+        PartnerMachine.last_seen_at >= now - AGENT_FRESH,
+        PartnerMachine.num_gpus >= job.num_gpus,
+    ]
+    if job.gpu_names:
+        fits.append(PartnerMachine.gpu_name.in_(job.gpu_names))
+    if job.min_gpu_ram_gb is not None:
+        fits.append(PartnerMachine.gpu_ram_mb >= job.min_gpu_ram_gb * 1000)
+    return session.scalar(sa.select(sa.func.count()).select_from(PartnerMachine).where(*fits)) or 0
 
 
 def clear_for_clusters(

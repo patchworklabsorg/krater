@@ -329,6 +329,40 @@ def test_an_admin_sets_what_krater_may_do_for_clusters(client: TestClient, login
     assert refused.status_code == 422
 
 
+def test_a_waiting_clusters_page_tells_admins_of_machines_that_get_no_clusters(
+    client: TestClient, login_as, project, cluster, db_session
+) -> None:
+    def _machine(key: str, **changes) -> None:
+        now = datetime.now(UTC)
+        has = {"gpu_name": "RTX 3090", "num_gpus": 2, "token_sha256": key * 8, "cluster_benched_at": now, **changes}
+        seen = {"first_seen_at": now, "last_seen_at": now, **{k: has.pop(k) for k in ("last_seen_at",) if k in has}}
+        db_session.add(PartnerMachine(site_code="PTN-1234", machine_key=key, **seen, **has))
+        db_session.flush()
+
+    for job in cluster.members:
+        job.gpu_names, job.num_gpus, job.min_gpu_ram_gb = ["RTX 3090"], 2, None
+    cluster.state = ComputeClusterState.QUEUED
+    _machine("m-fine", cluster_benched_at=None)
+    _machine("m-small", num_gpus=1)
+    _machine("m-other", gpu_name="RTX 4090")
+    _machine("m-gone", last_seen_at=datetime.now(UTC) - timedelta(hours=1))
+    _machine("m-away", available=False)
+    _machine("m-new", token_sha256=None)
+    where = f"/projects/{project.id}/compute/{cluster.members[0].id}"
+    login_as(ADMIN_SUB)
+    assert "kept-from-clusters" not in client.get(where).text
+    _machine("m-1")
+    assert "One machine that fits is there but gets no such jobs" in client.get(where).text
+    _machine("m-2")
+    assert "2 machines that fit are there but get no such jobs" in client.get(where).text
+    login_as(MEMBER_SUB)
+    assert "kept-from-clusters" not in client.get(where).text
+    cluster.state = ComputeClusterState.RUNNING
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    assert "kept-from-clusters" not in client.get(where).text
+
+
 def test_an_admin_lets_clusters_use_a_machine_again(client: TestClient, login_as, off, db_session) -> None:
     machine = PartnerMachine(
         site_code="PTN-1234",

@@ -7,6 +7,8 @@ ever updates or deletes a ledger row.
 
 from __future__ import annotations
 
+import uuid
+
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -43,6 +45,24 @@ def latest_spend_cents(session: Session, project: Project) -> int:
         .limit(1)
     )
     return int(latest or 0)
+
+
+def ceilings_and_spends(session: Session, project_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
+    """`ceiling_cents` and `latest_spend_cents` of many projects, in one query."""
+    ceiling = (
+        sa.select(sa.func.coalesce(sa.func.sum(BudgetEntry.amount_cents), 0))
+        .where(BudgetEntry.project_id == Project.id)
+        .scalar_subquery()
+    )
+    spend = (
+        sa.select(SpendSnapshot.estimated_spend_cents)
+        .where(SpendSnapshot.project_id == Project.id)
+        .order_by(SpendSnapshot.taken_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    rows = session.execute(sa.select(Project.id, ceiling, spend).where(Project.id.in_(project_ids)))
+    return {project_id: (int(total), int(spent or 0)) for project_id, total, spent in rows}
 
 
 def remaining_cents(session: Session, project: Project) -> int:

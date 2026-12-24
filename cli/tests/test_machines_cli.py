@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
-from test_cli import JOB, SUBMIT, Fake, _login
+from test_cli import JOB, PROJECT, SUBMIT, Fake, _login
 
-from krater_cli.api import KraterError
+from krater_cli.api import Krater, KraterError
 from krater_cli.main import _job_price, run
 
 MEMBERS = [
@@ -105,6 +107,52 @@ def test_logs_of_one_machine(http, fake) -> None:
     assert any(r.url.path.endswith(f"/jobs/{MEMBERS[1]['id']}/logs") for r in fake.requests)
     with pytest.raises(KraterError, match="there is no machine 3"):
         run(["logs", JOB, "--machine", "3"], http=http, say=lambda _: None)
+
+
+def test_logs_of_all_machines(http, fake, monkeypatch) -> None:
+    _login(http, [])
+    fake.details[JOB]["cluster"] = {"number": 1, "restarts": 0, "members": MEMBERS}
+    texts = {MEMBERS[0]["id"]: "step 1\nstep 2\n", MEMBERS[1]["id"]: ""}
+    asked: list[str] = []
+    answer = Krater.get
+
+    def _get(self, path: str):
+        if "/logs" not in path:
+            return answer(self, path)
+        asked.append(path)
+        log = {"text": texts[path.split("/")[2]], "attempt": 1, "size_bytes": 14, "truncated": False}
+        return {**log, "preparing": "It gets its image."}
+
+    monkeypatch.setattr(Krater, "get", _get)
+    lines: list[str] = []
+    assert run(["logs", JOB, "--machine", "all"], http=http, say=lines.append) == 0
+    assert lines == ["[1] step 1", "[1] step 2", "[2] No output yet. It gets its image."]
+    assert all(path.endswith("?bytes=4096") for path in asked)
+    lines.clear()
+    assert run(["--json", "logs", JOB, "--machine", "all"], http=http, say=lines.append) == 0
+    assert [log["machine"] for log in json.loads(lines[0])["machines"]] == [1, 2]
+    assert run(["logs", JOB, "--machine", "all", "-f"], http=http, say=lines.append) == 2
+
+
+def test_the_list_of_jobs_can_be_shorter(http, fake, monkeypatch) -> None:
+    _login(http, [])
+    states = ["queued", "succeeded", "running", "failed"]
+    row = {"kind": "job", "spend_cents": 0, "target_usd_per_hour": "0.1", "max_usd_per_hour": "0.1"}
+    listed = [{**row, "id": f"{n}" * 36, "name": f"job-{n}", "state": state} for n, state in enumerate(states)]
+    answer = Krater.get
+    monkeypatch.setattr(
+        Krater, "get", lambda self, path: {"jobs": listed} if path.endswith("/jobs") else answer(self, path)
+    )
+
+    def _names(*args: str) -> list[str]:
+        lines: list[str] = []
+        assert run(["jobs", PROJECT, *args], http=http, say=lines.append) == 0
+        return [line.split()[-1] for line in lines if "job-" in line]
+
+    assert _names() == ["job-0", "job-1", "job-2", "job-3"]
+    assert _names("--active") == ["job-0", "job-2"]
+    assert _names("-n", "3") == ["job-0", "job-1", "job-2"]
+    assert _names("--active", "-n", "1") == ["job-0"]
 
 
 def test_a_job_on_one_machine_has_only_machine_1(http, fake) -> None:

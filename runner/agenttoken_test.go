@@ -151,7 +151,7 @@ func TestAMachineThatSomebodyElseHasTakenGetsNothing(t *testing.T) {
 	a := newAgent(t, k, h)
 	k.own[a.machines[0].ID] = sha("another agent's")
 	k.answer.Jobs = []assignment{k.job(job1, 0)}
-	if wait := a.poll(context.Background(), a.machines[0]); wait != pollRefused || len(a.held(nil)) != 0 {
+	if wait := a.poll(context.Background(), a.machines[0]); wait < pollEvery || len(a.held(nil)) != 0 {
 		t.Errorf("the next poll in %s", wait)
 	}
 	if !strings.Contains(said.String(), "WITH ANOTHER TOKEN") {

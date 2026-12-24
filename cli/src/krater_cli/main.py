@@ -54,6 +54,8 @@ FINISHED_PROJECTS = frozenset({"withdrawn", "completed"})
 RENTAL_WORDS = {"bid": "interruptible", "ondemand": "on demand"}
 #: How long `wait --timeout` gives up with: GNU timeout(1)'s code, so it can't be mistaken for the job's own failure.
 TIMED_OUT = 124
+#: `logs --machine all`: machines count from 1.
+ALL_MACHINES = 0
 INTERRUPTED = 130
 
 
@@ -281,6 +283,10 @@ def _parser() -> argparse.ArgumentParser:
 
     project_help = "its id, the first characters of it, or part of its title"
     jobs = commands.add_parser("jobs", help="a project's jobs and boxes, newest first")
+    jobs.add_argument(
+        "--active", action="store_true", help="only those that wait, run or are stopped, not the finished"
+    )
+    jobs.add_argument("-n", "--limit", type=_positive, metavar="N", help="only the newest N")
     jobs.add_argument("project", help=project_help)
 
     submit = commands.add_parser("submit", help="queue a job or a box (or a sweep of jobs)")
@@ -383,9 +389,13 @@ def _parser() -> argparse.ArgumentParser:
     machine_help = "of a job on several machines, the one with this number (default 1)"
     logs = commands.add_parser("logs", help="what a job's command printed (the end of it)")
     logs.add_argument("job", help=job_help)
-    logs.add_argument("--machine", type=int, metavar="N", help=machine_help)
+    logs.add_argument("--machine", type=_number_or_all, metavar="N", help=f"{machine_help}, or all: each one's end")
     logs.add_argument("--attempt", type=int, help="an earlier attempt's output (default: the latest)")
-    logs.add_argument("--bytes", type=int, default=65536, help="how much of the end to show (at most 1 MB)")
+    logs.add_argument(
+        "--bytes",
+        type=int,
+        help="how much of the end to show (default 65536, or 4096 of each with --machine all; at most 1 MB)",
+    )
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new output until the job is finished")
     logs.add_argument("--raw", action="store_true", help="print the output as it is, control characters included")
     logs.add_argument("--interval", type=_positive, default=5, help="seconds between checks with --follow (default 5)")
@@ -691,6 +701,10 @@ def _connect(command: list[str]) -> int:
     return 0  # not reached: execvp replaced this process
 
 
+def _number_or_all(text: str) -> int:
+    return ALL_MACHINES if text == "all" else int(text)
+
+
 def _of_machine(krater: Krater, job_id: str, number: int | None) -> str:
     """The id that has the log and files of one machine of a job on several."""
     if number is None:
@@ -703,6 +717,31 @@ def _of_machine(krater: Krater, job_id: str, number: int | None) -> str:
         has = f"machines 1 to {len(members)}" if members else "one machine"
         raise KraterError(f"The job has {has}: there is no machine {number}.", status=2)
     return found
+
+
+def _logs_of_all(krater: Krater, args: argparse.Namespace, out: Callable[..., None], say: Callable[[str], None]) -> int:
+    """`logs --machine all`: the end of each machine's output, one after another, each line with its number."""
+    if args.follow or args.attempt is not None:
+        say("--machine all shows the end of each machine's latest output; leave out --follow and --attempt.")
+        return 2
+    job_id = resolve.resolve_job(krater, args.job)
+    members = (krater.get(f"/jobs/{job_id}").get("cluster") or {}).get("members", [])
+    logs = [
+        {"machine": row["number"], **krater.get(f"/jobs/{row['id']}/logs?bytes={args.bytes}")}
+        for row in members or [{"number": 1, "id": job_id}]
+    ]
+
+    def render() -> None:
+        width = len(str(logs[-1]["machine"]))
+        for log in logs:
+            text = log["text"].rstrip("\n")
+            if not text:
+                text = " ".join(["No output yet.", log.get("preparing") or ""]).rstrip()
+            for line in (text if args.raw else follow.clean(text)).split("\n"):
+                say(f"[{log['machine']:>{width}}] {line}")
+
+    out({"machines": logs}, render)
+    return 0
 
 
 def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str], None]) -> None:
@@ -1333,6 +1372,10 @@ def run(
         out(data, render_projects)
     elif args.command == "jobs":
         data = krater.get(f"/projects/{resolve.resolve_project(krater, args.project)}/jobs")
+        if args.active:
+            data["jobs"] = [j for j in data["jobs"] if j["state"] not in follow.FINISHED_STATES]
+        if args.limit is not None:
+            data["jobs"] = data["jobs"][: int(args.limit)]
         rows = [["ID", "KIND", "STATE", "PRICE", "SPENT", "NAME"]] + [
             [
                 short(j["id"]),
@@ -1344,7 +1387,10 @@ def run(
             ]
             for j in data["jobs"]
         ]
-        out(data, lambda: _table(rows, say) if data["jobs"] else say("No jobs yet."))
+        out(
+            data,
+            lambda: _table(rows, say) if data["jobs"] else say("No active jobs." if args.active else "No jobs yet."),
+        )
     elif args.command == "submit":
         code_given = args.code
         try:
@@ -1524,6 +1570,10 @@ def run(
 
         out(job, render)
     elif args.command == "logs":
+        if args.bytes is None:
+            args.bytes = 4096 if args.machine == ALL_MACHINES else 65536
+        if args.machine == ALL_MACHINES:
+            return _logs_of_all(krater, args, out, say)
         job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
         if args.follow:
             if args.attempt is not None or args.json:

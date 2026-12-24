@@ -2472,6 +2472,11 @@ class Scheduler:
         last = self.session.execute(stmt).first()
         return last is not None and last.destroy_reason == UNAVAILABLE and last.created_at == self.now
 
+    def ask_weave(self, project: Project) -> None:
+        """Ask now what `may_start` needs to know of Weave, before the caller locks a row that others wait for."""
+        if project.status in LAUNCHABLE_STATUSES and project.funding_hold is None:
+            self._held_for_verification(project)
+
     def _held_for_verification(self, project: Project) -> str | None:
         """Why `project`'s queued jobs can't rent yet, or `None` once Weave has cleared every team member
         (`krater.services.clearance`). Asked fresh once per project per pass, before any search: a held job spends

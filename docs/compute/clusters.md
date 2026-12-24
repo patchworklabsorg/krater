@@ -95,6 +95,9 @@ the copies that it keeps.
 Machines that are lost together are replaced together. When most of a cluster's machines go quiet, Krater or the site's
 network was away: those that it gave up meanwhile count neither as losses of the cluster nor against the machines. The
 same goes for machines that left because an admin stopped compute, when it is started again before all have left.
+While the machines wait for each other to start again, no links are up and none can say that it still hears another.
+Then a machine is lost when it stays silent for 45 seconds more after Krater first saw it silent for 45, with most of
+the others there both times.
 
 **A link that is down.** Machines that report but don't hear each other for 60 seconds start again together. If that
 happens again within an hour, the machine that most of them don't hear is replaced. A machine that has no address in a

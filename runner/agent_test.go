@@ -647,7 +647,7 @@ func TestAnAnswerThatIsNoAnswerStartsAndStopsNothing(t *testing.T) {
 		stopBy string
 		wait   time.Duration
 	}{
-		{403, nil, "", good, pollRefused},
+		{403, nil, "", good, pollEvery},
 		{422, nil, "", good, pollRefused},
 		{429, map[string]string{"Retry-After": "77"}, "", good, 77 * time.Second},
 		{429, nil, "", good, 5 * time.Second},
@@ -669,6 +669,24 @@ func TestAnAnswerThatIsNoAnswerStartsAndStopsNothing(t *testing.T) {
 	if h.process(job1).stopped || len(a.held(nil)) != 1 || !a.machines[0].over.Equal(before) {
 		t.Error("it did something all the same")
 	}
+}
+
+func TestARefusedMachineAsksSoonAtFirstAndThenSeldom(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	refused := func(want ...time.Duration) {
+		t.Helper()
+		k.set(func() { k.status = 403 })
+		for i, w := range want {
+			if wait := a.poll(context.Background(), a.machines[0]); wait != w {
+				t.Errorf("refusal %d: the next poll in %s, not %s", i+1, wait, w)
+			}
+		}
+	}
+	refused(30*time.Second, time.Minute, 2*time.Minute, 4*time.Minute, pollRefused, pollRefused)
+	k.set(func() { k.status = 200 })
+	a.pollAll()
+	refused(30 * time.Second) // it was let in since
 }
 
 func TestAnAssignmentThatIsWrongIsGivenBack(t *testing.T) {

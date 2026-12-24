@@ -21,6 +21,7 @@
   </div>
 </div>
 
+<div {% if is_live %}data-live="20"{% else %}data-live-over{% endif %}><div class="stack">
 <section aria-labelledby="jobs">
   <div class="section-head">
     <h2 id="jobs">Jobs and boxes</h2>
@@ -64,6 +65,7 @@
     </div>
   {% endif %}
 </section>
+</div></div>
 
 <section class="card" id="inputs">
   <div class="card-head">
@@ -159,3 +161,5 @@
   {% endif %}
 </section>
 {% endblock %}
+
+{% block scripts %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
