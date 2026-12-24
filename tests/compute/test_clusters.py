@@ -19,6 +19,7 @@ from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
     ComputeClusterState,
+    ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
     ComputeInstanceState,
@@ -420,7 +421,7 @@ def test_a_cluster_in_the_queue_waits_while_an_admin_doesnt_allow_it(
     site = fleet(3)
     cluster = _cluster(db_session, member, project, 3)
     for job in cluster.members:
-        job.max_wait_minutes = 5
+        job.max_wait_minutes, job.on_max_wait = 5, ComputeEscalation.CANCEL
     if why == "access":
         provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="No more.")
     else:
@@ -551,6 +552,16 @@ def test_a_heartbeat_that_would_wait_for_the_cluster_answers_without_it(db_sessi
         held.setattr(clusters, "lock_if_free", lambda session, cluster_id: None)
         site.run(2)
         assert cluster.state is RUNNING and cluster.copy_step is None
+
+    said: list[str] = []
+
+    @sa.event.listens_for(db_session.connection(), "before_cursor_execute")
+    def _note(conn, cursor, statement, *args) -> None:
+        said.append(statement)
+
+    assert clusters.lock_if_free(db_session, cluster.id) is cluster
+    assert "FOR UPDATE SKIP LOCKED" in said[-1]
+    sa.event.remove(db_session.connection(), "before_cursor_execute", _note)
     site.run(2)
     assert clusters.protection(db_session, cluster)["step"] == 100
 
