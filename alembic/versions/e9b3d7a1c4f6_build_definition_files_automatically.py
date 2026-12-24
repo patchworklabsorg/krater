@@ -21,7 +21,7 @@ down_revision: str | Sequence[str] | None = "d4f8b2c6e1a9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-WANTED_BY = op.f("fk_definition_files_build_wanted_by_id_users")
+WANTED_BY = "fk_definition_files_build_wanted_by_id_users"
 
 
 def upgrade() -> None:
@@ -30,7 +30,7 @@ def upgrade() -> None:
     op.add_column("definition_files", sa.Column("build_wanted_by_id", sa.UUID(), nullable=True))
     op.add_column("definition_files", sa.Column("build_wait", sa.Text(), nullable=True))
     op.add_column("definition_files", sa.Column("build_checked_at", sa.DateTime(timezone=True), nullable=True))
-    op.create_foreign_key(WANTED_BY, "definition_files", "users", ["build_wanted_by_id"], ["id"])
+    op.create_foreign_key(op.f(WANTED_BY), "definition_files", "users", ["build_wanted_by_id"], ["id"])
     op.add_column("definition_builds", sa.Column("auto", sa.Boolean(), server_default=sa.false(), nullable=False))
     op.add_column("definition_builds", sa.Column("attempt", sa.Integer(), server_default="1", nullable=False))
     op.add_column("definition_builds", sa.Column("stage", sa.String(length=32), nullable=True))
@@ -62,6 +62,6 @@ def downgrade() -> None:
         *("attempt", "auto"),
     ):
         op.drop_column("definition_builds", name)
-    op.drop_constraint(WANTED_BY, "definition_files", type_="foreignkey")
+    op.drop_constraint(op.f(WANTED_BY), "definition_files", type_="foreignkey")
     for name in ("build_checked_at", "build_wait", "build_wanted_by_id", "build_wanted_at"):
         op.drop_column("definition_files", name)
