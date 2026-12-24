@@ -72,6 +72,7 @@ class ProviderSettings:
     cluster_holds_machines: bool = True
     cluster_stops_to_replace: bool = True
     cluster_stops_to_start: bool = False
+    cluster_wait_is_free: bool = False
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -104,6 +105,7 @@ def get(session: Session, provider: str) -> ProviderSettings:
         cluster_holds_machines=row.cluster_holds_machines,
         cluster_stops_to_replace=row.cluster_stops_to_replace,
         cluster_stops_to_start=row.cluster_stops_to_start,
+        cluster_wait_is_free=row.cluster_wait_is_free,
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -216,6 +218,7 @@ def update(
     cluster_holds_machines=UNCHANGED,
     cluster_stops_to_replace=UNCHANGED,
     cluster_stops_to_start=UNCHANGED,
+    cluster_wait_is_free=UNCHANGED,
 ) -> None:
     """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
     project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
@@ -262,6 +265,7 @@ def update(
         "cluster_holds_machines": cluster_holds_machines,
         "cluster_stops_to_replace": cluster_stops_to_replace,
         "cluster_stops_to_start": cluster_stops_to_start,
+        "cluster_wait_is_free": cluster_wait_is_free,
     }
     for name, value in own.items():
         if value is not UNCHANGED:
@@ -367,6 +371,21 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
     session.flush()
 
 
+def lets_cluster(session: Session, project: Project, info: providers.ProviderInfo, machines: int) -> str | None:
+    """Why a cluster of `project` may not start on `info` now, for its page, or None. An admin may have changed the
+    settings since it was queued."""
+    most = max_cluster_machines(session, info.name)
+    if most is None:
+        return "Waiting: an admin turned off jobs on several machines. It can start once they are on again."
+    if machines > most:
+        return f"Waiting: an admin now allows a job {most} machines at most, and this one needs {machines}."
+    allowed = allowed_for(session, project)
+    if not project.admin_test and (info.opt_in if allowed is None else info.name not in allowed):
+        title = info.title_for(session, project)
+        return f"Waiting: the project may not use {title} any more. It can start once an admin allows it again."
+    return None
+
+
 @dataclass(frozen=True)
 class Choice:
     """An enabled provider, and why `project` may not use it (`None`: it may)."""
@@ -467,6 +486,7 @@ __all__ = [
     "update",
     "machine_price",
     "machine_rate",
+    "lets_cluster",
     "max_cluster_machines",
     "max_runtime",
     "runtime_text",

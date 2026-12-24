@@ -147,7 +147,7 @@
     Each provider's own stop switch, the multiplier its prices count at against project budgets, and its own data
     transfer price cap. At 0.2× a machine the provider charges $1.00/h for costs a budget $0.20/h: for credits Krater
     got free. New rentals use these; a running machine keeps the multiplier it was rented at. The organization's
-    spending caps and the credit reserve count the provider's own prices.
+    spending caps and the credit reserve count the provider's own prices, and nothing for a provider that bills nothing.
   </p>
   {% for row in provider_rows %}
     <div class="provider-settings" id="provider-{{ row.name }}">
@@ -226,6 +226,7 @@
               <label><input type="checkbox" name="cluster_holds_machines" {% if row.cluster_holds_machines %}checked{% endif %}> Keep machines free for it as they finish, when it is next in line. Short jobs still run on them.</label>
               <label><input type="checkbox" name="cluster_stops_to_replace" {% if row.cluster_stops_to_replace %}checked{% endif %}> Stop smaller jobs to replace a machine that it lost</label>
               <label><input type="checkbox" name="cluster_stops_to_start" {% if row.cluster_stops_to_start %}checked{% endif %}> Stop smaller jobs so that it can start</label>
+              <label><input type="checkbox" name="cluster_wait_is_free" {% if row.cluster_wait_is_free %}checked{% endif %}> Stop its runtime and its cost while it waits to replace a machine that it lost</label>
             </div>
             <p class="field-hint">Krater never stops a job with a higher priority. A stopped job saves its checkpoint first, then is next in line for a machine.</p>
           </div>

@@ -4,6 +4,7 @@
 - A cluster starts on all its machines at once, in one site, or not at all.
 - **Kept free.** When it can't start yet, the machines that come free first are held for it. What runs on them runs to
   its end. A short job may still use a held machine (`may_use_held`), if it is sure to end before the cluster can start.
+  A cluster that lost several machines waits for as many others, and keeps those that there are meanwhile.
 - **Making room.** Jobs are stopped only when that gives the cluster all it needs, never one with a higher priority
   than the cluster's, and never a machine of another cluster. Those that lose the least work go first.
 """
@@ -63,13 +64,15 @@ class Need:
     stop_after: timedelta = timedelta(0)
     #: Jobs that were stopped too often lately.
     spare: frozenset[uuid.UUID] = frozenset()
+    #: With fewer machines than it needs, keep those that there are. Else none is held until there are enough.
+    keep_some: bool = False
 
 
 @dataclass(frozen=True)
 class Placement:
     #: Start on these now: as many as it needs, or none.
     start: tuple[str, ...] = ()
-    #: Keep these free for it: also as many as it needs, or none.
+    #: Keep these free for it: also as many as it needs, or none (fewer with `Need.keep_some`).
     hold: tuple[str, ...] = ()
     #: Stop these jobs, whose machines are among those held.
     stop: tuple[uuid.UUID, ...] = ()
@@ -100,7 +103,8 @@ def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
         chosen = tuple(free[: need.machines])
         return Placement(start=chosen, starts_by=now, possible=len(machines), ready=len(free))
     if len(machines) < need.machines:
-        return Placement(possible=len(machines), ready=len(free))
+        kept = tuple(sorted(machine.id for machine in machines)) if need.keep_some else ()
+        return Placement(hold=kept, possible=len(machines), ready=len(free))
 
     def frees_by(machine: Machine) -> datetime:
         if machine.free:

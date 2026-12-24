@@ -119,7 +119,7 @@ def month_start(now: datetime) -> datetime:
 
 def _totals_at(session: Session, at: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
     """Each project's cumulative spend as of `at` (its latest snapshot then), or now for `None`. `listed`: at the
-    providers' own prices, before any price multiplier."""
+    providers' own prices, before any price multiplier, and without the providers that bill nothing."""
     spent = (
         sa.func.coalesce(SpendSnapshot.list_spend_cents, SpendSnapshot.estimated_spend_cents)
         if listed
@@ -138,7 +138,7 @@ def _totals_at(session: Session, at: datetime | None, *, listed: bool = False) -
 def spend_since(session: Session, since: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
     """Each project's spend since `since` (all time for `None`), in cents: its total now less its total then. A
     project whose total fell (the reconciliation lowered it to Vast's charges) counts as 0, never less. `listed`: at
-    the providers' own prices, which the organization's caps count since they guard real money."""
+    the providers' own prices, without those that bill nothing: the organization's caps guard real money."""
     now_totals = _totals_at(session, None, listed=listed)
     if since is None:
         return now_totals

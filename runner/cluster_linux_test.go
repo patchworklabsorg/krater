@@ -698,7 +698,9 @@ ls -d /krater/* | tr '\n' ' '; sleep 100`
 			t.Errorf("machine %d's job sees the folder for copies", i+1)
 		}
 	}
-	if !strings.Contains(jobs[1].log(), "got step 7: 200 MB") {
+	// Both runners are in this process, which has one log: the line may be in either job's. The sums above say that
+	// the second machine, whose step was deleted, has the same bytes again.
+	if !strings.Contains(jobs[0].log()+jobs[1].log(), "got step 7: 200 MB") {
 		t.Error("the second machine didn't get its step from the first")
 	}
 }
