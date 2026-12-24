@@ -31,12 +31,19 @@
     return params;
   }
 
+  // fetch, with words of our own for no answer at all: the browser's are "Failed to fetch" or the like.
+  function send(url, options, noAnswer) {
+    return fetch(url, options).catch(function () {
+      throw new Error(noAnswer + " Check your connection and try again.");
+    });
+  }
+
   function postForm(url, fields) {
-    return fetch(url, {
+    return send(url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: formBody(fields),
-    }).then(function (response) {
+    }, "Krater didn't answer.").then(function (response) {
       return response
         .json()
         .catch(function () {
@@ -56,9 +63,10 @@
     });
     // The file field must come last: S3 (and S3-compatible servers) ignore POST fields after it.
     form.append("file", file);
-    return fetch(presigned.url, { method: "POST", body: form }).then(function (response) {
-      if (!response.ok && response.status !== 204) {
-        throw new Error("Upload to storage failed (" + response.status + ").");
+    var sent = send(presigned.url, { method: "POST", body: form }, "The image didn't reach Krater's storage.");
+    return sent.then(function (response) {
+      if (!response.ok) {
+        throw new Error("Krater's storage refused the image (" + response.status + "). Try again.");
       }
     });
   }

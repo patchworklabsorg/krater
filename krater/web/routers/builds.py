@@ -37,7 +37,7 @@ Db = Annotated[Session, Depends(get_session)]
 async def _body(request: Request) -> dict[str, Any]:
     try:
         data = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):  # the second for one that is too deep
         data = None
     return data if isinstance(data, dict) else {}
 

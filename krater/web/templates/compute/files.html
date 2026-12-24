@@ -116,13 +116,13 @@
 
   <section class="card" id="inputs">
     <div class="card-head"><h2>Inputs</h2></div>
-    <p>{{ "{:,}".format(files.inputs.files) }} files, {{ files.inputs.bytes | filesize }}.
+    <p>{{ "{:,}".format(files.inputs.files) }} {{ "file" if files.inputs.files == 1 else "files" }}, {{ files.inputs.bytes | filesize }}.
       <a href="/projects/{{ project.id }}/compute#inputs">See them</a>.</p>
     {% if files.images.files %}
-      <p class="muted">Also {{ files.images.files }} images for its jobs, with those the team uploaded ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
+      <p class="muted">Also {{ files.images.files }} {{ "image" if files.images.files == 1 else "images" }} for its jobs, with those the team uploaded ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
     {% endif %}
     {% if files.other.files %}
-      <p class="muted">Also {{ "{:,}".format(files.other.files) }} other files ({{ files.other.bytes | filesize }}):
+      <p class="muted">Also {{ "{:,}".format(files.other.files) }} other {{ "file" if files.other.files == 1 else "files" }} ({{ files.other.bytes | filesize }}):
         not part of any workspace or job above (an unfinished upload, say). They go with the project's files.</p>
     {% endif %}
   </section>
