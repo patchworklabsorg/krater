@@ -38,6 +38,7 @@ type fakeCluster struct {
 	fetch    []map[string]any
 	copies   map[int]map[string]any // each machine's order
 	keep     []int64
+	stored   *int64           // the newest step that all have in storage
 	failed   []map[string]any // what the machines couldn't fetch
 	ports    map[int]string   // where each one's runner listens now
 	address  string           // what a machine's number is put after for its own; blank: 10.0.0.
@@ -88,7 +89,7 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 			var answer map[string]any
 			_ = json.Unmarshal(rec.Body.Bytes(), &answer)
 			answer["cluster"] = map[string]any{"number": number, "machines": c.machines, "round": c.round, "state": state,
-				"fetches": c.fetches, "copy": c.copies[number], "keep": c.keep}
+				"fetches": c.fetches, "copy": c.copies[number], "keep": append([]int64{}, c.keep...), "stored": c.stored}
 			if said, ok := body["cluster"].(map[string]any); ok {
 				c.beats[number] = append(c.beats[number], said)
 			}
@@ -601,7 +602,7 @@ func TestAStepOfARunThatWasGivenUpNoLongerCounts(t *testing.T) {
 			m.f.objects["checkpoints/"+name] = []byte("x")
 		}
 	}
-	const command = `ls $DIR/step-7 $DIR/step-8 | grep DONE >> $DIR/seen; echo new > $DIR/step-8/DONE; echo >> $DIR/runs
+	const command = `ls $DIR/step-7 $DIR/step-8 2>&1 | grep DONE >> $DIR/seen; mkdir $DIR/step-8; echo new > $DIR/step-8/DONE; echo >> $DIR/runs
 [ "$KRATER_RESUMED" = 1 ] || sleep 60`
 	one, two := c.start(t, 1, command, stored), c.start(t, 2, command, stored)
 	eventually(t, "both run", func() bool {
@@ -910,7 +911,7 @@ func TestADeeperDoneNeitherFinishesAStepNorIsLeftOut(t *testing.T) {
 	if _, err := s.Push(context.Background()); err == nil {
 		t.Error("the refused upload isn't reported")
 	}
-	if len(f.deleted) != 0 {
-		t.Errorf("step 200 isn't stored as it is, and %v went", f.deleted)
+	if !slices.Equal(f.deleted, []string{"step-200/DONE"}) {
+		t.Errorf("step 200 isn't stored as it is, so only its own DONE goes, not %v", f.deleted)
 	}
 }

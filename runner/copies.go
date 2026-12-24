@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // copyStore is a cluster's folder on this machine (docs/compute/clusters.md "Copies on another machine"): copies of other
@@ -198,6 +199,10 @@ func (c *copyStore) Rewind(from *int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dropWhere(func(_ int, step int64) bool { return from == nil || step > *from })
+	// Until Krater names the steps to keep in the new round, this is the one that all of them need.
+	if c.keep = nil; from != nil {
+		c.keep = []int64{*from}
+	}
 }
 
 func (c *copyStore) used() (total int64) {
@@ -296,7 +301,7 @@ func (c *copyStore) Put(number int, step int64, name string, from io.Reader) err
 	}
 	// On the disk before the list says that it is there: this copy is for when power fails too.
 	if err = errors.Join(err, f.Sync(), f.Close()); err == nil {
-		err = c.files.Rename(tmp, path)
+		err = errors.Join(c.files.Chtimes(tmp, time.Unix(0, want.Time)), c.files.Rename(tmp, path))
 	}
 	if err != nil {
 		_ = c.files.Remove(tmp)
@@ -443,6 +448,12 @@ func (c *copyStore) GiveBack(number int, step int64, job *jailTree, checkpoints 
 	if err != nil {
 		return err
 	}
+	if err := c.check(number, step, round); err != nil {
+		if gone := c.drop(number, step); gone != nil {
+			journalf("a copy of a checkpoint can't be removed: %v", oneLine(gone))
+		}
+		return err
+	}
 	if err := removeIn(job.root, filepath.Join(inside, stepName(step))); err != nil {
 		return err
 	}
@@ -450,6 +461,32 @@ func (c *copyStore) GiveBack(number int, step int64, job *jailTree, checkpoints 
 		return err
 	}
 	return c.drop(number, step)
+}
+
+// check says if the files of a whole copy are still what its list says. KeepOwn only moves them, and what the job wrote
+// last may not have been on the disk yet when power failed.
+func (c *copyStore) check(number int, step int64, round int) error {
+	list, err := c.readList(number, step, round)
+	if err != nil {
+		return err
+	}
+	files, err := stepFiles(c.files, c.path(strconv.Itoa(number), stepName(step)))
+	if err != nil {
+		return err
+	}
+	sizes := map[string]int64{}
+	for _, f := range files {
+		sizes[f.Name] = f.Size
+	}
+	for _, f := range list {
+		if size, ok := sizes[f.Name]; !ok || size != f.Size {
+			return errors.New("a file of the copy isn't whole")
+		}
+	}
+	if len(files) != len(list) {
+		return errors.New("the copy has files that aren't in its list")
+	}
+	return nil
 }
 
 // sortedSteps are the newest `most` of them, in order.

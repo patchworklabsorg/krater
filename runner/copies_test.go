@@ -383,13 +383,13 @@ func TestStoredStepsStayInStorageUntilTheyAreNeeded(t *testing.T) {
 	c := newFakeCluster(2)
 	c.fetches = true
 	step := int64(20)
-	c.resume, c.fetch = &step, []map[string]any{{"machine": 1, "step": 20, "from": 0}}
+	c.resume, c.fetch, c.stored = &step, []map[string]any{{"machine": 1, "step": 20, "from": 0}}, &step
 	stored := func(m *memberRun) {
 		m.f.objects = map[string][]byte{"checkpoints/step-10/w": []byte("old"), "checkpoints/step-10/DONE": {},
 			"checkpoints/step-20/w": []byte("new"), "checkpoints/step-20/DONE": {}, "checkpoints/notes": []byte("n")}
 		m.f.resumed = true
 	}
-	one := c.start(t, 1, `ls $DIR > $DIR/../outputs/seen; mkdir $DIR/step-30; echo 30 > $DIR/step-30/w; touch $DIR/step-30/DONE; rm -r $DIR/step-20`, stored)
+	one := c.start(t, 1, `ls $DIR > $DIR/../outputs/seen; mkdir $DIR/step-30; echo 30 > $DIR/step-30/w; touch $DIR/step-30/DONE; rm -r $DIR/step-20; sleep 2`, stored)
 	two := c.start(t, 2, "true", nil)
 	one.wait(t)
 	two.wait(t)
@@ -399,13 +399,17 @@ func TestStoredStepsStayInStorageUntilTheyAreNeeded(t *testing.T) {
 	if got := fmt.Sprint(c.joined[1]["stored"], c.joined[1]["steps"]); got != "[10 20] []" {
 		t.Errorf("Krater heard %s", got)
 	}
-	// Steps that this machine never had here leave storage as well, once a newer one is there.
+	// Steps that this machine never had here leave storage as well, once a newer one is there. Step 20 stays: it is the
+	// newest that every machine has there.
 	one.f.mu.Lock()
 	defer one.f.mu.Unlock()
 	for name := range one.f.objects {
-		if strings.Contains(name, "step-10") || strings.Contains(name, "step-20") {
+		if strings.Contains(name, "step-10") {
 			t.Errorf("%s is still stored", name)
 		}
+	}
+	if _, ok := one.f.objects["checkpoints/step-20/DONE"]; !ok {
+		t.Error("no step is left that all machines have in storage")
 	}
 	if _, ok := one.f.objects["checkpoints/step-30/DONE"]; !ok {
 		t.Error("the new step isn't stored")

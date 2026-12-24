@@ -522,6 +522,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints}
 		if info.Cluster.Fetches {
 			team.copies = cfg.Copies
+			checkpoints.MayGo = team.mayGo
 			box.Linked(team.meet)
 			defer team.keepOwn() // after the last uploads
 		}

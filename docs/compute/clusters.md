@@ -34,18 +34,29 @@ What the command gets, besides what [every job does](runner.md#what-a-members-jo
 The machines also have names: `machine-1`, `machine-2` and so on.
 
 **Checkpoints.** The job writes each one into a folder `step-<number>` in `$KRATER_CHECKPOINT_DIR`, and a file `DONE` in
-it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Each machine has its own
-checkpoint folder. A machine that replaces another one gets the lost machine's step from a
+it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Write the number without
+zeros in front: `step-007` is stored, but not copied to another machine. Each machine has its own checkpoint folder. A machine that replaces another one gets the lost machine's step from a
 [copy on another machine](#copies-on-another-machine), or from Krater's storage. A file that is only in
 `/krater-shared` isn't on the new machine.
 
-- **A run that was given up leaves no step behind.** Before the command starts in a round, the runner takes `DONE` from
-  every step after `KRATER_RESUME_STEP`, on the machine and in storage, and removes the copies of those steps that it
-  keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would count as the same
-  checkpoint. A copy also names the round in which it was taken, so an old one on a machine that was away doesn't count.
+- **A run that was given up leaves no step behind.** Before the command starts in a round, the runner removes the folder
+  of every step after `KRATER_RESUME_STEP` on the machine, takes `DONE` from those steps in storage, and removes the
+  copies of them that it keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would
+  count as the same checkpoint, or files of the old one as part of the new one. Without a step to go on from, a folder
+  without `DONE` stays: such a job may mark in its own way what is whole. A copy also names the round in which it was
+  taken, so an old one on a machine that was away doesn't count.
+- **`DONE` in storage speaks for one save.** Just before it goes up, the runner looks at the folder again
+  (`Syncer.allStored`): each file must be stored as it is here, and stored files that aren't here any more go. Else the
+  upload counts as failed and is tried again. When a stored step is written again, its old `DONE` goes first. A folder
+  without `DONE` changes nothing of a step that storage has whole.
 - **Deleting an old step frees its stored copy.** A single job's stored checkpoints stay when it deletes them, because it
-  can write over `latest.pt`. A folder for each step is never written over. So when a job deletes the folder of a step
-  and a later one is stored, the runner deletes it from storage too. This is why a cluster's machine may delete files,
+  can write over `latest.pt`. A cluster's job makes a folder for each step. So when it deletes the folder of a step and a
+  later one is stored, the runner deletes it from storage too, but only a step before the newest one that **every**
+  machine has in storage (`stored` in the answer to a heartbeat): another machine may have no later one there. So a whole
+  step stays in storage, whatever machines are lost. When storage refuses an upload, as when it is full, steps before the
+  newest one that is safe without any one machine (`safe`) go too, and once the cluster is over, all before the
+  machine's own newest. Without room for two steps of all machines and without copies, storage stays on an older step
+  until then. This is why a cluster's machine may delete files,
   but only `step-<number>/` in its own checkpoints (`runner_api.delete_files`).
 
 ## In the database
@@ -127,7 +138,11 @@ from the job's folder to the cluster's folder, on the same disk, so this takes n
 from one of them, that step moves back. A machine that lost its power or its runner does not get to do this; the
 copy on another machine is what is left.
 
-**When a copy can't be had.** The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start
+**A full disk.** A machine that can't write the step that it must get gives the job back, and Krater looks for another
+machine. The copy isn't blamed, and the cluster doesn't go back to an older step for it.
+
+**When a copy can't be had.** That is also when files of a step that a machine kept itself are gone or shorter than they
+were, as after a power failure. The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start
 again. After 3 failures for one number from one machine, Krater goes on without that copy: with another, with storage,
 or from an older step. When the only other choice is to start from the beginning, Krater **ends the cluster** as
 failed, and keeps what is in storage.
@@ -135,14 +150,17 @@ failed, and keeps what is in storage.
 **Disk.** A cluster's folder on a machine may hold as much as the job's own disk, or less when the machine has less to
 spare after what it must still have free for a next job. With less than 1 GB, the machine keeps no copies. The runner
 also adds no copy that would leave less free disk than twice the machine's `reserve_disk_gb`. When there is no room,
-steps other than the one that comes in and those two go first, and then the copy is refused.
+steps go first, other than the one that comes in, those two, and the newest one that is safe without any one machine.
+From the start of a round until Krater names them, the step that the round goes on from stays. Then the copy is refused.
+A step that came back from a copy keeps its files' times, so that this copy still counts and isn't made anew.
 
 **When copies are deleted.** Old ones as above; those after the step that a round goes on from; one that moves back to
 the job's folder; the whole folder once the cluster is over (Krater says so in the answer to the agent's poll) and no
 job of it runs on the machine; and a folder that no job used for 14 days.
 
 **An older runner.** When Krater was deployed between the starts of two machines, one may have a runner from before
-copies. Then the others download all their steps from storage, and the cluster goes on without copies.
+copies. Then the others download all their steps from storage before the round starts, whoever joined first, and the
+cluster goes on without copies. Each round asks again, so copying begins once no such runner is left.
 
 The job's page says what losing a machine would cost now: the step that it would go on from, or that nothing is
 protected yet.

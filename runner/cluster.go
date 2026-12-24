@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -59,6 +59,10 @@ type ClusterReply struct {
 	// Copy is the step to copy to another machine now; Keep are the steps that must stay where they are.
 	Copy *copyOrder `json:"copy"`
 	Keep []int64    `json:"keep"`
+	// Stored is the newest step that every machine has in storage, and Safe the newest that is still whole when any one
+	// machine is lost. Nil: there is none, or Krater doesn't say.
+	Stored *int64 `json:"stored"`
+	Safe   *int64 `json:"safe"`
 }
 
 type copyOrder struct {
@@ -238,6 +242,9 @@ type clusterTeam struct {
 	mbps    int         // of the slowest of this machine's networks with others
 	copy    *copyOrder
 	keep    []int64
+	stored  *int64 // as ClusterReply has them, of this round
+	safe    *int64
+	cleared int // the round in which the folder for a step from elsewhere was emptied
 
 	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
 	carriedAt time.Time
@@ -288,7 +295,9 @@ func (t *clusterTeam) have(most int) map[string]any {
 	if !t.info.Fetches {
 		return out
 	}
+	t.mu.Lock()
 	out["fetches"], out["keeps"] = !t.restored, t.copies != nil
+	t.mu.Unlock()
 	out["stored"], out["copies"] = t.checkpoints.storedSteps(most), map[int]map[int64]int{}
 	if t.copies != nil {
 		out["copies"] = t.copies.held()
@@ -308,6 +317,9 @@ func (t *clusterTeam) heard(reply *Reply) {
 	}
 	if reply.Cluster.Round == t.round {
 		t.copy, t.keep = reply.Cluster.Copy, reply.Cluster.Keep
+		if t.keep != nil { // it is about the steps: after the command ended the last word stands
+			t.stored, t.safe = reply.Cluster.Stored, reply.Cluster.Safe
+		}
 	}
 	stop, why := t.stop, ""
 	switch {
@@ -334,6 +346,25 @@ func (t *clusterTeam) running(stop func(why string)) {
 	if stop != nil && past {
 		stop("the machines of the cluster start again together: stopping the command")
 	}
+}
+
+// mayGo is the checkpoints' Syncer.MayGo. What all have in storage stays until all have a newer step there. When storage
+// takes no more, a step that is on two machines does too, or the newest ones would never have room. Once the cluster is
+// over, each machine's last step is worth most.
+func (t *clusterTeam) mayGo(refused bool) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	before := int64(-1)
+	if t.stored != nil {
+		before = *t.stored
+	}
+	if refused && t.safe != nil {
+		before = max(before, *t.safe)
+	}
+	if refused && t.closed {
+		before = math.MaxInt64
+	}
+	return before
 }
 
 func (t *clusterTeam) end(closed bool) {
@@ -387,6 +418,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	}
 	t.mu.Lock()
 	t.missing = nil
+	t.restored = false // the job deleted steps since that are still stored, and the others may all fetch by now
 	t.mu.Unlock()
 	ready := -1
 	for {
@@ -420,7 +452,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			}
 			t.mu.Lock()
 			t.round, t.named = answer.Round, max(t.named, answer.Round)
-			t.joined, t.copy, t.keep = &answer, nil, nil
+			t.joined, t.copy, t.keep, t.stored, t.safe = &answer, nil, nil, nil, nil
 			t.mbps = slowest(addresses)
 			t.mu.Unlock()
 			t.box.Join(plan)
@@ -430,7 +462,9 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			if err := retry(ctx, checkpointRestoreWindow, func() error { return t.checkpoints.RestoreSteps(ctx, nil) }); err != nil {
 				return nil, err
 			}
+			t.mu.Lock()
 			t.restored = true
+			t.mu.Unlock()
 			pause = 0
 		case answer.Ready != ready:
 			ready = answer.Ready
@@ -628,20 +662,38 @@ func finishedSteps(files tree, dir string) []int64 {
 	return steps[max(len(steps)-stepsMost, 0):]
 }
 
-// rewind takes the DONE from every step after the one that the machines go on from, here and in storage, before the
-// command starts. Such a step is of a run that was given up. The command writes it again, and until all machines have,
-// the old one of one machine and the new one of another would pass for the same checkpoint.
+// stepFolders are the folders step-<n> in the checkpoints, by name, whatever is in them.
+func stepFolders(files tree, dir string) map[string]int64 {
+	found := map[string]int64{}
+	_ = files.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(dir, path); d != nil && d.IsDir() && rel != "." {
+			if n, _, ok := stepOf(rel + "/"); ok {
+				found[rel] = n
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return found
+}
+
+// rewind removes every step after the one that the machines go on from, before the command starts: their folders here,
+// and their DONE in storage. Such a step is of a run that was given up. The command writes it again, and until all
+// machines have, the old one of one machine and the new one of another would pass for the same checkpoint. Its other files
+// would pass for part of the new one. Without a step to go on from, only folders with a DONE go: the job may have a way of
+// its own to say what is whole.
 func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
 	given := func(n int64) bool { return joined.ResumeStep == nil || n > *joined.ResumeStep }
 	s := t.checkpoints
 	if t.copies != nil {
 		t.copies.Rewind(joined.ResumeStep)
 	}
-	for name, n := range doneFiles(s.files(), s.Dir) {
-		if !given(n) {
+	done := doneFiles(s.files(), s.Dir)
+	for folder, n := range stepFolders(s.files(), s.Dir) {
+		if _, whole := done[folder+"/"+stepDone]; !given(n) || (joined.ResumeStep == nil && !whole) {
 			continue
 		}
-		if err := s.files().Remove(filepath.Join(s.Dir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
+		if err := s.files().RemoveAll(filepath.Join(s.Dir, folder)); err != nil {
 			return fmt.Errorf("setting an old checkpoint aside: %w", err)
 		}
 	}
