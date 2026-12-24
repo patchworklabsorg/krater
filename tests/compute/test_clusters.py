@@ -380,6 +380,27 @@ def test_it_waits_for_all_it_lost_and_keeps_the_one_there_is(db_session, member,
     assert cluster.state is RUNNING and spare in {site.where(job) for job in cluster.members}
 
 
+@pytest.mark.parametrize(
+    ("spares", "lost", "says"),
+    [
+        (2, (2, 3), "Waiting for 2 other machines: 1 of them is free now, and the jobs on the rest must end first."),
+        (1, (2,), "Waiting for another machine's job to end."),
+    ],
+)
+def test_the_page_doesnt_promise_a_machine_whose_job_stays(
+    db_session, admin, member, project, fleet, spares, lost, says
+) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 5, spares)
+    single = _job(db_session, member, project, now=site.now)
+    queue_priority.set_for_job(db_session, admin, single, 5, reason="It matters more.")
+    site.run(2)
+    _switch_off(site, cluster, *lost)
+    site.run(6)
+    db_session.refresh(single)
+    assert cluster.state is REPLACING and single.state is ComputeJobState.RUNNING
+    assert cluster.members[1].state_reason == says
+
+
 def test_a_smaller_job_makes_room_when_that_makes_it_enough(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 5, 2)
     single = _job(db_session, member, project, now=site.now)

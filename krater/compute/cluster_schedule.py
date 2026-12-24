@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import clusters, offers, sif, spend
-from krater.compute.cluster_plan import Machine, Need, Placement, Work, place
+from krater.compute.cluster_plan import CLEARING, Machine, Need, Placement, Work, place
 from krater.models import (
     ComputeCluster,
     ComputeClusterState,
@@ -124,7 +124,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     if not placement.start:
         if _hold(sched, cluster, placement, replacing=replacing):
             cluster.held_machines, cluster.starts_by = len(placement.hold), placement.starts_by
-        return wait(_waiting(cluster, need, placement, replacing=replacing))
+        return wait(_waiting(need, placement, replacing=replacing, now=now))
 
     choices = []
     for name in _by_number(missing, placement.start, clusters.last_machines(session, cluster)):
@@ -354,11 +354,18 @@ def _hold(sched: Scheduler, cluster: ComputeCluster, placement: Placement, *, re
     return holds
 
 
-def _waiting(cluster: ComputeCluster, need: Need, placement: Placement, *, replacing: bool) -> str:
+def _waiting(need: Need, placement: Placement, *, replacing: bool, now: datetime) -> str:
     if replacing:
         kept = len(placement.hold)
+        # Free, or its job was told to leave. Else it is kept for the time when its job ends, which may take long.
+        soon = placement.starts_by is not None and placement.starts_by <= now + CLEARING
         if need.machines == 1:
-            return "Another machine gets ready for it." if kept else "Waiting for another machine."
+            if not kept:
+                return "Waiting for another machine."
+            return "Another machine gets ready for it." if soon else "Waiting for another machine's job to end."
+        if kept == need.machines and not soon:
+            ready = f"{placement.ready} of them {'is' if placement.ready == 1 else 'are'} free now"
+            return f"Waiting for {need.machines} other machines: {ready}, and the jobs on the rest must end first."
         if kept < need.machines:
             so_far = f" Krater keeps {kept} for it so far." if kept else ""
             return f"Waiting for {need.machines} other machines.{so_far}"
