@@ -286,7 +286,8 @@ asks again with the same one. The answer is `{"state": "..."}`:
 | `cancelled` | an admin cancelled this very token | makes another one and asks again |
 | `taken` | Krater knows the machine with another token | says so in the journal. An admin must cancel the other one |
 
-A poll with a token that isn't the machine's gets a 403. The agent then asks at once and doesn't wait for its next turn:
+A poll with a token that isn't the machine's gets a 403. The agent then asks at once and doesn't wait for its next turn
+(its polls go on after 30 seconds, then 1, 2 and 4 minutes, then every 5):
 after 5 minutes without a poll a machine loses its jobs. A 404 to the question is a Krater from before these tokens, and
 the agent polls with the site's.
 

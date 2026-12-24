@@ -56,10 +56,12 @@
     var top = before ? before.scrollTop : 0;
     var atEnd = !before || before.scrollHeight - before.scrollTop - before.clientHeight < 24;
     var focused = before && before === document.activeElement;
+    var sideways = old ? Array.from(old.querySelectorAll(".table-scroll"), function (el) { return el.scrollLeft; }) : [];
     if (old) old.replaceWith(fresh);
     else place(fresh);
     written.set(fresh, text);
     if (window.kraterTime) window.kraterTime.apply(fresh);
+    fresh.querySelectorAll(".table-scroll").forEach(function (el, index) { el.scrollLeft = sideways[index] || 0; });
     var log = logIn(fresh);
     if (!log) return;
     log.scrollTop = atEnd ? log.scrollHeight : top;
