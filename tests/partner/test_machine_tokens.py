@@ -9,15 +9,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import sqlalchemy as sa
 
-from krater.models import AuditEvent, PartnerAssignment, PartnerMachine
+from krater.models import AuditEvent, PartnerAssignment, PartnerMachine, PartnerName
 from krater.partner import agent, machine_tokens
 from krater.partner.client import AGENT_FRESH
 from krater.partner.sites import parse
 from krater.providers.types import OfferQuery, Phase
+from krater.services import partner_usage
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from tests.conftest import ADMIN_SUB, REVIEWER_SUB
-from tests.partner.support import STORE, TOKEN, Clock, make_client, make_sites, poll_body, site_entry
+from tests.partner.support import CODE, STORE, TOKEN, Clock, make_client, make_sites, poll_body, site_entry
 
 NOW = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
 OWN = "the-machines-own-token"
@@ -257,6 +258,19 @@ def test_only_a_machine_without_a_token_or_jobs_goes_off_the_list(db_session, si
     waiting = _machine(db_session, "m-2").id
     machine_tokens.remove(db_session, admin, waiting, reason="Nobody knows it.")
     assert db_session.get(PartnerMachine, waiting) is None
+
+
+def test_a_partners_name_goes_with_its_last_machine(db_session, sites, admin) -> None:
+    for machine in ("m-1", "m-2"):
+        _ask(db_session, sites, machine=machine)
+    partner_usage.set_name(db_session, admin, CODE, "North lab")
+    db_session.add(PartnerName(site_code="PTN-0093", name="South lab"))
+    db_session.flush()
+
+    machine_tokens.remove(db_session, admin, _machine(db_session, "m-1").id, reason="Sold.")
+    assert partner_usage.names(db_session) == {CODE: "North lab", "PTN-0093": "South lab"}
+    machine_tokens.remove(db_session, admin, _machine(db_session, "m-2").id, reason="Sold.")
+    assert partner_usage.names(db_session) == {"PTN-0093": "South lab"}
 
 
 def test_only_an_admin_with_a_reason_decides(db_session, sites, existing, admin, login_as) -> None:
