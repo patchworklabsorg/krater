@@ -71,6 +71,8 @@ def invite(session: Session, actor: Actor, weave_client: WeaveClient, *, project
     """
     if not (on_team(project, actor.user.id) or actor.is_admin):
         raise NotAllowed("Only the project's team or an admin can invite people to it.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it has no team.")
     _require_open(project)
     if not query.strip():
         raise ValidationFailed({"member": "Enter a Patchwork ID."})

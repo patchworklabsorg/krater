@@ -59,6 +59,8 @@ def can_read(actor: Actor, project: Project) -> bool:
 
 
 def can_post(actor: Actor, project: Project) -> bool:
+    if project.admin_test:
+        return False  # nobody reads about them (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id) and project.status in POSTABLE_STATUSES
 
 
@@ -172,6 +174,8 @@ def request_topup(
 def _require_post(actor: Actor, project: Project) -> None:
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team can post its updates.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it has no updates.")
     if project.status not in POSTABLE_STATUSES:
         raise InvalidState("Updates can be posted while the project is approved or its completion is reviewed.")
 

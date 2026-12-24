@@ -19,7 +19,7 @@ from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, C
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
-from krater.services import budget, compute_jobs, compute_settings, provider_settings
+from krater.services import admin_tests, budget, compute_jobs, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import RUNNER_SHA, SETTINGS, _events, _instance, _submit
@@ -100,6 +100,19 @@ def test_a_job_rents_a_partner_machine_at_the_fixed_price(db_session, member, pr
     assert row.interruptible is True
     assignment = _assignment(db_session, row)
     assert assignment.gpu_indexes == [0] and assignment.label == row.label
+
+
+def test_an_admins_test_run_rents_one_at_the_fixed_price(db_session, admin, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    # No project of theirs has partner compute turned on, and nobody gave a price.
+    [test] = admin_tests.launch(db_session, admin, current_weave[0], keys=["partner-gpu-interruptible"], now=NOW)
+
+    _run(db_session, client, NOW)
+
+    assert test.refused is None and _instance(db_session, test.job).gpu_microusd == RATE
+    given = poll(db_session, sites, NOW + timedelta(seconds=30))["jobs"]
+    assert [each["env"]["KRATER_JOB_ID"] for each in given] == [str(test.job.id)]
 
 
 def test_the_member_needs_no_price_and_pays_the_fixed_one(db_session, member, project, partner) -> None:  # noqa: F811

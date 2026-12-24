@@ -182,6 +182,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("KRATER_COMPUTE_MAX_HOURLY_COST_CENTS", "KRATER_SKYPILOT_MAX_HOURLY_COST_CENTS"),
     )
 
+    # What an admin's test project starts with (`krater.services.admin_tests`), granted once, in cents. Only another
+    # admin can add to it.
+    compute_test_budget_cents: int = Field(default=2_000, ge=0)
+
     # The public GPU price catalog behind /pricing and the budget estimator (krater.pricing.catalog,
     # docs/dev/pricing.md): SkyPilot's Vast catalog CSV, fetched from GitHub with no server or credentials. `fake`
     # serves a canned catalog; production refuses it. KRATER_SKYPILOT_MODE used to choose this, and still does.

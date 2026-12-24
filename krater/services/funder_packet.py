@@ -250,7 +250,7 @@ def candidates(session: Session, weave_client: WeaveClient, actor: Actor) -> lis
     """Every project, newest first, for the admin to pick from. Admin only. Uses the directory cache, and gives
     `residency=None` for a project whose team Weave couldn't be asked about."""
     _require_admin(actor)
-    found = session.scalars(sa.select(Project).order_by(Project.created_at.desc()))
+    found = session.scalars(sa.select(Project).where(Project.admin_test.is_(False)).order_by(Project.created_at.desc()))
     rows = []
     for project in found:
         revision = _revision(project)
@@ -286,7 +286,11 @@ def build(
     _require_admin(actor)
     fields = parse_fields(fields)
     chosen = list(
-        session.scalars(sa.select(Project).where(Project.id.in_(list(project_ids))).order_by(Project.created_at.desc()))
+        session.scalars(
+            sa.select(Project)
+            .where(Project.id.in_(list(project_ids)), Project.admin_test.is_(False))
+            .order_by(Project.created_at.desc())
+        )
     )
     rows: list[PacketRow] = []
     try:

@@ -74,6 +74,9 @@ from krater.weave.errors import WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
 
+#: Admins' test projects (`krater.services.admin_tests`) never get a channel, so their notices would wait for ever.
+_ADMIN_TESTS = sa.select(Project.id).where(Project.admin_test.is_(True))
+
 #: Slack channel names: lowercase letters, numbers and hyphens, 80 characters max.
 _MAX_CHANNEL_NAME_LENGTH = 80
 _MAX_WRITE_UP_EXCERPT_LENGTH = 400
@@ -909,6 +912,7 @@ def sync_budget_notifications(session: Session, slack_client: SlackClient) -> No
                 (AUDIT_BUDGET_WARNING, AUDIT_BUDGET_TEARDOWN, AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED)
             ),
             AuditEvent.project_id.is_not(None),
+            AuditEvent.project_id.not_in(_ADMIN_TESTS),
             AuditEvent.id.not_in(already_posted),
         )
         .order_by(AuditEvent.created_at, AuditEvent.id)
@@ -1085,6 +1089,7 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
         .where(
             AuditEvent.action.in_(BOX_NOTICES),
             AuditEvent.project_id.is_not(None),
+            AuditEvent.project_id.not_in(_ADMIN_TESTS),
             AuditEvent.id.not_in(already_posted),
         )
         .order_by(AuditEvent.created_at, AuditEvent.id)

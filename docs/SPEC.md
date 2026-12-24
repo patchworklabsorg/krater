@@ -803,7 +803,8 @@ At any point an admin can:
 The exception is the admin's own project (they lead it, are on its team or are invited to it): they
 can't decide it, add to its budget or raise its hourly cap, so an admin can never fund their own work without someone
 else signing off. Another
-admin, or the normal review, has to do it. Cutting or reclaiming its budget and withdrawing it are still allowed.
+admin, or the normal review, has to do it. The one budget nobody else signs off is the small fixed one of an admin's
+test project (see "Admin test runs"). Cutting or reclaiming its budget and withdrawing it are still allowed.
 
 No override clears a team member (see "Verification before funding"): the budget an admin approval or increase
 grants is held, and the compute waits, until Weave clears the team.
@@ -862,6 +863,28 @@ request (Adam, 2026-11-08). Who is an admin comes from Weave: the worker copies 
 and a box picks up a change within a heartbeat. If Weave can't be reached for an hour, no admin's keys are sent.
 Changes to the list write an `AuditEvent`. The new-box form and the job page tell the team, and the job page names
 the admins (`docs/compute/runner.md` "Admin access").
+
+### Admin test runs
+
+On `/admin/compute/tests` an admin queues short tests of Krater's own compute, one kind or all at once, and sees how
+the last test of each went (`krater.services.admin_tests`).
+
+- **What can be tested** follows from the enabled providers and what each can do: a GPU job at each kind of price, a
+  CPU-only job, and a box. A provider added later shows up by itself, and one that is off until an admin turns it on for
+  a project can be tested without that. A provider with no GPUs gets only the CPU-only job, and every test runs on one
+  machine.
+- **Limits.** A test takes the best value at or under $1.00/h unless the admin sets another price, never above the
+  hourly cap. Partner compute has one fixed price, which a test pays when the admin sets none. It is cancelled after 30 minutes without an offer. A job shows the hardware, saves one file and runs as a
+  smoke test; a box is stopped after at most 30 minutes and destroyed an hour later. Each stops once it has cost $1.00,
+  or the admin's own amount up to $10.
+- **Whose budget.** Each admin has one test project, made at their first test, with no proposal, team or Slack channel.
+  It gets `KRATER_COMPUTE_TEST_BUDGET_CENTS` ($20 by default) once. That is the only budget an admin gets without
+  someone else signing off, so it is never refilled: another admin adds more from the project's page.
+- **The rules stay.** ID verification, the caps, the stop switch and the image checks hold as for any job. The project
+  can't be withdrawn, and only its admin launches on it, while they are one.
+- **Where it shows.** Its spend and machines are in the compute overview and on `/admin/live`, not in the lists of
+  members' projects, the funder packet or the reviewers' pages. Quilt hears only of submitted projects, so it doesn't
+  hear what tests cost.
 
 ## Deployment architecture
 

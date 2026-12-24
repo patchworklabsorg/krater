@@ -359,6 +359,9 @@ the finished project's other files. The rules are in [sif-uploads.md](../compute
 
 ## Watching compute
 
+- **Test runs** (`/admin/compute/tests`) rents a real machine of any kind Krater can and runs a short job or a box on it,
+  one kind or all at once, and shows how the last test of each went. Use it after a deploy or when a provider was down.
+  Tests spend your own small test budget, which only another admin can add to.
 - **Queue and priorities** (`/admin/compute/queue`) lists the queued jobs in the order they'll start. Give a job a
   priority there, or give all of a project's jobs one on the project's compute settings page. The highest starts first,
   then the one that has waited longest. A priority never stops a running job.

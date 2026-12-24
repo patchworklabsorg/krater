@@ -521,7 +521,7 @@ def me(actor: Me):
 @router.get("/projects")
 def my_projects(actor: Me, db_session: Db):
     """The projects the member is on the team of (lead or accepted member)."""
-    projects = project_service.list_projects_for_user(db_session, user_id=actor.user.id)
+    projects = project_service.list_projects_for_user(db_session, user_id=actor.user.id, admin_tests=True)
     return {
         "projects": [
             {
