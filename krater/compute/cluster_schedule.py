@@ -360,7 +360,8 @@ def _waiting(cluster: ComputeCluster, need: Need, placement: Placement, *, repla
         if need.machines == 1:
             return "Another machine gets ready for it." if kept else "Waiting for another machine."
         if kept < need.machines:
-            return f"Waiting for {need.machines} other machines. Krater keeps {kept} for it so far."
+            so_far = f" Krater keeps {kept} for it so far." if kept else ""
+            return f"Waiting for {need.machines} other machines.{so_far}"
         return f"{need.machines} other machines get ready for it."
     if not placement.hold:
         return (
