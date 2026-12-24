@@ -670,6 +670,21 @@ func (t *clusterTeam) env(env []string, joined *joinAnswer) []string {
 			out = append(out, name+"="+clusterLink)
 		}
 	}
+	// torchrun takes the default of each option --a-b from PET_A_B, so `torchrun train.py` works with none. What the
+	// command or the job's own variables say comes first. MASTER_* are for programs that torchrun doesn't start.
+	for _, each := range [][2]string{
+		{"PET_NNODES", strconv.Itoa(t.info.Machines)},
+		{"PET_NODE_RANK", strconv.Itoa(t.info.Number - 1)},
+		{"PET_NPROC_PER_NODE", "auto"}, // a process for each GPU
+		{"PET_MASTER_ADDR", clusterAddress(1).String()},
+		{"PET_MASTER_PORT", strconv.Itoa(clusterPort)},
+		{"MASTER_ADDR", clusterAddress(1).String()},
+		{"MASTER_PORT", strconv.Itoa(clusterPort)},
+	} {
+		if !hasEnv(out, each[0]) {
+			out = append(out, each[0]+"="+each[1])
+		}
+	}
 	return out
 }
 

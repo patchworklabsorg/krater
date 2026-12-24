@@ -13,7 +13,7 @@ This guide covers everything except running compute. For that, start with [Your 
 [Review](#review)
 
 **Once approved:** [Your budget](#approved-your-budget) ·
-[Progress updates and top-ups](#progress-updates-and-top-ups) · [Monthly reports](#monthly-reports) ·
+[Progress updates and top-ups](#progress-updates-and-top-ups) ·
 [Amendments](#asking-for-more-budget-amendments) · [Finishing and the gallery](#finishing-completion-and-the-gallery)
 
 **Also:** [Withdrawing](#withdrawing) · [Slack](#slack) · [Questions](#questions)
@@ -217,14 +217,6 @@ plus the amount, so it's reviewed exactly like one (see below): your current bud
 review, reviewers may approve less or more, and if it's rejected nothing changes. One top-up or amendment can be in
 review at a time. To change the application itself, start a full amendment instead.
 
-## Monthly reports
-
-After each month you were active, you may get an email on the 1st: your projects, their status, the budget used and
-your team's progress updates. Read past ones under your name, **Monthly reports**. A link in the email stops them.
-
-If you are under 18, a parent or guardian can ask in Weave for a report too. The same page shows you what it says. It
-quotes your team's progress updates as they were written, so parents of your teammates may read them.
-
 ## Asking for more budget: amendments
 
 When the first step works and you need more, the quickest way is a top-up (above). To change the application
@@ -314,6 +306,5 @@ Patchwork ID.
 **Can I use my own computer's GPU or another cloud?** Krater only tracks compute it rents, and compute a partner
 grant funds.
 
-**Who sees my project?** Your team, reviewers and admins while it's in progress, and in the monthly report, a parent or
-guardian of a member under 18. The public sees it only once it's
+**Who sees my project?** Your team, reviewers and admins while it's in progress. The public sees it only once it's
 completed, in the gallery.

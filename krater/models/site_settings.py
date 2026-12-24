@@ -38,7 +38,7 @@ class SiteSettings(Base):
     # How long nobody saved the draft before its first reminder, and the most reminders one draft gets.
     draft_reminder_idle_days: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=7, server_default="7")
     draft_reminder_max: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=3, server_default="3")
-    # Which monthly reports go out (`krater.services.monthly_reports`). Off until an admin turns each on.
+    # Not used now: which monthly reports go out (see `krater.models.monthly_report`).
     member_reports_enabled: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=False, server_default=sa.false()
     )

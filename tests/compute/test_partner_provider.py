@@ -8,7 +8,6 @@ from __future__ import annotations
 import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 
 import pytest
 import sqlalchemy as sa
@@ -20,17 +19,8 @@ from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, C
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
-from krater.services import (
-    admin_tests,
-    budget,
-    compute_jobs,
-    compute_settings,
-    partner_reports,
-    partner_usage,
-    provider_settings,
-)
+from krater.services import admin_tests, budget, compute_jobs, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
-from krater.services.report_blocks import Month
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import RUNNER_SHA, SETTINGS, _events, _instance, _submit
 from tests.partner.support import CODE, RATE, Clock, make_client, make_sites, poll, report
@@ -81,11 +71,11 @@ def _assignment(db_session, row) -> PartnerAssignment:
     return db_session.get(PartnerAssignment, uuid.UUID(row.provider_instance_id))
 
 
-def _running(db_session, member, project, partner, **spec):  # noqa: F811
+def _running(db_session, member, project, partner):  # noqa: F811
     """A job the agent on m-1 has started, after two passes."""
     sites, clock, client = partner
     poll(db_session, sites, NOW)
-    job = _job(db_session, member, project, **spec)
+    job = _job(db_session, member, project)
     _run(db_session, client, NOW)
     first = poll(db_session, sites, NOW + timedelta(seconds=30))
     poll(db_session, sites, NOW + timedelta(seconds=40), jobs=report(first, "running"))
@@ -222,26 +212,6 @@ def test_the_job_runs_once_the_agent_says_so_and_spends_notional_money_not_cash(
     snapshot = budget.latest_snapshot(db_session, project)
     assert snapshot.estimated_spend_cents == 8
     assert snapshot.cash_spend_cents == 0
-
-
-def test_the_sites_monthly_report_counts_what_its_machines_ran(db_session, member, project, partner) -> None:  # noqa: F811
-    sites, clock, client = partner
-    job, row, first = _running(
-        db_session, member, project, partner, num_gpus=2, target_microusd=400_000, max_microusd=600_000
-    )
-    for minutes in (30, 60):
-        poll(db_session, sites, NOW + timedelta(minutes=minutes), jobs=report(first, "running"))
-        _run(db_session, client, NOW + timedelta(minutes=minutes + 1))
-    assert row.run_seconds >= 3600 - 60
-
-    month = Month.of(row.created_at)
-    lent = partner_reports.lent(db_session, CODE, month)
-    [(used_by, use)] = lent.by_project
-    assert used_by is project and use.jobs == 1
-    assert use.gpu_hours == Decimal(row.run_seconds * 2) / 3600 and use.gpus == {"RTX 3090": use.gpu_hours}
-    assert round(use.gpu_hours, 1) == partner_usage.for_project(db_session, project).gpu_hours
-    # Another group reads nothing of it.
-    assert not partner_reports.lent(db_session, "PTN-0001", month).used
 
 
 def test_two_jobs_share_a_two_gpu_machine_with_a_gpu_each(db_session, member, project, partner) -> None:  # noqa: F811

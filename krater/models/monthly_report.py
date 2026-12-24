@@ -1,8 +1,5 @@
-"""Monthly reports by email (docs/SPEC.md "Monthly reports"): one row per person and report, the partners' reports an
-admin approves, and the partners' addresses.
-
-Krater writes the reports and Weave sends them. A row names its reader by Patchwork ID, and a guardian's report by the
-member it is about: Krater never learns whether a member has a guardian on file, or who that is."""
+"""Tables for monthly reports by email. Nothing uses them now: the reports were taken out of Krater, to come back later
+(krater#223). They stay because a later migration builds on theirs, and the versions deployed before still read them."""
 
 from __future__ import annotations
 
