@@ -69,6 +69,13 @@
         {{ job.disk_gb }} GB disk
       </dd>
     {% endif %}
+    {% if partner_sites %}
+      <dt>Partner site</dt>
+      <dd>
+        {% for site in partner_sites.values() | unique %}<code>{{ site }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
+        <div class="muted">Only admins see this. Don't pass it on to the team.</div>
+      </dd>
+    {% endif %}
     <dt>Price</dt>
     <dd>
       {% if job.is_limit_order %}
@@ -323,7 +330,7 @@
         <thead><tr><th scope="col">When</th><th scope="col">Event</th></tr></thead>
         <tbody>
           {% for event in events %}
-            <tr><td class="nowrap">{{ event.at | when }}</td><td>{{ event.message }}</td></tr>
+            <tr><td class="nowrap">{{ event.at | when }}</td><td>{{ event.message }}{% if event.instance_id in partner_sites %} <span class="muted nowrap">({{ partner_sites[event.instance_id] }})</span>{% endif %}</td></tr>
           {% endfor %}
         </tbody>
       </table>

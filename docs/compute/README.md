@@ -1,6 +1,8 @@
 # Krater Compute
 
-Krater rents Vast.ai machines for Ganymede members itself, replacing SkyPilot. This branch (`claude/krater-compute`, on
+Krater rents Vast.ai and Lambda machines for Ganymede members itself, replacing SkyPilot, and can run their jobs on a
+partner's idle machines ([partner.md](partner.md): running on real machines on staging, with parts of it still
+untested there). This branch (`claude/krater-compute`, on
 top of PR #1's `claude/compute-off`) is the Compute PR. Design: "Krater Compute v1: design" (a Claude Doc Adam shared).
 Its first paid round ran on staging on 2026-10-11: see [Paid checks](#paid-checks).
 
@@ -11,8 +13,9 @@ destroy, logs, charges and account SSH keys, built on what the 2026-10-11 spike 
 the 512-offer cap, the v1 list, never logging a create response). `FakeVast` serves the same API in tests and copies the
 behaviours that cost money to get wrong. Only the worker builds a client. See [vast-api.md](vast-api.md).
 
-**Providers** (`krater/providers/`). The seam a second provider plugs into: capabilities Krater branches on, the
-protocol the scheduler calls, neutral errors, and `KRATER_COMPUTE_MODE` naming the provider. Vast is the only one.
+**Providers** (`krater/providers/`). The seam each provider plugs into: capabilities Krater branches on, the protocol
+the scheduler calls, neutral errors, and `KRATER_COMPUTE_PROVIDERS` naming those in use (the older
+`KRATER_COMPUTE_MODE=vast` still works). There are three: Vast, Lambda and partner compute ([partner.md](partner.md)).
 [providers.md](providers.md) says how to add one, maps AWS and GCP onto it, and summarises the OSPool; [ospool.md](ospool.md) is the full integration report. [lambda.md](lambda.md) has Lambda's API facts, what a live machine
 showed, and how Krater runs jobs there.
 
