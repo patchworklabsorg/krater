@@ -29,6 +29,7 @@ from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import ComputeEscalation, ComputeEvent, ComputeJob, ComputeJobKind, ComputeOutbid, Project, User
+from krater.models.compute_job import one_row_each
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, get_registry
 from krater.services import (
@@ -44,6 +45,7 @@ from krater.services import (
     project_files,
     project_secrets,
     project_updates,
+    provider_settings,
     teams,
     workspaces,
 )
@@ -160,14 +162,19 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None = None) -> dict:
+    # A cluster job is answered for by the row of any of its machines: machine 1's in lists.
+    whole = job.whole
+    # Not finished before its results are stored: who waits for the end downloads them next.
+    saving = job.cluster is not None and job.cluster.saving
     data: dict[str, Any] = {
         "id": str(job.id),
         "project_id": str(job.project_id),
-        "name": job.name,
+        "name": whole.name,
         "kind": job.kind.value,
         "provider": job.provider,
-        "state": job.state.value,
-        "state_reason": job.state_reason,
+        "machines": job.machines,
+        "state": "running" if saving else whole.state.value,
+        "state_reason": "Its machines store their results." if saving else whole.state_reason,
         "image": job.image,
         "gpu_names": list(job.gpu_names),
         "num_gpus": job.num_gpus,
@@ -181,20 +188,36 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "limit_order": job.is_limit_order,
         "on_outbid": job.on_outbid.value,
         "interruptible": job.interruptible,
-        "spend_cents": job.spend_cents,
+        "spend_cents": whole.spend_cents,
         "exit_code": job.exit_code,
         "smoke_minutes": job.smoke_minutes,
         # Null: the default (`checkpoint_upload_minutes_effective` says what that is).
         "checkpoint_upload_minutes": job.checkpoint_upload_minutes,
         "checkpoint_upload_minutes_effective": runner_api.checkpoint_sync_seconds(job) // 60,
-        "max_spend_cents": job.max_spend_cents,
+        "max_spend_cents": whole.max_spend_cents,
         "workspace": _workspace_ref(job.workspace) if job.workspace is not None else None,
         "end_requested": job.end_requested_at is not None,
         "queued_at": _iso(job.queued_at),
-        "started_at": _iso(job.started_at),
-        "ended_at": _iso(job.ended_at),
+        "started_at": _iso(whole.started_at),
+        "ended_at": _iso(whole.ended_at),
     }
     if detail:
+        if job.cluster is not None:
+            data["cluster"] = {
+                "number": job.cluster_number,
+                "restarts": job.cluster.restarts,
+                "resume_step": job.cluster.resume_step,
+                "members": [
+                    {
+                        "number": row.cluster_number,
+                        "id": str(row.id),
+                        "state": row.state.value,
+                        "state_reason": row.state_reason,
+                        "exit_code": row.exit_code,
+                    }
+                    for row in job.cluster.members
+                ],
+            }
         live = [row for row in job.instances if row.is_live]
         row = live[-1] if live else None
         data["command"] = job.command
@@ -206,6 +229,10 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         data["inputs_bytes"] = job.inputs_bytes
         # What it was queued with, as a submit body: `krater rerun` posts it again (with a new name, if given).
         data["spec"] = submit_body(job)
+        if provider_settings.machine_rate(session, job.provider) is not None:
+            # A fixed price is the provider's, not the member's: run again, the job pays today's, also when it's higher.
+            for price in ("target_usd_per_hour", "max_usd_per_hour", "limit_usd_per_hour"):
+                data["spec"].pop(price, None)
         data["machine"] = (
             None
             if row is None
@@ -258,10 +285,11 @@ def _trouble_json(trouble) -> dict | None:
 
 def submit_body(job: ComputeJob) -> dict[str, Any]:
     """The body that queues the same job again through `POST /projects/{id}/jobs`."""
+    command, own_commands = compute_jobs.cluster_commands(job)
     body: dict[str, Any] = {
-        "name": job.name,
+        "name": job.whole.name,
         "image": job.image,
-        "command": job.command,
+        "command": command,
         "kind": job.kind.value,
         "gpu_names": list(job.gpu_names),
         "min_gpu_ram_gb": job.min_gpu_ram_gb,
@@ -287,8 +315,12 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         body["smoke_minutes"] = job.smoke_minutes
     if job.checkpoint_upload_minutes:
         body["checkpoint_upload_minutes"] = job.checkpoint_upload_minutes
-    if job.max_spend_cents:
-        body["max_spend_cents"] = job.max_spend_cents
+    if job.whole.max_spend_cents:
+        body["max_spend_cents"] = job.whole.max_spend_cents
+    if job.machines > 1:
+        body["machines"] = job.machines
+        if own_commands:
+            body["machine_commands"] = {str(number): text for number, text in own_commands.items()}
     if job.workspace_id is not None:
         # Queued again (`krater rerun`), a box continues its workspace.
         body["workspace"] = str(job.workspace_id)
@@ -312,9 +344,10 @@ def _estimate_json(session: Session, project: Project, shape, *, inputs_bytes: i
     return {**estimate.as_json(), "summary": estimate.summary()}
 
 
-def _spec(body: dict, *, session: Session | None = None, project: Project | None = None) -> JobSpec:
+def _spec(body: dict, *, session: Session, project: Project, weave_client: WeaveClient) -> JobSpec:
     """A job spec from a submit body. Raises `ValidationFailed`. A box's `workspace` (an id, an id's first 8+
-    characters, or a name) is looked up in `project`; without one, `workspace_name` names its new workspace."""
+    characters, or a name) is looked up in `project`; without one, `workspace_name` names its new workspace. A body
+    needs no price where the provider's is fixed."""
     gpus = body.get("gpu_names", [])
     if not isinstance(gpus, list) or not all(isinstance(g, str) and len(g) <= 100 for g in gpus) or len(gpus) > 50:
         raise ValidationFailed({"gpu_names": "Give a list of GPU model names."})
@@ -332,6 +365,11 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         target = high = _price(body, "limit_usd_per_hour")
         # On demand is never outbid, so a limit there is just the most it pays.
         outbid_default = (ComputeOutbid.HOLD if body.get("interruptible", True) else ComputeOutbid.MOVE).value
+    elif not {"target_usd_per_hour", "max_usd_per_hour"} & body.keys() and _fixed_price(
+        body, session, project, weave_client
+    ):
+        target = high = 0  # `compute_jobs.prepare` fills it in
+        outbid_default = ComputeOutbid.MOVE.value
     else:
         target, high = _price(body, "target_usd_per_hour"), _price(body, "max_usd_per_hour")
         outbid_default = ComputeOutbid.MOVE.value
@@ -341,6 +379,8 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         definition_id=_definition(body, session, project),
         sif_id=_sif(body, session, project),
         command=command or None,
+        machines=_int(body, "machines", 1),
+        machine_commands=_machine_commands(body),
         kind=ComputeJobKind.BOX if body.get("kind") == "box" else ComputeJobKind.JOB,
         gpu_names=tuple(gpus),
         min_gpu_ram_gb=_int(body, "min_gpu_ram_gb", None),
@@ -364,6 +404,22 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _machine_commands(body: dict) -> dict[int, str]:
+    """`{"1": "bash main.sh"}`: the commands of the machines that run another one."""
+    value = body.get("machine_commands") or {}
+    if not isinstance(value, dict) or not all(
+        number.isdecimal() and len(number) <= 4 and isinstance(text, str) for number, text in value.items()
+    ):
+        raise ValidationFailed({"machine_commands": 'Give the commands by machine number, like {"1": "bash main.sh"}.'})
+    return {int(number): text for number, text in value.items()}
+
+
+def _fixed_price(body: dict, session: Session, project: Project, weave_client: WeaveClient) -> bool:
+    """Whether the job's provider has one price for every machine."""
+    chosen = provider_settings.resolve(session, weave_client, project, _provider(body))
+    return chosen is not None and provider_settings.machine_rate(session, chosen.name) is not None
 
 
 def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
@@ -484,7 +540,9 @@ def my_projects(actor: Me, db_session: Db):
 def project_jobs(project_id: uuid.UUID, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     jobs = db_session.scalars(
-        sa.select(ComputeJob).where(ComputeJob.project_id == project.id).order_by(ComputeJob.created_at.desc())
+        sa.select(ComputeJob)
+        .where(ComputeJob.project_id == project.id, one_row_each())
+        .order_by(ComputeJob.created_at.desc())
     )
     return {"jobs": [_job_json(job) for job in jobs]}
 
@@ -516,6 +574,33 @@ def _int(body: dict, field: str, default: int | None) -> int | None:
     return value
 
 
+@router.get("/projects/{project_id}/providers")
+def project_providers(
+    project_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+):
+    """Where the project's jobs may run. `machine_usd_per_hour` is a provider's one price for any machine; a job there
+    needs no price of its own."""
+    project = _project(db_session, actor, project_id)
+    if not _is_team(actor, project):
+        return _error(403, "Only the project's team can run jobs on its budget.")
+    found = []
+    for each in provider_settings.usable(db_session, weave_client, project):
+        rate = provider_settings.machine_rate(db_session, each.name)
+        found.append(
+            {
+                "name": each.name,
+                "title": each.title,
+                "machine_usd_per_hour": None if rate is None else _rate(rate),
+                "max_runtime_minutes": provider_settings.max_runtime(db_session, each.name),
+                "max_machines": provider_settings.max_cluster_machines(db_session, each.name) or 1,
+            }
+        )
+    return {"providers": found}
+
+
 @router.post("/projects/{project_id}/jobs", status_code=201)
 def submit(
     project_id: uuid.UUID,
@@ -529,7 +614,7 @@ def submit(
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
-        spec = _spec(body, session=db_session, project=project)
+        spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
         job = compute_jobs.submit_job(
             db_session,
             actor,
@@ -570,6 +655,7 @@ def estimate(
     project_id: uuid.UUID,
     actor: Me,
     db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     registry: Annotated[Registry, Depends(get_registry)],
     body: ApiBody,
 ):
@@ -580,7 +666,8 @@ def estimate(
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
-        spec = _spec(body, session=db_session, project=project)
+        spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
+        spec = compute_jobs.prepare(db_session, weave_client, project, spec)
         report = compute_jobs.validate_spec(
             spec,
             cap_cents=hourly_cap_cents(project, get_settings()),
@@ -596,7 +683,8 @@ def estimate(
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     shown = _estimate_json(db_session, project, spec, inputs_bytes=inputs_bytes)
     shown["warnings"] = report.warnings
-    quote = live_quote.start(db_session, project, spec)
+    fixed = provider_settings.machine_rate(db_session, spec.provider or "vast") is not None
+    quote = None if fixed else live_quote.start(db_session, project, spec)
     if quote is not None:
         # `krater submit --estimate` polls `poll` while `status` is "checking" (krater.services.live_prices).
         shown["live"] = {**quote, "poll": f"/projects/{project.id}/jobs/quotes/{quote['key']}"}

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block title %}{{ use.machine.name }}{% endblock %}
+
+{% block content %}
+{% set machine = use.machine %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin/compute/partner#partner-machines">&larr; Partner compute</a>
+    <h1><code>{{ machine.name }}</code></h1>
+    <p class="page-subtitle">{{ machine.num_gpus }} &times; {{ machine.gpu_name }}. Last poll: {{ machine.last_seen_at | when }}.
+      {% if not use.polling %}Its agent isn't polling.{% endif %}</p>
+  </div>
+</div>
+
+<div class="stack">
+<section class="card" aria-labelledby="now-head">
+  <h2 id="now-head">Newest figures</h2>
+  {% if not machine.available %}
+    <p><span class="badge badge--info">Partner using it</span> Krater measures nothing while the partner uses the machine.</p>
+  {% elif use.latest %}
+    {% set latest = use.latest %}
+    <p class="muted">{% if use.fresh %}As of {{ machine.use_at | when }}.{% else %}Old: nothing came since {{ machine.use_at | when }}.{% endif %}</p>
+    <dl class="stats stats--compact">
+      {% if latest.cpu_percent is defined %}
+        <div class="stat"><dt>CPU</dt><dd>{{ "%.0f" | format(latest.cpu_percent) }}%
+          <span class="stat__note">{% if latest.cpu_peak_percent is defined %}peak {{ "%.0f" | format(latest.cpu_peak_percent) }}%{% endif %}{% if latest.cpu_cores is defined %} of {{ latest.cpu_cores }} cores{% endif %}</span></dd></div>
+      {% endif %}
+      {% if latest.mem_bytes is defined %}
+        <div class="stat"><dt>Memory</dt><dd>{{ latest.mem_bytes | filesize }}
+          <span class="stat__note">{% if latest.mem_total_bytes is defined %}of {{ latest.mem_total_bytes | filesize }}{% endif %}</span></dd></div>
+      {% endif %}
+      {% if latest.disk_used_bytes is defined %}
+        <div class="stat"><dt>Disk</dt><dd>{{ latest.disk_used_bytes | filesize }}
+          <span class="stat__note">{% if latest.disk_total_bytes is defined %}of {{ latest.disk_total_bytes | filesize }}{% endif %}</span></dd></div>
+      {% endif %}
+      {% if latest.net_in_bps is defined or latest.net_out_bps is defined %}
+        <div class="stat"><dt>Network in</dt><dd>{% if latest.net_in_bps is defined %}{{ latest.net_in_bps | int | filesize }}/s{% else %}&ndash;{% endif %}
+          <span class="stat__note">{% if latest.net_out_bps is defined %}{{ latest.net_out_bps | int | filesize }}/s out{% endif %}{% if latest.net_speed_bps is defined %}; its card does {{ latest.net_speed_bps | int | filesize }}/s{% endif %}</span></dd></div>
+      {% endif %}
+      {% for gpu in latest.gpus %}
+        <div class="stat"><dt>GPU {{ gpu.index }}</dt><dd>{% if gpu.util is defined %}{{ "%.0f" | format(gpu.util) }}%{% else %}&ndash;{% endif %}
+          <span class="stat__note">
+            {%- if gpu.mem_bytes is defined %}{{ gpu.mem_bytes | filesize }}{% if gpu.mem_total_bytes is defined %} of {{ gpu.mem_total_bytes | filesize }}{% endif %}<br>{% endif -%}
+            {%- if gpu.temp_c is defined %}{{ "%.0f" | format(gpu.temp_c) }} &deg;C {% endif -%}
+            {%- if gpu.power_w is defined %}{{ "%.0f" | format(gpu.power_w) }} W{% if gpu.power_limit_w is defined %} of {{ "%.0f" | format(gpu.power_limit_w) }}{% endif %}{% endif -%}
+          </span></dd></div>
+      {% endfor %}
+    </dl>
+  {% else %}
+    <p class="muted">No figures now. Krater measures nothing outside the site's hours, and an agent from before Krater asked for figures sends none: update it.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="history-head">
+  <h2 id="history-head">Last {{ hours }} hours</h2>
+  {% if charts %}
+    <p class="muted">One reading each 5 minutes. A gap is time without one, such as when the partner used the machine or outside the site's hours.</p>
+    <div class="metric-charts">
+      {% for chart in charts %}
+        <figure>
+          <figcaption>{{ chart.caption }} (<span data-local="zone">UTC</span>)</figcaption>
+          {{ chart.svg | safe }}
+        </figure>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">No readings in the last {{ hours }} hours.</p>
+  {% endif %}
+</section>
+</div>
+{% endblock %}

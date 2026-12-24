@@ -11,7 +11,9 @@ from tests.conftest import MEMBER_SUB, get_csrf_token
 BIG = MAX_BODY_BYTES + 1
 
 
-@pytest.mark.parametrize("path", ["/runner/v1/heartbeat", "/partner/v1/poll", "/slack/interactions"])
+@pytest.mark.parametrize(
+    "path", ["/runner/v1/heartbeat", "/partner/v1/poll", "/partner/v1/token", "/slack/interactions"]
+)
 def test_a_huge_body_is_refused_before_anyone_is_checked(client: TestClient, path: str) -> None:
     assert client.post(path, content=b"x" * BIG).status_code == 413
 

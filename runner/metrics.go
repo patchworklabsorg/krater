@@ -24,6 +24,9 @@ import (
 // throughput and how much of it was the runner's own restores and saves (transfers.go), and each GPU's use, memory,
 // temperature and power, NVIDIA, AMD or Intel (gpus.go). A CPU-only machine reports all of it but the GPUs.
 //
+// A sandboxed job's network figures are its own links' and the runner's restores and saves, which don't go over those
+// (withTransfers).
+//
 // It samples every SampleEvery and folds a minute of samples into one record that keeps the mean and the peak of
 // every figure: for a level (memory, disk, a GPU's use) the mean and highest of the samples; for a running total
 // (CPU time, bytes sent) the mean rate over the minute and the highest rate between two samples. Records wait in a
@@ -38,12 +41,14 @@ import (
 // CPU and memory come from the container's own cgroup. In a Vast container /proc/stat and /proc/meminfo describe the
 // whole host, other renters included, so when the cgroup can't be read the record leaves them out instead.
 type Metrics struct {
-	Cgroup   string                                 // the container's cgroup mount, /sys/fs/cgroup
-	MemInfo  string                                 // /proc/meminfo: only for the memory limit when the cgroup has none
-	DiskPath string                                 // statfs'd for the disk; blank: no disk numbers
-	GPU      func(ctx context.Context) []gpuReading // nil: no GPU numbers
-	Net      func() (uint64, uint64, bool)          // the container's network totals (netcount.go); nil: none
-	Sync     func() []areaTotal                     // the runner's own storage bytes by area (transfers.go); nil: none
+	Cgroup   string // the container's cgroup mount, /sys/fs/cgroup
+	MemInfo  string // /proc/meminfo: only for the memory limit when the cgroup has none
+	DiskPath string // statfs'd for the disk; blank: no disk numbers
+	// Disk, when set, is asked for the disk instead. It must not count files: that can take a minute.
+	Disk func() (used, total int64, ok bool)
+	GPU  func(ctx context.Context) []gpuReading // nil: no GPU numbers
+	Net  func() (uint64, uint64, bool)          // the container's network totals (netcount.go); nil: none
+	Sync func() []areaTotal                     // the runner's own storage bytes by area (transfers.go); nil: none
 
 	SampleEvery time.Duration // 15 s
 	RecordEvery time.Duration // a minute
@@ -73,6 +78,18 @@ func NewMetrics(gpu func(ctx context.Context) []gpuReading, net func() (uint64, 
 		Cgroup: "/sys/fs/cgroup", MemInfo: "/proc/meminfo", DiskPath: "/", GPU: gpu, Net: net, Sync: transfers.Totals,
 		SampleEvery: 15 * time.Second, RecordEvery: time.Minute, UploadEvery: time.Minute,
 		MaxBackoff: 10 * time.Minute, OldKrater: 30 * time.Minute, MaxRecords: 24 * 60, MaxBatch: 120,
+	}
+}
+
+// withTransfers adds the runner's own restores and saves to a job's network totals, for a runner that is outside the
+// job's network: in every record they are a part of the network figures.
+func withTransfers(net func() (in, out uint64, ok bool), moved func() []areaTotal) func() (uint64, uint64, bool) {
+	return func() (uint64, uint64, bool) {
+		in, out, ok := net()
+		for _, area := range moved() {
+			in, out = in+area.In, out+area.Out
+		}
+		return in, out, ok
 	}
 }
 
@@ -573,7 +590,9 @@ func (m *Metrics) read(ctx context.Context, cg *cgroupReader) sample {
 	var s sample
 	cg.read(&s)
 	s.at = time.Now() // after the CPU counter: CPU use is counter over time, and the two belong together
-	if m.DiskPath != "" {
+	if m.Disk != nil {
+		s.diskUsed, s.diskTotal, s.diskOK = m.Disk()
+	} else if m.DiskPath != "" {
 		var st syscall.Statfs_t
 		if err := syscall.Statfs(m.DiskPath, &st); err == nil {
 			size := int64(st.Bsize)

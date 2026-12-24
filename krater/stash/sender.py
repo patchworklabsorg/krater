@@ -1,5 +1,6 @@
-"""The sender: asks Stash to archive the `stash_archives` rows the services wrote, oldest first, one row per
-transaction, and then refreshes the status of the archives Stash is still working on.
+"""The sender: asks Stash to archive the `stash_archives` rows the services wrote and the `stash_last_archives` rows
+of stopped follows, oldest first, one row per transaction, and then refreshes the status of the archives Stash is still
+working on.
 
 Rules (see `docs/stash-integration.md`, "Delivery"):
 
@@ -29,7 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.config import Settings
-from krater.models import StashArchive, StashArchiveState
+from krater.models import StashArchive, StashArchiveState, StashLastArchive
 from krater.models.stash_archive import FINAL_ARCHIVE_STATUSES
 from krater.services import stash_events
 from krater.stash import follows
@@ -51,6 +52,13 @@ REFRESH_MIN_AGE = timedelta(seconds=60)
 
 #: The `reference.patch` Krater sends: Stash shows it on the archive page, and Quilt knows Krater by this name too.
 PATCH = "ganymede"
+
+#: A row the sender asks Stash about: a submitted link, or the last archive after a stopped follow.
+type Row = StashArchive | StashLastArchive
+
+#: The tables it reads. It sends the last archives first: there are few of them, and what they keep can change while
+#: they wait.
+TABLES = (StashLastArchive, StashArchive)
 
 
 class Outcome(Enum):
@@ -103,15 +111,12 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def archive_request(row: StashArchive, *, base_url: str) -> dict:
-    """The JSON body for `POST /api/v1/archives`: the URL, a note for the archive page, and the reference
-    that makes the request idempotent. `submission` is the Krater `Project.id` and the revision that carries
-    the URL, so a resubmission after a failed archive gets a new archive, not the failed one again
-    (`stash_archives.sync_project`). The note and the reference name the project and its team, the lead first, by
-    Patchwork ID only (docs/weave-integration.md "Member data"), so a search in Stash for a project's title, its id or
-    a member's Patchwork ID finds every archive of it."""
+def archive_request(row: Row, *, base_url: str) -> dict:
+    """The JSON body for `POST /api/v1/archives`: the URL, a note for the archive page, and the reference that makes
+    the request idempotent (its `submission`, from the row). The note and the reference name the project and its team,
+    the lead first, by Patchwork ID only (docs/weave-integration.md "Member data"), so a search in Stash for a
+    project's title, its id or a member's Patchwork ID finds every archive of it."""
     project = row.project
-    submission = f"{project.id}/{row.revision_id}" if row.revision_id is not None else str(project.id)
     team = _team_subs(project)
     return {
         "url": row.url,
@@ -121,7 +126,7 @@ def archive_request(row: StashArchive, *, base_url: str) -> dict:
         ],
         "reference": {
             "patch": PATCH,
-            "submission": submission,
+            "submission": row.submission,
             "project": str(project.id),
             "project_title": project.title,
             "revision": str(row.revision_id) if row.revision_id is not None else "",
@@ -142,58 +147,61 @@ def _team_subs(project) -> list[str]:
     return subs
 
 
-def next_row(session: Session, now: datetime) -> StashArchive | None:
+def next_row(session: Session, now: datetime) -> Row | None:
     """Lock and return the oldest pending row that may be sent now, or `None`."""
-    stmt = (
-        sa.select(StashArchive)
-        .where(
-            StashArchive.state == StashArchiveState.PENDING,
-            sa.or_(StashArchive.next_attempt_at.is_(None), StashArchive.next_attempt_at <= now),
+    for table in TABLES:
+        stmt = (
+            sa.select(table)
+            .where(
+                table.state == StashArchiveState.PENDING,
+                sa.or_(table.next_attempt_at.is_(None), table.next_attempt_at <= now),
+            )
+            .order_by(table.seq)
+            .limit(1)
+            .with_for_update(skip_locked=True, of=table)
         )
-        .order_by(StashArchive.seq)
-        .limit(1)
-        .with_for_update(skip_locked=True, of=StashArchive)
-    )
-    return session.scalars(stmt).first()
+        row = session.scalars(stmt).first()
+        if row is not None:
+            return row
+    return None
 
 
-def next_unfinished(session: Session, exclude: set, *, now: datetime) -> StashArchive | None:
+def next_unfinished(session: Session, exclude: set, *, now: datetime) -> Row | None:
     """Lock and return an archived row to read back, least recently updated first: one whose archive Stash hasn't
-    finished and that nothing touched for `REFRESH_MIN_AGE`, or one an event from Stash made due."""
-    stmt = (
-        sa.select(StashArchive)
-        .where(
-            StashArchive.state == StashArchiveState.ARCHIVED,
-            sa.or_(
-                StashArchive.refresh_due_at <= now,
-                sa.and_(
-                    sa.or_(
-                        StashArchive.archive_status.is_(None),
-                        StashArchive.archive_status.not_in(FINAL_ARCHIVE_STATUSES),
+    finished and that nothing touched for `REFRESH_MIN_AGE`, or one an event from Stash made due. Every table
+    gets its turn: an archive can stay unfinished for a long time."""
+    due: list[Row] = []
+    for table in TABLES:
+        stmt = (
+            sa.select(table)
+            .where(
+                table.state == StashArchiveState.ARCHIVED,
+                sa.or_(
+                    table.refresh_due_at <= now,
+                    sa.and_(
+                        sa.or_(
+                            table.archive_status.is_(None),
+                            table.archive_status.not_in(FINAL_ARCHIVE_STATUSES),
+                        ),
+                        table.updated_at <= now - REFRESH_MIN_AGE,
                     ),
-                    StashArchive.updated_at <= now - REFRESH_MIN_AGE,
                 ),
-            ),
-            StashArchive.id.not_in(exclude) if exclude else sa.true(),
+                table.id.not_in(exclude) if exclude else sa.true(),
+            )
+            .order_by(table.updated_at, table.seq)
+            .limit(1)
+            .with_for_update(skip_locked=True, of=table)
         )
-        .order_by(StashArchive.updated_at, StashArchive.seq)
-        .limit(1)
-        .with_for_update(skip_locked=True, of=StashArchive)
-    )
-    return session.scalars(stmt).first()
+        due.extend(session.scalars(stmt))
+    return min(due, key=lambda row: row.updated_at, default=None)
 
 
-def _reread(session: Session, row_id: uuid.UUID) -> StashArchive:
-    stmt = (
-        sa.select(StashArchive)
-        .where(StashArchive.id == row_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+def _reread(session: Session, table: type[Row], row_id: uuid.UUID) -> Row:
+    stmt = sa.select(table).where(table.id == row_id).with_for_update().execution_options(populate_existing=True)
     return session.scalars(stmt).one()
 
 
-def _apply_archive(row: StashArchive, archive: dict) -> None:
+def _apply_archive(row: Row, archive: dict) -> None:
     """Copy what Stash says about the archive onto the row."""
     row.archive_id = str(archive.get("id") or row.archive_id or "")[:64]
     page_url = archive.get("page_url")
@@ -222,7 +230,7 @@ def _retry_after(response: StashResponse) -> timedelta:
     return timedelta(seconds=response.retry_after)
 
 
-def _record(row: StashArchive, response: StashResponse, outcome: Outcome, now: datetime) -> None:
+def _record(row: Row, response: StashResponse, outcome: Outcome, now: datetime) -> None:
     row.last_status = response.status
     row.updated_at = now  # explicit, so the refresh's "untouched since" check runs on the run's clock
     if row.first_attempted_at is None:
@@ -394,11 +402,11 @@ def _refresh(
             session.commit()
             break
         seen.add(row.id)
-        row_id, archive_id, due = row.id, row.archive_id, row.refresh_due_at
+        table, row_id, archive_id, due = type(row), row.id, row.archive_id, row.refresh_due_at
         assert archive_id is not None
         session.commit()
         response = client.get_archive(archive_id, token=token)
-        row = _reread(session, row_id)
+        row = _reread(session, table, row_id)
         if row.archive_id != archive_id:
             session.commit()  # a resubmission asks Stash again: this answer is about the old archive
             continue

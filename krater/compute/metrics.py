@@ -42,19 +42,22 @@ _BOOT = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _MAX_BYTES = 1 << 50  # a petabyte: more than any machine Krater rents
 
 
-def _number(value: Any, low: float, high: float) -> float | None:
+def number(value: Any, low: float, high: float) -> float | None:
     """A finite number in [low, high], or None. Booleans are not numbers."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:  # JSON can carry a whole number that no float holds
+        return None
     if not math.isfinite(value) or value < low or value > high:
         return None
     return value
 
 
-def _whole(value: Any, high: int = _MAX_BYTES) -> int | None:
-    number = _number(value, 0, high)
-    return None if number is None else int(number)
+def whole(value: Any, high: int = _MAX_BYTES) -> int | None:
+    found = number(value, 0, high)
+    return None if found is None else int(found)
 
 
 def _name(value: Any) -> str:
@@ -63,14 +66,14 @@ def _name(value: Any) -> str:
     return "".join(char for char in value if char.isprintable()).strip()[:80] if isinstance(value, str) else ""
 
 
-def _gpus(raw: Any) -> list[dict[str, Any]]:
+def gpu_figures(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     gpus: dict[tuple[str, int], dict[str, Any]] = {}
     for entry in raw[:MAX_GPUS]:
         if not isinstance(entry, dict):
             continue
-        index = _whole(entry.get("index"), 63)
+        index = whole(entry.get("index"), 63)
         vendor = entry.get("vendor", "nvidia")  # the first runners named no vendor, and read only nvidia-smi
         if index is None or vendor not in GPU_VENDORS or (vendor, index) in gpus:
             continue
@@ -79,16 +82,16 @@ def _gpus(raw: Any) -> list[dict[str, Any]]:
         if name:
             gpu["name"] = name
         figures = {
-            "util": _number(entry.get("util"), 0, 100),
-            "util_peak": _number(entry.get("util_peak"), 0, 100),
-            "mem_bytes": _whole(entry.get("mem_bytes")),
-            "mem_peak_bytes": _whole(entry.get("mem_peak_bytes")),
-            "mem_total_bytes": _whole(entry.get("mem_total_bytes")),
-            "temp_c": _number(entry.get("temp_c"), -50, 150),
-            "temp_peak_c": _number(entry.get("temp_peak_c"), -50, 150),
-            "power_w": _number(entry.get("power_w"), 0, 5000),
-            "power_peak_w": _number(entry.get("power_peak_w"), 0, 5000),
-            "power_limit_w": _number(entry.get("power_limit_w"), 0, 5000),
+            "util": number(entry.get("util"), 0, 100),
+            "util_peak": number(entry.get("util_peak"), 0, 100),
+            "mem_bytes": whole(entry.get("mem_bytes")),
+            "mem_peak_bytes": whole(entry.get("mem_peak_bytes")),
+            "mem_total_bytes": whole(entry.get("mem_total_bytes")),
+            "temp_c": number(entry.get("temp_c"), -50, 150),
+            "temp_peak_c": number(entry.get("temp_peak_c"), -50, 150),
+            "power_w": number(entry.get("power_w"), 0, 5000),
+            "power_peak_w": number(entry.get("power_peak_w"), 0, 5000),
+            "power_limit_w": number(entry.get("power_limit_w"), 0, 5000),
         }
         gpu.update({key: value for key, value in figures.items() if value is not None})
         gpus[(vendor, index)] = gpu
@@ -106,9 +109,9 @@ def _sync(raw: Any, seconds: float) -> dict[str, dict[str, float | int]]:
         if not isinstance(entry, dict):
             continue
         figures = {
-            "in_bytes": _whole(entry.get("in_bytes"), most),
-            "out_bytes": _whole(entry.get("out_bytes"), most),
-            **{key: _number(entry.get(key), 0, MAX_BPS) for key in _SYNC_FIGURES[2:]},
+            "in_bytes": whole(entry.get("in_bytes"), most),
+            "out_bytes": whole(entry.get("out_bytes"), most),
+            **{key: number(entry.get(key), 0, MAX_BPS) for key in _SYNC_FIGURES[2:]},
         }
         kept = {key: value for key, value in figures.items() if value is not None}
         if kept.get("in_bytes") or kept.get("out_bytes"):
@@ -119,23 +122,23 @@ def _sync(raw: Any, seconds: float) -> dict[str, dict[str, float | int]]:
 def _cores(value: Any, limit: float | None) -> float | None:
     """Cores busy: up to CPU_OVERSHOOT times the limit counts as the limit (a maxed-out container reads a little
     over it, since the runner's own reads are throttled with it); more is dropped as untrue."""
-    cores = _number(value, 0, limit * CPU_OVERSHOOT if limit else 1024)
+    cores = number(value, 0, limit * CPU_OVERSHOOT if limit else 1024)
     return min(cores, limit) if cores is not None and limit else cores
 
 
 def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    seq = _whole(raw.get("seq"), 1 << 62)
-    age = _number(raw.get("age_seconds"), 0, MAX_AGE.total_seconds())
+    seq = whole(raw.get("seq"), 1 << 62)
+    age = number(raw.get("age_seconds"), 0, MAX_AGE.total_seconds())
     if not seq or age is None:
         return None
     sampled_at = now - timedelta(seconds=age)
     # Not before the machine was rented: nothing ran on it then.
     if instance.created_at is not None and sampled_at < instance.created_at - timedelta(minutes=2):
         return None
-    seconds = _number(raw.get("seconds"), 0, 3600) or 0.0
-    cpu_limit = _number(raw.get("cpu_limit"), 0, 1024)
+    seconds = number(raw.get("seconds"), 0, 3600) or 0.0
+    cpu_limit = number(raw.get("cpu_limit"), 0, 1024)
     return {
         "job_id": instance.job_id,
         "instance_id": instance.id,
@@ -146,21 +149,21 @@ def _row(instance: ComputeInstance, boot: str, raw: Any, *, now: datetime) -> di
         "cpu_cores": _cores(raw.get("cpu_cores"), cpu_limit),
         "cpu_peak_cores": _cores(raw.get("cpu_peak_cores"), cpu_limit),
         "cpu_limit": cpu_limit,
-        "cpu_throttled_seconds": _number(raw.get("cpu_throttled_seconds"), 0, max(seconds, 60) * 1024),
-        "mem_bytes": _whole(raw.get("mem_bytes")),
-        "mem_peak_bytes": _whole(raw.get("mem_peak_bytes")),
-        "mem_limit_bytes": _whole(raw.get("mem_limit_bytes")),
-        "oom_kills": _whole(raw.get("oom_kills"), 1 << 40),
-        "disk_used_bytes": _whole(raw.get("disk_used_bytes")),
-        "disk_peak_bytes": _whole(raw.get("disk_peak_bytes")),
-        "disk_total_bytes": _whole(raw.get("disk_total_bytes")),
-        "net_in_bytes": _whole(raw.get("net_in_bytes")),
-        "net_out_bytes": _whole(raw.get("net_out_bytes")),
-        "net_in_bps": _number(raw.get("net_in_bps"), 0, MAX_BPS),
-        "net_in_peak_bps": _number(raw.get("net_in_peak_bps"), 0, MAX_BPS),
-        "net_out_bps": _number(raw.get("net_out_bps"), 0, MAX_BPS),
-        "net_out_peak_bps": _number(raw.get("net_out_peak_bps"), 0, MAX_BPS),
-        "gpus": _gpus(raw.get("gpus")),
+        "cpu_throttled_seconds": number(raw.get("cpu_throttled_seconds"), 0, max(seconds, 60) * 1024),
+        "mem_bytes": whole(raw.get("mem_bytes")),
+        "mem_peak_bytes": whole(raw.get("mem_peak_bytes")),
+        "mem_limit_bytes": whole(raw.get("mem_limit_bytes")),
+        "oom_kills": whole(raw.get("oom_kills"), 1 << 40),
+        "disk_used_bytes": whole(raw.get("disk_used_bytes")),
+        "disk_peak_bytes": whole(raw.get("disk_peak_bytes")),
+        "disk_total_bytes": whole(raw.get("disk_total_bytes")),
+        "net_in_bytes": whole(raw.get("net_in_bytes")),
+        "net_out_bytes": whole(raw.get("net_out_bytes")),
+        "net_in_bps": number(raw.get("net_in_bps"), 0, MAX_BPS),
+        "net_in_peak_bps": number(raw.get("net_in_peak_bps"), 0, MAX_BPS),
+        "net_out_bps": number(raw.get("net_out_bps"), 0, MAX_BPS),
+        "net_out_peak_bps": number(raw.get("net_out_peak_bps"), 0, MAX_BPS),
+        "gpus": gpu_figures(raw.get("gpus")),
         "sync": _sync(raw.get("sync"), seconds),
     }
 

@@ -72,6 +72,15 @@ func sifJob(folder string) int {
 	}
 	defer files.Close()
 	cfg.Files = files
+	if spec.Copies != "" {
+		// Room for the copies ends well before the reserve, below which the disk watch gives the machine back.
+		spare := func() int64 { return freeBytes(spec.Copies) - 2*spec.Limits.DiskReserve }
+		if cfg.Copies, err = newCopyStore(spec.Copies, spec.Limits.CopiesBytes, spare); err != nil {
+			logf("this machine keeps no copies of checkpoints: %v", oneLine(err))
+		} else {
+			defer cfg.Copies.files.Close()
+		}
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -156,8 +165,8 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	go disk.run(done)
 
 	gpus := jobGPUs(spec.GPUs)
-	cfg.Metrics = NewMetrics(gpus.nvidia, nil)
-	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath = string(box.Cgroup.child("box")), ""
+	cfg.Metrics = NewMetrics(gpus.nvidia, withTransfers(box.netTotals, transfers.Totals))
+	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath, cfg.Metrics.Disk = string(box.Cgroup.child("box")), "", disk.use
 	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), gpus.use)
 	switch {
 	case errors.Is(err, errInterrupted):

@@ -1,46 +1,27 @@
-"""Partner compute's notional rate: the price history's interruptible median (`krater.partner.notional`)."""
+"""Partner compute's price: one for an hour of any machine, which admins set (`krater.partner.notional`)."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import pytest
 
+from krater.models import ComputeProviderSettings
 from krater.partner import notional
-from tests.partner.support import price
-
-AT = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
+from krater.services import provider_settings
 
 
-def test_the_rate_is_the_median_of_the_last_days_medians(db_session) -> None:
-    for hours, median in ((1, 100_000), (5, 300_000), (20, 200_000), (30, 900_000)):
-        price(db_session, AT - timedelta(hours=hours), median=median)
+def test_a_machine_costs_fifteen_cents_an_hour_until_an_admin_sets_another_price(db_session) -> None:
+    assert notional.machine_hour_microusd(db_session) == 150_000
 
-    # 30 hours ago is outside the day.
-    assert notional.rate_microusd(db_session, "RTX 3090", AT) == 200_000
+    db_session.add(
+        ComputeProviderSettings(provider="partner", machine_hour_microusd=200_000, price_multiplier_bp=5_000)
+    )
+    db_session.flush()
 
-
-def test_an_even_count_takes_the_middle_two_rounded_up(db_session) -> None:
-    price(db_session, AT - timedelta(hours=1), median=100_001)
-    price(db_session, AT - timedelta(hours=2), median=200_000)
-
-    assert notional.rate_microusd(db_session, "RTX 3090", AT) == 150_001
+    assert notional.machine_hour_microusd(db_session) == 200_000
+    # The scheduler multiplies what the provider asks, so what a budget pays has it once.
+    assert provider_settings.machine_rate(db_session, "partner") == 100_000
 
 
-def test_samples_after_the_run_dont_count(db_session) -> None:
-    price(db_session, AT - timedelta(hours=1), median=100_000)
-    price(db_session, AT + timedelta(hours=1), median=900_000)
-
-    assert notional.rate_microusd(db_session, "RTX 3090", AT) == 100_000
-
-
-def test_with_no_sample_that_day_the_latest_in_thirty_days_is_used(db_session) -> None:
-    price(db_session, AT - timedelta(days=10), median=120_000)
-    price(db_session, AT - timedelta(days=3), median=130_000)
-
-    assert notional.rate_microusd(db_session, "RTX 3090", AT) == 130_000
-
-
-def test_no_rate_without_a_price_for_the_model(db_session) -> None:
-    price(db_session, AT - timedelta(days=31), median=120_000)
-    price(db_session, AT - timedelta(hours=1), gpu_name="RTX 4090", median=400_000)
-
-    assert notional.rate_microusd(db_session, "RTX 3090", AT) is None
+@pytest.mark.parametrize("provider", ["vast", "lambda", "nowhere"])
+def test_the_others_have_no_fixed_price(db_session, provider) -> None:
+    assert provider_settings.machine_rate(db_session, provider) is None

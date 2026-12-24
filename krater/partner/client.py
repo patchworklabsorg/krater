@@ -4,13 +4,15 @@ Nothing here calls out. The agents on the partner's machines ask Krater for work
 it goes; this client reads and writes the same tables (`partner_machines`, `partner_assignments`), so its "API" is the
 database. A database error is `PartnerUnavailableError`, as a cloud's timeout would be.
 
-- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, with
-  enough free GPUs, at a site whose window is open for at least `MIN_WINDOW_LEFT` more. Each is priced at the notional
-  rate of its GPU model times the GPUs asked for (`krater.partner.notional`), for interruptible rentals only. A
-  machine runs several jobs when it has the GPUs: each gets its own (`gpu_indexes`).
+- **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that have a token of their own (or may still
+  use their site's: `krater.partner.machine_tokens`), that the partner lets Krater use, with enough free GPUs, at a
+  site whose window is open for at least `MIN_WINDOW_LEFT` more. Each has the one fixed price of a machine, however
+  many GPUs the job uses (`krater.partner.notional`), for interruptible rentals only. A machine runs several jobs when
+  it has the GPUs: each gets its own (`gpu_indexes`).
 - **Creating** an instance writes an assignment; the agent picks it up on its next poll.
 - **An instance's phase** comes from the agent: provisioning until it runs the job, then running. It is gone when the
-  agent stops reporting, the partner takes the machine back, the job's process ended, or the site's window has closed.
+  agent stops reporting, the partner takes the machine back, an admin cancels the machine's token, the job's process
+  ended, or the site's window has closed.
   While it runs, `Instance.ends_at` says when the window closes, so the scheduler saves the job's checkpoints and ends
   it in time.
 - **Destroying** ends the assignment at once; the agent stops the job on its next poll. Its GPUs stay held until the
@@ -41,7 +43,7 @@ from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
 from krater.providers.errors import ProviderError, ProviderRequestFailedError, ProviderUnavailableError
 from krater.providers.money import microusd_to_usd
-from krater.providers.types import NOT_TAKEN_UP, Charge, Instance, Offer, OfferQuery, SearchQuota
+from krater.providers.types import NOT_TAKEN_UP, Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,10 @@ AGENT_FRESH = timedelta(minutes=2)
 AGENT_SILENT = timedelta(minutes=5)
 #: A site's window must stay open at least this much longer for a new job to start there.
 MIN_WINDOW_LEFT = timedelta(minutes=60)
+
+#: After an admin cleared a machine for clusters, its earlier losses don't count against it for this long, which is
+#: past the time they are counted in (`krater.compute.clusters.BENCH_WINDOW`).
+BENCH_AGAIN = timedelta(hours=6)
 
 TITLE = "Partner compute"
 
@@ -159,125 +165,169 @@ class PartnerClient:
     def search_offers(self, query: OfferQuery) -> list[Offer]:
         if query.rental_type != "bid" or query.num_gpus < 1:
             return []  # interruptible only, and no CPU-only machines
-        now = self._clock()
         found: list[Offer] = []
         with self._db() as session:
-            machines = session.scalars(
-                sa.select(PartnerMachine)
-                .where(PartnerMachine.available.is_(True), PartnerMachine.last_seen_at >= now - AGENT_FRESH)
-                .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
-            ).all()
+            machines = self._usable(session, query)
             used = _gpus_in_use(session, [m.id for m in machines])
             staging = _disk_staging(session, [m.id for m in machines])
-            rates: dict[str, int | None] = {}
+            rate = notional.machine_hour_microusd(session)
             for machine in machines:
-                if query.machine_id is not None and machine.name != query.machine_id:
-                    continue
                 if machine.num_gpus - len(used.get(machine.id, ())) < query.num_gpus:
-                    continue
-                if query.gpu_names and machine.gpu_name not in query.gpu_names:
-                    continue
-                if query.min_gpu_ram_gb is not None and (machine.gpu_ram_mb or 0) < query.min_gpu_ram_gb * 1000:
-                    continue
-                if query.min_cuda is not None and not _cuda_at_least(machine.cuda, query.min_cuda):
                     continue
                 # The agent's free disk doesn't count yet the jobs it hasn't picked up.
                 free_disk = (machine.disk_free_gb or 0) - staging.get(machine.id, 0)
                 if machine.disk_free_gb is not None and free_disk < query.disk_gb:
                     continue
-                closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
-                if closes is None or closes - now < MIN_WINDOW_LEFT:
-                    continue
-                if machine.gpu_name not in rates:
-                    rates[machine.gpu_name] = notional.rate_microusd(session, machine.gpu_name, now)
-                    if rates[machine.gpu_name] is None:
-                        logger.warning(
-                            "krater.partner: %s: no price history for %s; its machines get no work",
-                            machine.site_code,
-                            machine.gpu_name,
-                        )
-                rate = rates[machine.gpu_name]
-                if rate is None:
-                    continue
-                total = rate * query.num_gpus
-                if query.max_price_microusd is not None and total > query.max_price_microusd:
-                    continue
-                price = microusd_to_usd(total)
-                found.append(
-                    Offer(
-                        id=str(machine.id),
-                        machine_id=machine.name,
-                        gpu_name=machine.gpu_name,
-                        num_gpus=query.num_gpus,
-                        gpu_ram_mb=machine.gpu_ram_mb,
-                        on_demand_price=price,
-                        interruptible_price=price,
-                        disk_price_gb_month=Decimal(0),
-                        transfer_in_microusd_per_gb=0,
-                        transfer_out_microusd_per_gb=0,
-                        reliability=None,
-                        perf=None,
-                    )
-                )
+                found.append(_offer(machine, query.num_gpus, rate))
         found.sort(key=lambda offer: offer.interruptible_price)
         return found[: query.limit]
+
+    def _usable(self, session: Session, query: OfferQuery) -> list[PartnerMachine]:
+        """The machines that could take a job of this shape now, whatever is on them."""
+        now = self._clock()
+        rate = notional.machine_hour_microusd(session)
+        if query.max_price_microusd is not None and rate > query.max_price_microusd:
+            return []
+        found = []
+        for machine in session.scalars(
+            sa.select(PartnerMachine)
+            .where(
+                PartnerMachine.available.is_(True),
+                PartnerMachine.trusted,
+                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
+            )
+            .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
+        ):
+            if query.machine_id is not None and machine.name != query.machine_id:
+                continue
+            if query.gpu_names and machine.gpu_name not in query.gpu_names:
+                continue
+            if query.min_gpu_ram_gb is not None and (machine.gpu_ram_mb or 0) < query.min_gpu_ram_gb * 1000:
+                continue
+            if query.min_cuda is not None and not _cuda_at_least(machine.cuda, query.min_cuda):
+                continue
+            closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
+            if closes is None or closes - now < MIN_WINDOW_LEFT:
+                continue
+            found.append(machine)
+        return found
+
+    def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
+        """The machines that could each take one place of a cluster, whole, with what runs on them now."""
+        with self._db() as session:
+            machines = [
+                m for m in self._usable(session, query) if m.num_gpus >= query.num_gpus and m.cluster_benched_at is None
+            ]
+            rate = notional.machine_hour_microusd(session)
+            on_it: dict[uuid.UUID, list[PartnerAssignment]] = {}
+            for row in session.scalars(
+                sa.select(PartnerAssignment).where(
+                    PartnerAssignment.machine_id.in_([m.id for m in machines]),
+                    PartnerAssignment.released_at.is_(None),
+                )
+            ):
+                on_it.setdefault(row.machine_id, []).append(row)
+            found = []
+            for machine in machines:
+                rows = on_it.get(machine.id, [])
+                # A busy machine's free disk says little: the jobs on it give theirs back when they end.
+                if not rows and machine.disk_free_gb is not None and machine.disk_free_gb < query.disk_gb:
+                    continue
+                found.append(
+                    ClusterMachine(
+                        offer=_offer(machine, machine.num_gpus, rate),
+                        site=machine.site_code,
+                        labels=tuple(sorted(row.label for row in rows if row.ended_at is None)),
+                        clearing=any(row.ended_at is not None for row in rows),
+                        clusters=frozenset(machine.clusters),
+                        images=frozenset(machine.images),
+                    )
+                )
+            return found
+
+    def bench(self, machine_ids: set[str]) -> None:
+        """Keep these machines from clusters until an admin clears them, unless one did since their last loss."""
+        now = self._clock()
+        with self._db() as session:
+            for machine in session.scalars(
+                sa.select(PartnerMachine).where(PartnerMachine.cluster_benched_at.is_(None))
+            ):
+                cleared = machine.cluster_cleared_at
+                if machine.name in machine_ids and (cleared is None or now - cleared >= BENCH_AGAIN):
+                    machine.cluster_benched_at = now
+                    logger.warning("krater.partner: %s: a machine gets no more cluster work", machine.site_code)
 
     # -- Instances -------------------------------------------------------------------------------------------------
 
     def create_instance(self, offer_id: str, request: Any) -> str:
-        launch: Launch = request
-        machine_id = _uuid(offer_id)
-        now = self._clock()
+        return self.create_group([(offer_id, request)])[0]
+
+    def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:
+        """Assign every job or none: one transaction, which locks the machines in one order."""
+        given: dict[int, str] = {}
         with self._db() as session:
-            machine = (
-                session.scalar(sa.select(PartnerMachine).where(PartnerMachine.id == machine_id).with_for_update())
-                if machine_id is not None
-                else None
+            for at in sorted(range(len(rentals)), key=lambda i: rentals[i][0]):
+                given[at] = self._assign(session, *rentals[at])
+        return [given[at] for at in range(len(rentals))]
+
+    def _assign(self, session: Session, offer_id: str, launch: Launch) -> str:
+        machine_id = _uuid(offer_id)
+        machine = (
+            session.scalar(sa.select(PartnerMachine).where(PartnerMachine.id == machine_id).with_for_update())
+            if machine_id is not None
+            else None
+        )
+        if machine is None:
+            logger.info("krater.partner: no machine %s for %s", offer_id, launch.label)
+            # Never the machine's id: members read this in the job's events.
+            raise PartnerRequestFailedError("partner compute: the machine is gone", status_code=404)
+        if session.scalar(sa.select(PartnerAssignment.id).where(PartnerAssignment.label == launch.label)):
+            raise PartnerRequestFailedError(f"partner compute: {launch.label} is already assigned", status_code=409)
+        taken = _gpus_in_use(session, [machine.id]).get(machine.id, set())
+        free = [index for index in range(machine.num_gpus) if index not in taken]
+        wanted = machine.num_gpus if launch.whole_machine else max(launch.num_gpus, 1)
+        if not machine.available or not machine.trusted or len(free) < wanted:
+            logger.info("krater.partner: %s: no %s free GPUs for %s", machine.site_code, wanted, launch.label)
+            # Never the machine's name: members read this in the job's events.
+            raise PartnerRequestFailedError(
+                f"partner compute: the machine has no {wanted} free GPUs now", status_code=409, error="taken"
             )
-            if machine is None:
-                raise PartnerRequestFailedError(f"partner compute: no machine {offer_id}", status_code=404)
-            if session.scalar(sa.select(PartnerAssignment.id).where(PartnerAssignment.label == launch.label)):
-                raise PartnerRequestFailedError(f"partner compute: {launch.label} is already assigned", status_code=409)
-            taken = _gpus_in_use(session, [machine.id]).get(machine.id, set())
-            free = [index for index in range(machine.num_gpus) if index not in taken]
-            wanted = max(launch.num_gpus, 1)
-            if not machine.available or len(free) < wanted:
-                raise PartnerRequestFailedError(
-                    f"partner compute: {machine.name} has no {wanted} free GPUs now", status_code=409, error="taken"
-                )
-            assignment = PartnerAssignment(
-                machine_id=machine.id,
-                label=launch.label,
-                gpu_indexes=free[:wanted],
-                disk_gb=launch.disk_gb,
-                launch={
-                    "project": launch.project_id,
-                    "image": launch.image,
-                    "bootstrap": launch.bootstrap,
-                    "box": launch.box,
-                    "runner_sha256": launch.runner_sha256,
-                    "sif_key": launch.sif_key,
-                    "sif_sha256": launch.sif_sha256,
-                    "sif_bytes": launch.sif_bytes,
-                },
-                launch_env=dict(launch.env),
-                created_at=now,
-            )
-            session.add(assignment)
-            session.flush()
-            logger.info("krater.partner: %s: assigned %s (GPUs %s)", machine.site_code, launch.label, free[:wanted])
-            return str(assignment.id)
+        assignment = PartnerAssignment(
+            machine_id=machine.id,
+            label=launch.label,
+            gpu_indexes=free[:wanted],
+            disk_gb=launch.disk_gb,
+            launch={
+                "project": launch.project_id,
+                "cluster": launch.cluster_id,
+                "image": launch.image,
+                "bootstrap": launch.bootstrap,
+                "box": launch.box,
+                "runner_sha256": launch.runner_sha256,
+                "sif_key": launch.sif_key,
+                "sif_sha256": launch.sif_sha256,
+                "sif_bytes": launch.sif_bytes,
+            },
+            launch_env=dict(launch.env),
+            created_at=self._clock(),
+        )
+        session.add(assignment)
+        session.flush()
+        logger.info("krater.partner: %s: assigned %s (GPUs %s)", machine.site_code, launch.label, free[:wanted])
+        return str(assignment.id)
 
     def _shape(self, assignment: PartnerAssignment, now: datetime) -> Instance:
         machine = assignment.machine
         site = self.sites.get(machine.site_code)
         closes = self._open_until(site, now, starting=False)
         # Fixed text only: members read it in the job's events.
-        phase, why = Phase.PROVISIONING, None
+        phase, why, silent = Phase.PROVISIONING, None, False
         if now - machine.last_seen_at >= AGENT_SILENT:
-            phase, why = Phase.GONE, "the machine stopped reporting"
+            phase, why, silent = Phase.GONE, "the machine stopped reporting", True
         elif not machine.available:
             phase, why = Phase.GONE, "the partner needs the machine"
+        elif not machine.trusted:
+            phase, why = Phase.GONE, "the machine was taken out of use"
         elif assignment.agent_phase in ENDING_PHASES:
             phase, why = Phase.GONE, _ENDED_WHY[assignment.agent_phase]
         elif closes is None:
@@ -298,6 +348,7 @@ class PartnerClient:
             started_at=assignment.running_at,
             ends_at=closes,
             fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
+            silent=silent,
         )
 
     def show_instance(self, instance_id: str) -> Instance | None:
@@ -352,6 +403,24 @@ class PartnerClient:
 
     def account_credit(self) -> Decimal | None:
         return None
+
+
+def _offer(machine: PartnerMachine, num_gpus: int, rate: int) -> Offer:
+    price = microusd_to_usd(rate)
+    return Offer(
+        id=str(machine.id),
+        machine_id=machine.name,
+        gpu_name=machine.gpu_name,
+        num_gpus=num_gpus,
+        gpu_ram_mb=machine.gpu_ram_mb,
+        on_demand_price=price,
+        interruptible_price=price,
+        disk_price_gb_month=Decimal(0),
+        transfer_in_microusd_per_gb=0,
+        transfer_out_microusd_per_gb=0,
+        reliability=None,
+        perf=None,
+    )
 
 
 def _gpus_in_use(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.UUID, set[int]]:

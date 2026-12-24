@@ -4,6 +4,9 @@ a project may use."""
 from __future__ import annotations
 
 import dataclasses
+import html
+import json
+import re
 
 import pytest
 import sqlalchemy as sa
@@ -65,13 +68,15 @@ def test_with_two_the_form_offers_them(client: TestClient, login_as, project, db
     assert [job.provider for job in _jobs(db_session, project)] == ["cloud"]
 
 
-def test_the_form_shows_why_a_provider_is_refused(client: TestClient, login_as, project, db_session, two) -> None:
+def test_the_form_leaves_out_a_provider_the_project_may_not_use(
+    client: TestClient, login_as, project, db_session, two
+) -> None:
     admin = actor_for(login_as(ADMIN_SUB))
     provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="Vast only")
     db_session.flush()
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new").text
-    assert "can&#39;t run on Test Cloud" in page or "can't run on Test Cloud" in page
+    assert "Test Cloud" not in page and "Where it runs" not in page
 
     refused = client.post(
         f"/projects/{project.id}/compute", data={**FORM, "provider": "cloud", "csrf_token": get_csrf_token(page)}
@@ -87,6 +92,159 @@ def test_run_again_keeps_the_provider(client: TestClient, login_as, project, db_
 
     spec = client.get(f"/api/v1/jobs/{job.id}", headers=_as(MEMBER_SUB)).json()
     assert spec["provider"] == "cloud" and spec["spec"]["provider"] == "cloud"
+
+
+def _shapes(page: str) -> dict:
+    return json.loads(html.unescape(re.search(r'data-providers="([^"]*)"', page).group(1)))
+
+
+def test_run_again_on_a_lost_provider_asks_where_and_never_picks_another(
+    client: TestClient, login_as, project, db_session, two
+) -> None:
+    member = login_as(MEMBER_SUB)
+    job = _job(db_session, project, member, provider="cloud")
+    admin = actor_for(login_as(ADMIN_SUB))
+    provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="Vast only")
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
+    assert "ran on Test Cloud, which this project can" in page
+    assert 'value="vast" checked' not in page and '<input type="hidden" name="provider" value="cloud">' in page
+
+    refused = client.post(
+        f"/projects/{project.id}/compute", data={**FORM, "provider": "cloud", "csrf_token": get_csrf_token(page)}
+    )
+    assert refused.status_code == 422 and len(_jobs(db_session, project)) == 1
+    chosen = client.post(
+        f"/projects/{project.id}/compute",
+        data={**FORM, "provider": ["cloud", "vast"], "csrf_token": get_csrf_token(page)},
+        follow_redirects=False,
+    )
+    assert chosen.status_code == 303
+    assert {each.provider for each in _jobs(db_session, project)} == {"cloud", "vast"}
+
+
+def test_a_project_that_may_run_nowhere_is_told_so(client: TestClient, login_as, project, db_session, two) -> None:
+    admin = actor_for(login_as(ADMIN_SUB))
+    provider_settings.set_allowed(db_session, admin, project, [], reason="Paused")
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    assert "nowhere to run jobs yet" in page and _shapes(page) == {}
+    refused = client.post(f"/projects/{project.id}/compute", data={**FORM, "csrf_token": get_csrf_token(page)})
+    assert refused.status_code == 422
+    for shown in (page, refused.text):
+        assert "Vast.ai" not in shown and "Test Cloud" not in shown
+
+
+@pytest.fixture
+def partner(monkeypatch, login_as, project, db_session) -> None:
+    """A project that may use partner compute alone, on a Krater that builds SIFs from images."""
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "lambda", "partner"])
+    info = providers.registered()["partner"]
+    monkeypatch.setitem(providers._REGISTRY, "partner", dataclasses.replace(info, runs_sif=False))
+    admin = actor_for(login_as(ADMIN_SUB))
+    provider_settings.set_allowed(db_session, admin, project, ["partner"], reason="Pilot")
+
+
+#: What a browser sends for partner compute: the script leaves the fields out that don't count there.
+PARTNER_FORM = {k: v for k, v in FORM.items() if k not in ("target", "max", "interruptible")} | {"gpu": "RTX 3090"}
+
+
+def test_the_form_for_partner_compute_alone(client: TestClient, login_as, project, db_session, partner) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    assert "Where it runs" not in page and "Lambda" not in page and "starter job" not in page
+    shape = _shapes(page)["partner"]
+    assert shape["fixed"] and shape["rate"] == 150_000 and shape["longest"] == 30 * 24 * 60
+    assert not {"boxes", "bids", "price", "rental-choice"} & set(shape["has"])
+
+    response = client.post(
+        f"/projects/{project.id}/compute",
+        data={**PARTNER_FORM, "csrf_token": get_csrf_token(page)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    [job] = _jobs(db_session, project)
+    assert (job.provider, job.max_microusd, job.interruptible) == ("partner", 150_000, True)
+    shown = client.get(response.headers["location"]).text
+    assert "a fixed price with nothing else to pay" in shown and "billed per GB" not in shown
+
+
+def test_the_whole_form_works_for_partner_compute_without_its_script(
+    client: TestClient, login_as, project, db_session, partner
+) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    everything = {**FORM, "gpu": "RTX 3090", "order": "limit", "limit": "", "data_in_gb": "900"}
+    response = client.post(
+        f"/projects/{project.id}/compute",
+        data={**everything, "csrf_token": get_csrf_token(page)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303 and _jobs(db_session, project)[0].data_in_gb is None
+
+
+def test_the_estimate_for_partner_compute_is_the_fixed_price(client: TestClient, login_as, project, partner) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    shown = client.post(
+        f"/projects/{project.id}/compute",
+        data={**PARTNER_FORM, "action": "estimate", "csrf_token": get_csrf_token(page)},
+    ).text
+    assert "Up to $1.20 if it runs its full 8 hours, at the fixed price of $0.15 an hour" in shown
+
+
+def test_lambda_rents_on_demand_whatever_the_form_says(client: TestClient, login_as, project, db_session, partner):
+    admin = actor_for(login_as(ADMIN_SUB))
+    provider_settings.set_allowed(db_session, admin, project, ["lambda"], reason="Lambda")
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    data = {k: v for k, v in FORM.items() if k not in ("target", "max")}
+    data |= {"gpu": "A100 SXM4", "num_gpus": "8", "disk_gb": "64", "limit": "4.50", "csrf_token": get_csrf_token(page)}
+    response = client.post(f"/projects/{project.id}/compute", data=data, follow_redirects=False)
+    assert response.status_code == 303, re.findall(r'field-error">([^<]*)', response.text)
+    [job] = _jobs(db_session, project)
+    assert job.interruptible is False and job.max_microusd == 4_500_000
+
+
+def test_the_api_lists_the_projects_providers_and_needs_no_price_for_a_fixed_one(
+    client: TestClient, login_as, project, db_session, partner
+) -> None:
+    listed = client.get(f"/api/v1/projects/{project.id}/providers", headers=_as(MEMBER_SUB)).json()
+    assert listed == {
+        "providers": [
+            {
+                "name": "partner",
+                "title": "Partner compute",
+                "machine_usd_per_hour": "0.1500",
+                "max_runtime_minutes": 43_200,
+                "max_machines": 1,
+            }
+        ]
+    }
+    assert client.get(f"/api/v1/projects/{project.id}/providers", headers=_as(REVIEWER_SUB)).status_code == 403
+
+    body = {k: v for k, v in JOB.items() if not k.endswith("_usd_per_hour")} | {"gpu_names": ["RTX 3090"]}
+    estimate = client.post(f"/api/v1/projects/{project.id}/jobs/estimate", json=body, headers=_as(MEMBER_SUB))
+    assert estimate.status_code == 200 and "$0.15 an hour" in estimate.json()["summary"]
+    queued = client.post(f"/api/v1/projects/{project.id}/jobs", json=body, headers=_as(MEMBER_SUB))
+    assert queued.status_code == 201, queued.text
+    assert queued.json()["max_usd_per_hour"] == "0.1500"
+
+    # Run again after the price went up: the member never chose one, so the job takes the new one.
+    provider_settings.update(
+        db_session,
+        actor_for(login_as(ADMIN_SUB)),
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        machine_hour_microusd=300_000,
+        reason="Dearer",
+    )
+    spec = client.get(f"/api/v1/jobs/{queued.json()['id']}", headers=_as(MEMBER_SUB)).json()["spec"]
+    assert not [name for name in spec if name.endswith("_usd_per_hour")]
+    again = client.post(f"/api/v1/projects/{project.id}/jobs", json=spec, headers=_as(MEMBER_SUB))
+    assert again.status_code == 201 and again.json()["max_usd_per_hour"] == "0.3000"
 
 
 def test_the_api_takes_a_provider(client: TestClient, project, db_session, two) -> None:

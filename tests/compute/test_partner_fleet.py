@@ -60,8 +60,8 @@ def test_fifteen_jobs_start_in_one_pass_one_per_machine_once_the_project_may(
 
     assert _states(jobs) == {ComputeJobState.STARTING: MACHINES}
     assert len({_instance(db_session, job).provider_machine_id for job in jobs}) == MACHINES
-    # Each holds an hour of two GPUs at the notional rate.
-    assert {job.hold_cents for job in jobs} == {2 * RATE // 10_000}
+    # Each holds an hour of its machine: the price is the machine's, not each GPU's.
+    assert {job.hold_cents for job in jobs} == {RATE // 10_000}
     given = _fleet(db_session, sites, NOW + timedelta(minutes=1, seconds=30))
     assert all([job["gpu_indexes"] for job in answer["jobs"]] == [[0, 1]] for answer in given.values())
 
@@ -81,8 +81,8 @@ def test_jobs_wait_for_budget_when_the_others_hold_all_of_it(
     sites, clock, client = partner
     _fleet(db_session, sites)
     _allow(db_session, admin, project, MACHINES)
-    # The project has $100. Seven days of two GPUs at $0.30/h is $50.40, so two jobs hold all of it.
-    jobs = _jobs(db_session, member, project, target_microusd=600_000, max_runtime_minutes=7 * 24 * 60)
+    # The project has $100. Fourteen days of a machine at $0.15/h is $50.40, so two jobs hold all of it.
+    jobs = _jobs(db_session, member, project, target_microusd=600_000, max_runtime_minutes=14 * 24 * 60)
 
     _run(db_session, client, NOW)
 

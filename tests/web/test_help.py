@@ -19,7 +19,8 @@ def _guide_html(client: TestClient, slug: str) -> str:
     return response.text
 
 
-_PUBLIC = [guide for guide in help_docs.GUIDES if not guide.admins_only]
+_PUBLIC = [guide for guide in help_docs.GUIDES if guide.audience == "members"]
+_REVIEWERS = [guide for guide in help_docs.GUIDES if guide.audience == "admins" and not guide.admins_only]
 _ADMINS_ONLY = [guide for guide in help_docs.GUIDES if guide.admins_only]
 
 
@@ -29,7 +30,26 @@ def test_the_index_lists_every_public_guide_without_signing_in(client: TestClien
     assert response.status_code == 200
     for guide in _PUBLIC:
         assert f'href="/help/{guide.slug}"' in response.text
-    assert "For reviewers and admins" in response.text
+
+
+def test_the_guides_for_reviewers_and_admins_show_only_to_them(client: TestClient, login_as):
+    assert {guide.slug for guide in _REVIEWERS} == {"reviewing-and-admin", "compute-runbook"}
+    for who in (None, MEMBER_SUB):
+        if who is not None:
+            login_as(who)
+        index = client.get("/help").text
+        assert "For reviewers and admins" not in index, who
+        for guide in _REVIEWERS:
+            assert f'href="/help/{guide.slug}"' not in index, who
+            assert client.get(f"/help/{guide.slug}").status_code == 404, who
+
+    for who in (REVIEWER_SUB, ADMIN_SUB):
+        login_as(who)
+        index = client.get("/help").text
+        assert "For reviewers and admins" in index, who
+        for guide in _REVIEWERS:
+            assert f'href="/help/{guide.slug}"' in index, who
+            assert client.get(f"/help/{guide.slug}").status_code == 200, who
 
 
 def test_the_ospool_guides_are_for_admins_only(client: TestClient, login_as):
@@ -50,11 +70,13 @@ def test_the_ospool_guides_are_for_admins_only(client: TestClient, login_as):
         assert client.get(f"/help/{guide.slug}").status_code == 200
 
 
-def test_no_public_guide_names_ospool(client: TestClient):
-    for guide in _PUBLIC:
+def test_no_guide_for_others_than_admins_names_ospool(client: TestClient, login_as):
+    login_as(REVIEWER_SUB)
+    for guide in [*_PUBLIC, *_REVIEWERS]:
         page = _guide_html(client, guide.slug)
         assert "OSPool" not in page and "OSG" not in page, guide.slug
-        for hidden in _ADMINS_ONLY:  # a link everyone else would follow to a 404
+        # Links that some of its readers would follow to a 404.
+        for hidden in [*_ADMINS_ONLY, *(_REVIEWERS if guide in _PUBLIC else [])]:
             assert f'href="/help/{hidden.slug}' not in page, (guide.slug, hidden.slug)
 
 

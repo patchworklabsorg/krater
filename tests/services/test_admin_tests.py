@@ -80,6 +80,17 @@ def test_a_new_provider_shows_up_by_itself(monkeypatch) -> None:
     assert _keys()[:2] == ["cloud-gpu-interruptible", "cloud-gpu-on-demand"]
 
 
+def test_a_provider_without_gpus_gets_only_cpu_jobs(db_session, make_admin, weave, monkeypatch) -> None:
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    vast = providers.registered()["vast"]  # it can do everything, boxes too
+    providers.register(dataclasses.replace(vast, name="cpus", title="CPUs", gpu_names=frozenset(), cpu_only=True))
+    _enable(monkeypatch, "cpus")
+
+    assert _keys() == ["cpus-cpu-interruptible", "cpus-cpu-on-demand"]
+    results = _launch(db_session, make_admin(), weave, *_keys())
+    assert [each.job is not None and each.job.cpu_only for each in results] == [True, True]
+
+
 def test_nothing_to_test_with_compute_off(monkeypatch) -> None:
     _enable(monkeypatch)
 
@@ -182,6 +193,54 @@ def test_a_lower_hourly_cap_is_the_default_price(db_session, make_admin, weave, 
     [test] = _launch(db_session, make_admin(), weave, "vast-gpu-on-demand")
 
     assert test.job.max_microusd == 250_000
+
+
+# -- Partner compute -------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def partner(monkeypatch, make_admin, db_session):
+    """Partner compute on, as if Krater could already build SIF images. Changes its settings when called."""
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    providers.register(dataclasses.replace(providers.registered()["partner"], runs_sif=False))
+    _enable(monkeypatch, "partner")
+    return lambda **changes: provider_settings.update(
+        db_session,
+        make_admin(),
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        reason="A test.",
+        **changes,
+    )
+
+
+@pytest.mark.parametrize("price", [150_000, 2_500_000])  # also above a test's usual max
+def test_a_partner_test_pays_the_fixed_price_on_one_machine(db_session, make_admin, weave, partner, price) -> None:
+    partner(machine_hour_microusd=price, max_cluster_machines=8)
+
+    [test] = _launch(db_session, make_admin(), weave, "partner-gpu-interruptible")
+
+    assert test.refused is None and test.target.matches(test.job)
+    assert (test.job.target_microusd, test.job.max_microusd) == (price, price)
+    assert test.job.cluster_id is None
+
+
+def test_an_admins_own_max_still_holds_for_a_partner(db_session, make_admin, weave, partner) -> None:
+    [test] = _launch(db_session, make_admin(), weave, "partner-gpu-interruptible", max_microusd=100_000)
+
+    assert test.job is None and "costs $0.15 an hour" in test.refused
+
+
+@pytest.mark.parametrize(("longest", "runtime", "smoke"), [(43_200, 30, 5), (4, 4, 3), (1, 1, None)])
+def test_a_test_fits_the_partners_longest_runtime(
+    db_session, make_admin, weave, partner, longest, runtime, smoke
+) -> None:
+    partner(max_runtime_minutes=longest)
+
+    [test] = _launch(db_session, make_admin(), weave, "partner-gpu-interruptible")
+
+    assert (test.job.max_runtime_minutes, test.job.smoke_minutes) == (runtime, smoke)
 
 
 # -- Who may ---------------------------------------------------------------------------------------------------

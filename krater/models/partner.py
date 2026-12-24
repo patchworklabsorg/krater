@@ -14,6 +14,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
@@ -22,7 +23,10 @@ from krater.models.mixins import UUIDPrimaryKeyMixin
 
 class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "partner_machines"
-    __table_args__ = (sa.UniqueConstraint("site_code", "machine_key", name="uq_partner_machines_site_machine"),)
+    __table_args__ = (
+        sa.UniqueConstraint("site_code", "machine_key", name="uq_partner_machines_site_machine"),
+        sa.UniqueConstraint("token_sha256", name="uq_partner_machines_token_sha256"),
+    )
 
     #: The site's `PTN-` code (`krater.partner.sites`).
     site_code: Mapped[str] = mapped_column(sa.String(16), nullable=False)
@@ -40,11 +44,78 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     agent_version: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    #: The sha256 of the machine's own token (`krater.partner.machine_tokens`). The machine makes the token; Krater
+    #: never sees it before the machine signs in with it.
+    token_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    token_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The token the machine asks for, while that waits for an admin.
+    asked_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    asked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The last token that an admin cancelled: it never works again.
+    cancelled_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
+    #: When somebody last used the site's token for this machine although it has its own.
+    refused_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The machine is from before machines had tokens: it may use the site's until it asks for its own, which it then
+    #: gets at once. Nothing sets this again.
+    site_token_ok: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+
+    @hybrid_property
+    def trusted(self) -> bool:
+        """Whether Krater gives the machine jobs: it has its own token, or is one that may still use the site's."""
+        return self.token_sha256 is not None or self.site_token_ok
+
+    @trusted.inplace.expression
+    @classmethod
+    def _trusted(cls) -> sa.ColumnElement[bool]:
+        return sa.or_(cls.token_sha256.is_not(None), cls.site_token_ok)
+
+    #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
+    #: admin clears it. Other jobs still run on it.
+    cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: When an admin last cleared it: losses before that no longer count.
+    cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: The images that are whole on its disk, by the sha256 of the file, as the agent said.
+    images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: The clusters whose checkpoint copies are on it, by id, as the agent said.
+    clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: The newest reading of the machine's own use and when it was taken (`krater.compute.machine_use`); both null while
+    #: the partner uses the machine and outside the site's hours.
+    use: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    use_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     @property
     def name(self) -> str:
         """`PTN-1234/m-7f3a`: what admins see, and the offer's machine id."""
         return f"{self.site_code}/{self.machine_key}"
+
+
+class PartnerMachineMetric(UUIDPrimaryKeyMixin, Base):
+    """A machine's own use at one time, as its agent said (`krater.compute.machine_use`). Any figure may be missing."""
+
+    __tablename__ = "partner_machine_metrics"
+    __table_args__ = (
+        sa.Index("ix_partner_machine_metrics_machine_id_sampled_at", "machine_id", "sampled_at"),
+        sa.Index("ix_partner_machine_metrics_sampled_at", "sampled_at"),
+    )
+
+    machine_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="CASCADE"), nullable=False
+    )
+    sampled_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    #: How long the reading's means cover.
+    seconds: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_percent: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_peak_percent: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    cpu_cores: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    mem_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    mem_total_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    disk_used_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    disk_total_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    #: Bytes per second, and the network card's own speed.
+    net_in_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_out_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    net_speed_bps: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    gpus: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
 
 
 class PartnerAssignment(UUIDPrimaryKeyMixin, Base):

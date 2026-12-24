@@ -1,7 +1,8 @@
 """Admins' test runs: a short job or box on any compute Krater can rent, from `/admin/compute/tests`.
 
 **What can be tested** (`targets`) comes from the enabled providers and what each can do (`krater.providers`), never
-from their names: a GPU job at each kind of price, a CPU-only job, and a box. A new provider shows up by itself.
+from their names: a GPU job at each kind of price, a CPU-only job, and a box. A new provider shows up by itself. Each
+test runs on one machine, also on a provider that has cluster jobs.
 
 **Whose project.** Every job needs a project, so each admin has one of their own for tests (`Project.admin_test`),
 made at their first test. The admin leads it alone, so every rule for a member's job holds for a test too, with no
@@ -129,12 +130,15 @@ def targets() -> list[Target]:
         def add(kind: ComputeJobKind, interruptible: bool, *, cpu_only: bool = False, info=info) -> None:
             found.append(Target(info.name, info.title, kind, cpu_only, interruptible))
 
-        for interruptible in prices:
-            add(ComputeJobKind.JOB, interruptible)
+        # `gpu_names` is `None` for any GPU, and empty for a provider with none: only CPU-only jobs run there.
+        has_gpus = info.gpu_names is None or bool(info.gpu_names)
+        if has_gpus:
+            for interruptible in prices:
+                add(ComputeJobKind.JOB, interruptible)
         if info.cpu_only:
             for interruptible in prices:
                 add(ComputeJobKind.JOB, interruptible, cpu_only=True)
-        if can.boxes:
+        if can.boxes and has_gpus:
             for interruptible in prices:
                 add(ComputeJobKind.BOX, interruptible)
     return found
@@ -190,10 +194,16 @@ def ensure_project(session: Session, actor: Actor, weave_client: WeaveClient) ->
 
 
 def spec_for(
-    target: Target, *, max_microusd: int, max_spend_cents: int = DEFAULT_SPEND_CAP_CENTS, gpu_name: str | None = None
+    target: Target,
+    *,
+    max_microusd: int,
+    max_spend_cents: int = DEFAULT_SPEND_CAP_CENTS,
+    gpu_name: str | None = None,
+    max_runtime_minutes: int = MAX_RUNTIME_MINUTES,
 ) -> JobSpec:
     """The short run that tests `target`, on a `gpu_name` or, without one, any GPU of `MIN_GPU_RAM_GB`. The target
-    price is the max, so it takes the first machine it may."""
+    price is the max, so it takes the first machine it may. A max of 0 is for a provider with a fixed price
+    (`compute_jobs.prepare` fills it in)."""
     box = target.kind is ComputeJobKind.BOX
     any_gpu = not target.cpu_only and not gpu_name
     return JobSpec(
@@ -213,9 +223,10 @@ def spec_for(
         max_wait_minutes=MAX_WAIT_MINUTES,
         on_max_wait=ComputeEscalation.CANCEL,
         on_outbid=ComputeOutbid.MOVE,
-        max_runtime_minutes=MAX_RUNTIME_MINUTES,
-        # As a smoke test it ends sooner, and its files aren't archived (`result_archive`).
-        smoke_minutes=None if box else smoke.DEFAULT_SMOKE_MINUTES,
+        max_runtime_minutes=max_runtime_minutes,
+        # As a smoke test it ends sooner, and its files aren't archived (`result_archive`). It must be shorter than the
+        # max runtime.
+        smoke_minutes=None if box else min(smoke.DEFAULT_SMOKE_MINUTES, max_runtime_minutes - 1) or None,
         max_spend_cents=max_spend_cents,
     )
 
@@ -234,8 +245,9 @@ def launch(
 ) -> list[Launched]:
     """Queue a test of each target in `keys` on the actor's test project. Admin only. One that is refused doesn't stop
     the others: each result says which. `max_microusd` is the most a machine may cost an hour (`None`:
-    `DEFAULT_MAX_MICROUSD`, or the project's hourly cap if that is lower). Raises `ValidationFailed` for a wrong form,
-    and `InvalidState` while Weave hasn't cleared the admin. Flushes, doesn't commit."""
+    `DEFAULT_MAX_MICROUSD`, or the project's hourly cap if that is lower; a provider with a fixed price takes that
+    price). Raises `ValidationFailed` for a wrong form, and `InvalidState` while Weave hasn't cleared the admin.
+    Flushes, doesn't commit."""
     _require_admin(actor)
     known = {target.key: target for target in targets()}
     errors = {}
@@ -249,13 +261,23 @@ def launch(
         raise ValidationFailed(errors)
     project = ensure_project(session, actor, weave_client)
     cap_cents = hourly_cap_cents(project, get_settings())
+    chosen_max = max_microusd
     if max_microusd is None:
         max_microusd = min(DEFAULT_MAX_MICROUSD, cap_cents * MICROUSD_PER_CENT)
     if not 0 < max_microusd <= cap_cents * MICROUSD_PER_CENT:
         raise ValidationFailed({"max": f"Your test project's hourly cap is ${cap_cents / 100:,.2f}/h."})
     results = []
     for target in [known[key] for key in dict.fromkeys(keys)]:
-        spec = spec_for(target, max_microusd=max_microusd, max_spend_cents=max_spend_cents, gpu_name=gpu_name)
+        # The default max isn't the admin's choice, so it mustn't refuse a fixed price above it.
+        fixed = chosen_max is None and provider_settings.machine_rate(session, target.provider) is not None
+        spec = spec_for(
+            target,
+            max_microusd=0 if fixed else max_microusd,
+            max_spend_cents=max_spend_cents,
+            gpu_name=gpu_name,
+            # An admin may allow a provider's jobs less than a test's usual limit.
+            max_runtime_minutes=min(MAX_RUNTIME_MINUTES, provider_settings.max_runtime(session, target.provider)),
+        )
         try:
             with session.begin_nested():
                 job = compute_jobs.submit_job(

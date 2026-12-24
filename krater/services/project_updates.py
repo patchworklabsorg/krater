@@ -30,6 +30,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
+from krater.models.compute_job import one_row_each
 from krater.services import budget, grants, private_keys, projects, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -200,7 +201,7 @@ def _new_update(
     previous = session.scalar(
         sa.select(sa.func.max(ProjectUpdate.created_at)).where(ProjectUpdate.project_id == project.id)
     )
-    jobs = sa.select(sa.func.count()).select_from(ComputeJob).where(ComputeJob.project_id == project.id)
+    jobs = sa.select(sa.func.count()).select_from(ComputeJob).where(ComputeJob.project_id == project.id, one_row_each())
     if previous is not None:
         jobs = jobs.where(ComputeJob.created_at > previous)
     update = ProjectUpdate(

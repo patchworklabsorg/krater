@@ -12,7 +12,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ProjectStatus, StashArchive, StashArchiveState, StashEvent, StashFollow, StashFollowAction
+from krater.models import (
+    ProjectStatus,
+    StashArchive,
+    StashArchiveState,
+    StashEvent,
+    StashFollow,
+    StashFollowAction,
+    StashLastArchive,
+)
 from krater.services import stash_archives, stash_events
 from krater.services.actor import Actor
 from krater.stash import StashClient
@@ -296,3 +304,27 @@ def test_old_handled_events_are_dropped_and_waiting_ones_stay(db_session: Sessio
 
     assert set(db_session.scalars(sa.select(StashEvent.id))) == {"evt_new", "evt_waiting"}
     assert _waiting(db_session) == 0
+
+
+def test_an_event_reads_the_last_archive_of_a_stopped_follow(
+    db_session: Session, stash: FakeStash, run: Callable[..., DeliveryResult], project
+) -> None:
+    last = StashLastArchive(
+        project_id=project.id,
+        url=REPO,
+        state=StashArchiveState.ARCHIVED,
+        archive_id="arc_last",
+        archive_status="done",
+        updated_at=NOW,
+    )
+    db_session.add(last)
+    stash_events.record(
+        db_session, {"id": "evt_last", "type": "archive.finished", "data": {"archive": "arc_last", "follow": None}}
+    )
+    db_session.commit()
+    stash.answers["arc_last"] = (200, {"status": "partial"})
+
+    run()
+
+    assert stash.read == ["arc_last"]
+    assert (last.archive_status, last.refresh_due_at) == ("partial", None)

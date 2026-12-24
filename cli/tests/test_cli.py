@@ -45,6 +45,8 @@ def job_row(job_id: str, name: str, *, state: str = "running", project: str = PR
 
 class Fake:
     def __init__(self) -> None:
+        #: Where the project may run jobs; `None`: an older Krater, which has no such answer.
+        self.providers: list[dict] | None = None
         self.requests: list[httpx.Request] = []
         #: When set, an action (cancel, stop ...) applies these fields to the job, then times out.
         self.slow_action: dict | None = None
@@ -177,6 +179,8 @@ class Fake:
             return httpx.Response(
                 200, json={"name": "Ada", "email": "ada@example.org", "member": True, "reviewer": False, "admin": False}
             )
+        if path == f"/projects/{PROJECT}/providers" and self.providers is not None:
+            return httpx.Response(200, json={"providers": self.providers})
         if path == f"/projects/{PROJECT}/inputs" and request.method == "GET":
             return httpx.Response(
                 200, json={"inputs": [{"name": n, "size_bytes": s} for n, s in sorted(self.inputs.items())]}
@@ -218,6 +222,7 @@ class Fake:
                 )
             job = {
                 "id": JOB,
+                **({"provider": body.get("provider", self.providers[0]["name"])} if self.providers else {}),
                 "name": body["name"],
                 "kind": body["kind"],
                 "state": "queued",
@@ -1017,6 +1022,45 @@ def test_submit_without_prices_shows_the_market_and_explains(http, fake) -> None
     said.clear()
     assert run([*SUBMIT, "--target", "0.07", "--on-demand"], http=http, say=said.append) == 2
     assert said[0] == "At Krater's hourly price check of 01:00 UTC, per hour, on demand:" and "$0.1000" in said[2]
+
+
+PARTNER = {"name": "partner", "title": "Partner", "machine_usd_per_hour": "0.1500", "max_runtime_minutes": 43200}
+VAST = {"name": "vast", "title": "Vast.ai", "machine_usd_per_hour": None, "max_runtime_minutes": 10080}
+
+
+@pytest.mark.parametrize(
+    ("providers", "options", "queued"),
+    [
+        ([PARTNER], [], True),
+        ([PARTNER, VAST], ["--provider", "partner"], True),
+        ([PARTNER, VAST], [], False),
+        ([PARTNER, VAST], ["--provider", "vast"], False),
+        ([VAST], [], False),
+        (None, [], False),
+    ],
+)
+def test_submit_needs_no_price_only_where_it_is_fixed(http, fake, providers, options, queued) -> None:
+    _login(http, [])
+    fake.providers = providers
+    command = [
+        "submit",
+        PROJECT,
+        "--name",
+        "t",
+        "--image",
+        "me/t:1",
+        "--command",
+        "true",
+        "--gpu",
+        "RTX 3090",
+        *options,
+    ]
+
+    assert run(command, http=http, say=[].append) == (0 if queued else 2)
+
+    assert len(fake.jobs) == queued
+    if queued:
+        assert not [name for name in fake.jobs[0]["body"] if name.endswith("_usd_per_hour")]
 
 
 def test_submit_without_prices_or_gpu_lists_every_gpu_with_offers(http, fake) -> None:

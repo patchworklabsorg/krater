@@ -21,7 +21,8 @@ type API struct {
 	HTTP    *http.Client
 	// Contact records each answer from Krater, for the dead-man switch (selfstop.go). Optional.
 	Contact *Contact
-	exited  atomic.Bool // Krater knows that the job ended
+	exited  atomic.Bool  // Krater knows that the job ended
+	Cluster *clusterTeam // of a cluster job: each heartbeat carries its state. Set before the first one
 }
 
 // StartInfo is Krater's answer to /start.
@@ -49,6 +50,8 @@ type StartInfo struct {
 	SmokeSeconds int `json:"smoke_seconds"`
 	// What to do when the job is done (nil from an older Krater: wait, as before).
 	Lifecycle *Lifecycle `json:"lifecycle"`
+	// One of the machines of a cluster job (cluster.go); nil: the job has one machine.
+	Cluster *ClusterInfo `json:"cluster"`
 }
 
 // Lifecycle is what the runner does once the job is done.
@@ -70,6 +73,8 @@ type Reply struct {
 	// A box's whole authorized_keys (the owner's keys and any admin's with access now). A pointer, so that a reply
 	// without the field (an older Krater, or a batch job) leaves the file alone, while an empty list empties it.
 	SSHKeys *[]string `json:"ssh_keys"`
+	// The state of a cluster job; nil for any other.
+	Cluster *ClusterReply `json:"cluster"`
 }
 
 // RemoteFile is one stored checkpoint or output.
@@ -174,10 +179,14 @@ func (a *API) Heartbeat(ctx context.Context, beat map[string]any) (bool, error) 
 
 // HeartbeatReply reports the machine's state and returns all of Krater's answer.
 func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, error) {
+	if links := a.Cluster.beat(); links != nil {
+		beat["cluster"] = links
+	}
 	var out Reply
 	if err := a.post(ctx, "/heartbeat", beat, &out); err != nil {
 		return nil, err
 	}
+	a.Cluster.heard(&out)
 	return &out, nil
 }
 

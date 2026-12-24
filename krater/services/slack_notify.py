@@ -23,6 +23,8 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute.clusters import AUDIT_BACK as AUDIT_CLUSTER_BACK
+from krater.compute.clusters import AUDIT_LOST as AUDIT_CLUSTER_LOST
 from krater.compute.runner_api import AUDIT_BOX_SAVE_FAILING
 from krater.config import get_settings
 from krater.models import (
@@ -952,6 +954,8 @@ BOX_NOTICES = (
     AUDIT_JOB_ENDED,
     AUDIT_JOB_IDLE,
     AUDIT_CHECKPOINT_OVERDUE,
+    AUDIT_CLUSTER_LOST,
+    AUDIT_CLUSTER_BACK,
 )
 #: How each ended state reads in a job-ended notice.
 _ENDED = {
@@ -989,10 +993,25 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             if parts and payload.get("spend_cents")
             else ""
         )
+        on = f" on {payload['machines']} machines" if payload.get("machines") else ""
         text = (
-            f"{icon} *{title}*: {who}, *{name}*"
+            f"{icon} *{title}*: {who}, *{name}*{on}"
             + (f": {_escape_mrkdwn(reason)}" if reason and payload.get("state") != "succeeded" else ".")
             + f" It cost about {spent}{split}. <{link}|See its results and log>."
+        )
+    elif event.action == AUDIT_CLUSTER_LOST:
+        text = (
+            f":warning: *Machine lost*: {who}, *{name}* lost machine {payload.get('number')} of "
+            f"{payload.get('machines')}. Its command stopped on every machine. Krater gets another machine and starts "
+            f"it again from the last checkpoint that all machines have. You don't need to do anything. "
+            f"<{link}|See the job>."
+        )
+    elif event.action == AUDIT_CLUSTER_BACK:
+        minutes = int(payload.get("minutes") or 0)
+        took = f"after {minutes} minute{'' if minutes == 1 else 's'}" if minutes else "within a minute"
+        text = (
+            f":arrow_forward: *Running again*: {who}, *{name}* runs again on all {payload.get('machines')} machines, "
+            f"{took}. <{link}|See the job>."
         )
     elif event.action == AUDIT_JOB_IDLE:
         hourly = payload.get("hourly_microusd") or 0

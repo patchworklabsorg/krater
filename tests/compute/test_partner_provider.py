@@ -19,11 +19,11 @@ from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, C
 from krater.partner.client import MIN_WINDOW_LEFT
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
-from krater.services import budget, compute_settings, provider_settings
+from krater.services import admin_tests, budget, compute_jobs, compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import RUNNER_SHA, SETTINGS, _events, _instance, _submit
-from tests.partner.support import CODE, RATE, Clock, make_client, make_sites, poll, price, report
+from tests.partner.support import CODE, RATE, Clock, make_client, make_sites, poll, report
 
 #: Sunday 2026-10-11, 12:00 UTC: two hours before the test site's window (06:00 to 14:00 UTC) closes.
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
@@ -38,7 +38,6 @@ def partner(monkeypatch, db_session, admin, project):  # noqa: F811
     monkeypatch.setattr(get_settings(), "compute_mode", "off")
     monkeypatch.setattr(get_settings(), "compute_providers", ["partner"])
     provider_settings.set_allowed(db_session, admin, project, ["partner"], reason="Pilot project.")
-    price(db_session, NOW - timedelta(hours=1))
     sites = make_sites()
     clock = Clock(NOW)
     return sites, clock, make_client(db_session, sites, clock)
@@ -87,7 +86,7 @@ def _running(db_session, member, project, partner):  # noqa: F811
 # -- Renting -------------------------------------------------------------------------------------------------
 
 
-def test_a_job_rents_a_partner_machine_at_the_notional_rate(db_session, member, project, partner) -> None:  # noqa: F811
+def test_a_job_rents_a_partner_machine_at_the_fixed_price(db_session, member, project, partner) -> None:  # noqa: F811
     sites, clock, client = partner
     poll(db_session, sites, NOW)
     job = _job(db_session, member, project)
@@ -101,6 +100,80 @@ def test_a_job_rents_a_partner_machine_at_the_notional_rate(db_session, member, 
     assert row.interruptible is True
     assignment = _assignment(db_session, row)
     assert assignment.gpu_indexes == [0] and assignment.label == row.label
+
+
+def test_an_admins_test_run_rents_one_at_the_fixed_price(db_session, admin, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    # No project of theirs has partner compute turned on, and nobody gave a price.
+    [test] = admin_tests.launch(db_session, admin, current_weave[0], keys=["partner-gpu-interruptible"], now=NOW)
+
+    _run(db_session, client, NOW)
+
+    assert test.refused is None and _instance(db_session, test.job).gpu_microusd == RATE
+    given = poll(db_session, sites, NOW + timedelta(seconds=30))["jobs"]
+    assert [each["env"]["KRATER_JOB_ID"] for each in given] == [str(test.job.id)]
+
+
+def test_the_member_needs_no_price_and_pays_the_fixed_one(db_session, member, project, partner) -> None:  # noqa: F811
+    job = _job(db_session, member, project, target_microusd=0, max_microusd=0)
+    dear = _job(db_session, member, project, target_microusd=900_000, max_microusd=900_000)
+
+    for each in (job, dear):
+        assert (each.target_microusd, each.max_microusd) == (RATE, RATE) and not each.is_limit_order
+        assert each.state_reason == "Waiting for a free machine."
+
+
+def test_a_max_below_the_fixed_price_is_refused_by_name(db_session, member, project, partner) -> None:  # noqa: F811
+    with pytest.raises(ValidationFailed) as refused:
+        _job(db_session, member, project, target_microusd=100_000, max_microusd=100_000)
+    assert "costs $0.15 an hour" in refused.value.errors["max"]
+
+
+def test_data_never_asks_for_confirmation_where_the_price_is_fixed(db_session, member, project, partner) -> None:  # noqa: F811
+    assert _job(db_session, member, project, data_in_gb=90_000).state is ComputeJobState.QUEUED
+
+
+def test_a_queued_job_starts_at_the_price_an_admin_set_since(db_session, admin, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.QUEUED and job.state_reason == "Waiting for a free machine."
+
+    provider_settings.update(
+        db_session,
+        admin,
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        machine_hour_microusd=400_000,
+        reason="A dearer year.",
+    )
+    poll(db_session, sites, NOW)
+    _run(db_session, client, NOW + timedelta(minutes=1))
+
+    assert _instance(db_session, job).gpu_microusd == 400_000 and job.max_microusd == 400_000
+
+
+def test_partner_jobs_may_run_thirty_days_and_admins_change_that(db_session, admin, member, project, partner) -> None:  # noqa: F811
+    month = 30 * 24 * 60
+    job = _job(db_session, member, project, max_runtime_minutes=month)
+    with pytest.raises(ValidationFailed) as refused:
+        _job(db_session, member, project, max_runtime_minutes=month + 1)
+    assert refused.value.errors["max_runtime_minutes"] == "Choose a max runtime of 1 minute to 30 days."
+
+    provider_settings.update(
+        db_session,
+        admin,
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        max_runtime_minutes=2 * 24 * 60,
+        reason="Shorter turns.",
+    )
+    with pytest.raises(ValidationFailed) as refused:
+        compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=3 * 24 * 60)
+    assert "2 days" in refused.value.errors["max_runtime_minutes"]
 
 
 def test_the_agent_gets_the_job_and_its_token_only_until_it_reports_it(db_session, member, project, partner) -> None:  # noqa: F811
@@ -181,7 +254,7 @@ def test_no_offers_for_on_demand_more_gpus_than_free_or_another_model(db_session
     assert client.search_offers(OfferQuery(rental_type="ondemand", gpu_names=("RTX 3090",))) == []
     assert _offers(client, num_gpus=3) == []
     assert client.search_offers(OfferQuery(rental_type="bid", gpu_names=("RTX 4090",))) == []
-    assert _offers(client, num_gpus=2)[0].interruptible_price * 1_000_000 == 2 * RATE
+    assert _offers(client, num_gpus=2)[0].interruptible_price * 1_000_000 == RATE  # the machine's price, not a GPU's
 
 
 def test_no_offers_from_a_machine_the_partner_uses_or_whose_agent_went_quiet(db_session, partner) -> None:
@@ -191,15 +264,6 @@ def test_no_offers_from_a_machine_the_partner_uses_or_whose_agent_went_quiet(db_
 
     poll(db_session, sites, NOW)
     clock.now = NOW + timedelta(minutes=3)
-    assert _offers(client) == []
-
-
-def test_no_offers_without_a_price_for_the_gpu_model(db_session, partner) -> None:
-    sites, clock, client = partner
-    clock.now = NOW + timedelta(days=40)  # the only sample is 40 days old
-    poll(db_session, sites, clock.now - timedelta(hours=26 * 24 + 10))  # irrelevant to the price
-    poll(db_session, sites, clock.now)
-
     assert _offers(client) == []
 
 

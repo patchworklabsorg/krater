@@ -16,6 +16,7 @@
     <a class="button" href="/admin/compute/overview">Spend and storage</a>
     <a class="button" href="/admin/compute/partner">Partner compute</a>
     <a class="button" href="/admin/compute/tests">Test runs</a>
+    <a class="button" href="/admin/compute/queue">Queue and priorities</a>
     <a class="button" href="/admin/live">Live compute</a>
     <a class="button" href="/help/compute-runbook">Runbook</a>
   </div>
@@ -186,6 +187,28 @@
             <p class="field-hint">Blank uses the global cap (${{ global_transfer_cap }} per TB). Compared with the multiplied price.</p>
             {% if row.errors.transfer_cap %}<p class="field-error">{{ row.errors.transfer_cap }}</p>{% endif %}
           </div>
+          {% if row.default_machine_hour %}
+            <div class="field">
+              <label for="{{ row.name }}-machine-hour">Price of a machine (USD per hour)</label>
+              <input type="text" inputmode="decimal" id="{{ row.name }}-machine-hour" name="machine_hour" value="{{ row.machine_hour }}" placeholder="{{ row.default_machine_hour }}">
+              <p class="field-hint">One price for any machine, however many of its GPUs a job uses. Queued jobs start at the new price; running ones keep theirs. The multiplier applies to it. Blank: ${{ row.default_machine_hour }}.</p>
+              {% if row.errors.machine_hour %}<p class="field-error">{{ row.errors.machine_hour }}</p>{% endif %}
+            </div>
+          {% endif %}
+          <div class="field">
+            <label for="{{ row.name }}-max-runtime">Longest max runtime (days)</label>
+            <input type="text" inputmode="decimal" id="{{ row.name }}-max-runtime" name="max_runtime" value="{{ row.max_runtime }}" placeholder="{{ row.default_max_runtime }}">
+            <p class="field-hint">The most a job may ask for. Jobs already queued or running keep theirs. Blank: {{ row.default_max_runtime }}.</p>
+            {% if row.errors.max_runtime %}<p class="field-error">{{ row.errors.max_runtime }}</p>{% endif %}
+          </div>
+          {% if row.clusters %}
+            <div class="field">
+              <label for="{{ row.name }}-max-cluster">Most machines of one job</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-max-cluster" name="max_cluster_machines" value="{{ row.max_cluster_machines }}">
+              <p class="field-hint">2 to 64. Blank: every job runs on one machine.</p>
+              {% if row.errors.max_cluster_machines %}<p class="field-error">{{ row.errors.max_cluster_machines }}</p>{% endif %}
+            </div>
+          {% endif %}
           {% if row.free %}
             <div class="field">
               <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>
@@ -195,6 +218,18 @@
             </div>
           {% endif %}
         </div>
+        {% if row.clusters %}
+          <div class="field">
+            <span class="field-label">For a job on several machines, Krater may</span>
+            <input type="hidden" name="cluster_rules" value="1">
+            <div class="choice-list choice-list--stacked">
+              <label><input type="checkbox" name="cluster_holds_machines" {% if row.cluster_holds_machines %}checked{% endif %}> Keep machines free for it as they finish, when it is next in line. Short jobs still run on them.</label>
+              <label><input type="checkbox" name="cluster_stops_to_replace" {% if row.cluster_stops_to_replace %}checked{% endif %}> Stop smaller jobs to replace a machine that it lost</label>
+              <label><input type="checkbox" name="cluster_stops_to_start" {% if row.cluster_stops_to_start %}checked{% endif %}> Stop smaller jobs so that it can start</label>
+            </div>
+            <p class="field-hint">Krater never stops a job with a higher priority. A stopped job saves its checkpoint first, then is next in line for a machine.</p>
+          </div>
+        {% endif %}
         <div class="field">
           <label for="{{ row.name }}-reason">Reason (required)</label>
           <textarea id="{{ row.name }}-reason" name="reason" rows="2">{{ row.reason }}</textarea>
