@@ -957,10 +957,11 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		a.mu.Lock()
 		a.servedAt = time.Time{}
 		a.mu.Unlock()
-		a.askForRunner(context.Background())
-		a.askForRunner(context.Background())
-		until(t, "Krater is asked", func() bool { k.mu.Lock(); defer k.mu.Unlock(); return len(k.served) > 0 })
-		time.Sleep(50 * time.Millisecond)
+		look := a.askForRunner(context.Background())
+		if look == nil || a.askForRunner(context.Background()) != nil {
+			t.Fatal("not one look at a time")
+		}
+		<-look
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.misfit

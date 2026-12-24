@@ -646,14 +646,16 @@ func (a *Agent) otherRunner(sha string) {
 }
 
 // askForRunner looks if Krater serves another runner than the one that doesn't fit. Without a job, no answer names one.
-func (a *Agent) askForRunner(ctx context.Context) {
+// `done` closes when the look is over; it is nil when there was none to begin.
+func (a *Agent) askForRunner(ctx context.Context) (done chan struct{}) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.misfit == "" || time.Since(a.servedAt) < runnerAgain {
-		return
+		return nil
 	}
-	a.servedAt = time.Now()
+	a.servedAt, done = time.Now(), make(chan struct{})
 	go func() {
+		defer close(done)
 		path, sha, err := getRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL)
 		if err != nil {
 			return
@@ -663,6 +665,7 @@ func (a *Agent) askForRunner(ctx context.Context) {
 		defer a.mu.Unlock()
 		a.otherRunner(sha)
 	}()
+	return done
 }
 
 // prove runs the escape test when it is due. After a doubt about the sandbox that is when no job is here. After the
