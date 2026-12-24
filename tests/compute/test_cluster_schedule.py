@@ -162,7 +162,11 @@ def test_machines_that_a_cluster_gives_back_are_kept_for_it(
     queue_priority.set_for_job(db_session, admin, high, 5, reason="Urgent.")
     site.run(2)
     slow = site.runner(1)
-    monkeypatch.setattr(slow, "_step", lambda: None)  # it doesn't confirm that it saved
+
+    def alive() -> None:  # it doesn't confirm that it saved, but it isn't lost
+        slow._instance().last_heartbeat_at = site.now
+
+    monkeypatch.setattr(slow, "_step", alive)
     site.machines[site.where(cluster.members[2])].on = False
     other = _job(db_session, member, project, now=site.now, num_gpus=2, max_runtime_minutes=20 * 60)
     site.run(2)
