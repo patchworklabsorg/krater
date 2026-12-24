@@ -316,7 +316,10 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     instance.last_heartbeat_at = now
     session.flush()
     links = _links(session, cluster)
-    if len(links) < cluster.machines:
+    # One that joined before an older runner still has its steps in storage alone. It gets them all when it asks again
+    # (`_old_runners`). Without that the machines would have no step in common, and begin from nothing.
+    mixed = not _running(cluster) and len({other.fetches for other in links.values()}) > 1
+    if len(links) < cluster.machines or mixed:
         return {"state": "wait", "round": cluster.round, "ready": len(links), "again_seconds": WAIT_SECONDS}
     if not _running(cluster):
         _start_round(session, cluster, links, now=now)
@@ -338,7 +341,8 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
 
 
 def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeInstance) -> bool:
-    """Whether another of its machines has a runner from before copies, which neither sends nor gets any."""
+    """Whether another machine that joined this round has a runner from before copies, which neither sends nor gets any.
+    What a machine said in an earlier round doesn't count: it may have got all from storage then, and fetch now."""
     return (
         session.scalar(
             sa.select(ComputeClusterLink.instance_id)
@@ -346,6 +350,7 @@ def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeIns
             .where(
                 ComputeClusterLink.cluster_id == cluster.id,
                 ComputeClusterLink.instance_id != instance.id,
+                ComputeClusterLink.round == cluster.round,
                 ComputeClusterLink.fetches.is_(False),
                 ComputeInstance.destroy_requested_at.is_(None),
                 ComputeInstance.destroyed_at.is_(None),
@@ -474,7 +479,8 @@ def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: date
 
 
 def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: datetime) -> dict[str, Any]:
-    """What the machine copies now and to which one, and the steps that must stay on all of them."""
+    """What the machine copies now and to which one, the steps that must stay on all of them, and the newest step that
+    all have in storage and that is safe: which stored ones a machine may delete follows from these."""
     session.flush()
     links = _links(session, cluster)
     if not _running(cluster) or len(links) < cluster.machines or not all(link.fetches for link in links.values()):
@@ -496,7 +502,12 @@ def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: dat
             cluster.copy_step, cluster.copy_since = step, now if step is not None else None
     step = cluster.copy_step
     order = {"step": step, "to": cluster_copies.holder_for(held, number)} if step is not None else None
-    return {"copy": order, "keep": cluster_copies.keep(held, cluster.resumes)}
+    return {
+        "copy": order,
+        "keep": cluster_copies.keep(held, cluster.resumes),
+        "stored": cluster_copies.stored_everywhere(held),
+        "safe": next(iter(cluster_copies.safe_steps(held, cluster.resumes)), None),
+    }
 
 
 def protection(session: Session, cluster: ComputeCluster) -> dict[str, Any] | None:

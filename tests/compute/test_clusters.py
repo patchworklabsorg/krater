@@ -521,6 +521,48 @@ def test_a_new_runner_beside_old_ones_gets_all_from_storage_first(db_session, me
     assert answer["state"] in ("wait", "ready") and db_session.get(ComputeClusterLink, row.id).fetches is False
 
 
+def test_a_new_runner_that_joins_before_an_old_one_gets_all_from_storage_too(
+    db_session, member, project, fleet
+) -> None:
+    """Else they would begin from nothing, and the new one would take the DONE from all that it has in storage."""
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    old, new = (site.runner(number)._instance() for number in (1, 2))
+    db_session.execute(sa.delete(ComputeClusterLink))  # as on machines that it gets from the queue
+    db_session.expire_all()
+    clusters._next_round(db_session, cluster, "again", now=site.now)
+    old_says = {"public_key": new_key(), "addresses": [_address("10.0.0.1")], "steps": [100]}
+    new_says = {"public_key": new_key(), "addresses": [_address("10.0.0.2")], "steps": [], "stored": [100]}
+    assert clusters.join(db_session, new, {**new_says, "fetches": True}, now=site.now)["state"] == "wait"
+    assert clusters.join(db_session, old, old_says, now=site.now)["state"] == "wait"
+    assert clusters.join(db_session, new, {**new_says, "fetches": True}, now=site.now)["state"] == "restore"
+    answer = clusters.join(db_session, new, {**new_says, "steps": [100], "fetches": False}, now=site.now)
+    assert answer["state"] == "ready" and answer["resume_step"] == 100
+
+
+def test_machines_that_restored_all_fetch_again_once_no_old_runner_is_left(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    instances = [site.runner(number)._instance() for number in (1, 2)]
+    for instance in instances:  # as after a round beside an old runner
+        db_session.get(ComputeClusterLink, instance.id).fetches = False
+    clusters._next_round(db_session, cluster, "again", now=site.now)
+    for instance, steps, stored in zip(instances, ([200], []), ([100], [100]), strict=True):
+        body = {"public_key": new_key(), "addresses": [_address(f"10.0.0.{len(steps) + 1}")], "steps": steps}
+        answer = clusters.join(db_session, instance, {**body, "stored": stored, "fetches": True}, now=site.now)
+    assert answer["state"] == "ready" and answer["resume_step"] == 100
+    assert [(each["machine"], each["from"]) for each in answer["fetch"]] == [(1, 0), (2, 0)]
+
+
+def test_a_runner_hears_which_stored_steps_may_go(db_session, copying) -> None:
+    site, cluster = copying(2, 0)
+    _save(site, 100, 200)
+    site.stored = {1: {100: 1}, 2: {100: 1, 200: 1}}
+    site.run(1)
+    runner = site.runner(1)
+    said = {"round": 1, "silent": [], **runner._have()}
+    answer = clusters.beat(db_session, runner._instance(), said, now=site.now)
+    assert answer["stored"] == 100 and answer["safe"] == 200
+
+
 # -- The image in advance ----------------------------------------------------------------------------------------------
 
 
