@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_report.html" import report_body %}
+
+{% block title %}Monthly reports{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Monthly reports</h1>
+    <p class="page-subtitle">
+      On the 1st, Krater writes a report about each month your projects were active, and emails it to you. If you are
+      under 18, a parent or guardian can ask for one too, and you can read here what it says.
+    </p>
+  </div>
+</div>
+
+{% if not months %}
+  <div class="empty-state">
+    <p class="empty-state__title">No reports yet.</p>
+    <p>The first one covers the next month you do something on a project.</p>
+  </div>
+{% else %}
+  {% if months | length > 1 %}
+    <nav class="pager" aria-label="Months">
+      {% for month in months %}
+        <a href="/account/reports?month={{ month.key }}"{% if month == chosen %} aria-current="page"{% endif %}>{{ month.label }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+  {% if own %}
+    <section class="card" aria-labelledby="own-report">
+      <h2 id="own-report">{{ own.subject }}</h2>
+      {% if own.state.value == "sent" %}<p class="muted">Emailed to you {{ own.sent_at | when }}.</p>
+      {% elif own.detail == "Unsubscribed" %}<p class="muted">Not emailed: you stopped these emails.</p>
+      {% else %}<p class="muted">Not emailed yet.</p>{% endif %}
+      {{ report_body(own.blocks) }}
+    </section>
+  {% endif %}
+  {% if guardian %}
+    <section class="card" aria-labelledby="guardian-report">
+      <h2 id="guardian-report">For your parent or guardian</h2>
+      <p class="muted">Weave emails this only to a parent or guardian who asked for it. Krater isn't told whether one did.</p>
+      <h3>{{ guardian.subject }}</h3>
+      {{ report_body(guardian.blocks) }}
+    </section>
+  {% endif %}
+{% endif %}
+{% endblock %}
