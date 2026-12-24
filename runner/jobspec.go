@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -74,6 +75,22 @@ type RelaySpec struct {
 
 // jobRange has the relay and its places: a range for benchmarks, which no real network and no tailnet uses.
 var jobRange = netip.MustParsePrefix("198.18.0.0/15")
+
+const relayInside = "198.18.0.1" // the relay's own, inside the tunnel
+
+// relayAddress reads the address of a place at the relay. relay/config.go has the same rule.
+func relayAddress(text string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(text)
+	switch {
+	case err != nil || !jobRange.Contains(a) || a.String() != text:
+		return a, fmt.Errorf("%q isn't an address in %s", text, jobRange)
+	case text == relayInside:
+		return a, fmt.Errorf("%s is the relay's own address", text)
+	case clusterRange.Contains(a):
+		return a, fmt.Errorf("%s is in %s, which the machines of a cluster use to reach each other", text, clusterRange)
+	}
+	return a, nil
+}
 
 func wireguardKey(text string) (string, error) {
 	text = strings.TrimSpace(text)

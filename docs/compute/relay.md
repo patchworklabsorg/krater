@@ -60,7 +60,7 @@ limit if the host's other work needs it. All traffic passes the host's network c
 | `blocked` | | more networks that no job may reach. Then others must not be able to read the file |
 | `blocked_file` | | a file with more of them, one in a line, that others can't read. All public networks of each partner site must be in one of the two lists: no job starts on a machine of a site that is not (see "What stays open") |
 | `iptables` | false | let the relay's traffic through iptables' `FORWARD` chain. Necessary on a host with Docker |
-| `peers` | | one for each GPU of each machine: `name`, `public_key`, `address` in 198.18.0.0/15 (not 198.18.0.1). 64 at most |
+| `peers` | | one for each GPU of each machine: `name`, `public_key`, `address` in 198.18.0.0/15, but not 198.18.0.1 (the relay's own) or one in 198.19.0.0/24 (the machines of a [cluster](clusters.md#the-network)). 64 at most |
 | `slots_per_machine` | all peers | the most GPUs that come from one address: those of a machine, or of all machines behind one router. It sets how much one address may send |
 | `limits.mbytes_per_second` | 25 | for each slot, each way |
 | `limits.packets_per_second` | 25000 | for each slot, each way |

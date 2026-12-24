@@ -410,7 +410,7 @@ at once. Before a job starts, the agent removes images that no job needs until a
 | --- | --- | --- |
 | `krater_url` | | Krater's https address (`KRATER_COMPUTE_RUNNER_URL`) |
 | `site_networks` | | networks of the site that jobs must not reach, and that the machine has no route to: first the public address that the internet sees. The field must be there; `[]` says that there are none. The relay must refuse the public ones, and those that the machine has routes to, else the machine takes no job ([relay.md](relay.md)). Private networks are blocked in any case |
-| `relay` | | `endpoint` (host:port) and `public_key` of the relay, and `addresses`: this machine's places there, one for each GPU. From the relay's operator ([relay.md](relay.md)) |
+| `relay` | | `endpoint` (host:port) and `public_key` of the relay, and `addresses`: this machine's places there, one for each GPU. From the relay's operator ([relay.md](relay.md)). The agent doesn't start with one in 198.19.0.0/24: the machines of a [cluster](clusters.md#the-network) use those |
 | `echo_url` | | an https address that answers with the caller's address. The escape test uses it to see that the internet doesn't see the site's address |
 | `resolvers` | 1.1.1.1, 8.8.8.8 | name servers for jobs |
 | `gpus` | all | UUIDs of the GPUs that Krater may use (`nvidia-smi -L`) |

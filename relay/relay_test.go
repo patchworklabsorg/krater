@@ -48,6 +48,7 @@ func TestAWrongConfigurationIsRefused(t *testing.T) {
 		"isn't a WireGuard key":     func(c *Config) { c.Peers[0].PublicKey = "x" },
 		"isn't in 198.18.0.0/15":    func(c *Config) { c.Peers[0].Address = "100.64.0.2" }, // the tailnet's range
 		"or is the relay's own":     func(c *Config) { c.Peers[0].Address = jobSide },
+		"the machines of a cluster": func(c *Config) { c.Peers[0].Address = "198.19.0.2" },
 		"has the same address":      func(c *Config) { c.Peers[1].Address = "198.18.0.2" },
 		"has the same key":          func(c *Config) { c.Peers[1].PublicKey = keyA },
 		"has the same name":         func(c *Config) { c.Peers[1].Name = "slot-1" },

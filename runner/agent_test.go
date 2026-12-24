@@ -1803,6 +1803,8 @@ func TestAWrongAgentConfigurationIsRefused(t *testing.T) {
 		{"relay", strings.Replace(relay, "r:1", "r", 1), "relay.endpoint"},
 		{"relay", strings.Replace(relay, "AQAA", "", 1), "relay.public_key"},
 		{"relay", strings.Replace(relay, "198.18.0.2", "10.0.0.2", 1), "relay.addresses"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.18.0.1", 1), "the relay's own address"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.19.0.2", 1), "which the machines of a cluster use"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, `"198.18.0.2", "198.18.0.2"`, 1), "relay.addresses"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, "", 1), "relay.addresses"},
 		{"reserve_disk_gb", "0", "too small"},
