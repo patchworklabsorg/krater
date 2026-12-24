@@ -150,7 +150,9 @@ def partner(monkeypatch, login_as, project, db_session) -> None:
 PARTNER_FORM = {k: v for k, v in FORM.items() if k not in ("target", "max", "interruptible")} | {"gpu": "RTX 3090"}
 
 
-def test_the_form_for_partner_compute_alone(client: TestClient, login_as, project, db_session, partner) -> None:
+def test_the_form_for_partner_compute_alone(
+    client: TestClient, login_as, project, db_session, partner, compute_kicks
+) -> None:
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new").text
     assert "Where it runs" not in page and "Lambda" not in page and "starter job" not in page
@@ -168,6 +170,7 @@ def test_the_form_for_partner_compute_alone(client: TestClient, login_as, projec
     assert (job.provider, job.max_microusd, job.interruptible) == ("partner", 150_000, True)
     shown = client.get(response.headers["location"]).text
     assert "a fixed price with nothing else to pay" in shown and "billed per GB" not in shown
+    assert compute_kicks == ["compute"]  # it doesn't wait for the scheduler's next minute
 
 
 def test_the_whole_form_works_for_partner_compute_without_its_script(
@@ -273,7 +276,7 @@ def test_the_api_takes_a_limit_for_azure_and_needs_no_gpu(client: TestClient, pr
 
 
 def test_the_api_lists_the_projects_providers_and_needs_no_price_for_a_fixed_one(
-    client: TestClient, login_as, project, db_session, partner
+    client: TestClient, login_as, project, db_session, partner, compute_kicks
 ) -> None:
     listed = client.get(f"/api/v1/projects/{project.id}/providers", headers=_as(MEMBER_SUB)).json()
     assert listed == {
@@ -295,6 +298,7 @@ def test_the_api_lists_the_projects_providers_and_needs_no_price_for_a_fixed_one
     queued = client.post(f"/api/v1/projects/{project.id}/jobs", json=body, headers=_as(MEMBER_SUB))
     assert queued.status_code == 201, queued.text
     assert queued.json()["max_usd_per_hour"] == "0.1500"
+    assert compute_kicks == ["compute"]
 
     # Run again after the price went up: the member never chose one, so the job takes the new one.
     provider_settings.update(

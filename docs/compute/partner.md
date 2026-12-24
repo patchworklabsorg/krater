@@ -176,9 +176,9 @@ unlimited free compute and grant reports can say what it was worth.
 
 ## The agent
 
-An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds with its machine's own token in
-`Authorization: Bearer` ("Tokens" below). Nothing connects into the partner's network. This section is the contract between Krater and
-an agent. "The machine agent" below describes the one that we have.
+An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds, or more often when Krater says so
+(`poll_seconds`), with its machine's own token in `Authorization: Bearer` ("Tokens" below). Nothing connects into the
+partner's network. This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
 inbound:
@@ -252,6 +252,8 @@ The answer:
 }
 ```
 
+- `poll_seconds` is when to poll next: after 10 seconds with a free GPU, so that a job starts soon, 5 while one of the
+  machine's jobs ends or a cluster gets its machines, and 30 otherwise.
 - `jobs` is the work Krater gives the machine now. `env` holds the runner's token. It comes with every answer until
   the agent first reports the job, and then Krater drops its copy.
   The same job comes back in each answer until it ends: start a job only once, by its `id`.

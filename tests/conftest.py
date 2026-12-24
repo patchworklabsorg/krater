@@ -104,6 +104,16 @@ def _no_live_price_checks(monkeypatch) -> None:
     monkeypatch.setattr(live_quote, "kick_live_table", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def compute_kicks(monkeypatch) -> list[str]:
+    """No test defers a scheduler pass to a real queue. The list has an entry for each that would have been."""
+    from krater.worker import app
+
+    asked: list[str] = []
+    monkeypatch.setattr(app.compute_schedule_now, "defer", lambda: asked.append("compute"))
+    return asked
+
+
 @pytest.fixture
 def weave_stub() -> StubWeaveClient:
     """A fresh stub Weave (the bundled fixture users) for this test. The `client` app uses it, so a test

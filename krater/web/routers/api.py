@@ -67,7 +67,7 @@ from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
-from krater.worker.app import slack_post_project_update
+from krater.worker.app import kick_compute, slack_post_project_update
 
 logger = logging.getLogger(__name__)
 
@@ -651,6 +651,8 @@ def submit(
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
+    if job.provider == "partner":
+        kick_compute()
     shown = {**_job_json(job), "estimate": _estimate_json(db_session, project, job)}
     # What the image's checks warn of (`krater.services.image_checks`); the job's history keeps them too.
     shown["warnings"] = list(getattr(job, "image_warnings", []))

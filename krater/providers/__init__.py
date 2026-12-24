@@ -238,6 +238,9 @@ class ProviderInfo:
     #: Its machines can run a cluster job together (docs/compute/clusters.md): its client is a `ClusterProvider`. Off
     #: until an admin sets how many machines a cluster may have (`provider_settings.max_cluster_machines`).
     clusters: bool = False
+    #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
+    #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.
+    own_offers: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -508,5 +511,6 @@ register(
         machine_hour_microusd=150_000,
         max_runtime_minutes=30 * 24 * 60,
         clusters=True,
+        own_offers=True,
     )
 )
