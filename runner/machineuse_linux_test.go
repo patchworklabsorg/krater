@@ -218,7 +218,7 @@ func TestAPollSaysTheUseOfItsOwnGPUsAndNoName(t *testing.T) {
 	}
 	for i, p := range polls {
 		m := a.machines[i]
-		if p.Use == nil || len(p.Use.GPUs) != len(m.GPUs) || p.Machine != m.ID || p.AgentVersion != "1.1.0" {
+		if p.Use == nil || len(p.Use.GPUs) != len(m.GPUs) || p.Machine != m.ID || p.AgentVersion != agentVersion {
 			t.Fatalf("machine %d: %+v", i, p.Use)
 		}
 		for place, g := range p.Use.GPUs {
