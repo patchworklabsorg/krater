@@ -93,7 +93,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    Searches are paced (`search_pacing.py`), because Vast counts their rows against a daily quota
    ([vast-api.md](vast-api.md)): 64 rows each, and a search that keeps finding nothing runs 1, 1, 2, 4, 8, then
    every 15 minutes (an escalation is a new search, so it runs at once). Under a quarter of the quota left, every
-   15 minutes; with none left, none until the reset at 00:00 UTC, and the job's reason says so.
+   15 minutes; with none left, none until the reset at 00:00 UTC, and the job's reason says so. Partner compute isn't
+   paced: its offers are in Krater's own database, so a waiting job is looked at on every pass.
 
 ### Limit orders
 

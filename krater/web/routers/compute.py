@@ -79,6 +79,7 @@ from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.routers import sifs
 from krater.web.templates import templates
+from krater.worker.app import kick_compute
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
 OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
@@ -784,6 +785,8 @@ def submit_job(
             request, db_session, project, weave_client, errors={"form": exc.message}, posted=posted, status_code=409
         )
     db_session.commit()
+    if job.provider == "partner":
+        kick_compute()
     fixed = provider_settings.machine_rate(db_session, job.provider) is not None
     waits_for = (
         f"{job.machines} machines are free"

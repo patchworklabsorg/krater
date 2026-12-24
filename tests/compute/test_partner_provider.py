@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from krater import providers
 from krater.compute import scheduler
+from krater.compute.search_pacing import SearchPacer
 from krater.config import get_settings
 from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ComputeOutbid, PartnerAssignment
 from krater.partner.client import MIN_WINDOW_LEFT
@@ -43,7 +44,7 @@ def partner(monkeypatch, db_session, admin, project):  # noqa: F811
     return sites, clock, make_client(db_session, sites, clock)
 
 
-def _run(db_session, client, now) -> scheduler.PassResult:
+def _run(db_session, client, now, **more) -> scheduler.PassResult:
     client._clock.now = now
     return scheduler.run_all(
         db_session,
@@ -52,6 +53,7 @@ def _run(db_session, client, now) -> scheduler.PassResult:
         runner_sha256=RUNNER_SHA,
         weave_client=current_weave[0],
         clients={"partner": client},
+        **more,
     )
 
 
@@ -391,6 +393,74 @@ def test_a_job_that_ended_on_the_machine_is_told_to_stop_not_given_again(db_sess
     messages = db_session.scalars(sa.select(ComputeEvent.message).where(ComputeEvent.job_id == job.id)).all()
     assert messages and all("gpu-07" not in (message or "") for message in messages)
     assert "gpu-07" not in (job.state_reason or "")
+
+
+def test_a_machine_polls_soon_with_a_free_gpu_and_sooner_while_a_job_ends(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    assert poll(db_session, sites, NOW)["poll_seconds"] == 10
+    assert poll(db_session, sites, NOW, available=False)["poll_seconds"] == 30
+    assert poll(db_session, sites, NOW + timedelta(hours=3))["poll_seconds"] == 30  # outside the site's hours
+
+    poll(db_session, sites, NOW)
+    _job(db_session, member, project, num_gpus=2)
+    _run(db_session, client, NOW)
+    first = poll(db_session, sites, NOW + timedelta(seconds=10))
+    running = poll(db_session, sites, NOW + timedelta(seconds=20), jobs=report(first, "running"))
+    assert running["poll_seconds"] == 30  # both GPUs are in use
+    ended = poll(db_session, sites, NOW + timedelta(seconds=50), jobs=report(first, "exited"))
+    assert ended["poll_seconds"] == 5 and ended["stop"]
+
+
+def test_a_job_that_waited_long_starts_on_the_first_pass_after_a_machine_is_free(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    partner,
+) -> None:
+    sites, clock, client = partner
+    pacer = SearchPacer()  # the worker's: at providers with a search quota, the job would be up to 15 minutes late
+    job = _job(db_session, member, project)
+    for minute in range(20):
+        _run(db_session, client, NOW + timedelta(minutes=minute), pacer=pacer)
+    assert job.state is ComputeJobState.QUEUED
+
+    free = NOW + timedelta(minutes=19, seconds=10)
+    poll(db_session, sites, free)
+    _run(db_session, client, free + timedelta(seconds=1), pacer=pacer)
+    assert job.state is not ComputeJobState.QUEUED
+
+    another = _job(db_session, member, project)
+    _run(db_session, client, free + timedelta(seconds=5), pacer=pacer)
+    assert another.state is not ComputeJobState.QUEUED
+
+
+def test_a_job_that_ends_asks_for_a_pass_only_while_another_waits(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    asked: list[int] = []
+    done, _, first = _running(db_session, member, project, partner)
+    at = NOW + timedelta(minutes=2)
+
+    def says(seconds: int, jobs: list[dict]) -> int:
+        """How many passes the agent's poll asked for."""
+        before = len(asked)
+        poll(db_session, sites, at + timedelta(seconds=seconds), jobs=jobs, freed=lambda: asked.append(seconds))
+        return len(asked) - before
+
+    waiting = _job(db_session, member, project, num_gpus=2)
+    assert says(0, report(first, "running")) == 0
+    compute_jobs.cancel_job(db_session, member, job=done, now=at)  # it is over for Krater, and not queued again
+    assert says(5, report(first, "exited")) == 1
+    assert says(10, report(first, "exited")) == 0  # the same ending again
+    _run(db_session, client, at + timedelta(seconds=11))
+    assert waiting.state is ComputeJobState.QUEUED  # its GPUs are held until the agent leaves the job out
+    assert says(15, []) == 1
+    assert says(20, []) == 0
+    _run(db_session, client, at + timedelta(seconds=21))
+    assert waiting.state is not ComputeJobState.QUEUED
+
+    second = poll(db_session, sites, at + timedelta(seconds=25))
+    assert says(30, report(second, "running")) == 0
+    assert says(35, report(second, "exited")) == 0  # nothing waits
 
 
 def test_a_gpu_stays_held_until_the_agent_stops_the_job_on_it(db_session, member, project, partner) -> None:  # noqa: F811

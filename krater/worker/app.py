@@ -312,6 +312,29 @@ def compute_schedule(timestamp: int) -> None:
     _schedule_compute(timestamp)
 
 
+#: Only one kick waits in the queue at a time: the pass that it starts sees all that was queued until then.
+COMPUTE_KICK_LOCK = "compute_schedule_now"
+
+
+@app.task(name="compute_schedule_now", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock=COMPUTE_KICK_LOCK)
+def compute_schedule_now() -> None:
+    """The same as `compute_schedule`, before its next minute. The searches of the providers that rent machines out keep
+    their own pace (`SEARCH_PACER`)."""
+    _schedule_compute(int(time.time()))
+
+
+def kick_compute() -> None:
+    """Defer `compute_schedule_now`, after a job for partner compute is queued or one there ended: its machines are
+    there already, and a job shouldn't wait for the next minute. Never fails the caller: the periodic pass is the
+    safety net."""
+    try:
+        compute_schedule_now.defer()
+    except procrastinate.exceptions.AlreadyEnqueued:
+        pass
+    except Exception:
+        logger.warning("krater: could not defer compute_schedule_now; the periodic pass starts the job", exc_info=True)
+
+
 @app.periodic(cron="* * * * * 20,40")
 @app.task(name="compute_schedule_clusters", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock="compute_schedule_clusters")
 def compute_schedule_clusters(timestamp: int) -> None:
