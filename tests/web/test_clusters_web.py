@@ -311,6 +311,7 @@ def test_an_admin_sets_what_krater_may_do_for_clusters(client: TestClient, login
 
     client.post(where, data=_provider_form(page, max_cluster_machines="12", cluster_stops_to_start="on"))
     own = provider_settings.get(db_session, "partner")
+    assert not own.cluster_wait_is_free
     assert own.max_cluster_machines == 12 and own.cluster_stops_to_start
     assert not own.cluster_holds_machines and not own.cluster_stops_to_replace
     audit = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == provider_settings.AUDIT_UPDATE)).all()

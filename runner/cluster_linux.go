@@ -122,7 +122,8 @@ func localAddresses(sys string) ([]localAddress, error) {
 				continue
 			}
 			addr, _ := netip.AddrFromSlice(n.IP)
-			if addr = addr.Unmap(); !addr.Is4() || addr.IsLinkLocalUnicast() || jobRange.Contains(addr) {
+			// A local network only: the machines never link up over the internet.
+			if addr = addr.Unmap(); !addr.Is4() || !addr.IsPrivate() || jobRange.Contains(addr) {
 				continue
 			}
 			bits, _ := n.Mask.Size()

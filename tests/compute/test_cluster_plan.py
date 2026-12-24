@@ -131,6 +131,15 @@ def test_random_sites_keep_every_promise() -> None:
             assert all({j.job_id for j in m.work} <= stopped for m in chosen)
 
 
+def test_a_cluster_that_lost_several_keeps_what_there_is() -> None:
+    machines = [*free("1"), busy("2")]
+    assert place(machines, Need(3, 3, stop_jobs=True), now=NOW).hold == ()
+    plan = place(machines, Need(3, 3, stop_jobs=True, keep_some=True), now=NOW)
+    assert plan.hold == ("1", "2") and plan.stop == () and plan.starts_by is None  # stopping a job isn't enough
+    plan = place(machines, Need(2, 3, stop_jobs=True, keep_some=True), now=NOW)
+    assert plan.hold == ("1", "2") and len(plan.stop) == 1
+
+
 def test_a_machine_with_a_job_that_stays_isnt_about_to_be_free() -> None:
     """One of its two jobs ended, and the other one may not be stopped."""
     half = Machine("half", "a", (work(5, left=99 * HOUR),), clearing=True)

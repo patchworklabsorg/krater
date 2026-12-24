@@ -281,11 +281,6 @@ class PassResult:
         self.problems += other.problems
 
 
-def _free_providers() -> list[str]:
-    """Registered providers that bill nothing (`ProviderInfo.funding == "free"`)."""
-    return sorted(name for name, found in providers.registered().items() if found.funding == providers.FUNDING_FREE)
-
-
 def _event(session: Session, job: ComputeJob, kind: str, message: str, *, now: datetime, instance=None, **payload):
     session.add(
         ComputeEvent(
@@ -654,7 +649,7 @@ class Scheduler:
 
     def _stop_project(self, project: Project, *, ceiling_cents: int, spend_cents: int) -> None:
         stmt = sa.select(ComputeJob).where(ComputeJob.project_id == project.id, ComputeJob.state.in_(ACTIVE_JOB_STATES))
-        free = _free_providers()
+        free = providers.free()
         if free:
             # A provider that bills nothing spends none of the budget, so reaching it doesn't stop its jobs.
             stmt = stmt.where(ComputeJob.provider.not_in(free))

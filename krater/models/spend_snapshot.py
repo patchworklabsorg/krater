@@ -24,9 +24,9 @@ class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
 
     project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False)
     estimated_spend_cents: Mapped[int] = mapped_column(sa.Integer, nullable=False)
-    # The same spend at the providers' own prices, before any price multiplier (`krater.compute.spend`): what the
-    # organization's spending caps count. Null where it is the same as `estimated_spend_cents` (every snapshot from
-    # before multipliers, and every one not written by the scheduler).
+    # The same spend at the providers' own prices, before any price multiplier, and without the providers that bill
+    # nothing (`krater.compute.spend`): what the organization's spending caps count. Null where it is the same as
+    # `estimated_spend_cents` (every snapshot from before multipliers, and every one not written by the scheduler).
     list_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # The part paid in cash (machines of providers with `funding == "cash"`): what Quilt is told. Null where it is the
     # whole of `estimated_spend_cents` (every snapshot with no credits spend, and every one from before 2026-11-26).

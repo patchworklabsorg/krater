@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from krater import providers
 from krater.compute import clusters, runner_api
 from krater.compute.sif import Sif
 from krater.db import get_session
@@ -17,6 +18,7 @@ from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
     ComputeClusterState,
+    ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
     ComputeInstanceState,
@@ -27,7 +29,7 @@ from krater.models import (
 )
 from krater.partner import agent
 from krater.providers.types import OfferQuery
-from krater.services import compute_jobs, queue_priority
+from krater.services import compute_jobs, provider_settings, queue_priority
 from krater.services.errors import InvalidState, ValidationFailed
 from krater.web.app import create_app
 from tests.compute.fleet import Fleet, new_key
@@ -39,6 +41,7 @@ partner = partner_fixture
 
 NOW = datetime(2026, 10, 11, 7, 0, tzinfo=UTC)
 QUEUED, STARTING, RUNNING = ComputeClusterState.QUEUED, ComputeClusterState.STARTING, ComputeClusterState.RUNNING
+REPLACING = ComputeClusterState.REPLACING
 
 
 @pytest.fixture
@@ -314,10 +317,145 @@ def test_five_losses_in_an_hour_end_it(db_session, member, project, fleet) -> No
     for _ in range(5):
         site.machines[site.where(cluster.members[1])].on = False
         site.run(4)
-    assert cluster.state is ComputeClusterState.FAILED and "lost 5 machines" in cluster.state_reason
+    assert cluster.state is ComputeClusterState.FAILED and "lost machines 5 times" in cluster.state_reason
 
 
-def test_two_machines_lost_at_once_are_two_losses(db_session, member, project, fleet) -> None:
+def _switch_off(site, cluster, *numbers: int) -> None:
+    for number in numbers:
+        site.machines[site.where(cluster.members[number - 1])].on = False
+
+
+def test_partner_machines_cost_the_project_and_not_the_organizations_caps(db_session, member, project, fleet) -> None:
+    from krater.models import ComputeSettings
+    from krater.services import budget, compute_halt
+
+    assert providers.unbilled() == ["partner"]
+    site, _ = _running(db_session, member, project, fleet, 3, 0)
+    site.run(20)
+    db_session.get(ComputeSettings, 1).org_daily_cap_cents = 1
+    db_session.flush()
+    snapshot = budget.latest_snapshot(db_session, project)
+    assert snapshot.estimated_spend_cents >= 10 and snapshot.list_spend_cents == 0
+    assert compute_halt.spend_since(db_session, None) == {project.id: snapshot.estimated_spend_cents}
+    assert compute_halt.halt_reason(db_session, site.now) is None
+
+
+def test_a_power_cut_is_one_loss(db_session, member, project, fleet) -> None:
+    """Five machines in one moment: it waits for others and goes on, where five losses one by one would end it."""
+    site, cluster = _running(db_session, member, project, fleet, 12, 5)
+    _switch_off(site, cluster, 2, 4, 6, 8, 10)
+    site.run(12)
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 5
+    assert clusters._losses_since(db_session, cluster, site.now - timedelta(hours=1)) == 1
+    assert cluster.state is RUNNING
+
+
+def test_it_waits_for_all_it_lost_and_keeps_the_one_there_is(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 5, 1)
+    [spare] = set(site.machines) - {site.where(job) for job in cluster.members}
+    off = [site.where(cluster.members[n]) for n in (1, 2)]
+    _switch_off(site, cluster, 2, 3)
+    site.run(8)
+    assert cluster.state is REPLACING and cluster.held_machines == 1
+    assert cluster.members[1].state_reason == "Waiting for 2 other machines. Krater keeps 1 for it so far."
+    single = _job(db_session, member, project, now=site.now)
+    site.run(4)
+    assert single.state is ComputeJobState.QUEUED  # not on the one that is kept
+    site.machines[off[0]].on = True
+    site.run(10)
+    assert cluster.state is RUNNING and spare in {site.where(job) for job in cluster.members}
+
+
+@pytest.mark.parametrize(
+    ("spares", "lost", "says"),
+    [
+        (2, (2, 3), "Waiting for 2 other machines: 1 of them is free now, and the jobs on the rest must end first."),
+        (1, (2,), "Waiting for another machine's job to end."),
+    ],
+)
+def test_the_page_doesnt_promise_a_machine_whose_job_stays(
+    db_session, admin, member, project, fleet, spares, lost, says
+) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 5, spares)
+    single = _job(db_session, member, project, now=site.now)
+    queue_priority.set_for_job(db_session, admin, single, 5, reason="It matters more.")
+    site.run(2)
+    _switch_off(site, cluster, *lost)
+    site.run(6)
+    db_session.refresh(single)
+    assert cluster.state is REPLACING and single.state is ComputeJobState.RUNNING
+    assert cluster.members[1].state_reason == says
+
+
+def test_a_smaller_job_makes_room_when_that_makes_it_enough(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 5, 2)
+    single = _job(db_session, member, project, now=site.now)
+    site.run(2)
+    assert single.state is ComputeJobState.RUNNING
+    _switch_off(site, cluster, 2, 3)
+    site.run(12)
+    db_session.refresh(single)
+    assert cluster.state is RUNNING and single.state is ComputeJobState.QUEUED
+
+
+@pytest.mark.parametrize("free", [False, True])
+def test_the_wait_for_another_machine_costs_nothing_where_an_admin_chose_so(
+    db_session, member, project, fleet, on, free
+) -> None:
+    on.cluster_wait_is_free = free
+    site, cluster = _running(db_session, member, project, fleet, 3, 0)
+    name = site.where(cluster.members[1])
+    keeper = clusters.current(cluster.members[0])
+    site.machines[name].on = False
+    site.run(5)
+    assert cluster.state is REPLACING
+    before = (keeper.run_seconds, keeper.accrued_microusd)
+    site.run(8)
+    after = (keeper.run_seconds, keeper.accrued_microusd)
+    assert after == before if free else after[0] >= before[0] + 7 * 60 and after[1] > before[1]
+    site.machines[name].on = True
+    site.run(6)
+    assert cluster.state is RUNNING
+    site.run(2)
+    assert keeper.run_seconds > after[0] and keeper.accrued_microusd > after[1]
+    assert keeper.run_seconds < after[0] + 10 * 60  # the wait isn't counted later either
+
+
+@pytest.mark.parametrize("why", ["off", "fewer", "access"])
+def test_a_cluster_in_the_queue_waits_while_an_admin_doesnt_allow_it(
+    db_session, admin, member, project, fleet, on, why
+) -> None:
+    site = fleet(3)
+    cluster = _cluster(db_session, member, project, 3)
+    for job in cluster.members:
+        job.max_wait_minutes, job.on_max_wait = 5, ComputeEscalation.CANCEL
+    if why == "access":
+        provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="No more.")
+    else:
+        on.max_cluster_machines = None if why == "off" else 2
+    db_session.flush()
+    site.run(8)  # longer than its max wait
+    assert cluster.state is QUEUED and not any(job.instances for job in cluster.members)
+    says = {"off": "turned off", "fewer": "2 machines at most, and this one needs 3", "access": "may not use"}
+    assert says[why] in cluster.state_reason
+    if why == "access":
+        provider_settings.set_allowed(db_session, admin, project, ["partner"], reason="Again.")
+    else:
+        on.max_cluster_machines = 16
+    db_session.flush()
+    site.run(4)
+    assert cluster.state is RUNNING
+
+
+def test_one_that_runs_goes_on_though_an_admin_turned_them_off(db_session, member, project, fleet, on) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 1)
+    on.max_cluster_machines = None
+    _switch_off(site, cluster, 2)
+    site.run(10)
+    assert cluster.state is RUNNING
+
+
+def test_two_machines_lost_at_once_begin_one_round(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 4, 2)
     for member_job in cluster.members[1:3]:
         clusters.current(member_job).destroy_requested_at = site.now
@@ -421,6 +559,16 @@ def test_a_heartbeat_that_would_wait_for_the_cluster_answers_without_it(db_sessi
         held.setattr(clusters, "lock_if_free", lambda session, cluster_id: None)
         site.run(2)
         assert cluster.state is RUNNING and cluster.copy_step is None
+
+    said: list[str] = []
+
+    @sa.event.listens_for(db_session.connection(), "before_cursor_execute")
+    def _note(conn, cursor, statement, *args) -> None:
+        said.append(statement)
+
+    assert clusters.lock_if_free(db_session, cluster.id) is cluster
+    assert "FOR UPDATE SKIP LOCKED" in said[-1]
+    sa.event.remove(db_session.connection(), "before_cursor_execute", _note)
     site.run(2)
     assert clusters.protection(db_session, cluster)["step"] == 100
 
@@ -838,6 +986,7 @@ def test_the_step_that_every_machine_has() -> None:
         {"addresses": []},
         {"addresses": [_address("127.0.0.1")]},
         {"addresses": [_address("198.18.0.1")]},
+        {"addresses": [_address("203.0.113.7")]},  # never over the internet
         {"addresses": [{"address": "x"}]},
         {"addresses": [_address("10.0.0.1")] * 9},
     ],
