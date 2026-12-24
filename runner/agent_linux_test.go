@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,6 +17,20 @@ import (
 type testMachine struct {
 	*linuxHost
 	krater string
+	dead   *atomic.Bool // its agent does nothing more about its jobs, although the test's program goes on
+}
+
+type mortalProcess struct {
+	jobProcess
+	dead *atomic.Bool
+}
+
+func (p mortalProcess) Wait() int {
+	code := p.jobProcess.Wait()
+	if p.dead.Load() {
+		select {}
+	}
+	return code
 }
 
 func (h testMachine) GPUs() ([]GPU, string, error) {
@@ -36,7 +51,11 @@ func (h testMachine) Start(id, folder, runner string, spec JobSpec) (jobProcess,
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, err
 	}
-	return h.linuxHost.Start(id, folder, runner, spec)
+	p, err := h.linuxHost.Start(id, folder, runner, spec)
+	if err != nil {
+		return nil, err
+	}
+	return mortalProcess{p, h.dead}, nil
 }
 
 // realAgent is an agent with this machine's cgroups, sandbox and relay, whose runner is this program.
@@ -95,7 +114,7 @@ func (r *realAgent) again(t *testing.T, c *AgentConfig, state string) *Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := testMachine{&linuxHost{config: c, state: state, exe: exe, service: testService}, r.f.server.URL}
+	host := testMachine{&linuxHost{config: c, state: state, exe: exe, service: testService}, r.f.server.URL, &atomic.Bool{}}
 	a := &Agent{Config: c, Token: siteToken, State: state, HTTP: r.k.Client(), Host: host}
 	if err := a.Setup(); err != nil {
 		t.Fatal(err)
@@ -208,6 +227,7 @@ func TestSandboxAnAgentThatStartsAgainEndsWhatRuns(t *testing.T) {
 		t.Fatalf("processes %v, %v", pids, err)
 	}
 
+	r.Host.(testMachine).dead.Store(true)
 	next := r.again(t, r.Config, r.State)
 	if _, err := os.Lstat(string(job)); err == nil {
 		t.Error("the old job still has a cgroup")
@@ -248,6 +268,19 @@ func TestSandboxTheAgentEndsOneOldJobOnly(t *testing.T) {
 	}
 	if pids, err := running[1].cgroup.child("runner").pids(); err != nil || len(pids) != 1 {
 		t.Errorf("the other one: %v, %v", pids, err)
+	}
+}
+
+// Two that end a job at once: the second one's cgroup goes away while it waits for the processes to end.
+func TestACgroupThatGoesAwayMeanwhileHasEnded(t *testing.T) {
+	c := cgroup(t.TempDir()).child("job")
+	must(t, os.Mkdir(string(c), 0o755))
+	must(t, c.write("cgroup.events", "populated 1\n"))
+	must(t, os.Chmod(filepath.Join(string(c), "cgroup.events"), 0o644))
+	time.AfterFunc(50*time.Millisecond, func() { _ = os.RemoveAll(string(c)) })
+	began := time.Now()
+	if err := c.kill(3 * time.Second); err != nil || time.Since(began) > 2*time.Second {
+		t.Errorf("%v after %s", err, time.Since(began))
 	}
 }
 
