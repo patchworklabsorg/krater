@@ -33,7 +33,7 @@ from krater.models import (
     ComputeOutbid,
     Project,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, one_row_each
+from krater.models.compute_job import FINISHED_JOB_STATES, one_row_each
 from krater.models.sif_upload import OPEN_SIF_STATES
 from krater.providers import gpus as gpu_catalog
 from krater.providers.money import microusd_to_usd, usd_to_microusd
@@ -78,6 +78,9 @@ from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.routers import sifs
 from krater.web.templates import templates
+
+#: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
+OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
 
 router = APIRouter()
 
@@ -247,7 +250,7 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
             "definitions_on": definition_files.enabled(),
             "sifs_shown": sifs.shown(db_session, project),
             # Not after a form with errors: its address is no page to load again.
-            "is_live": not errors and any(job.whole.state in ACTIVE_JOB_STATES for job in jobs),
+            "is_live": not errors and any(job.whole.state.value not in OVER for job in jobs),
             "can_launch": _is_team(actor, project)
             and project.status in LAUNCHABLE_STATUSES
             and project.funding_hold is None,  # held: launching is refused (`funding_holds`)
@@ -978,7 +981,8 @@ def job_page(
         {
             "project": project,
             "job": job,
-            "is_live": job.is_active or (job.cluster is not None and (not job.cluster.is_final or job.cluster.saving)),
+            "is_live": job.state.value not in OVER
+            or (job.cluster is not None and (not job.cluster.is_final or job.cluster.saving)),
             "protection": clusters.protection(db_session, job.cluster) if job.cluster is not None else None,
             # Admins only: not passed to anyone else's page at all.
             "link_speeds": clusters.link_speeds(db_session, job.cluster, now=now)

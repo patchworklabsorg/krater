@@ -1085,10 +1085,6 @@ def test_a_page_updates_by_itself_only_while_something_can_change(
         assert 'data-live="20"' in html and script in html
     assert "<title>train (queued) &middot; Krater</title>" in html
 
-    token = get_csrf_token(client, jobs)
-    wrong = client.post(f"{jobs}/secrets", data={"csrf_token": token, "name": "a b", "value": "x"})
-    assert wrong.status_code == 422 and script not in wrong.text  # what was typed stays, and it has no page to get
-
     job.state = ComputeJobState.SUCCEEDED
     db_session.flush()
     for path in (jobs, f"{jobs}/{job.id}"):
@@ -1098,3 +1094,13 @@ def test_a_page_updates_by_itself_only_while_something_can_change(
 
     login_as(ADMIN_SUB)
     assert 'data-live="20"' in client.get("/admin/live").text
+
+
+def test_a_form_that_came_back_with_errors_isnt_replaced(client: TestClient, login_as, project, db_session) -> None:
+    _job(db_session, project, login_as(MEMBER_SUB))
+    db_session.commit()
+    jobs = f"/projects/{project.id}/compute"
+    page = client.get(jobs).text
+    form = {"csrf_token": get_csrf_token(page), "name": "a b", "value": "x"}
+    wrong = client.post(f"{jobs}/secrets", data=form)
+    assert wrong.status_code == 422 and "live.js" in page and "live.js" not in wrong.text
