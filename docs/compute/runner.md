@@ -26,13 +26,14 @@ three).
 The runner then:
 
 1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume;
-2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start`
-   says `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`)
-   from `files/inputs/list`. A storage error is tried again (checkpoints for up to 30 minutes, inputs for 10). If the
-   inputs still can't be copied, or a **resumed** job's checkpoints can't, it reports exit code 125 with the reason
-   (`setup_error`) and runs nothing: a job without its data would bill for nothing, and one that started from zero
-   would write over its good checkpoints. A first run has no checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
-   since the job was queued, and refuses a machine's upload to `inputs` (403);
+2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
+   `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
+   `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is
+   tried again (checkpoints for up to 30 minutes, inputs for 10). If the inputs still can't be copied, or a **resumed**
+   job's checkpoints can't, it reports exit code 125 with the reason (`setup_error`) and runs nothing: a job without its
+   data would bill for nothing, and one that started from zero would write over its good checkpoints. A first run has no
+   checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when
+   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403);
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
@@ -236,6 +237,24 @@ if [ ! -e "$model" ]; then
 fi
 ```
 
+### A cluster's copies
+
+For a job of a [cluster](clusters.md) the agent also names the cluster's folder for checkpoint copies in `job.json`
+(`copies`, and its limit `limits.copies_bytes`). The runner writes it and no sandbox has it. In it, `<number>/step-<n>/`
+holds the files that the machine with that number saved, `step-<n>.r<round>` their list once all are there, and
+`step-<n>.new` the list of a copy that isn't complete (`runner/copies.go`).
+
+- **Limits.** The folder holds at most `copies_bytes`, which is at most the job's own disk, and no copy is added that
+  would leave less free disk than twice the disk reserve. Without at least 1 GB the job gets no folder. A copy must be
+  of a finished step, with `DONE`, and every file has a name below the step's folder and the size that was said.
+- **A round** ([clusters.md](clusters.md#rounds)). The join answer's `fetch` says for each machine which step it gets
+  and from where: 0 is storage, its own number is its own copy, which is moved back, and another number is that machine.
+  The answer `restore` comes when another machine has a runner from before copies: the runner downloads its steps from
+  storage, and joins again.
+- **Tests.** `copies_test.go`, `agentcopies_test.go`, `cluster_test.go`, and in the sandbox
+  `TestSandboxAStepIsCopiedAndComesBack`: two real sandboxes save a step, copy it to each other, one loses it, and gets
+  it back from the other. Neither job sees the folder.
+
 ### Testing the sandbox
 
 On a disposable Ubuntu 24.04 machine (a virtual machine), with no GPU, partner machine or secret:
@@ -373,8 +392,8 @@ the peak** of every figure (a GPU's power limit, the memory limit and disk size 
 | CPU: cores busy, of the cores the container may use, and seconds held back by the CPU limit | the cgroup's `cpu.stat` `usage_usec` and `throttled_usec` (v1: `cpuacct.usage`, `cpu.stat` `throttled_time`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset |
 | Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` |
 | Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
-| Disk: used and total of `/` | `statfs` |
-| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| Disk: used and total of `/` | `statfs`; in a sandbox the last count of the disk watch, of the job's disk limit |
+| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them; in a sandbox the bytes of the job's links (the relay's, and in a cluster the other machines') and of the runner's own transfers |
 | The runner's own restores and saves: bytes in and out, and the rate, by area (`inputs`, `checkpoints`, `outputs`, `workspace`, `logs`) | `transfers.go`: every storage download and upload body, counted as it is read |
 | Each GPU: name, use, memory used and total, temperature, power and power limit | below |
 
@@ -658,6 +677,7 @@ page instead.
 | `KRATER_INPUT_DIR` | The project inputs the job asked for, copied in before the command |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | For logs |
 | `KRATER_SMOKE` | `1` in a smoke test (`krater submit --smoke`): the command is stopped after its minutes, so take few steps |
+| `KRATER_MACHINE`, `KRATER_NODE_COUNT`, `KRATER_MASTER_ADDR` and others | Only on several machines: [clusters.md](clusters.md#what-a-member-sees) |
 | the project's secrets | Such as `HF_TOKEN`, set on the project's Compute page |
 
 The runner also sets `PYTHONUNBUFFERED=1` unless the image's environment or a project secret sets it, so a
@@ -699,8 +719,9 @@ project's files for up to 10 minutes (`krater/compute/stored_usage.py`): uploads
 reservations, so a project can't go over, and files deleted elsewhere stay counted until the next listing. Checked against SeaweedFS 4.47 on
 2026-10-11: a body of the signed size gets 200, a bigger or smaller one 403, for single PUTs and parts alike.
 Unfinished multipart uploads are aborted hourly once their job has ended (SeaweedFS lists no start time, so age
-alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, never
-checkpoints, outputs, logs or the project's inputs. The organization's Vast key never reaches a machine.
+alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, and a
+cluster's machine its own `step-<number>/` checkpoints ([clusters.md](clusters.md)); never other checkpoints, outputs,
+logs or the project's inputs. The organization's Vast key never reaches a machine.
 
 ## Tests
 

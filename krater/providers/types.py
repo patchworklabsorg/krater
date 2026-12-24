@@ -123,6 +123,8 @@ class Instance:
     no_capacity: bool = False
     #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
     fetching: bool = False
+    #: It counts as gone only because it stopped reporting. The other machines of a cluster may still hear it.
+    silent: bool = False
 
     @property
     def is_running(self) -> bool:
@@ -132,6 +134,27 @@ class Instance:
         """What the provider said about the machine's state, kept on a "paused" event. A provider with more to say
         (Vast's four status fields) overrides this."""
         return {"status": self.status, "status_msg": self.status_msg}
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClusterMachine:
+    """A machine that a cluster job could have, with what is on it now (`ComputeProvider.cluster_machines`)."""
+
+    offer: Offer
+    #: Machines of one site reach each other over the site's own network. A cluster is in one site.
+    site: str
+    #: The labels of the rentals on it.
+    labels: tuple[str, ...]
+    #: Something that was ended is still stopping there.
+    clearing: bool
+    #: The clusters whose checkpoint copies are on it, by id.
+    clusters: frozenset[str] = frozenset()
+    #: The SIF files on its disk, by their sha256.
+    images: frozenset[str] = frozenset()
+
+    @property
+    def free(self) -> bool:
+        return not self.labels and not self.clearing
 
 
 #: Neutral kinds of charge item.

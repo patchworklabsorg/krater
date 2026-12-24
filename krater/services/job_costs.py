@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import ComputeJob, GpuPriceSample
-from krater.services import smoke
+from krater.services import provider_settings, smoke
 
 MICROUSD_PER_CENT = 10_000
 BYTES_PER_GB = 1_000_000_000
@@ -61,6 +61,10 @@ class JobEstimate:
     # The member's data estimate at the transfer price cap: the most it costs. 0 without an estimate.
     data_cents: int
     market: MarketPrice | None
+    # Its provider has one price for every machine, with the data in it: no max price, no market.
+    fixed: bool = False
+    # A cluster's costs are for all its machines, except `max_hourly_microusd`, which is one machine's.
+    machines: int = 1
 
     @property
     def total_up_to_cents(self) -> int:
@@ -73,6 +77,7 @@ class JobEstimate:
     def as_json(self) -> dict:
         return {
             "rental_type": self.rental_type,
+            "machines": self.machines,
             "max_hourly_microusd": self.max_hourly_microusd,
             "runtime_hours": float(self.runtime_hours),
             "up_to_cents": self.up_to_cents,
@@ -89,6 +94,16 @@ class JobEstimate:
 
     def summary(self) -> str:
         """One plain sentence or two, for the CLI and notices."""
+        if self.machines > 1:
+            return (
+                f"Up to ${self.up_to_cents / 100:,.2f} if it runs its full {_hours(self.runtime_hours)}, at "
+                f"${self.max_hourly_microusd / 1_000_000:.2f} an hour for each of its {self.machines} machines."
+            )
+        if self.fixed:
+            return (
+                f"Up to ${self.up_to_cents / 100:,.2f} if it runs its full {_hours(self.runtime_hours)}, at the fixed "
+                f"price of ${self.max_hourly_microusd / 1_000_000:.2f} an hour for the machine."
+            )
         text = (
             f"Up to ${self.up_to_cents / 100:,.2f} if it runs its full {_hours(self.runtime_hours)} at its max price"
             + (f", plus up to ${self.data_cents / 100:,.2f} of data at the price cap" if self.data_cents else "")
@@ -150,20 +165,24 @@ def estimate(
     inputs_bytes: int | None = None,
 ) -> JobEstimate:
     """`inputs_bytes`: the size of the project inputs it copies in (a queued job's own `inputs_bytes` by default)."""
+    fixed = provider_settings.machine_rate(session, getattr(job, "provider", None) or "vast") is not None
+    machines = getattr(job, "machines", 1)
     minutes = smoke.runtime_cap_minutes(job)  # a smoke test is priced at its own short cap
     runtime_hours = Decimal(minutes) / 60
-    up_to = math.ceil(job.max_microusd * minutes / 60 / MICROUSD_PER_CENT)
+    up_to = math.ceil(machines * job.max_microusd * minutes / 60 / MICROUSD_PER_CENT)
     if inputs_bytes is None:
         inputs_bytes = getattr(job, "inputs_bytes", 0) or 0
-    data_bytes = ((job.data_in_gb or 0) + (job.data_out_gb or 0)) * BYTES_PER_GB + inputs_bytes
+    data_bytes = machines * (((job.data_in_gb or 0) + (job.data_out_gb or 0)) * BYTES_PER_GB + inputs_bytes)
     data = math.ceil(data_bytes * transfer_cap_microusd_per_gb / BYTES_PER_GB / MICROUSD_PER_CENT)
     return JobEstimate(
         rental_type="bid" if job.interruptible else "ondemand",
         max_hourly_microusd=job.max_microusd,
         runtime_hours=runtime_hours,
         up_to_cents=up_to,
-        data_cents=data,
-        market=market_price(session, job, now=now),
+        data_cents=0 if fixed else data,
+        market=None if fixed else market_price(session, job, now=now),
+        fixed=fixed,
+        machines=machines,
     )
 
 

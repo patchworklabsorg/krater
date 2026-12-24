@@ -28,7 +28,7 @@ import (
 
 // agentVersion goes with each poll, for Krater's own staff. Krater compares nothing with it: an agent that is too old for
 // Krater's runner finds that out when the runner doesn't take its job (Agent.misfit).
-const agentVersion = "1.0.0"
+const agentVersion = "1.2.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -53,6 +53,10 @@ type agentHost interface {
 	EndOld(id string) bool
 	// Used counts the space that the files in some folders take.
 	Used(folders ...string) (int64, error)
+	// Counters reads the machine's own use; the disk is that of the folder.
+	Counters(folder string) hostCounters
+	// GPUUse reads every GPU's use now, by UUID. It can hang with the driver.
+	GPUUse() map[string]gpuReading
 }
 
 type jobProcess interface {
@@ -65,12 +69,13 @@ type jobProcess interface {
 
 type Agent struct {
 	Config *AgentConfig
-	Token  string
+	Token  string // the site's, to ask for each machine's own
 	State  string // the agent's folder
 	HTTP   *http.Client
 	Host   agentHost
 
 	shared   *sharedFolders
+	clusters *sharedFolders // by cluster: copies of checkpoints
 	images   *imageCache
 	keys     []relayKey
 	machines []*machine
@@ -96,6 +101,9 @@ type Agent struct {
 	doubts     int // how often doubt or relayGone was called: a test that began before says nothing about it
 	// Projects whose shared folder is full. Their next job waits until it is emptied.
 	full map[string]bool
+
+	ahead aheadImages
+	use   *useSampler // the machine's own use, while it is free for jobs
 }
 
 // machine is what Krater calls one: GPUs of one model on this host.
@@ -107,8 +115,12 @@ type machine struct {
 	stopBy time.Time
 	over   time.Time // when its jobs must be gone: stopBy, but never sooner than stopLead after it was learned
 
-	nextAt time.Time // these two are the poll loop's own
-	fails  int
+	// The rest is the poll loop's own.
+	nextAt      time.Time
+	fails       int
+	token       string // this machine's, never logged
+	onSiteToken bool   // Krater has no token for this machine, by its last answer
+	said        string // the last log line about the token
 }
 
 // missing: one look that fails says little, because the driver answers late when it is busy.
@@ -142,6 +154,12 @@ type pollRequest struct {
 	Available    bool      `json:"available"`
 	AgentVersion string    `json:"agent_version"`
 	Jobs         []pollJob `json:"jobs"`
+	// The clusters whose checkpoint copies are here.
+	Clusters []string `json:"clusters"`
+	Images   []string `json:"images"` // the whole ones, by their sums
+	// The machine's own use. Not there without a figure from now, and never while the partner uses the machine
+	// or outside the site's hours.
+	Use *useReport `json:"use,omitempty"`
 }
 
 type assignment struct {
@@ -154,6 +172,7 @@ type assignment struct {
 	Env          map[string]string `json:"env"`
 	RunnerSHA256 string            `json:"runner_sha256"` // blank for null
 	SIF          *SIF              `json:"sif"`
+	Cluster      string            `json:"cluster"` // its cluster's id; blank for null, and from an older Krater
 }
 
 type pollAnswer struct {
@@ -161,6 +180,10 @@ type pollAnswer struct {
 	StopBy      string       `json:"stop_by"`
 	Stop        []string     `json:"stop"`
 	Jobs        []assignment `json:"jobs"`
+	// Of the clusters in the report, those that are over: their copies can go.
+	Forget []string `json:"forget_clusters"`
+	// Images that a job may soon need here (Agent.fetchAhead).
+	Prefetch []SIF `json:"prefetch"`
 }
 
 const (
@@ -168,12 +191,18 @@ const (
 	pollRefused = 5 * time.Minute  // after a 403 or 422
 	maxGPUs     = 16               // of one machine in a poll
 	maxPollJobs = 16
+	maxClusters = 64
+	maxImages   = 64
+
+	// How long a cluster's copies stay when Krater doesn't say that it is over.
+	clusterKeepDays = 14
 )
 
 // Setup prepares the agent's folder, ends what an earlier agent left, and finds the machine's GPUs.
 func (a *Agent) Setup() error {
 	a.jobs, a.full, a.poke = map[string]*agentJob{}, map[string]bool{}, make(chan struct{}, 1)
-	for _, dir := range []string{"images", "runners", "jobs", "seen"} {
+	a.use = newUseSampler(func() hostCounters { return a.Host.Counters(a.State) }, a.gpuUse)
+	for _, dir := range []string{"images", "runners", "jobs", "seen", "tokens"} {
 		if err := os.MkdirAll(filepath.Join(a.State, dir), 0o700); err != nil {
 			return err
 		}
@@ -184,7 +213,13 @@ func (a *Agent) Setup() error {
 	if a.shared, err = newSharedFolders(a.State, a.Config.SharedKeepDays); err != nil { // also with shared_gb 0: old ones go
 		return err
 	}
+	if a.clusters, err = keptFolders(a.State, "clusters", "the checkpoint copies of cluster", clusterKeepDays); err != nil {
+		return err
+	}
 	if err := a.findMachines(); err != nil {
+		return err
+	}
+	if err := a.findTokens(); err != nil {
 		return err
 	}
 	places := a.places()
@@ -328,8 +363,13 @@ func (a *Agent) watch(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var cleaned time.Time
+	sampling := false
 	for {
 		a.lookAround()
+		if !sampling { // only now that it is known whether the partner uses the machine
+			sampling = true
+			go a.use.run(ctx)
+		}
 		a.enforce(time.Now())
 		a.prove(ctx)
 		a.askForRunner(ctx)
@@ -379,8 +419,10 @@ func (a *Agent) setBusy(why string) {
 	a.mu.Lock()
 	changed := a.busy != why
 	a.busy = why
+	a.use.pause(why != "" || !a.open(time.Now()))
 	a.mu.Unlock()
 	if why != "" {
+		a.fetchAhead(nil, nil)
 		for _, j := range a.held(nil) {
 			a.stop(j.ID, why)
 		}
@@ -399,6 +441,23 @@ func (a *Agent) wake() {
 	case a.poke <- struct{}{}:
 	default:
 	}
+}
+
+// open says whether Krater may use the machine at this hour, by its last answers. Before the first one nobody knows, and
+// outside the site's hours the use is the partner's own. a.mu is held.
+func (a *Agent) open(now time.Time) bool {
+	return slices.ContainsFunc(a.machines, func(m *machine) bool { return now.Before(m.stopBy) })
+}
+
+// gpuUse asks the driver for the GPUs' use, but not while another question to it has no answer.
+func (a *Agent) gpuUse() map[string]gpuReading {
+	a.mu.Lock()
+	stuck := a.asking
+	a.mu.Unlock()
+	if stuck {
+		return nil
+	}
+	return a.Host.GPUUse()
 }
 
 // lookPatience is how long a poll waits for the GPU driver.
@@ -495,7 +554,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	projects, images := map[string]bool{}, map[string]int64{}
 	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
 		if !j.gone {
-			free -= j.disk
+			free -= j.disk + j.copies
 			projects[j.Project] = true
 			if j.phase == phaseStarting {
 				images[j.sif.SHA256] = j.sif.Bytes
@@ -513,9 +572,13 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	jobs := a.held(m)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m)}
+	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
+		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages)}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
+	}
+	if a.busy == "" && time.Now().Before(m.stopBy) {
+		r.Use = a.use.report(time.Now(), m.GPUs)
 	}
 	taken := a.taken()
 	open := func(gpus []GPU) (n int64) {
@@ -556,45 +619,56 @@ func btoi(b bool) int {
 	return 0
 }
 
-// poll sends one report and carries out the answer. It returns the wait before the next.
-func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
-	report, ended := a.request(m)
-	body, err := json.Marshal(report)
+// send posts to the partner API with a token, and reads the answer.
+func (a *Agent) send(ctx context.Context, what, token string, content any) (answered, error) {
+	body, err := json.Marshal(content)
 	if err != nil {
-		logf("%v", err)
-		return pollRefused
+		return answered{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Config.KraterURL+"/partner/v1/poll", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Config.KraterURL+"/partner/v1/"+what, bytes.NewReader(body))
 	if err != nil {
-		logf("%v", err)
-		return pollRefused
+		return answered{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := withoutRedirects(a.HTTP).Do(req)
 	if err != nil {
-		a.trouble(m, "Krater doesn't answer: %v", withoutURL(err))
-		return pollEvery
+		return answered{}, fmt.Errorf("Krater doesn't answer: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
-	answeredAt := time.Now()
-	text, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	answer := answered{status: resp.StatusCode, header: resp.Header, at: time.Now()}
+	answer.text, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil && resp.StatusCode == http.StatusOK {
+		return answered{}, fmt.Errorf("Krater's answer broke off: %w", withoutURL(err))
+	}
+	return answer, nil
+}
+
+// poll sends one report and carries out the answer. It returns the wait before the next.
+func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
+	report, ended := a.request(m)
+	resp, err := a.report(ctx, m, report)
+	if err != nil {
+		a.trouble(m, "%v", err)
+		return pollEvery
+	}
+	text := resp.text
 	switch {
-	case resp.StatusCode == http.StatusOK && err == nil:
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
-		a.trouble(m, "Krater refuses this site's token: %s", printable(truncate(string(text), 300)))
+	case resp.status == http.StatusOK:
+	case resp.refused():
+		a.trouble(m, "Krater refuses this agent's token: %s", printable(truncate(string(text), 300)))
 		return pollRefused
-	case resp.StatusCode == http.StatusUnprocessableEntity:
+	case resp.status == http.StatusUnprocessableEntity:
 		a.trouble(m, "Krater can't read this agent's report (version %s): %s", agentVersion, printable(truncate(string(text), 300)))
 		return pollRefused
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case resp.status == http.StatusTooManyRequests:
 		a.trouble(m, "Krater asks for fewer polls")
-		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		seconds, _ := strconv.Atoi(resp.header.Get("Retry-After"))
 		return min(max(time.Duration(seconds)*time.Second, 5*time.Second), time.Hour)
 	default:
-		a.trouble(m, "Krater answered %d", resp.StatusCode)
+		a.trouble(m, "Krater answered %d", resp.status)
 		return pollEvery
 	}
 	var answer pollAnswer
@@ -618,11 +692,16 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	a.mu.Unlock()
 	// By Krater's clock, not this machine's, which may be wrong. What is left goes on this machine's monotonic clock: a
 	// clock that is set while Krater is away moves no deadline.
-	kratersNow, err := http.ParseTime(resp.Header.Get("Date"))
+	kratersNow, err := http.ParseTime(resp.header.Get("Date"))
 	if err != nil {
-		kratersNow = answeredAt
+		kratersNow = resp.at
 	}
-	a.setStopBy(m, answeredAt.Add(stopBy.Sub(kratersNow)))
+	a.setStopBy(m, resp.at.Add(stopBy.Sub(kratersNow)))
+	for _, id := range answer.Forget {
+		if uuidPattern.MatchString(id) {
+			go a.forget(id)
+		}
+	}
 	for _, id := range answer.Stop {
 		a.stop(id, "Krater asked")
 	}
@@ -631,6 +710,7 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 			a.assign(m, job)
 		}
 	}
+	a.fetchAhead(m, answer.Prefetch)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
 }
 

@@ -1,7 +1,7 @@
 """build definition files automatically: the wanted build, and an automatic build's machine
 
 Revision ID: e9b3d7a1c4f6
-Revises: d4f8b2c6e1a9
+Revises: b9e4d7a2c6f3
 Create Date: 2026-12-23 20:00:00.000000
 
 See docs/compute/definition-files.md "Automatic builds". A release before this one leaves these columns alone, and shows
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "e9b3d7a1c4f6"
-down_revision: str | Sequence[str] | None = "d4f8b2c6e1a9"
+down_revision: str | Sequence[str] | None = "b9e4d7a2c6f3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

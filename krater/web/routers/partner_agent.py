@@ -1,6 +1,7 @@
 """The partner agent's API: `/partner/v1/...`, called by the agent on a partner machine, never by a browser.
 
-Authenticated by the site's agent token in `Authorization: Bearer`, with no session and no CSRF token. Answers JSON.
+Authenticated by the machine's own token in `Authorization: Bearer`, or the site's to ask for one, with no session and
+no CSRF token. Answers JSON.
 See `krater.partner.agent`.
 """
 
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
+from krater.partner.agent import ask_for_token
 from krater.partner.agent import poll as agent_poll
 from krater.partner.sites import SitesError, current
 from krater.services.errors import NotAllowed, ValidationFailed
@@ -64,3 +66,23 @@ def poll(
         return JSONResponse({"error": "invalid", "fields": exc.errors}, status_code=422)
     # The answer holds a runner's token and links to private images.
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/token")
+def token(
+    request: Request,
+    body: Annotated[dict[str, Any], Depends(_body)],
+    db_session: Annotated[Session, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> JSONResponse:
+    """The agent asks for a token of its machine's own. The body has only the token's sha256, and the answer none."""
+    try:
+        sites = current(settings.partner_sites_file)
+    except SitesError:
+        return JSONResponse({"error": "Partner compute isn't set up here."}, status_code=503)
+    try:
+        return JSONResponse(ask_for_token(db_session, sites, _token(request), body, now=datetime.now(UTC)))
+    except NotAllowed as exc:
+        return JSONResponse({"error": exc.message}, status_code=403)
+    except ValidationFailed as exc:
+        return JSONResponse({"error": "invalid", "fields": exc.errors}, status_code=422)

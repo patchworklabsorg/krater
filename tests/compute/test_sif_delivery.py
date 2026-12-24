@@ -451,12 +451,9 @@ def test_attempts_that_ran_dont_count_towards_that(db_session, member, project, 
 
 def test_a_download_longer_than_the_window_fails_after_a_few_days(db_session, member, project, partner) -> None:  # noqa: F811
     sites, _, client = partner  # open 06:00 to 14:00 UTC
-    from tests.partner.support import price
-
     job = _sif_job(db_session, member, project)
     for day in range(scheduler.MAX_UNSTARTED_ENDS):
         start = NOW + timedelta(days=day)
-        price(db_session, start - MINUTE)
         poll(db_session, sites, start)
         _run(db_session, client, start)
         assert job.state is ComputeJobState.STARTING, job.state_reason

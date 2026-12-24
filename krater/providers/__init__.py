@@ -41,7 +41,7 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "FUNDING_CASH",
@@ -51,6 +51,7 @@ __all__ = [
     "BuildMachines",
     "BuildOffer",
     "Capabilities",
+    "ClusterProvider",
     "ComputeProvider",
     "Launch",
     "Phase",
@@ -144,6 +145,26 @@ class ComputeProvider(Protocol):
         ...
 
 
+class ClusterProvider(ComputeProvider, Protocol):
+    """A provider whose machines can run a cluster job together (`ProviderInfo.clusters`)."""
+
+    def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
+        """Every machine that could take one of a cluster's places, also those that are busy now."""
+        ...
+
+    def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:
+        """Rent all of these offers (`offer_id`, create request) or none, and answer their instance ids in order."""
+        ...
+
+    def bench(self, machine_ids: set[str]) -> None:
+        """Keep these machines from clusters until an admin looks at them."""
+        ...
+
+
+#: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
+DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60
+
+
 @dataclass(frozen=True)
 class ProviderInfo:
     #: The value of `KRATER_COMPUTE_MODE` that selects it.
@@ -203,6 +224,15 @@ class ProviderInfo:
     #: How much longer than the project's `runner_start_minutes` a new machine's runner may take: a plain VM says it
     #: runs before it has installed Docker and pulled the job's image.
     setup_time: timedelta = timedelta(0)
+    #: One price for an hour of any of its machines, micro-dollars, however many of its GPUs a job uses. There is then
+    #: no price to choose, no bid and no charge for data. This is the default; admins set it
+    #: (`provider_settings.machine_rate`). `None`: each machine has its own price.
+    machine_hour_microusd: int | None = None
+    #: The longest max runtime a job may ask for: the default, which admins set (`provider_settings.max_runtime`).
+    max_runtime_minutes: int = DEFAULT_MAX_RUNTIME_MINUTES
+    #: Its machines can run a cluster job together (docs/compute/clusters.md): its client is a `ClusterProvider`. Off
+    #: until an admin sets how many machines a cluster may have (`provider_settings.max_cluster_machines`).
+    clusters: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -431,8 +461,8 @@ def _partner_client(settings: Settings) -> ComputeProvider | None:
 
 
 #: Partner compute (docs/compute/partner.md): a partner's idle GPU machines, inside the windows its sites file gives.
-#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each GPU-hour is
-#: priced at a notional rate from Krater's price history and counted against the project's budget, never as cash.
+#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each hour of a
+#: machine has a fixed price that counts against the project's budget, never as cash.
 #: Only projects an admin turns it on for may use it, and only with an Apptainer image (#132).
 register(
     ProviderInfo(
@@ -458,5 +488,8 @@ register(
         opt_in=True,
         # A SIF is 5 to 10 GB, and many machines may download at once over one link.
         fetch_limit=timedelta(hours=3),
+        machine_hour_microusd=150_000,
+        max_runtime_minutes=30 * 24 * 60,
+        clusters=True,
     )
 )

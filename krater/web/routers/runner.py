@@ -15,12 +15,12 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import metrics, runner_api
+from krater.compute import clusters, metrics, runner_api
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
 from krater.services import compute_settings
-from krater.services.errors import NotAllowed, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
 
 router = APIRouter(prefix="/runner/v1", include_in_schema=False)
@@ -92,6 +92,41 @@ def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_sessi
     answer: dict = {"stop": reply.stop, "sync": reply.sync}
     if reply.ssh_keys is not None:
         answer["ssh_keys"] = list(reply.ssh_keys)
+    if reply.cluster is not None:
+        answer["cluster"] = reply.cluster
+    return answer
+
+
+@router.post("/cluster/join")
+def cluster_join(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    """A machine of a cluster job is ready to start with the others (`krater.compute.clusters`)."""
+    return _together(request, db_session, body, clusters.join)
+
+
+@router.post("/cluster/fetch-failed")
+def cluster_fetch_failed(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    """A checkpoint couldn't be had from the machine that has the copy."""
+    return _together(request, db_session, body, clusters.fetch_failed)
+
+
+@router.post("/cluster/ended")
+def cluster_command_ended(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    return _together(request, db_session, body, clusters.command_ended)
+
+
+def _together(request: Request, db_session: Session, body: dict[str, Any], call):
+    try:
+        answer = call(db_session, _instance(request, db_session), body, now=_now())
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    except InvalidState as exc:
+        db_session.rollback()
+        return JSONResponse({"error": exc.message}, status_code=422)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return JSONResponse({"error": exc.message, "fields": exc.errors}, status_code=422)
+    db_session.commit()
     return answer
 
 

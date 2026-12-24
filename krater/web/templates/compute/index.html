@@ -38,19 +38,20 @@
         </thead>
         <tbody>
           {% for job in jobs %}
+            {% set whole = job.whole %}
             <tr>
               <td class="cell-title">
-                <a href="/projects/{{ project.id }}/compute/{{ job.id }}">{{ job.name }}</a>
-                <span class="cell-sub">{{ "Box" if job.kind.value == "box" else "Job" }}</span>
+                <a href="/projects/{{ project.id }}/compute/{{ job.id }}">{{ whole.name }}</a>
+                <span class="cell-sub">{{ "Box" if job.kind.value == "box" else "Job" }}{% if job.machines > 1 %} on {{ job.machines }} machines{% endif %}</span>
               </td>
               <td>
-                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
-                {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
+                <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span>
+                {% if whole.state_reason %}<span class="cell-sub">{{ whole.state_reason }}</span>{% endif %}
               </td>
               <td class="num">
-                {% if job.is_limit_order %}limit {{ job.max_microusd | rate }}{% else %}{{ job.target_microusd | rate }} / {{ job.max_microusd | rate }}{% endif %}
+                {% if job.provider in fixed_price %}{{ (job.max_microusd * job.machines) | rate }}{% elif job.is_limit_order %}limit {{ job.max_microusd | rate }}{% else %}{{ job.target_microusd | rate }} / {{ job.max_microusd | rate }}{% endif %}
               </td>
-              <td class="num">{{ job.spend_cents | dollars }}</td>
+              <td class="num">{{ whole.spend_cents | dollars }}</td>
             </tr>
           {% endfor %}
         </tbody>

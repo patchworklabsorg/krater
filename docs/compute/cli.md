@@ -81,7 +81,11 @@ price a job:
 
 `--on-demand` rents a machine nobody can take, with either form: `--limit` is then the most it pays per hour.
 
-Leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
+Where the price is fixed (partner compute), leave it out: `krater submit` asks
+`GET /api/v1/projects/{id}/providers`, and when the job's provider (`--provider`, or the only one the project may use)
+has a fixed price, it queues the job without one. `krater rerun` sends no price there either, so the job pays today's. An older Krater has no such answer (404) and wants a price.
+
+Elsewhere, leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
 model with offers if you named none; on demand with `--on-demand`, otherwise interruptible), explains the options,
 and exits with 2 without queueing anything. `krater prices` is the whole list, cheapest first, with only the models that have offers now unless
 you pass `--all`, and `--gpu 4090` narrows it to names containing that.
@@ -126,6 +130,11 @@ submit.
 - `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
   provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
   providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
+- `--machines N` and `--command-for NUMBER COMMAND` (`machines` and a table `[command-for]` in a job file) queue one job
+  on several machines ([clusters.md](clusters.md)). A sweep's variables go in front of every machine's command. A Krater
+  from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
+  `krater logs` and `krater download` take `--machine N`; `krater show` lists the machines. The API reports such a job as
+  finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.
@@ -210,7 +219,7 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 
 `krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
-job has cost, a runtime outside 1 to 10,080 minutes, and a smoke test's runtime (`compute_jobs.change_limits`).
+job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
 
 `submit` and `--estimate` print the image warnings Krater returns (`warnings`, `docs/compute/images.md`).
 `--code` adds its own when the folder builds CUDA code (`code.builds_cuda`: `load_inline`, `cpp_extension`, `.cu`
