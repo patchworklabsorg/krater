@@ -169,8 +169,9 @@ const (
 	// fixed, so a firewall that lets answers in lets these in. Below 32768, where systems begin to give ports out.
 	hostClusterPort = 21000
 
-	clusterKeepalive = 5 * time.Second // and a second more at the end with the higher number
-	// How long nothing came from a machine before this one says so: some keepalives.
+	// WireGuard's, and a second more at the end with the higher number. Also how often a runner gives a sign of life.
+	clusterKeepalive = 5 * time.Second
+	// How long nothing came from a machine before this one says so: some signs of life (giveSignsOfLife).
 	clusterSilence = 20 * time.Second
 	boxName        = "krater"
 )

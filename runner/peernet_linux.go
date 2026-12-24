@@ -17,7 +17,8 @@ const (
 	tcpUserTimeout = 18
 )
 
-// runnerSocketsInside opens the runner's sockets in this thread's network: one that listens, and some to connect with.
+// runnerSocketsInside opens the runner's sockets in this thread's network: one that listens, some to connect with, and
+// last the one for signs of life.
 // A socket stays in the network that it was made in, whichever process has it.
 func runnerSocketsInside(number int) (sockets []int, err error) {
 	defer func() {
@@ -48,7 +49,34 @@ func runnerSocketsInside(number int) (sockets []int, err error) {
 			return sockets, err
 		}
 	}
-	return sockets, nil
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return sockets, err
+	}
+	return append(sockets, fd), nil
+}
+
+// giveSignsOfLife sends each of the other machines a byte every few seconds, until `stop`. Then it closes the socket.
+//
+// WireGuard's own keepalives don't do for that. Each packet that comes in puts off the next keepalive as one that goes out
+// does, and nobody answers one. So on a link where the job sends nothing, one end sends them all, and hears nothing
+// itself: it would call a machine gone that is there. This is a packet like the job's, and both ends send it.
+func giveSignsOfLife(fd int, to []int, stop <-chan struct{}) {
+	defer syscall.Close(fd)
+	tick := time.NewTicker(clusterKeepalive)
+	defer tick.Stop()
+	for {
+		for _, machine := range to {
+			// Nothing listens there, and what a full queue loses comes again.
+			_ = syscall.Sendto(fd, []byte{0}, syscall.MSG_DONTWAIT,
+				&syscall.SockaddrInet4{Port: runnerPort, Addr: clusterAddress(machine).As4()})
+		}
+		select {
+		case <-tick.C:
+		case <-stop:
+			return
+		}
+	}
 }
 
 func closeAll(fds []int) {
@@ -61,6 +89,7 @@ func closeAll(fds []int) {
 type jobNetwork struct {
 	net.Listener
 	free chan int // sockets that aren't connected
+	stop chan struct{}
 
 	mu     sync.Mutex
 	closed bool
@@ -68,8 +97,9 @@ type jobNetwork struct {
 	open   map[*stockConn]bool
 }
 
-func newJobNetwork(fds []int) (*jobNetwork, error) {
-	if len(fds) != 1+runnerSockets {
+// newJobNetwork takes the sockets of runnerSocketsInside. `others` are the numbers of the cluster's other machines.
+func newJobNetwork(fds []int, others []int) (*jobNetwork, error) {
+	if len(fds) != 1+runnerSockets+1 {
 		closeAll(fds)
 		return nil, errors.New("the job's network has not the sockets that it should")
 	}
@@ -80,7 +110,10 @@ func newJobNetwork(fds []int) (*jobNetwork, error) {
 		closeAll(fds[1:])
 		return nil, err
 	}
-	n := &jobNetwork{Listener: l, free: make(chan int, runnerSockets), fds: fds[1:], open: map[*stockConn]bool{}}
+	n := &jobNetwork{Listener: l, free: make(chan int, runnerSockets), stop: make(chan struct{}),
+		fds: fds[1 : 1+runnerSockets], open: map[*stockConn]bool{}}
+	// Not under the lock of the others: a connection to a machine that is gone holds that for seconds.
+	go giveSignsOfLife(fds[1+runnerSockets], others, n.stop)
 	for _, fd := range n.fds {
 		n.free <- fd
 	}
@@ -215,6 +248,7 @@ func (n *jobNetwork) Close() error {
 		return err
 	}
 	n.closed = true
+	close(n.stop)
 	for c := range n.open {
 		c.Conn.Close()
 	}

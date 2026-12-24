@@ -477,6 +477,39 @@ func startLinked(box *apptainerBox, command string, out io.Writer) (*exec.Cmd, e
 	return cmd, err
 }
 
+func TestSandboxMachinesWhoseJobsSendNothingStillHearEachOther(t *testing.T) {
+	boxes := linkedBoxes(t)
+	for i, box := range boxes {
+		box.Linked(func(context.Context, peerNetwork) error { return nil })
+		cmd := make(chan *exec.Cmd, 1)
+		go func() {
+			started, err := startLinked(box, "sleep 100", io.Discard)
+			if err != nil {
+				t.Errorf("machine %d: %v", i+1, err)
+			}
+			cmd <- started
+		}()
+		t.Cleanup(func() {
+			if c := <-cmd; c != nil {
+				box.Kill(c)
+			}
+		})
+	}
+	// Longer than what the handshakes at the start account for. The first seconds are for the start itself.
+	time.Sleep(5*time.Second + 4*clusterKeepalive)
+	for i, box := range boxes {
+		box.mu.Lock()
+		peers := box.peers
+		box.mu.Unlock()
+		if len(peers) != 1 {
+			t.Fatalf("machine %d has %d links", i+1, len(peers))
+		}
+		if quiet := time.Since(time.Unix(0, peers[0].last.Load())); quiet > 2*clusterKeepalive {
+			t.Errorf("machine %d heard nothing from machine %d for %s", i+1, peers[0].number, quiet)
+		}
+	}
+}
+
 func TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches(t *testing.T) {
 	boxes := linkedBoxes(t)
 	boxes[0].Linked(func(_ context.Context, network peerNetwork) error {

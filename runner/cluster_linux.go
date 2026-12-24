@@ -434,7 +434,7 @@ func (c *stageCluster) giveRunnerSockets(to int) error {
 
 // takeRunnerSockets is the other end. `said` is what the stage says instead, when something is wrong.
 func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
-	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets)))
+	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets+1)))
 	var n, on int
 	err = uninterrupted(func() (err error) {
 		n, on, _, _, err = syscall.Recvmsg(from, data, rights, syscall.MSG_CMSG_CLOEXEC)
@@ -450,7 +450,11 @@ func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
 	if len(fds) == 0 {
 		return strings.TrimSpace(string(data[:n])), errors.New("it gave no sockets")
 	}
-	l.runners, err = newJobNetwork(fds)
+	var others []int
+	for _, p := range l.peers {
+		others = append(others, p.number)
+	}
+	l.runners, err = newJobNetwork(fds, others)
 	return "", err
 }
 
