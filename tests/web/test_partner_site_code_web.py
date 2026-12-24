@@ -29,7 +29,7 @@ from krater.services import compute_jobs, partner_usage, provider_settings
 from krater.services.compute_jobs import JobSpec
 from krater.weave import StubWeaveClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
-from tests.partner.support import Clock, make_client, make_sites, poll, price
+from tests.partner.support import Clock, make_client, make_sites, poll
 from tests.web.conftest import actor_for
 
 CODE = "PTN-1234"
@@ -63,7 +63,6 @@ def job(monkeypatch, db_session, login_as, approved_project, weave_stub) -> Comp
     member, reviewer, admin = login_as(MEMBER_SUB), login_as(REVIEWER_SUB), login_as(ADMIN_SUB)
     project = approved_project(member, reviewer)
     provider_settings.set_allowed(db_session, actor_for(admin), project, ["partner"], reason="Pilot project.")
-    price(db_session, NOW - timedelta(hours=1))
     sites = make_sites(code=CODE)
     poll(db_session, sites, NOW)
     queued = compute_jobs.submit_job(
