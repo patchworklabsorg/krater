@@ -173,6 +173,9 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 		return ExitInterrupted
 	case errors.Is(err, errUnsafe):
 		return refused(err)
+	case errors.Is(err, errNoNetwork): // Krater gives the job to another machine
+		logf("%v", err)
+		return SetupFailed
 	case errors.Is(err, errTold): // the job's own fault, or Krater's stop before it ran. This program did its work
 		logf("the job ended: %v", err)
 		return 0

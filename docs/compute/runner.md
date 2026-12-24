@@ -97,7 +97,7 @@ The job folder is the interface between the agent and the runner (`JobSpec` in `
 | 72 | the project's shared folder is full, or its files can't be counted. Nothing ran. The agent empties the folder |
 | 73 | the SIF file is missing, or it is not the one that Krater named. Nothing ran. The agent gets the file again |
 | 74 | the agent is for another version of the runner. Nothing ran |
-| 125 | the runner couldn't prepare the job, for example because the disk was full. Nothing ran |
+| 125 | the runner couldn't prepare the job, for example because the disk was full, and nothing ran. Or a [cluster's](clusters.md#rounds) machine has no address in a network with the others any more |
 | 1 | the runner itself failed |
 
 For 75, 70, 69, 72, 73 and 74 it sends no exit report, because Krater would then end the job rather than move it. When only

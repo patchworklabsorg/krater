@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,23 @@ func TestTheMachinesWithoutAHandshakeAreNamed(t *testing.T) {
 	}
 	if _, ok := peersOf(noRelayWord); ok {
 		t.Error("another word was read as machines")
+	}
+}
+
+// The machine lost its address, for example with its cable: the others are missing then, and the sandbox has no fault.
+func TestALinkWithoutThisMachinesAddressIsOneThatIsMissing(t *testing.T) {
+	p := aPlan(3)
+	for i := range p.Peers {
+		p.Peers[i].Local = "192.0.2.1"
+	}
+	if fds, err := p.connectPeers(); fds != nil || !reflect.DeepEqual(err, errPeers{[]int{2, 3}}) {
+		t.Errorf("%v, %v", fds, err)
+	}
+	p.Peers[0].Local, p.Peers[0].Remote = "127.0.0.1", "127.0.0.2" // one that works, whose socket must be closed again
+	for range 2 {
+		if _, err := p.connectPeers(); !reflect.DeepEqual(err, errPeers{[]int{3}}) {
+			t.Errorf("%v", err)
+		}
 	}
 }
 

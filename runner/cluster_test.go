@@ -150,6 +150,7 @@ type linkedSandbox struct {
 	traffic map[int]linkTotals
 	refuse  []error // of the next starts
 	envs    [][]string
+	noCard  int // how often it has no address
 
 	number  int
 	cluster *fakeCluster
@@ -223,6 +224,12 @@ func (s *linkedSandbox) Abort() {
 }
 
 func (s *linkedSandbox) Addresses() ([]localAddress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noCard > 0 {
+		s.noCard--
+		return nil, nil
+	}
 	return []localAddress{{Address: "10.0.0.1", Prefix: 24, Mbps: 1000}}, nil
 }
 
@@ -426,6 +433,46 @@ func TestAMachineThatDoesntAnswerIsNamedAndTriedAgain(t *testing.T) {
 	}
 	if !slices.ContainsFunc(c.beats[1], func(b map[string]any) bool { return reflect.DeepEqual(b["silent"], []any{2.0}) }) {
 		t.Errorf("Krater heard %v", c.beats[1])
+	}
+}
+
+// A card that is away when a round begins comes back. If it doesn't, another machine takes the place, and the others go on;
+// only a cluster that never ran ends.
+func TestAMachineWithoutAnAddressWaitsAndThenLeavesItsPlace(t *testing.T) {
+	quickRounds(t)
+	was := networkPatience
+	defer func() { networkPatience = was }()
+	networkPatience = 20 * time.Second
+	c := newFakeCluster(2)
+	one := c.start(t, 1, "true", func(m *memberRun) { m.box.noCard = 5 })
+	two := c.start(t, 2, "true", nil)
+	one.wait(t)
+	two.wait(t)
+	if one.code != 0 || one.err != nil || len(one.box.plans) != 1 {
+		t.Errorf("a card that came back: %d, %v", one.code, one.err)
+	}
+
+	networkPatience = 200 * time.Millisecond
+	for _, ran := range []bool{false, true} {
+		c := newFakeCluster(2)
+		one := c.start(t, 1, "sleep 60", func(m *memberRun) {
+			if m.box.noCard = 1000; ran {
+				m.box.noCard = 0
+			}
+		})
+		if ran {
+			two := c.start(t, 2, "sleep 60", nil)
+			defer func() { c.end(); two.wait(t) }()
+			eventually(t, "it runs", func() bool { return one.box.starts() > 0 })
+			one.box.mu.Lock()
+			one.box.noCard = 1000
+			one.box.mu.Unlock()
+			c.nextRound(1)
+		}
+		one.wait(t)
+		if told := len(one.f.setupErrors) + len(one.f.exitCodes); one.code != SetupFailed || errors.Is(one.err, errNoNetwork) == false || (told == 0) != ran {
+			t.Errorf("ran before: %v. Run = %d, %v; Krater was told %d times", ran, one.code, one.err, told)
+		}
 	}
 }
 

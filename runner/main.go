@@ -519,7 +519,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		if !ok {
 			return setupFailed(ctx, api, "starting with the other machines", errors.New("this machine runs jobs on their own only"))
 		}
-		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints}
+		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints, resumed: info.Resumed}
 		if info.Cluster.Fetches {
 			team.copies = cfg.Copies
 			checkpoints.MayGo = team.mayGo

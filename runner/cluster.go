@@ -230,6 +230,7 @@ type clusterTeam struct {
 	checkpoints *Syncer
 	copies      *copyStore // nil: this machine keeps none
 	restored    bool       // all that was stored is here, for machines that fetch nothing
+	resumed     bool       // the cluster ran before
 
 	mu      sync.Mutex
 	round   int   // the one that this machine joined
@@ -410,12 +411,9 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	if err != nil {
 		return nil, err
 	}
-	addresses, err := t.box.Addresses()
+	addresses, err := t.addresses(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if len(addresses) == 0 {
-		return nil, errors.New("this machine has no address in a network with others")
 	}
 	t.mu.Lock()
 	t.missing = nil
@@ -477,6 +475,36 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	}
 }
 
+// errNoNetwork: this machine has no address in a network with others.
+var errNoNetwork = errors.New("this machine has no address in a network with others")
+
+var networkPatience = 2 * time.Minute // a variable for the tests
+
+// addresses are this machine's own. A card whose cable or switch was away has none for a while, and that is when a new
+// round begins.
+func (t *clusterTeam) addresses(ctx context.Context) ([]localAddress, error) {
+	said := false
+	for end := time.Now().Add(networkPatience); ; {
+		found, err := t.box.Addresses()
+		if err != nil || len(found) > 0 {
+			return found, err
+		}
+		if t.isOver() {
+			return nil, errOver
+		}
+		if time.Now().After(end) {
+			return nil, errNoNetwork
+		}
+		if !said {
+			said = true
+			logf("%v. Trying again for %s", errNoNetwork, networkPatience)
+		}
+		if !waitFor(ctx, joinPause) {
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // errNoCluster: this machine can't take its place among the others, and never will.
 var errNoCluster = errors.New("this machine can't join the others")
 
@@ -494,6 +522,8 @@ func runRounds(ctx context.Context, team *clusterTeam, stops *stopWatch, env []s
 		switch {
 		case errors.Is(err, errOver) || errors.As(err, &denied):
 			return code, nil
+		case errors.Is(err, errNoNetwork) && (team.resumed || team.joined != nil):
+			return SetupFailed, err // the others go on with another machine
 		case err != nil && ctx.Err() == nil:
 			return SetupFailed, fmt.Errorf("%w: %w", errNoCluster, err)
 		case err != nil:

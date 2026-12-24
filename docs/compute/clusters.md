@@ -96,7 +96,10 @@ Machines that are lost together are replaced together. When most of a cluster's 
 network was away: those that it gave up meanwhile count neither as losses of the cluster nor against the machines.
 
 **A link that is down.** Machines that report but don't hear each other for 60 seconds start again together. If that
-happens again within an hour, the machine that most of them don't hear is replaced.
+happens again within an hour, the machine that most of them don't hear is replaced. A machine that has no address in a
+network with others when a round begins, for example because its cable or the switch is away, waits 2 minutes for one.
+After that it gives its place to another machine, and gets no jobs for a while. In a cluster that never ran, it ends the
+cluster with that reason.
 
 **A crash** ends the cluster, and its reason names the machine. The commands on the other machines crash too when a
 machine is lost, so Krater waits up to 90 seconds before it decides which of the two it was.
