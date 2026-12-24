@@ -702,6 +702,20 @@ def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str
     )
 
 
+def _has_fixed_price(krater: Krater, args: argparse.Namespace) -> bool:
+    """Whether the job's provider has one price for every machine, so the job needs none of its own. An older Krater
+    doesn't say, and wants a price."""
+    try:
+        found = krater.get(f"/projects/{resolve.resolve_project(krater, args.project)}/providers")["providers"]
+    except KraterError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    wanted = (args.provider or "").strip().lower()
+    chosen = [each for each in found if each["name"] == wanted] if wanted else found
+    return len(chosen) == 1 and chosen[0]["machine_usd_per_hour"] is not None
+
+
 #: How long `--estimate` waits for Krater's live price check of Vast, and how often it asks.
 LIVE_PRICE_WAIT_SECONDS = 30
 LIVE_PRICE_POLL_SECONDS = 2
@@ -876,6 +890,8 @@ def _job_price(job: dict, *, long: bool = False) -> str:
     if job.get("limit_order"):
         text = f"limit {_money(job['max_usd_per_hour'])}"
         return f"{text}/h (a limit order: keeps its machine when outbid)" if long else text
+    if job["target_usd_per_hour"] == job["max_usd_per_hour"]:  # one price: a provider's fixed one
+        return f"{_money(job['max_usd_per_hour'])}/h" if long else _money(job["max_usd_per_hour"])
     if long:
         held = "; keeps its machine when outbid" if job.get("on_outbid") == "hold" else ""
         return f"target {_money(job['target_usd_per_hour'])}/h, max {_money(job['max_usd_per_hour'])}/h{held}"
@@ -1301,15 +1317,17 @@ def run(
         if args.limit is not None and (args.target is not None or args.max is not None):
             say("Give --limit, or --target with --max, not both.")
             return 2
-        if args.limit is None and (args.target is None or args.max is None):
+        if args.limit is None and args.target is None and args.max is None and _has_fixed_price(krater, args):
+            prices = {}
+        elif args.limit is None and (args.target is None or args.max is None):
             _explain_prices(krater, args, say)
             return 2
-
-        prices = (
-            {"limit_usd_per_hour": args.limit}
-            if args.limit is not None
-            else {"target_usd_per_hour": args.target, "max_usd_per_hour": args.max}
-        )
+        else:
+            prices = (
+                {"limit_usd_per_hour": args.limit}
+                if args.limit is not None
+                else {"target_usd_per_hour": args.target, "max_usd_per_hour": args.max}
+            )
         body = _job_body(args, prices)
         if (args.workspace or args.new_workspace or args.end_holder) and not args.box:
             say("--workspace, --new-workspace and --end-holder are for a box (--box).")

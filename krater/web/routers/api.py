@@ -44,6 +44,7 @@ from krater.services import (
     project_files,
     project_secrets,
     project_updates,
+    provider_settings,
     teams,
     workspaces,
 )
@@ -206,6 +207,10 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         data["inputs_bytes"] = job.inputs_bytes
         # What it was queued with, as a submit body: `krater rerun` posts it again (with a new name, if given).
         data["spec"] = submit_body(job)
+        if provider_settings.machine_rate(session, job.provider) is not None:
+            # A fixed price is the provider's, not the member's: run again, the job pays today's, also when it's higher.
+            for price in ("target_usd_per_hour", "max_usd_per_hour", "limit_usd_per_hour"):
+                data["spec"].pop(price, None)
         data["machine"] = (
             None
             if row is None
@@ -312,9 +317,10 @@ def _estimate_json(session: Session, project: Project, shape, *, inputs_bytes: i
     return {**estimate.as_json(), "summary": estimate.summary()}
 
 
-def _spec(body: dict, *, session: Session | None = None, project: Project | None = None) -> JobSpec:
+def _spec(body: dict, *, session: Session, project: Project, weave_client: WeaveClient) -> JobSpec:
     """A job spec from a submit body. Raises `ValidationFailed`. A box's `workspace` (an id, an id's first 8+
-    characters, or a name) is looked up in `project`; without one, `workspace_name` names its new workspace."""
+    characters, or a name) is looked up in `project`; without one, `workspace_name` names its new workspace. A body
+    needs no price where the provider's is fixed."""
     gpus = body.get("gpu_names", [])
     if not isinstance(gpus, list) or not all(isinstance(g, str) and len(g) <= 100 for g in gpus) or len(gpus) > 50:
         raise ValidationFailed({"gpu_names": "Give a list of GPU model names."})
@@ -332,6 +338,11 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         target = high = _price(body, "limit_usd_per_hour")
         # On demand is never outbid, so a limit there is just the most it pays.
         outbid_default = (ComputeOutbid.HOLD if body.get("interruptible", True) else ComputeOutbid.MOVE).value
+    elif not {"target_usd_per_hour", "max_usd_per_hour"} & body.keys() and _fixed_price(
+        body, session, project, weave_client
+    ):
+        target = high = 0  # `compute_jobs.prepare` fills it in
+        outbid_default = ComputeOutbid.MOVE.value
     else:
         target, high = _price(body, "target_usd_per_hour"), _price(body, "max_usd_per_hour")
         outbid_default = ComputeOutbid.MOVE.value
@@ -364,6 +375,12 @@ def _spec(body: dict, *, session: Session | None = None, project: Project | None
         provider=_provider(body),
         **_workspace_spec(body, session, project),
     )
+
+
+def _fixed_price(body: dict, session: Session, project: Project, weave_client: WeaveClient) -> bool:
+    """Whether the job's provider has one price for every machine."""
+    chosen = provider_settings.resolve(session, weave_client, project, _provider(body))
+    return chosen is not None and provider_settings.machine_rate(session, chosen.name) is not None
 
 
 def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
@@ -516,6 +533,32 @@ def _int(body: dict, field: str, default: int | None) -> int | None:
     return value
 
 
+@router.get("/projects/{project_id}/providers")
+def project_providers(
+    project_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+):
+    """Where the project's jobs may run. `machine_usd_per_hour` is a provider's one price for any machine; a job there
+    needs no price of its own."""
+    project = _project(db_session, actor, project_id)
+    if not _is_team(actor, project):
+        return _error(403, "Only the project's team can run jobs on its budget.")
+    found = []
+    for each in provider_settings.usable(db_session, weave_client, project):
+        rate = provider_settings.machine_rate(db_session, each.name)
+        found.append(
+            {
+                "name": each.name,
+                "title": each.title,
+                "machine_usd_per_hour": None if rate is None else _rate(rate),
+                "max_runtime_minutes": provider_settings.max_runtime(db_session, each.name),
+            }
+        )
+    return {"providers": found}
+
+
 @router.post("/projects/{project_id}/jobs", status_code=201)
 def submit(
     project_id: uuid.UUID,
@@ -529,7 +572,7 @@ def submit(
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
-        spec = _spec(body, session=db_session, project=project)
+        spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
         job = compute_jobs.submit_job(
             db_session,
             actor,
@@ -570,6 +613,7 @@ def estimate(
     project_id: uuid.UUID,
     actor: Me,
     db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     registry: Annotated[Registry, Depends(get_registry)],
     body: ApiBody,
 ):
@@ -580,7 +624,8 @@ def estimate(
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
-        spec = _spec(body, session=db_session, project=project)
+        spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
+        spec = compute_jobs.prepare(db_session, weave_client, project, spec)
         report = compute_jobs.validate_spec(
             spec,
             cap_cents=hourly_cap_cents(project, get_settings()),
@@ -596,7 +641,8 @@ def estimate(
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     shown = _estimate_json(db_session, project, spec, inputs_bytes=inputs_bytes)
     shown["warnings"] = report.warnings
-    quote = live_quote.start(db_session, project, spec)
+    fixed = provider_settings.machine_rate(db_session, spec.provider or "vast") is not None
+    quote = None if fixed else live_quote.start(db_session, project, spec)
     if quote is not None:
         # `krater submit --estimate` polls `poll` while `status` is "checking" (krater.services.live_prices).
         shown["live"] = {**quote, "poll": f"/projects/{project.id}/jobs/quotes/{quote['key']}"}

@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from krater.config import get_settings
-from krater.services import compute_requests, funding_holds, submit_checks
+from krater.services import compute_requests, funding_holds, provider_settings, submit_checks
 from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
 from krater.web.csrf import register_csrf_template_global
 from krater.web.estimator_form import summary_text_from_dict
@@ -27,6 +27,7 @@ templates.env.filters["filesize"] = format_size
 templates.env.filters["nl2br"] = nl2br
 templates.env.filters["minutes_ago"] = minutes_ago
 templates.env.filters["duration"] = duration
+templates.env.filters["longest_runtime"] = provider_settings.runtime_text
 templates.env.filters["when"] = when
 templates.env.filters["clock"] = clock
 templates.env.filters["day"] = day

@@ -1,62 +1,77 @@
 /*
- * The new-job form: shows only the fields that the chosen kind (job or box), machine and order use. Progressive
+ * The new-job form: shows only the fields that the chosen provider, kind (job or box), machine and order use. Progressive
  * enhancement only: without this they all show, and the server reads the ones the choices need
  * (krater/web/routers/compute.py). CSP forbids inline handlers, hence this file.
  */
 (function () {
   "use strict";
 
+  // One place decides what shows, from four choices: where it runs, job or box, GPUs or CPU only, and the order. An
+  // element shows when everything it asks for fits: `data-needs` names what the provider must have (`_provider_shape`
+  // in krater/web/routers/compute.py).
   function init() {
-    var choices = document.querySelectorAll('[data-role="order-choice"]');
-    if (!choices.length) return;
-    function update() {
-      var chosen = document.querySelector('[data-role="order-choice"]:checked');
-      var order = chosen ? chosen.value : "limit";
-      document.querySelectorAll("[data-order]").forEach(function (el) {
-        el.hidden = el.getAttribute("data-order") !== order;
-      });
-    }
-    choices.forEach(function (choice) {
-      choice.addEventListener("change", update);
-    });
-    update();
-  }
+    var form = document.querySelector("form[data-providers]");
+    if (!form) return;
+    var shapes = JSON.parse(form.getAttribute("data-providers"));
+    var names = Object.keys(shapes);
 
-  // The machine choice (shown only where a provider has CPU-only machines): hides the GPU fields for CPU only, as
-  // the server then doesn't read them.
-  function initMachine() {
-    var choices = document.querySelectorAll('[data-role="machine-choice"]');
-    if (!choices.length) return;
-    function update() {
-      var chosen = document.querySelector('[data-role="machine-choice"]:checked');
-      var machine = chosen ? chosen.value : "gpu";
-      document.querySelectorAll("[data-machine]").forEach(function (el) {
-        el.hidden = el.getAttribute("data-machine") !== machine;
-      });
+    function chosen(name) {
+      var el = form.querySelector('input[type="radio"][name="' + name + '"]:checked');
+      return el && !el.disabled ? el.value : null;
     }
-    choices.forEach(function (choice) {
-      choice.addEventListener("change", update);
-    });
-    update();
-  }
 
-  // Job or box: shows only the chosen kind's fields. The hidden ones are disabled too, so what was typed for a job
-  // isn't sent with a box, which would be refused over a field nobody can see.
-  function initKind() {
-    var choices = document.querySelectorAll('input[name="kind"]');
-    if (!choices.length) return;
+    // The chosen provider; the only one when the form doesn't ask. None while a member still has to choose.
+    function provider() {
+      var asked = form.querySelector('input[type="radio"][name="provider"]');
+      return shapes[asked ? chosen("provider") : names[0]] || null;
+    }
+
+    function each(selector, action) {
+      Array.prototype.forEach.call(document.querySelectorAll(selector), action);
+    }
+
     function update() {
-      var chosen = document.querySelector('input[name="kind"]:checked');
-      var kind = chosen ? chosen.value : "job";
-      document.querySelectorAll("[data-kind]").forEach(function (el) {
-        el.hidden = el.getAttribute("data-kind") !== kind;
-        el.querySelectorAll("input[name], textarea[name], select[name]").forEach(function (field) { field.disabled = el.hidden; });
+      var shape = provider();
+      function has(what) { return !shape || shape.has.indexOf(what) >= 0; }
+
+      // The provider first: a choice it doesn't have is off before the others are read.
+      each("[data-needs]", function (el) {
+        el.hidden = !has(el.getAttribute("data-needs"));
+        if (el.tagName === "OPTION") el.disabled = el.hidden;
+        el.querySelectorAll('input[type="radio"]').forEach(function (radio) { radio.disabled = el.hidden; });
+      });
+      each("[data-gpu]", function (el) {
+        var here = !shape || !shape.gpus || shape.gpus.indexOf(el.getAttribute("data-gpu")) >= 0;
+        var box = el.querySelector("input");
+        el.hidden = box.disabled = !here;
+        if (here && shape && shape.gpus && shape.gpus.length === 1) box.checked = true;
+      });
+      var wait = form.elements.on_max_wait;
+      if (wait && wait.options[wait.selectedIndex].disabled) wait.selectedIndex = 0;
+      // The kind the provider doesn't have was chosen: a job is what every provider runs.
+      if (!chosen("kind")) form.querySelector('input[name="kind"][value="job"]').checked = true;
+
+      var now = { kind: chosen("kind") || "job", machine: chosen("machine") || "gpu", order: chosen("order") || "limit" };
+      ["kind", "machine", "order"].forEach(function (name) {
+        each("[data-" + name + "]", function (el) {
+          var needs = el.getAttribute("data-needs");
+          el.hidden = el.getAttribute("data-" + name) !== now[name] || (needs !== null && !has(needs));
+        });
+      });
+      // A hidden field isn't sent, so nothing is refused over a field nobody can see. (The machine's and the order's
+      // hidden ones are: the server doesn't read them.)
+      each("[data-kind], [data-needs]", function (el) {
+        el.querySelectorAll("input[name], textarea[name], select[name]").forEach(function (field) {
+          if (field.closest("[data-gpu]")) return;
+          field.disabled = Boolean(field.closest("[data-kind][hidden], [data-needs][hidden]"));
+        });
       });
     }
-    choices.forEach(function (choice) {
-      choice.addEventListener("change", update);
+
+    form.addEventListener("change", function (event) {
+      if (event.target.type === "radio") update();
     });
-    window.addEventListener("pageshow", update); // Back: the browser restores the choice after this script ran
+    window.addEventListener("pageshow", update); // Back: the browser restores the choices after this script ran
     update();
   }
 
@@ -126,8 +141,6 @@
 
   function start() {
     init();
-    initMachine();
-    initKind();
     pollQuote();
     pollTable();
   }

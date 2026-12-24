@@ -272,6 +272,10 @@ project's Admin card, **Compute settings for this project**). Each change needs 
 | Machines at once | 4 | The most machines one project may have running, starting or outbid; a stopped box doesn't count |
 | Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long gets one warning in its channel (0 = off) |
 
+Under **Providers**, each provider also has its **longest max runtime** (30 days on partner compute, 7 days elsewhere),
+and partner compute its **price of a machine** ($0.15 an hour). A new price counts for queued jobs; running ones keep
+theirs.
+
 Below the defaults are the **organization limits**, one value for all of Krater:
 
 | Limit | Default | What it does |
@@ -348,6 +352,9 @@ the finished project's other files. The rules are in [sif-uploads.md](../compute
 
 ## Watching compute
 
+- **Queue and priorities** (`/admin/compute/queue`) lists the queued jobs in the order they'll start. Give a job a
+  priority there, or give all of a project's jobs one on the project's compute settings page. The highest starts first,
+  then the one that has waited longest. A priority never stops a running job.
 - **Live compute** (`/admin/live`) lists every queued job and every machine Krater holds, on every project.
 - **Spend and storage** (`/admin/compute/overview`) shows, for the last 7 or 30 days, this month or all time, what
   each project spent, its budget left, its machines and queue, its storage against its quota, and its last check

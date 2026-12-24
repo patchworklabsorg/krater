@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}Compute queue{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin/compute">&larr; Compute settings</a>
+    <h1>Queue and priorities</h1>
+    <p class="page-subtitle">
+      Queued jobs in the order Krater starts them: the highest priority first, then the longest wait. A job that can't
+      start yet (no budget left, no machine that fits) doesn't hold up the ones behind it. A priority never stops a
+      running job. A job follows its project's priority unless you give it one of its own here.
+    </p>
+  </div>
+</div>
+
+{% for title, lines in queues.items() %}
+<section class="card" aria-labelledby="queue-{{ loop.index }}">
+  <h2 id="queue-{{ loop.index }}">{{ title }}</h2>
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col" class="num">Place</th>
+          <th scope="col">Job</th>
+          <th scope="col">Waiting since</th>
+          <th scope="col">Priority</th>
+          <th scope="col"><span class="visually-hidden">Change it</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+          {% set job = line.job %}
+          <tr>
+            <td class="num">{{ loop.index }}</td>
+            <td class="cell-title">
+              <a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a>
+              <span class="cell-sub"><a href="/admin/compute/projects/{{ job.project_id }}#priority">{{ job.project.title or "Untitled proposal" }}</a></span>
+              {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
+            </td>
+            <td>{{ job.queued_at | when }}</td>
+            <td>{{ priorities[line.priority] }}<span class="cell-sub">{{ "its own" if job.queue_priority is not none else "from its project" }}</span></td>
+            <td>
+              <details>
+                <summary>Change</summary>
+                <form method="post" action="/admin/compute/queue/{{ job.id }}" class="form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <div class="field">
+                    <label for="priority-{{ job.id }}">Priority</label>
+                    <select id="priority-{{ job.id }}" name="priority">
+                      <option value="">Its project's ({{ priorities[line.project] }})</option>
+                      {% for value, label in priorities.items() %}<option value="{{ value }}" {% if value == job.queue_priority %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="reason-{{ job.id }}">Reason (required)</label>
+                    <input type="text" id="reason-{{ job.id }}" name="reason" required>
+                  </div>
+                  <button type="submit" class="button">Save</button>
+                </form>
+              </details>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}
+<div class="empty-state">
+  <p class="empty-state__title">No job is waiting.</p>
+  <p>A project's priority is on its own compute settings page.</p>
+</div>
+{% endfor %}
+{% endblock %}

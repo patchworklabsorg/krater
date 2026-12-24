@@ -78,7 +78,9 @@
     {% endif %}
     <dt>Price</dt>
     <dd>
-      {% if job.is_limit_order %}
+      {% if estimate.fixed %}
+        {{ job.max_microusd | rate }} for the machine, a fixed price with nothing else to pay
+      {%- elif job.is_limit_order %}
         limit order at {{ job.max_microusd | rate }} (interruptible): starts at or under it, never pays more, and keeps
         its machine when outbid
       {%- else %}
@@ -87,17 +89,18 @@
         machine when outbid{% endif %}
       {%- endif %}; after {{ job.max_wait_minutes | duration }} waiting to start: {{ escalations[job.on_max_wait] | lower }}
     </dd>
+    {% if priority %}<dt>Priority</dt><dd>{{ priority }}, set by a Krater admin{% if job.state.value == "queued" %}: jobs with a higher priority start first{% endif %}</dd>{% endif %}
     <dt>Spent</dt><dd>{{ job.spend_cents | dollars }}{% if job.exit_code is not none %}; exit code {{ job.exit_code }}{% endif %}</dd>
     <dt>May cost</dt>
     <dd>
-      up to {{ estimate.total_up_to_cents | dollars }} at its max price for its full max runtime{% if estimate.data_cents %}, data included at the price cap{% endif %}{% if estimate.market %};
+      up to {{ estimate.total_up_to_cents | dollars }} {{ "" if estimate.fixed else "at its max price " }}for its full max runtime{% if estimate.data_cents %}, data included at the price cap{% endif %}{% if estimate.market %};
         this shape cost {{ estimate.market.low_microusd | rate }} to {{ estimate.market.typical_microusd | rate }} in the last day{% endif %}
     </dd>
-    <dt>Data transfer</dt>
+    {% if not estimate.fixed %}<dt>Data transfer</dt>
     <dd>
       {% if transfer_charged_cents is not none %}{{ transfer_charged_cents | dollars }} charged by Vast so far{% else %}nothing charged yet{% endif %}{% if job.data_in_gb is not none or job.data_out_gb is not none %};
         estimated {{ "{:,}".format(job.data_in_gb or 0) }} GB in, {{ "{:,}".format(job.data_out_gb or 0) }} GB out{% endif %}
-    </dd>
+    </dd>{% endif %}
   </dl>
 </section>
 
@@ -117,7 +120,7 @@
 </section>
 {% endif %}
 
-{% if costs.split_known and (job.spend_cents or costs.charged) %}
+{% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}
 <section class="card" id="costs" aria-labelledby="costs-head">
   <h2 id="costs-head">What it cost</h2>
   <div class="table-scroll">
@@ -354,7 +357,7 @@
             its disk bills, not the GPU. Running, it's {{ instance.full_microusd | rate }}
             ({{ "bid" if instance.interruptible else "on demand" }}).
           {% else %}
-            {{ instance.full_microusd | rate }} ({{ "bid" if instance.interruptible else "on demand" }})
+            {{ instance.full_microusd | rate }}{% if not estimate.fixed %} ({{ "bid" if instance.interruptible else "on demand" }}){% endif %}
           {% endif %}
         </dd>
         {% if instance.transfer_in_microusd_per_gb is not none %}
@@ -480,7 +483,7 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="field">
               <label for="limit-runtime">Stop after (minutes of running)</label>
-              <input type="number" id="limit-runtime" name="max_runtime_minutes" min="1" max="10080" value="{{ job.max_runtime_minutes }}">
+              <input type="number" id="limit-runtime" name="max_runtime_minutes" min="1" max="{{ longest_runtime }}" value="{{ job.max_runtime_minutes }}">
             </div>
             <div class="field">
               <label for="limit-spend">Stop once it has cost ($, blank for no cap)</label>

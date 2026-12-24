@@ -5,8 +5,8 @@ it goes; this client reads and writes the same tables (`partner_machines`, `part
 database. A database error is `PartnerUnavailableError`, as a cloud's timeout would be.
 
 - **Offers** are machines whose agent reported in the last `AGENT_FRESH`, that the partner lets Krater use, with
-  enough free GPUs, at a site whose window is open for at least `MIN_WINDOW_LEFT` more. Each is priced at the notional
-  rate of its GPU model times the GPUs asked for (`krater.partner.notional`), for interruptible rentals only. A
+  enough free GPUs, at a site whose window is open for at least `MIN_WINDOW_LEFT` more. Each has the one fixed
+  price of a machine, however many GPUs the job uses (`krater.partner.notional`), for interruptible rentals only. A
   machine runs several jobs when it has the GPUs: each gets its own (`gpu_indexes`).
 - **Creating** an instance writes an assignment; the agent picks it up on its next poll.
 - **An instance's phase** comes from the agent: provisioning until it runs the job, then running. It is gone when the
@@ -169,7 +169,7 @@ class PartnerClient:
             ).all()
             used = _gpus_in_use(session, [m.id for m in machines])
             staging = _disk_staging(session, [m.id for m in machines])
-            rates: dict[str, int | None] = {}
+            rate = notional.machine_hour_microusd(session)
             for machine in machines:
                 if query.machine_id is not None and machine.name != query.machine_id:
                     continue
@@ -188,21 +188,9 @@ class PartnerClient:
                 closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
                 if closes is None or closes - now < MIN_WINDOW_LEFT:
                     continue
-                if machine.gpu_name not in rates:
-                    rates[machine.gpu_name] = notional.rate_microusd(session, machine.gpu_name, now)
-                    if rates[machine.gpu_name] is None:
-                        logger.warning(
-                            "krater.partner: %s: no price history for %s; its machines get no work",
-                            machine.site_code,
-                            machine.gpu_name,
-                        )
-                rate = rates[machine.gpu_name]
-                if rate is None:
+                if query.max_price_microusd is not None and rate > query.max_price_microusd:
                     continue
-                total = rate * query.num_gpus
-                if query.max_price_microusd is not None and total > query.max_price_microusd:
-                    continue
-                price = microusd_to_usd(total)
+                price = microusd_to_usd(rate)
                 found.append(
                     Offer(
                         id=str(machine.id),

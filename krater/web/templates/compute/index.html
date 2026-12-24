@@ -48,7 +48,7 @@
                 {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
               </td>
               <td class="num">
-                {% if job.is_limit_order %}limit {{ job.max_microusd | rate }}{% else %}{{ job.target_microusd | rate }} / {{ job.max_microusd | rate }}{% endif %}
+                {% if job.provider in fixed_price %}{{ job.max_microusd | rate }}{% elif job.is_limit_order %}limit {{ job.max_microusd | rate }}{% else %}{{ job.target_microusd | rate }} / {{ job.max_microusd | rate }}{% endif %}
               </td>
               <td class="num">{{ job.spend_cents | dollars }}</td>
             </tr>

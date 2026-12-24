@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import GpuPriceSample
 from krater.partner import agent
 from krater.partner.client import PartnerClient
 from krater.partner.sites import BusyTimes, Sites, parse
@@ -20,7 +19,7 @@ TOKEN = "partner-agent-token-for-tests"
 CODE = "PTN-4821"
 #: Where the SIFs are, for the links in a poll answer.
 STORE = FakeObjectStore()
-#: An RTX 3090's notional rate in the tests: the median of the price history's interruptible medians.
+#: The fixed price of an hour of a machine, until an admin sets another.
 RATE = 150_000
 
 
@@ -76,25 +75,6 @@ def make_client(db_session: Session, sites: Sites, clock: Clock, lever: Lever | 
     return PartnerClient(sites, sessions=sessions(db_session, lever), busy=busy or BusyTimes(), clock=clock)
 
 
-def price(db_session: Session, at: datetime, gpu_name: str = "RTX 3090", median: int = RATE) -> None:
-    db_session.add(
-        GpuPriceSample(
-            sampled_at=at,
-            provider="vast",
-            gpu_name=gpu_name,
-            rental_type="bid",
-            num_gpus=1,
-            disk_gb=32,
-            offer_count=40,
-            truncated=False,
-            min_microusd=median - 50_000,
-            p10_microusd=median - 20_000,
-            median_microusd=median,
-        )
-    )
-    db_session.flush()
-
-
 def poll(
     db_session: Session,
     sites: Sites,
@@ -135,7 +115,6 @@ __all__ = [
     "make_client",
     "make_sites",
     "poll",
-    "price",
     "report",
     "sessions",
     "site_entry",

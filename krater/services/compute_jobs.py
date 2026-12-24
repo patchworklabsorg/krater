@@ -332,6 +332,25 @@ def _can_launch_for(actor: Actor, project: Project) -> bool:
     return teams.on_team(project, actor.user.id)
 
 
+def prepare(session: Session, weave_client: object, project: Project, spec: JobSpec) -> JobSpec:
+    """`spec` with what its provider decides: the provider itself when `project` may use only one, and the price where
+    it is fixed (`provider_settings.machine_rate`). A member who gives no price there, or a max at or above it, pays the
+    fixed one."""
+    chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
+    if chosen is None:
+        return spec
+    spec = replace(spec, provider=chosen.name)
+    rate = provider_settings.machine_rate(session, chosen.name)
+    if rate is None:
+        return spec
+    if 0 < spec.max_microusd < rate:
+        title = chosen.title_for(session, project)
+        raise ValidationFailed(
+            {"max": f"{title} costs ${rate / 1_000_000:.2f} an hour for each machine. Leave the price out."}
+        )
+    return replace(spec, target_microusd=rate, max_microusd=rate, on_outbid=ComputeOutbid.MOVE)
+
+
 def validate_spec(
     spec: JobSpec,
     *,
@@ -343,12 +362,18 @@ def validate_spec(
     """Raise `ValidationFailed` for what `submit_job` would refuse in `spec` itself (for estimating before queueing),
     and, given a `registry`, for an image it refuses (`check_image`). A spec that names a SIF of the team needs the
     `project` and `session` it is for. Returns what the image's checks warn of."""
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
+    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     own = _own_sif(session, project, spec)
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
 
 
-def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
+def _runtime_error(minutes: int, longest: int) -> str | None:
+    if 1 <= minutes <= longest:
+        return None
+    return f"Choose a max runtime of 1 minute to {provider_settings.runtime_text(longest)}."
+
+
+def _validate(spec: JobSpec, *, cap_microusd: int, session: Session | None = None) -> None:
     errors: dict[str, str] = {}
     if not spec.name.strip() or len(spec.name) > 200:
         errors["name"] = "Give the job a name of up to 200 characters."
@@ -404,8 +429,9 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
         errors["max"] = f"The project's hourly cap is ${cap_microusd / 1_000_000:.2f}/h."
     if not 1 <= spec.max_wait_minutes <= 7 * 24 * 60:
         errors["max_wait_minutes"] = "Choose a max wait of 1 minute to 7 days."
-    if not 1 <= spec.max_runtime_minutes <= 7 * 24 * 60:
-        errors["max_runtime_minutes"] = "Choose a max runtime of 1 minute to 7 days."
+    longest = provider_settings.max_runtime(session, spec.provider or "vast")
+    if (too_long := _runtime_error(spec.max_runtime_minutes, longest)) is not None:
+        errors["max_runtime_minutes"] = too_long
     for name, value, way in (("data_in_gb", spec.data_in_gb, "into"), ("data_out_gb", spec.data_out_gb, "out of")):
         if value is not None and not 0 <= value <= MAX_DATA_GB:
             errors[name] = f"Estimate 0 to {MAX_DATA_GB:,} GB of data {way} the machine, or leave it blank."
@@ -515,20 +541,20 @@ def submit_job(
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
     # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
-    chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
-    if chosen is not None:
-        spec = replace(spec, provider=chosen.name)
+    spec = prepare(session, weave_client, project, spec)
     own = _own_sif(session, project, spec)
     if own is not None:
         spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
+    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     report = _image_report(registry, spec, own, session=session, now=now)
     # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
     spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
     funding_holds.require_not_held(project)
     clearance.require_team_cleared(session, weave_client, project)
     inputs_bytes = inputs_size(store, project, spec)
-    estimate = transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
+    # A fixed price has the data in it.
+    fixed = provider_settings.machine_rate(session, spec.provider or "vast") is not None
+    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
@@ -572,6 +598,8 @@ def submit_job(
         # While compute is stopped, say so from the start, as the scheduler's next pass would.
         state_reason=f"Waiting: {halted}."
         if (halted := compute_halt.current(session)) is not None
+        else "Waiting for a free machine."
+        if fixed
         else "Waiting for an offer at or under its "
         + (
             "limit."
@@ -823,7 +851,6 @@ def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
 
 #: The audit action for an admin changing a job's limits (a team member's change is in the job's history only).
 AUDIT_JOB_LIMITS = "compute_job_limits"
-MAX_RUNTIME_MINUTES = 7 * 24 * 60
 #: `change_limits`'s `max_spend_cents` when the request leaves the cap as it is.
 UNCHANGED = object()
 
@@ -876,8 +903,8 @@ def change_limits(
     if max_runtime_minutes is not None and max_runtime_minutes != job.max_runtime_minutes:
         if job.smoke_minutes:
             errors["max_runtime_minutes"] = "A smoke test stops after its own minutes; rerun it without --smoke."
-        elif not 1 <= max_runtime_minutes <= MAX_RUNTIME_MINUTES:
-            errors["max_runtime_minutes"] = "Choose a max runtime of 1 minute to 7 days."
+        elif too_long := _runtime_error(max_runtime_minutes, provider_settings.max_runtime(session, job.provider)):
+            errors["max_runtime_minutes"] = too_long
         else:
             changed.append(f"max runtime {job.max_runtime_minutes} → {max_runtime_minutes} minutes")
     if max_spend_cents is not UNCHANGED and max_spend_cents != job.max_spend_cents:

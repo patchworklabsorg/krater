@@ -461,10 +461,14 @@ field at once, choose **Show the whole form**; Krater remembers that.
 small PyTorch training run of about 20 minutes on a cheap GPU, as a smoke test first. Krater puts its script in the
 project's inputs as `starter/train.py`. Queue it as it is to see the whole flow, or change it.
 
+The form shows only the fields that count for where the job runs. If your project can use more than one place, **Where it
+runs** is the first question.
+
 ### What to run
 
 | Field | What to enter |
 | --- | --- |
+| **Where it runs** | Only shown when your project has a choice. It decides the rest of the form: the GPUs on offer, whether you can have a box, and how the price works |
 | **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat |
 | **Kind** | **Job** runs a command and ends. **Box** is an SSH workspace (see [Boxes](#boxes-working-interactively)) |
 | **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
@@ -484,7 +488,11 @@ Choose GPU models or a minimum memory: one of the two is required.
 
 ### Price
 
-See [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
+**Partner compute** has a fixed price for each hour of a machine, shown on the form. There is no price to choose and
+nothing else to pay, and the price is the same whether the job uses one of the machine's GPUs or all of them. It counts
+against your budget like any other.
+
+Elsewhere, see [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
 
 | Field | What it does |
 | --- | --- |
@@ -494,7 +502,7 @@ See [Choosing a price](#choosing-a-price). In short, choose an order type and fi
 | **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand, which never pauses |
 | **Wait at most (minutes)** | How long to wait for a machine at your price. 720 (12 hours) by default, up to 7 days |
 | **Then** | What happens after that wait: keep waiting, accept offers up to your max price, rent on demand up to your max price, or cancel the job |
-| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default, up to 7 days |
+| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
 | **Stop once it has cost ($)** | Optional. A spend cap for this job: once its machine and data together have cost this much, the job fails with "Stopped at its spend cap" and its machine is destroyed (a box is stopped instead, keeping its disk). Krater checks it every minute or so, so it can go a few cents over. `--max-spend 25` from a terminal |
 
 Both limits can be changed while the job is queued or running: **Change limits** on the job page, or `krater limits
@@ -955,7 +963,7 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
 | `--sweep NAME=V1,V2`, `--count N` | Queue one job per value (and N of each), with `$NAME` and `$KRATER_SWEEP_INDEX` set ([how](#a-hyperparameter-sweep)) |
 
-Leave the price out, and `krater submit` shows current prices for the GPUs you named, explains the options, and
+Where the price is fixed, leave the price out. Elsewhere, leave it out and `krater submit` shows current prices for the GPUs you named, explains the options, and
 queues nothing.
 
 ### Other commands
@@ -1080,6 +1088,7 @@ Only rank 0 should write checkpoints and outputs.
 | No **New job or box** button | You're not on the team, the project isn't approved, it has a funding hold, or compute isn't open yet. The project page says which |
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
+| Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |
@@ -1115,7 +1124,7 @@ Admins can change the defaults per project.
 | GPU memory filter | 1 to 256 GB |
 | Command | Up to 2,000 characters |
 | Wait for a price | Up to 7 days; 12 hours by default |
-| Max runtime | Up to 7 days; 8 hours by default |
+| Max runtime | Up to 30 days on partner compute, 7 days elsewhere; 8 hours by default |
 | Hourly cap per machine | $5 by default |
 | Data transfer price cap | $20 per TB each way by default |
 | Data transfer warning | 10% of the budget by default |

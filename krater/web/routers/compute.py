@@ -19,10 +19,9 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, sta
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from krater import providers
 from krater.compute import image_scan, sif_upload
 from krater.compute import metrics as compute_metrics
-from krater.config import get_settings
+from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import (
     ComputeEscalation,
@@ -35,6 +34,7 @@ from krater.models import (
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.sif_upload import OPEN_SIF_STATES
+from krater.providers import gpus as gpu_catalog
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.registry import Registry, RegistryError, get_registry, parse_reference
 from krater.services import (
@@ -54,6 +54,7 @@ from krater.services import (
     project_files,
     project_secrets,
     provider_settings,
+    queue_priority,
     result_archive,
     smoke,
     ssh_keys,
@@ -235,6 +236,11 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
         {
             "project": project,
             "jobs": jobs,
+            "fixed_price": {
+                name
+                for name in {job.provider for job in jobs}
+                if provider_settings.machine_rate(db_session, name) is not None
+            },
             "definitions_on": definition_files.enabled(),
             "sifs_shown": sifs.shown(db_session, project),
             "active_states": ACTIVE_JOB_STATES,
@@ -343,12 +349,17 @@ def _form_page(
     sampled_at = max((sample.sampled_at for sample in latest), default=None)
     age_minutes = None if sampled_at is None else max(0, int((datetime.now(UTC) - sampled_at).total_seconds() // 60))
     choices = provider_settings.choices(db_session, weave_client, project)
+    usable = [choice for choice in choices if choice.refused is None]
+    shapes = {choice.name: _provider_shape(db_session, choice, settings) for choice in usable}
+    # "Run again" on a provider the project can't use any more: the member must choose, not get the only other one.
+    wanted = (posted or {}).get("provider")
+    lost = next((choice for choice in choices if choice.name == wanted and choice.refused is not None), None)
     return templates.TemplateResponse(
         request,
         "compute/new.html",
         {
             "project": project,
-            "gpus": settings.price_history_gpus,
+            "gpus": _form_gpus(settings, shapes),
             "latest": latest,
             "prices_sampled_at": sampled_at,
             "prices_age_minutes": age_minutes,
@@ -362,6 +373,8 @@ def _form_page(
             "live_table": live_table,
             "source": source,
             "starter": starter,
+            # It runs a public image at a price of a few cents, which only a marketplace of cheap machines has.
+            "starter_fits": any({"image", "bids"} <= set(shape["has"]) for shape in shapes.values()),
             "image_warnings": image_warnings or [],
             "escalations": ESCALATION_LABELS,
             "errors": errors or {},
@@ -380,27 +393,91 @@ def _form_page(
             # first, and the submit checks Weave fresh. `None`: Weave couldn't say right now.
             **_verification(db_session, weave_client, project),
             "weave_verification_url": weave_links.verification_url(),
-            # Where the job runs, offered only when more than one provider is enabled (`provider_settings.choices`).
-            "provider_choices": choices if len(choices) > 1 else [],
+            # Where the job runs, asked only when there is something to choose. A provider the project may not use isn't
+            # shown at all.
+            "provider_choices": usable if len(usable) > 1 or lost is not None else [],
+            "provider_lost": lost,
+            "nowhere": None if usable else provider_settings.NOWHERE,
+            # What each of them can do, for the form to show only the fields that count (static/js/compute-form.js).
+            "provider_shapes": shapes,
+            "provider_facts": [shape for shape in shapes.values() if shape["fixed"]],
+            "runtimes": [(name, shape["title"], shape["longest"]) for name, shape in shapes.items()],
             # CPU only, offered only when a provider the project may use has CPU-only machines: a Vast-only Krater
             # shows the form as it always did.
-            "cpu_titles": [c.title for c in choices if c.refused is None and c.info.cpu_only],
-            "multiplier_notes": _multiplier_notes(db_session, project),
+            "cpu_titles": [c.title for c in usable if c.info.cpu_only],
+            "multiplier_notes": _multiplier_notes(db_session, project, usable),
         },
         status_code=status_code,
     )
 
 
-def _multiplier_notes(session: Session, project: Project) -> list[str]:
-    """For each enabled provider not at 1.00x: "Azure prices are counted at 0.2x of Azure's own price." """
+def _multiplier_notes(session: Session, project: Project, usable: list[provider_settings.Choice]) -> list[str]:
+    """For each provider the form offers that isn't at 1.00x: "Azure prices are counted at 0.2x of Azure's own price."
+    A fixed price is shown as it counts, so it needs no note."""
     notes = []
-    for info in providers.enabled(get_settings()):
-        note = provider_settings.multiplier_text(
-            provider_settings.get(session, info.name), info.title_for(session, project)
-        )
+    for choice in usable:
+        if provider_settings.machine_rate(session, choice.name) is not None:
+            continue
+        note = provider_settings.multiplier_text(provider_settings.get(session, choice.name), choice.title)
         if note is not None:
             notes.append(note)
     return notes
+
+
+def _provider_shape(session: Session, choice: provider_settings.Choice, settings: Settings) -> dict:
+    """What the form needs to know of a provider: `has` names what a job there may use, which the form's fields ask for
+    in `data-needs`, and `gpus` its GPU models (`None`: any)."""
+    info, can = choice.info, choice.info.capabilities
+    rate = provider_settings.machine_rate(session, choice.name)
+    image = not info.runs_sif or settings.compute_image_imports
+    has = {
+        f"is-{choice.name}": True,
+        "boxes": can.boxes,
+        "image": image,
+        "own-software": info.runs_sif,
+        "only-own-software": not image,
+        "bids": can.bids,
+        "price": rate is None,
+        "rental-choice": can.on_demand and can.interruptible,
+        "on-demand": can.on_demand,
+        "cpu": info.cpu_only,
+    }
+    models = None
+    if choice.name == partner_usage.PROVIDER:
+        models = partner_usage.gpu_models(session) or None
+    elif info.gpu_names is not None:
+        models = [name for name in settings.price_history_gpus if gpu_catalog.canonical(name) in info.gpu_names]
+    return {
+        "name": choice.name,
+        "title": choice.title,
+        "has": [name for name, yes in has.items() if yes],
+        "gpus": models,
+        "fixed": rate is not None,
+        "rate": rate,
+        "longest": provider_settings.max_runtime(session, choice.name),
+    }
+
+
+def _form_gpus(settings: Settings, shapes: dict[str, dict]) -> list[str]:
+    """The GPU models to tick: the ones Krater keeps prices of, and a fixed-price provider's own."""
+    names = list(settings.price_history_gpus)
+    for shape in shapes.values():
+        if shape["fixed"]:
+            names += [name for name in shape["gpus"] or [] if name not in names]
+    return names
+
+
+def _follow_provider(session: Session, weave_client: WeaveClient, project: Project, posted: dict) -> bool:
+    """Set the choices that the job's provider doesn't leave to the member, which the form's script hides. Returns
+    whether its price is fixed, so that the form's price fields don't count."""
+    chosen = provider_settings.resolve(session, weave_client, project, posted.get("provider") or None)
+    if chosen is None:
+        return False
+    if not chosen.capabilities.on_demand:
+        posted["interruptible"] = "on"
+    elif not chosen.capabilities.interruptible:
+        posted.pop("interruptible", None)
+    return provider_settings.machine_rate(session, chosen.name) is not None
 
 
 @router.get("/projects/{project_id}/compute/new")
@@ -544,7 +621,11 @@ def submit_job(
         upload_every = posted.get("checkpoint_upload_minutes", "").strip()
         spend_cap = posted.get("max_spend", "").strip()
         inputs = [line.strip() for line in posted.get("inputs", "").splitlines() if line.strip()]
-        if posted.get("order") == "limit":
+        if _follow_provider(db_session, weave_client, project, posted):
+            target = high = 0  # `compute_jobs.prepare` fills it in
+            on_outbid = ComputeOutbid.MOVE
+            data_in = data_out = ""
+        elif posted.get("order") == "limit" or ("order" not in posted and posted.get("limit", "").strip()):
             target = high = _rate(posted.get("limit", ""), "limit")
             # On demand is never outbid, so there's nothing to hold: the limit is just the most it pays.
             on_outbid = ComputeOutbid.HOLD if posted.get("interruptible") == "on" else ComputeOutbid.MOVE
@@ -586,6 +667,7 @@ def submit_job(
         store = get_compute_store() if spec.inputs else None
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
+            spec = compute_jobs.prepare(db_session, weave_client, project, spec)
             report = compute_jobs.validate_spec(
                 spec,
                 cap_cents=hourly_cap_cents(project, get_settings()),
@@ -602,7 +684,7 @@ def submit_job(
                 now=datetime.now(UTC),
                 inputs_bytes=compute_jobs.inputs_size(store, project, spec),
             )
-            quote = live_quote.start(db_session, project, spec)
+            quote = None if estimate.fixed else live_quote.start(db_session, project, spec)
             live_table = live_quote.start_table(db_session)
             return _form_page(
                 request,
@@ -653,7 +735,9 @@ def submit_job(
             request, db_session, project, weave_client, errors={"form": exc.message}, posted=posted, status_code=409
         )
     db_session.commit()
-    flash(request, "Queued. It starts when an offer at or under your price appears.", "success")
+    fixed = provider_settings.machine_rate(db_session, job.provider) is not None
+    waits_for = "a machine is free" if fixed else "an offer at or under your price appears"
+    flash(request, f"Queued. It starts when {waits_for}.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
 
@@ -833,6 +917,7 @@ def job_page(
             log = compute_files.log_tail(store, actor, job=job)
         except StorageError:
             files_error = True
+    priority = queue_priority.of_job(db_session, job)
     scan, image = None, image_scan.image_of(job)
     if get_settings().compute_image_scans and image is not None:
         scan = image_scan.find(db_session, image)
@@ -845,6 +930,9 @@ def job_page(
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
             "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,
+            # Said only when it isn't Normal: most projects never hear of it.
+            "priority": queue_priority.LEVELS[priority] if priority != queue_priority.NORMAL else None,
+            "longest_runtime": provider_settings.max_runtime(db_session, job.provider),
             "image_findings": image_scan.for_page(scan) if scan is not None else None,
             "instance": instance,
             "box": box,

@@ -103,6 +103,7 @@ from krater.services import (
     job_costs,
     network_watch,
     provider_settings,
+    queue_priority,
     smoke,
     workspaces,
 )
@@ -2282,8 +2283,8 @@ class Scheduler:
         stmt = (
             sa.select(ComputeJob)
             .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
-            # Jobs that waited for one image import all got its end as `queued_at`.
-            .order_by(ComputeJob.queued_at, ComputeJob.created_at)
+            # Jobs that waited for one image import all got its end as `queued_at`; `created_at` then decides.
+            .order_by(*queue_priority.order())
         )
         taken: set[str] = set()
         self.session.commit()  # so that a rollback below undoes one job's start and nothing before it
@@ -2549,6 +2550,10 @@ class Scheduler:
             # Its max wait is for offers, and it couldn't look for one (as when a halt ends, `compute_halt.end_halt`).
             job.queued_at = min(job.queued_at + (self.now - job.held_since), self.now)
             job.held_since = None
+        fixed = provider_settings.machine_rate(self.session, self.provider.name)
+        if fixed is not None:
+            # An admin may have changed the price since the job was queued: at the old one it might never start.
+            job.target_microusd = job.max_microusd = fixed
         plan = self._plan(job)
         if plan is None:
             market.record_wait(
@@ -2562,7 +2567,10 @@ class Scheduler:
             _finish(
                 job,
                 ComputeJobState.CANCELLED,
-                f"No offer met the {'limit' if job.is_limit_order else 'target'} within {_span(job.max_wait_minutes)}.",
+                f"No machine was free within {_span(job.max_wait_minutes)}."
+                if fixed is not None
+                else f"No offer met the {'limit' if job.is_limit_order else 'target'} within "
+                f"{_span(job.max_wait_minutes)}.",
                 now=self.now,
             )
             _event(self.session, job, "cancelled", "Cancelled after its max wait, as chosen.", now=self.now)
@@ -2602,6 +2610,9 @@ class Scheduler:
             )
             if choice is not None:
                 break
+        if choice is None and fixed is not None:
+            job.state_reason = "Waiting for a free machine."
+            return False
         if choice is None:
             low = offers.cheapest(
                 [o for o in found if o.id not in taken],
@@ -2666,7 +2677,7 @@ class Scheduler:
 
     def _bid_margin(self, policy: ComputePolicy) -> int:
         """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
-        own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
+        own price (a cloud's spot price, partner compute's fixed one) is counted at that price."""
         return policy.bid_margin_percent if self.provider.capabilities.bids else 0
 
     def _own_sif_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:

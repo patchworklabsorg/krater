@@ -7,9 +7,11 @@ import uuid
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from krater.config import get_settings
 from krater.models import AuditEvent
-from krater.services import compute_settings
+from krater.services import compute_settings, provider_settings, queue_priority
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.web.test_compute_pages import _job
 
 FORM = {
     "reliability_floor_bp": "0.95",
@@ -236,3 +238,66 @@ def test_only_admins_see_the_workers_problems(client: TestClient, login_as, db_s
     response = client.get("/admin/compute")
 
     assert response.status_code in (403, 404) and "VastUnavailableError" not in response.text
+
+
+def test_an_admin_sets_a_projects_priority_and_one_jobs(
+    client: TestClient, login_as, approved_project, db_session, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    job = _job(db_session, project, member)
+    login_as(ADMIN_SUB)
+    page = client.get(f"/admin/compute/projects/{project.id}").text
+    token = get_csrf_token(page)
+    assert 'id="priority"' in page
+
+    where = f"/admin/compute/projects/{project.id}/priority"
+    missing = client.post(where, data={"priority": "4", "reason": "", "csrf_token": token})
+    assert missing.status_code == 422 and "A reason is required." in missing.text
+    saved = client.post(where, data={"priority": "4", "reason": "Demo", "csrf_token": token}, follow_redirects=False)
+    assert saved.status_code == 303 and queue_priority.of_job(db_session, job) == 4
+
+    queue = client.get("/admin/compute/queue").text
+    assert job.name in queue and "from its project" in queue
+    where = f"/admin/compute/queue/{job.id}"
+    client.post(where, data={"priority": "5", "reason": "", "csrf_token": token})
+    assert queue_priority.of_job(db_session, job) == 4
+    client.post(where, data={"priority": "5", "reason": "Urgent", "csrf_token": token})
+    assert queue_priority.of_job(db_session, job) == 5
+    assert "Highest, set by a Krater admin" in client.get(f"/projects/{project.id}/compute/{job.id}").text
+
+
+def test_only_admins_see_the_queue_and_change_priorities(client: TestClient, login_as, approved_project, db_session):
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    job = _job(db_session, project, member)
+    for sub in (MEMBER_SUB, REVIEWER_SUB):
+        login_as(sub)
+        data = {"priority": "5", "reason": "Us first", "csrf_token": get_csrf_token(client.get("/").text)}
+        assert client.get("/admin/compute/queue").status_code == 403
+        assert client.post(f"/admin/compute/queue/{job.id}", data=data).status_code == 403
+        assert client.post(f"/admin/compute/projects/{project.id}/priority", data=data).status_code == 403
+    assert queue_priority.of_job(db_session, job) == queue_priority.NORMAL
+
+
+def test_an_admin_sets_the_partner_price_and_the_longest_runtime(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    assert 'id="partner-machine-hour"' in page and 'id="vast-machine-hour"' not in page
+    data = {"price_multiplier": "1", "transfer_cap": "", "reason": "New year", "csrf_token": get_csrf_token(page)}
+    where = "/admin/compute/providers/partner"
+
+    bad_values = [("machine_hour", "free"), ("machine_hour", "NaN"), ("max_runtime", "Infinity"), ("max_runtime", "0")]
+    for field, bad in bad_values:
+        refused = client.post(where, data={**data, field: bad})
+        assert refused.status_code == 422, (field, bad)
+    client.post(where, data={**data, "machine_hour": "0.2", "max_runtime": "14"})
+    assert provider_settings.machine_rate(db_session, "partner") == 200_000
+    assert provider_settings.max_runtime(db_session, "partner") == 14 * 24 * 60
+    # A page from before a deploy doesn't send the new fields: they stay.
+    client.post(where, data={**data, "transfer_cap": "5"})
+    assert provider_settings.machine_rate(db_session, "partner") == 200_000
+    client.post(where, data={**data, "machine_hour": "", "max_runtime": ""})
+    assert provider_settings.machine_rate(db_session, "partner") == 150_000
+    assert provider_settings.max_runtime(db_session, "partner") == 30 * 24 * 60
