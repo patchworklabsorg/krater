@@ -85,30 +85,6 @@ def set_draft_reminders(
         errors["reason"] = "A reason is required."
     if errors:
         raise ValidationFailed(errors)
-    _change(session, actor, new, reason=reason)
-
-
-#: The monthly reports an admin turns on one by one, and how the admin page words each.
-REPORT_SETTINGS = {
-    "member_reports_enabled": "Members who were active that month",
-    "guardian_reports_enabled": "Parents and guardians who asked for them in Weave",
-    "staff_reports_enabled": "Reviewers and admins",
-    "partner_reports_enabled": "Groups that lend compute, once an admin approves each report",
-}
-
-
-def set_monthly_reports(session: Session, actor: Actor, *, enabled: set[str], reason: str) -> None:
-    """Turn on the monthly reports in `enabled` (keys of `REPORT_SETTINGS`) and the others off
-    (`krater.services.monthly_reports`). Admin only; `reason` required."""
-    if not actor.is_admin:
-        raise NotAllowed("Only an admin may change site settings.")
-    if not (reason and reason.strip()):
-        raise ValidationFailed({"reason": "A reason is required."})
-    _change(session, actor, {field: field in enabled for field in REPORT_SETTINGS}, reason=reason)
-
-
-def _change(session: Session, actor: Actor, new: dict[str, bool | int], *, reason: str) -> None:
-    """Save the settings in `new` that differ, with one audit event."""
     row = current(session)
     changed = {field: {"old": getattr(row, field), "new": value} for field, value in new.items()}
     changed = {field: change for field, change in changed.items() if change["old"] != change["new"]}

@@ -288,15 +288,6 @@ Postgres. All money is stored as **integer cents** (`*_cents`). Names are sugges
 - `id`, `actor_id`, `action` (e.g. `admin_approve`, `admin_reject`, `budget_adjust`, `policy_change`,
   `launch_blocked`, `teardown`), `project_id`, `payload` (jsonb), `reason`, `created_at`
 
-**MonthlyReport** (see "Monthly reports")
-- `id`, `month`, `kind` (`member` | `guardian` | `reviewer` | `admin` | `partner`), `recipient` (a Patchwork ID; for a
-  guardian's report the member's; for a partner the contact's id), `state` (`waiting` | `sent` | `skipped` | `nothing` |
-  `failed`), `subject`, `blocks` (jsonb), `partner_report_id`, `detail`, `sent_at`
-
-**PartnerReport**, **PartnerContact**
-- One group's report for a month, with the ticked projects, the note, the text and who approved it; and the addresses
-  that get a group's reports
-
 **GalleryEntry:** a view over `completed` projects plus their approved completion revision. It isn't a separate table.
 
 ## The application
@@ -796,56 +787,6 @@ values the usage at what renting the GPU would have cost.
   guides on Help (listed and served to admins only) keep the name. `/admin` lists every grant. The funder
   packet's *OSPool usage* field (ticked at first) adds the hours to date (never their dollar worth) for a project with a grant.
 
-## Monthly reports
-
-On the 1st of each month at 10:00 US Eastern, Krater writes reports about the month before and Weave emails them
-(`krater.services.monthly_reports`). The first ones cover January 2027. A month is a calendar month in UTC. Every kind
-is **off** until an admin turns it on at `/admin/reports`, with a reason in the audit log. By themselves, reports go
-out only in the 3 days after they are due: a kind turned on within them sends last month's right away, and one turned
-on later waits for the next 1st.
-
-| To | When | What it says |
-| --- | --- | --- |
-| Members | Something happened on one of their projects that month: a submission, an edited draft, an update, a job, spend or grant use | Each project's status, summary, submissions, budget used and jobs, and the team's progress updates in full |
-| Parents and guardians of members under 18 | The same, if they asked for reports in Weave | The same text without links |
-| Reviewers | Every month | The program's totals, the proposals waiting for their review, and approved projects with budget left that nobody touched |
-| Admins | Every month | The reviewers' report, plus spending by provider, problems, and partner reports to approve. An admin who reviews gets only this one |
-| Groups that lend compute | An admin approved the report | The hours, jobs and number of projects on **their** compute; each project's hours by kind of compute; the projects completed that month, with links to their gallery posts; and summaries. It names only the projects the admin ticked. Attached as a PDF too |
-
-- **Who decides:** Weave holds every address but the partners', and checks consent, age, the parent's choice and
-  unsubscribes, once when Krater asks and again as the email goes out. Krater asks about each active member Weave says
-  is under 18, and never learns whether a parent gets the report. Everyone but admins can unsubscribe in the email.
-- **Names:** a report names no member. Progress updates are quoted as the team wrote them, so they may name a teammate.
-  A member's own report names the OSPool where their project has its grant; the parents' says "a partner" (see "OSPool
-  grants").
-- **Members read theirs in Krater** at `/account/reports`, with the parents' version next to it when there is one.
-- **Partners** (`krater.services.partner_reports`): a group is a partner site, by its `PTN-` code, or the OSPool. Its
-  report counts only its own machines' or grants' use, in hours and never in dollars, and says nothing of other
-  groups. A machine's use counts in the month it ran: a job that ran past the month's end has the rest of its hours in
-  the next report. The breakdown gives each ticked project's hours by GPU model at a site, and by GPU and CPU for the OSPool,
-  whose accounting doesn't say which GPU a job used (the model on a grant only prices the hours, so the report never
-  gives it). Projects not ticked are one line together, so the lines add up. A project is listed as completed when it
-  was completed in the month and used the group's compute at any time; it links to its public gallery post and starts
-  ticked. Admins add its contacts, tick projects among those, may add a note, then read and
-  approve it. What was saved is what goes out: a report another admin changed since isn't approved. An admin can
-  approve a month's report for up to three months.
-- **By hand:** an admin can send one month's reports to members, to parents or to reviewers and admins at
-  `/admin/reports`, whether or not that kind is on, for the months a partner's report can be approved for
-  (`monthly_reports.send_by_hand`, with a reason in the audit log). It goes to those who haven't had theirs, and
-  writes the failed ones again. Weave is asked again about every parent, so one who has asked for reports since gets
-  it, and Krater still can't tell. An admin can stop it: what hasn't gone out isn't sent. An approved partner report
-  can go to contacts added since, or for whom it failed.
-- **Admins' test projects** (see "Admin test runs") are in no report, and a partner's hours leave their runs out. Only
-  the admins' spending by provider counts what they cost, because it is real money.
-- **A cluster job counts as one job**, with the hours of all its machines.
-- **Never twice:** a report is a `monthly_reports` row, unique per month, kind and reader, committed before Krater asks
-  Weave. Asking again uses the same reference, and Weave sends one email per reference. The worker's task runs every
-  minute in small batches.
-- **Failures:** while Weave can't take reports they wait, and the admin alert "Monthly reports aren't going out" opens
-  after 5 failed runs in 30 minutes. A report Weave refuses is listed on `/admin/reports`. So is one that Weave
-  hasn't taken when the 3 days are over: it is given up, and an admin can send it by hand. A partner's report, or a
-  send by hand, is given up after 14 days.
-
 ## Admin overrides
 
 At any point an admin can:
@@ -942,9 +883,8 @@ the last test of each went (`krater.services.admin_tests`).
 - **The rules stay.** ID verification, the caps, the stop switch and the image checks hold as for any job. The project
   can't be withdrawn, and only its admin launches on it, while they are one.
 - **Where it shows.** Its spend and machines are in the compute overview and on `/admin/live`, not in the lists of
-  members' projects, the funder packet, the reviewers' pages or the monthly reports, except that an admin's report
-  counts what tests cost in the spending by provider. Quilt hears only of submitted projects, so it doesn't hear what
-  tests cost.
+  members' projects, the funder packet or the reviewers' pages. Quilt hears only of submitted projects, so it doesn't
+  hear what tests cost.
 
 ## Deployment architecture
 
