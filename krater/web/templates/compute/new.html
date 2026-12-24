@@ -186,7 +186,7 @@
         {% if errors.machines %}<p class="field-error">{{ errors.machines }}</p>{% endif %}
         <details class="estimator__more" data-role="own-commands"{% if posted.commands or errors.machine_commands or (posted.machines or "1") != "1" %} open{% endif %}>
           <summary>Connecting the machines, and another command on some of them</summary>
-          <p class="field-hint">Every machine gets <code>$KRATER_MACHINE</code> (its number, from 1), <code>$KRATER_NODE_COUNT</code>, <code>$KRATER_NODE_RANK</code> (from 0), <code>$KRATER_MASTER_ADDR</code> and <code>$KRATER_MASTER_PORT</code>. For PyTorch: <code>torchrun --nnodes $KRATER_NODE_COUNT --node-rank $KRATER_NODE_RANK --master-addr $KRATER_MASTER_ADDR --master-port $KRATER_MASTER_PORT --nproc-per-node gpu train.py</code>. <a href="/help/compute-jobs#several-machines">How jobs on several machines work</a>.</p>
+          <p class="field-hint">Every machine gets <code>$KRATER_MACHINE</code> (its number, from 1), <code>$KRATER_NODE_COUNT</code>, <code>$KRATER_NODE_RANK</code> (from 0), <code>$KRATER_MASTER_ADDR</code> and <code>$KRATER_MASTER_PORT</code>. For PyTorch, <code>torchrun train.py</code> needs no options. <a href="/help/compute-jobs#several-machines">How jobs on several machines work</a>.</p>
           <div class="form">
           {% for row in (posted.commands or []) + [{"machine": "", "command": ""}] %}
           <div class="form" data-role="own-command">

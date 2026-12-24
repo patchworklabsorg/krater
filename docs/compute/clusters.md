@@ -30,6 +30,8 @@ What the command gets, besides what [every job does](runner.md#what-a-members-jo
 | `KRATER_RESUMED` | `1` when the command ran before |
 | `KRATER_RESUME_STEP` | the step that all go on from: the newest one of which every machine has, or can get, its finished checkpoint. Unset when there is none |
 | `NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME` | `krater1`, the link to the other machines, unless the job sets its own |
+| `PET_NNODES`, `PET_NODE_RANK`, `PET_NPROC_PER_NODE` (`auto`), `PET_MASTER_ADDR`, `PET_MASTER_PORT` | the defaults of `torchrun`'s options, so `torchrun train.py` works with none, unless the job sets its own |
+| `MASTER_ADDR`, `MASTER_PORT` | the same address and port for programs that `torchrun` doesn't start, unless the job sets its own |
 
 The machines also have names: `machine-1`, `machine-2` and so on.
 
