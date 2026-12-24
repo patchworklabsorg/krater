@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -238,6 +240,10 @@ func (m *memberRun) finish(t *testing.T) {
 
 func TestAStepIsCopiedAndComesBackFromTheOtherMachine(t *testing.T) {
 	quickCopies(t)
+	// The machines of a test share the process's log, and one that ends can take it from the others: this sees every line.
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
 	c := newFakeCluster(2)
 	c.fetches = true
 	stores := []*copyStore{newTestStore(t, 1<<20), newTestStore(t, 1<<20)}
@@ -270,8 +276,9 @@ func TestAStepIsCopiedAndComesBackFromTheOtherMachine(t *testing.T) {
 	if got := string(three.f.object("outputs/seen")); got != "weights of 2\nstep-10\n" {
 		t.Errorf("the new machine saw %q; its log:\n%s", got, three.f.object("logs/attempt-1.log"))
 	}
-	if log := string(one.f.object("logs/attempt-1.log")); !strings.Contains(log, "waiting until machine 2 has its checkpoint of step 10") {
-		t.Errorf("the other machine didn't wait:\n%s", log)
+	log.SetOutput(os.Stderr)
+	if !strings.Contains(said.String(), "waiting until machine 2 has its checkpoint of step 10") {
+		t.Errorf("the other machine didn't wait:\n%s", said.String())
 	}
 	// A machine that was stopped keeps its own; one whose cluster is over doesn't.
 	if stores[0].held()[1] != nil {
