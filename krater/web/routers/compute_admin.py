@@ -875,9 +875,12 @@ def compute_queue_page(
 ):
     """Every queued job in the order the scheduler starts them, with its priority to change."""
     lines: dict[str, list[dict]] = {}
+    projects: dict[uuid.UUID, int] = {}  # looked up once each: a sweep can queue hundreds of one project's jobs
     for job, priority in queue_priority.queue(db_session):
         info = providers.info(job.provider)
-        line = {"job": job, "priority": priority, "project": queue_priority.of_project(db_session, job.project)}
+        if job.project_id not in projects:
+            projects[job.project_id] = queue_priority.of_project(db_session, job.project)
+        line = {"job": job, "priority": priority, "project": projects[job.project_id]}
         lines.setdefault(info.title if info is not None else job.provider, []).append(line)
     context = {"queues": lines, "priorities": queue_priority.LEVELS}
     return templates.TemplateResponse(request, "admin/compute_queue.html", context)
@@ -904,7 +907,7 @@ def update_job_priority(
     else:
         db_session.commit()
         level = queue_priority.LEVELS[queue_priority.of_job(db_session, job)]
-        flash(request, f"Saved: {job.name} has {level} priority.", "success")
+        flash(request, f"Saved: {job.whole.name} has {level} priority.", "success")
     return RedirectResponse("/admin/compute/queue", status_code=303)
 
 

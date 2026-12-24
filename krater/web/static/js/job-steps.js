@@ -109,7 +109,7 @@
     function summary() {
       var list = form.querySelector('[data-role="job-summary"]');
       var box = value("kind") === "box";
-      var cpu = value("machine") === "cpu";
+      var cpu = checked("machine")[0] === "cpu"; // not `value`, which also reads a choice that is hidden
       var gpus = checked("gpu").join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
       var smoke = checked("smoke").length;
       var several = Number(value("machines")) || 1;
@@ -127,7 +127,7 @@
         ["Where", provider()],
         [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
           ", " + value("disk_gb") + " GB disk"],
-        ["Pays", fixedPrice() || (value("order") === "range"
+        ["Pays", fixedPrice() || (checked("order")[0] === "range"
           ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
           : "at most $" + (value("limit") || "?")) + " per hour, " +
           (checked("interruptible").length ? "interruptible" : "on demand")],

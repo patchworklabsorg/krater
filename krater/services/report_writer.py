@@ -374,8 +374,8 @@ def _stalled_section(session: Session, report: Report, month: Month) -> None:
 
 
 def _provider_section(session: Session, report: Report, month: Month) -> None:
-    """What the machines rented in the month cost, by provider. A rental counts in the month it started, all of it
-    (`krater.services.partner_usage`). Admins' test runs count too: they cost real money."""
+    """What the machines rented in the month cost, by provider. A rental counts in the month it started, all of it:
+    a provider's charges come for a whole rental. Admins' test runs count too: they cost real money."""
     report.heading("Spending by provider")
     rows = session.execute(
         sa.select(

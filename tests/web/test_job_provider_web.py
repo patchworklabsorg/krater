@@ -205,6 +205,8 @@ def test_lambda_rents_on_demand_whatever_the_form_says(client: TestClient, login
     assert response.status_code == 303, re.findall(r'field-error">([^<]*)', response.text)
     [job] = _jobs(db_session, project)
     assert job.interruptible is False and job.max_microusd == 4_500_000
+    listed = client.get(f"/projects/{project.id}/compute").text
+    assert listed.count("$4.5000/h") == 1  # one price, not "$4.5000/h / $4.5000/h"
 
 
 @pytest.fixture

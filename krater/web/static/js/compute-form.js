@@ -30,6 +30,24 @@
       Array.prototype.forEach.call(document.querySelectorAll(selector), action);
     }
 
+    // What the member chose, kept while a provider without it is chosen: coming back to one that has it brings it back.
+    var own = {};
+    function read() {
+      own.kind = chosen("kind") || "job";
+      var shape = provider();
+      // CPU only is no choice of theirs where there is nothing else.
+      own.machine = shape && shape.has.indexOf("gpu") < 0 ? "gpu" : chosen("machine") || "gpu";
+    }
+
+    // Choose the member's own, or `other` where the provider doesn't have it.
+    function choose(name, other) {
+      var mine = form.querySelector('input[name="' + name + '"][value="' + own[name] + '"]');
+      var el = mine && !mine.disabled ? mine : form.querySelector('input[name="' + name + '"][value="' + other + '"]');
+      if (el) el.checked = true;
+    }
+
+    var ticked = null; // the GPU model that the script ticked, as the provider's only one
+
     function update() {
       var shape = provider();
       function has(what) { return !shape || shape.has.indexOf(what) >= 0; }
@@ -40,18 +58,21 @@
         if (el.tagName === "OPTION") el.disabled = el.hidden;
         el.querySelectorAll('input[type="radio"]').forEach(function (radio) { radio.disabled = el.hidden; });
       });
+      if (ticked) ticked.checked = false;
+      ticked = null;
       each("[data-gpu]", function (el) {
         var here = !shape || !shape.gpus || shape.gpus.indexOf(el.getAttribute("data-gpu")) >= 0;
         var box = el.querySelector("input");
         el.hidden = box.disabled = !here;
-        if (here && shape && shape.gpus && shape.gpus.length === 1) box.checked = true;
+        if (here && shape && shape.gpus && shape.gpus.length === 1 && !box.checked) {
+          box.checked = true;
+          ticked = box;
+        }
       });
       var wait = form.elements.on_max_wait;
       if (wait && wait.options[wait.selectedIndex].disabled) wait.selectedIndex = 0;
-      // The kind the provider doesn't have was chosen: a job is what every provider runs.
-      if (!chosen("kind")) form.querySelector('input[name="kind"][value="job"]').checked = true;
-      // The same for a provider with no GPUs.
-      if (!has("gpu")) form.querySelector('input[name="machine"][value="cpu"]').checked = true;
+      choose("kind", "job"); // a job is what every provider runs
+      choose("machine", has("gpu") ? "gpu" : "cpu");
 
       var now = { kind: chosen("kind") || "job", machine: chosen("machine") || "gpu", order: chosen("order") || "limit" };
       ["kind", "machine", "order"].forEach(function (name) {
@@ -71,9 +92,17 @@
     }
 
     form.addEventListener("change", function (event) {
-      if (event.target.type === "radio") update();
+      if (event.target === ticked) ticked = null; // theirs now
+      if (event.target.type !== "radio") return;
+      if (event.target.name in own) own[event.target.name] = event.target.value;
+      update();
     });
-    window.addEventListener("pageshow", update); // Back: the browser restores the choices after this script ran
+    // Back: the browser restores the choices after this script ran, or the whole page with this script's own.
+    window.addEventListener("pageshow", function (event) {
+      if (!event.persisted) read();
+      update();
+    });
+    read();
     update();
   }
 

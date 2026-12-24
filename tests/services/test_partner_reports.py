@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -14,7 +14,9 @@ from krater.models import (
     ComputeInstance,
     MonthlyReport,
     OspoolGrant,
+    PartnerAssignment,
     PartnerContact,
+    PartnerMachine,
     PartnerReportState,
     ProjectStatus,
 )
@@ -378,3 +380,72 @@ def test_an_admin_is_told_which_reports_wait(db_session: Session, admin: Actor, 
     _approve(db_session, admin, _save(db_session, admin))
 
     assert partner_reports.to_approve(db_session, JANUARY) == ["ospool"]
+
+
+# -- Months ------------------------------------------------------------------------------------------------------
+
+
+def _hours_of(session: Session, key: str) -> tuple[Decimal, int]:
+    total = partner_reports.lent(session, SITE, Month.parse(key)).total
+    return total.gpu_hours, total.jobs
+
+
+def _ran(session: Session, project, began: datetime, *, hours: float, gpus: int = 1) -> ComputeInstance:
+    job = rental(session, project, began, provider="partner", machine=f"{SITE}/m-1", hours=hours, gpus=gpus)
+    return session.scalars(sa.select(ComputeInstance).where(ComputeInstance.job_id == job.id)).one()
+
+
+def test_a_run_past_the_months_end_counts_in_each_month_it_ran_in(db_session: Session, admin: Actor, projects) -> None:
+    began = datetime(2027, 1, 31, 20, tzinfo=UTC)
+    machine = _ran(db_session, projects[0], began, hours=4, gpus=2)
+    assert _hours_of(db_session, "2027-01") == (8, 1)
+    assert _hours_of(db_session, "2027-02") == (0, 0)  # it ended as February began
+
+    machine.run_seconds = 40 * 24 * 3600  # it went on to March 12, 20:00
+    db_session.flush()
+    assert _hours_of(db_session, "2026-12") == (0, 0)
+    assert _hours_of(db_session, "2027-01") == (8, 1)  # as it was when the report went out
+    assert _hours_of(db_session, "2027-02") == (28 * 24 * 2, 1)
+    assert _hours_of(db_session, "2027-03") == ((11 * 24 + 20) * 2, 1)
+    assert "In January 2027: 8.0 GPU-hours in 1 job" in words(
+        partner_reports.write(
+            db_session, SITE, Month.parse("2027-02"), project_ids=set(), note="", base_url=BASE_URL
+        ).blocks
+    )
+
+
+def test_a_run_counts_from_when_it_ran_not_from_when_it_was_rented(db_session: Session, projects) -> None:
+    machine = _ran(db_session, projects[0], datetime(2027, 1, 31, 23, tzinfo=UTC), hours=3)
+    machine.running_since = datetime(2027, 2, 1, 1, tzinfo=UTC)  # the image took two hours
+    db_session.flush()
+
+    assert _hours_of(db_session, "2027-01") == (0, 0)
+    assert _hours_of(db_session, "2027-02") == (3, 1)
+
+
+def test_a_project_that_ran_only_after_the_month_isnt_named_as_completed_in_it(db_session: Session, projects) -> None:
+    machine = _ran(db_session, projects[0], datetime(2027, 1, 31, 23, tzinfo=UTC), hours=3)
+    complete(db_session, projects[0], at(31))
+    assert partner_reports.lent(db_session, SITE, JANUARY).completed == (projects[0],)
+
+    machine.running_since = datetime(2027, 2, 1, 1, tzinfo=UTC)
+    db_session.flush()
+    assert partner_reports.lent(db_session, SITE, JANUARY).completed == ()
+
+
+def test_a_machine_counts_the_gpus_it_had(db_session: Session, projects) -> None:
+    """A cluster's machine is replaced by one with more GPUs, and its job then says that number."""
+    first = _ran(db_session, projects[0], at(5), hours=2, gpus=8)
+    machine = PartnerMachine(
+        site_code=SITE, machine_key="m-1", gpu_name="RTX 4090", num_gpus=4, first_seen_at=at(1), last_seen_at=at(5)
+    )
+    db_session.add(machine)
+    db_session.flush()
+    db_session.add(
+        PartnerAssignment(
+            machine_id=machine.id, label=first.label, gpu_indexes=[0, 1, 2, 3], disk_gb=10, launch={}, created_at=at(5)
+        )
+    )
+    db_session.flush()
+
+    assert _hours_of(db_session, "2027-01") == (8, 1)

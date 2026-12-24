@@ -7,7 +7,7 @@ import pytest
 from test_cli import JOB, SUBMIT, Fake, _login
 
 from krater_cli.api import KraterError
-from krater_cli.main import run
+from krater_cli.main import _job_price, run
 
 MEMBERS = [
     {"number": n, "id": f"{n:08d}-0000-4000-8000-000000000000", "state": state, "state_reason": None, "exit_code": code}
@@ -111,3 +111,10 @@ def test_a_job_on_one_machine_has_only_machine_1(http, fake) -> None:
     _login(http, [])
     with pytest.raises(KraterError, match="The job has one machine"):
         run(["download", JOB, "--machine", "2"], http=http, say=lambda _: None)
+
+
+def test_the_price_of_a_job_on_several_machines_is_for_all_of_them() -> None:
+    job = {"target_usd_per_hour": "0.1500", "max_usd_per_hour": "0.1500", "machines": 3}
+    assert _job_price(job) == "$0.4500"
+    assert _job_price(job, long=True) == "$0.1500/h for each of its 3 machines ($0.4500/h together)"
+    assert _job_price({**job, "machines": 1}, long=True) == "$0.1500/h"
