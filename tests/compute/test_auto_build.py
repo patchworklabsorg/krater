@@ -9,9 +9,11 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -805,7 +807,9 @@ def machine(monkeypatch, tmp_path):
     monkeypatch.setattr(build_machine, "block_private_networks", step("block", "rules"))
     monkeypatch.setattr(build_machine, "call", call)
     monkeypatch.setattr(build_machine.shutil, "copyfile", lambda *args: None)
-    monkeypatch.setattr(build_machine.time, "sleep", lambda seconds: found.steps.append(f"sleep {seconds}"))
+    # The script's own `time`, not everyone's: a thread that another test left running sleeps too.
+    clock = SimpleNamespace(**{**vars(time), "sleep": lambda seconds: found.steps.append(f"sleep {seconds}")})
+    monkeypatch.setattr(build_machine, "time", clock)
     return found
 
 
