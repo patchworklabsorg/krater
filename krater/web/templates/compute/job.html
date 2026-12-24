@@ -31,11 +31,22 @@
   {% if cluster.restarts %}
     <p class="muted">Its commands started again {{ "once" if cluster.restarts == 1 else cluster.restarts ~ " times" }}{% if cluster.resume_step is not none %}, last from step {{ cluster.resume_step }}{% endif %}.</p>
   {% endif %}
+  {% if protection and protection.newest is not none %}
+    {% if protection.step is none %}
+      <p class="muted"><strong>Not protected yet.</strong> The machines copy their checkpoints to each other or to Krater. Until one is copied, losing a machine means starting from the beginning.</p>
+    {% else %}
+      <p class="muted">If a machine is lost now, it goes on from step {{ protection.step }}{% if protection.newest > protection.step %}. The newest, step {{ protection.newest }}, isn't copied yet{% endif %}.</p>
+    {% endif %}
+  {% endif %}
   {% if cluster.saving %}<p class="muted">It is over. Some of its machines still store their results.</p>{% endif %}
+  {% if link_speeds %}
+    {% set slow = link_speeds.slowest %}
+    <p class="muted">What went over the links between the machines just before their last heartbeats (admins only). This is the job's traffic, not the most a link can do. In and out are each machine's links added up. Slowest link: machines {{ slow[0] }} and {{ slow[1] }}, {{ "%.1f" | format(slow[2] / 1048576) }} MB/s in and out together.</p>
+  {% endif %}
   <div class="table-scroll">
     <table class="table">
       <thead>
-        <tr><th scope="col">Machine</th><th scope="col">State</th><th scope="col">GPU</th><th scope="col" class="num">Spent</th></tr>
+        <tr><th scope="col">Machine</th><th scope="col">State</th><th scope="col">GPU</th><th scope="col" class="num">Spent</th>{% if link_speeds %}<th scope="col" class="num">Links in</th><th scope="col" class="num">Links out</th>{% endif %}</tr>
       </thead>
       <tbody>
         {% for row in cluster.members %}
@@ -45,6 +56,11 @@
             <td><span class="badge badge--compute-{{ row.state.value }}">{{ row.state.value | capitalize }}</span>{% if row.state_reason and row.state_reason != cluster.state_reason %}<span class="cell-sub">{{ row.state_reason }}</span>{% endif %}</td>
             <td>{% if has %}{{ row.num_gpus }} &times; {{ has.gpu_name }}{% else %}<span class="muted">None now</span>{% endif %}</td>
             <td class="num">{{ row.spend_cents | dollars }}</td>
+            {% if link_speeds %}
+              {% for bps in link_speeds.machines.get(row.cluster_number, (none, none)) %}
+                <td class="num nowrap">{% if bps is none %}&ndash;{% else %}{{ "%.1f" | format(bps / 1048576) }} MB/s{% endif %}</td>
+              {% endfor %}
+            {% endif %}
           </tr>
         {% endfor %}
       </tbody>

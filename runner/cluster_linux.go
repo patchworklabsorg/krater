@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +33,7 @@ const noPeersWord = "no peers"
 type stageCluster struct {
 	WireGuard string `json:"wireguard"`
 	Address   string `json:"address"`
+	Number    int    `json:"number"`
 	Peers     []int  `json:"peers"` // in the order in which their sockets are given
 }
 
@@ -39,6 +41,33 @@ func (b *apptainerBox) Join(plan *clusterPlan) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.team = plan
+}
+
+// Linked sets what is done at each start when the links are up and before the command runs. Its context ends when the
+// job is stopped.
+func (b *apptainerBox) Linked(do func(context.Context, peerNetwork) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.linked = do
+}
+
+// meet does it. The links count as up meanwhile, so that Krater hears when another machine goes away.
+func (b *apptainerBox) meet(links *jobLinks) error {
+	b.mu.Lock()
+	do := b.linked
+	if do == nil || links.runners == nil {
+		b.mu.Unlock()
+		return nil
+	}
+	b.peers = links.peers
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	if b.aborted {
+		cancel()
+	}
+	b.mu.Unlock()
+	defer cancel()
+	return do(ctx, links.runners)
 }
 
 func (b *apptainerBox) Silent() ([]int, bool) {
@@ -49,6 +78,27 @@ func (b *apptainerBox) Silent() ([]int, bool) {
 }
 
 func (b *apptainerBox) Addresses() ([]localAddress, error) { return localAddresses("/sys/class/net") }
+
+func (b *apptainerBox) Carried() map[int]linkTotals {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := map[int]linkTotals{}
+	for _, p := range b.peers {
+		out[p.number] = b.traffic.peers[p.number].totals()
+	}
+	return out
+}
+
+// netTotals are the bytes that the job received and sent over all its links, in all rounds: the relay's, which is its
+// way to the internet, and the other machines' (Metrics.Net).
+func (b *apptainerBox) netTotals() (in, out uint64, ok bool) {
+	all := b.traffic.relay.totals()
+	for i := range b.traffic.peers {
+		t := b.traffic.peers[i].totals()
+		all.In, all.Out = all.In+t.In, all.Out+t.Out
+	}
+	return all.In, all.Out, true
+}
 
 // localAddresses are the machine's own IPv4 addresses on its network cards, the fastest first. Not those of virtual
 // links such as a container bridge or a VPN: they have the same address on every machine, or lead elsewhere.
@@ -148,8 +198,8 @@ func (l peerLinks) Close() {
 
 const transportData = 4 // WireGuard's kind of message for packets and keepalives
 
-func startPeerLink(number, inner, outer int) *peerLink {
-	p := &peerLink{number: number, tunnel: &tunnel{inner: inner, outer: outer, watching: make(chan struct{})}}
+func startPeerLink(number, inner, outer int, carried *linkBytes) *peerLink {
+	p := &peerLink{number: number, tunnel: &tunnel{inner: inner, outer: outer, watching: make(chan struct{}), carried: carried}}
 	p.last.Store(time.Now().UnixNano())
 	p.prepare()
 	p.copying.Add(2)
@@ -231,12 +281,13 @@ func (t *tunnel) pumpMany(from, to int, saw func(kind byte)) {
 			}
 			continue
 		}
-		n := 0 // rows to send
+		n, bytes := 0, uint64(0) // rows to send, and what is in them
 		for i := range int(got) {
 			length := int(messages[i].length)
 			if length == 0 {
 				continue
 			}
+			bytes += uint64(length)
 			saw(data[i*room])
 			size := packetSize(&messages[i].header, control[i*32:(i+1)*32], length)
 			part := syscall.Iovec{Base: &data[i*room], Len: uint64(length)}
@@ -247,6 +298,7 @@ func (t *tunnel) pumpMany(from, to int, saw func(kind byte)) {
 			rows[n].parts, rows[n].bytes, rows[n].size = append(rows[n].parts[:0], part), length, size
 			n++
 		}
+		t.count(from, bytes)
 		if inRows {
 			for i := range n {
 				rows[i].message(&out[i].header)
@@ -355,6 +407,38 @@ func (c *stageCluster) enter() error {
 		}
 	}
 	return nil
+}
+
+// giveRunnerSockets gives the runner its own sockets in the job's network, now that krater1 has its address.
+func (c *stageCluster) giveRunnerSockets(to int) error {
+	sockets, err := runnerSocketsInside(c.Number)
+	if err != nil {
+		return fmt.Errorf("can't open the runners' port: %w", err)
+	}
+	defer closeAll(sockets)
+	return syscall.Sendmsg(to, []byte{0}, syscall.UnixRights(sockets...), nil, 0)
+}
+
+// takeRunnerSockets is the other end. `said` is what the stage says instead, when something is wrong.
+func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
+	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets)))
+	var n, on int
+	err = uninterrupted(func() (err error) {
+		n, on, _, _, err = syscall.Recvmsg(from, data, rights, syscall.MSG_CMSG_CLOEXEC)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	var fds []int
+	if messages, err := syscall.ParseSocketControlMessage(rights[:on]); err == nil && len(messages) == 1 {
+		fds, _ = syscall.ParseUnixRights(&messages[0])
+	}
+	if len(fds) == 0 {
+		return strings.TrimSpace(string(data[:n])), errors.New("it gave no sockets")
+	}
+	l.runners, err = newJobNetwork(fds)
+	return "", err
 }
 
 var peerPatience = 40 * time.Second // the machines start within seconds of each other

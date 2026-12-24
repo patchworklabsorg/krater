@@ -59,7 +59,7 @@ Machines are either **interruptible** or **on demand**:
   depending on how you priced it.
 - **On demand** machines cost more, but nobody can take them from you.
 
-A machine is one host with 1 to 8 GPUs. Krater doesn't spread a job across several machines.
+A machine is one host with 1 to 8 GPUs. A job runs on one, unless Krater allows [several](#several-machines).
 
 ## Before your first job
 
@@ -1084,7 +1084,7 @@ In PowerShell, write that command on one line, or keep it in a [job file](#keep-
 | `KRATER_MACHINE` | This machine's number, from 1 |
 | `KRATER_NODE_COUNT`, `KRATER_NODE_RANK` | How many machines there are, and this one's number from 0 |
 | `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | Machine 1's address, and a port to use there |
-| `KRATER_RESUME_STEP` | The newest step that every machine has a finished checkpoint of. Not set when there is none |
+| `KRATER_RESUME_STEP` | The newest step of which every machine has, or can get, its finished checkpoint. Not set when there is none |
 
 The machines are also called `machine-1`, `machine-2` and so on. PyTorch, NCCL and Gloo use the right network by
 themselves.
@@ -1113,11 +1113,12 @@ open(f"{folder}/DONE", "w").close()  # last
 ```
 
 At the start, load `step-$KRATER_RESUME_STEP` if that is set. Every machine has its own checkpoint folder, and has to
-write each step, also when it has little to save. All machines' copies count towards the project's storage quota, so
-delete old steps, but keep the last three: a machine that replaces another one has only what was already stored. When you
-delete a step's folder, Krater deletes its stored copy too, once a later step is stored. Checkpoints are stored every 10
-minutes unless you change that, so saving more often than that gains little. `$KRATER_SHARED_DIR` isn't enough for checkpoints, because the machine that
-replaces another one doesn't have those files.
+write each step, also when it has little to save. The machines copy finished steps to each other, and upload them to
+storage every 10 minutes unless you change that. What all machines store counts towards the project's storage quota, so
+delete old steps, but keep at least the last two, better three if you save often: a step is copied while your job runs,
+and one that you delete too soon never counts as copied. When you delete a step's folder, Krater deletes its stored copy
+too, once a later step is stored. `$KRATER_SHARED_DIR` isn't enough for checkpoints, because the machine that replaces
+another one doesn't have those files.
 
 **When it starts and ends.** It waits until enough machines are free, and starts on all of them at once. It succeeds when
 the command ended with code 0 on every machine. Five minutes after machine 1's did, Krater stops those that still run.

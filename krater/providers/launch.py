@@ -57,6 +57,8 @@ class Launch:
     num_gpus: int = 1
     #: The job is a cluster's: it gets the whole machine, and nothing else runs there.
     whole_machine: bool = False
+    #: The cluster, by id, for a provider whose machines keep its checkpoint copies.
+    cluster_id: str | None = None
     #: The job's project, by id, for a provider whose machines keep a folder per project (partner compute).
     project_id: str | None = None
     #: How the machine signs in to pull `image`, when it is Patchwork's private copy. `None`: without a login.

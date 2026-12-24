@@ -119,6 +119,7 @@ def launch_for(
         env=env,
         num_gpus=job.num_gpus,
         whole_machine=job.cluster_id is not None,
+        cluster_id=str(job.cluster_id) if job.cluster_id is not None else None,
         project_id=str(job.project_id),
     )
 

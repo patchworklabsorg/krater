@@ -123,6 +123,31 @@ type tunnel struct {
 	copying      sync.WaitGroup
 	asked        atomic.Int64 // when the link first asked for a handshake that wasn't answered since; 0: none
 	watching     chan struct{}
+	carried      *linkBytes // what it copies is added here; nil: nobody counts
+}
+
+// linkBytes counts the datagrams' bytes that went over a link: `out` from the job, `in` to it. It outlives the link, so
+// that the counts of a job don't go down when a new round makes new links.
+type linkBytes struct{ in, out atomic.Uint64 }
+
+func (b *linkBytes) totals() linkTotals { return linkTotals{In: b.in.Load(), Out: b.out.Load()} }
+
+// jobTraffic is that of all the links of one job.
+type jobTraffic struct {
+	relay linkBytes
+	peers [clusterMost + 1]linkBytes // by the other machine's number
+}
+
+// count adds the bytes of one batch that came from `from`. One atomic add for up to 64 messages: the links must stay as
+// fast as they can be.
+func (t *tunnel) count(from int, bytes uint64) {
+	switch {
+	case t.carried == nil:
+	case from == t.inner:
+		t.carried.out.Add(bytes)
+	default:
+		t.carried.in.Add(bytes)
+	}
 }
 
 // WireGuard's kinds of message that say if the relay is there.
@@ -131,8 +156,8 @@ const (
 	handshakeAnswered = 2
 )
 
-func startTunnel(inner, outer int, say func(string)) *tunnel {
-	t := &tunnel{inner: inner, outer: outer, watching: make(chan struct{})}
+func startTunnel(inner, outer int, say func(string), carried *linkBytes) *tunnel {
+	t := &tunnel{inner: inner, outer: outer, watching: make(chan struct{}), carried: carried}
 	t.prepare()
 	t.copying.Add(2)
 	go t.pump(inner, outer, jobPackets, func(kind byte) {
@@ -244,12 +269,15 @@ func (t *tunnel) pump(from, to, rate int, saw func(kind byte)) {
 			}
 			due = due.Add(time.Duration(n) * time.Second / time.Duration(rate))
 		}
+		bytes := uint64(0)
 		for i := range int(n) {
 			parts[i].Len = uint64(messages[i].length)
 			if messages[i].length > 0 {
+				bytes += parts[i].Len
 				saw(data[i*size])
 			}
 		}
+		t.count(from, bytes)
 		for sent := 0; sent < int(n) && !t.closed.Load(); {
 			k, _, e := syscall.Syscall6(sendmmsg, uintptr(to), uintptr(unsafe.Pointer(&messages[sent])), n-uintptr(sent), 0, 0, 0)
 			if e != 0 || k == 0 {
@@ -409,6 +437,9 @@ func (stage netStage) enter(plan netPlan) error {
 		if err := stage.Cluster.enter(); err != nil {
 			return err
 		}
+		if err := stage.Cluster.giveRunnerSockets(3); err != nil {
+			return err
+		}
 	}
 	end := time.Now().Add(20 * time.Second)
 	// The relay ends what this place's last job left open, and then answers. Before the rules, which keep the job from
@@ -523,11 +554,15 @@ func dropCapabilities() error {
 
 // jobLinks are the runner's side of all the links that a job has.
 type jobLinks struct {
-	relay *tunnel
-	peers peerLinks
+	relay   *tunnel
+	peers   peerLinks
+	runners *jobNetwork // to the runners of a cluster's other machines; nil: this job has none
 }
 
 func (l *jobLinks) Close() {
+	if l.runners != nil {
+		l.runners.Close()
+	}
 	l.relay.stopCopying()
 	l.peers.Close()
 	l.relay.Close()
@@ -611,7 +646,7 @@ func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env 
 	}
 	stage := netStage{Argv: argv, Env: env, WireGuard: b.Relay.config, Address: b.Relay.address.String()}
 	if team != nil {
-		stage.Cluster = &stageCluster{WireGuard: team.config(), Address: clusterAddress(team.Number).String()}
+		stage.Cluster = &stageCluster{WireGuard: team.config(), Address: clusterAddress(team.Number).String(), Number: team.Number}
 		for _, peer := range team.Peers {
 			stage.Cluster.Peers = append(stage.Cluster.Peers, peer.Number)
 		}
@@ -654,10 +689,14 @@ func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env 
 		}
 		return abandon(errors.New("the job's network didn't come up: " + strings.TrimSpace(string(said[:n]))))
 	}
-	links = &jobLinks{relay: startTunnel(inner[0], outers[0], func(what string) { logf("%s", what) })}
+	links = &jobLinks{relay: startTunnel(inner[0], outers[0], func(what string) { logf("%s", what) }, &b.traffic.relay)}
 	if team != nil {
 		for i, peer := range team.Peers {
-			links.peers = append(links.peers, startPeerLink(peer.Number, inner[i+1], outers[i+1]))
+			link := startPeerLink(peer.Number, inner[i+1], outers[i+1], &b.traffic.peers[peer.Number])
+			links.peers = append(links.peers, link)
+		}
+		if said, err := links.takeRunnerSockets(pair[0]); err != nil {
+			return abandon(gone("the job's network didn't come up: "+said, err))
 		}
 	}
 

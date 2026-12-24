@@ -1,8 +1,8 @@
 """Krater Compute's admin pages: `/admin/compute` (the stop switch, the organization-wide limits and the global
 defaults), `/admin/compute/projects/{id}` (one project's overrides), `/admin/compute/overview` (spend, machines and
-storage by project), `/admin/compute/partner` (partner compute's machines and use) and `/admin/compute/queue` (the
-queue and its priorities). Admins only; every change
-needs a reason and writes an `AuditEvent`
+storage by project), `/admin/compute/partner` (partner compute's machines and use, and each machine's own) and
+`/admin/compute/queue` (the queue and its priorities). Admins only; every change needs a reason and writes an
+`AuditEvent`
 (`krater.services.compute_settings`, `krater.services.compute_halt`)."""
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ from krater.services import (
 )
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.web.charts import metric_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash
@@ -542,6 +543,84 @@ def partner_compute_page(
             "enabled": "partner" in get_settings().compute_provider_names,
             "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
+    )
+
+
+_GB = 1024**3
+_MB = 1024**2
+#: A machine's rows are 5 minutes apart or a little more: only a longer hole breaks a chart's line.
+_USE_GAP_SECONDS = 15 * 60
+
+
+def _use_charts(rows: list, *, now: datetime) -> list[dict]:
+    """Small charts of a partner machine's last `partner_usage.USE_HOURS`, as a job's page has them."""
+    start = now - timedelta(hours=partner_usage.USE_HOURS)
+    charts = []
+
+    def chart(caption: str, points: list, *, floor: float = 0, limit: float | None = None, unit: str = "") -> None:
+        if unit == "%":
+            y_max = 100.0
+        else:
+            tallest = max((max(mean, peak or 0) for _, mean, peak in points), default=0)
+            y_max = max(floor, limit or 0, tallest, 1e-9) * 1.05
+        svg = metric_chart_svg(
+            points,
+            title=caption,
+            start=start,
+            end=now,
+            y_max=y_max,
+            unit=unit,
+            limit=limit,
+            gap_seconds=_USE_GAP_SECONDS,
+        )
+        if svg:
+            charts.append({"caption": caption, "svg": svg})
+
+    def points(name: str, scale: float = 1) -> list:
+        return [(r.sampled_at, getattr(r, name) / scale, None) for r in rows if getattr(r, name) is not None]
+
+    def most(name: str, scale: float) -> float | None:
+        return max((getattr(r, name) or 0 for r in rows), default=0) / scale or None
+
+    cpu = [(r.sampled_at, r.cpu_percent, r.cpu_peak_percent) for r in rows if r.cpu_percent is not None]
+    chart("CPU, %; the band reaches the peak", cpu, unit="%")
+    chart("Memory, GB", points("mem_bytes", _GB), limit=most("mem_total_bytes", _GB))
+    chart("Disk, GB", points("disk_used_bytes", _GB), limit=most("disk_total_bytes", _GB))
+    card = most("net_speed_bps", _MB)
+    chart("Network in, MB/s", points("net_in_bps", _MB), limit=card)
+    chart("Network out, MB/s", points("net_out_bps", _MB), limit=card)
+
+    def gpu(figure: str) -> list:
+        """(time, the GPUs' values) for each row in which a GPU had `figure`."""
+        found = ((r.sampled_at, [g for g in r.gpus if figure in g]) for r in rows)
+        return [(at, gpus) for at, gpus in found if gpus]
+
+    util = [(at, partner_usage.gpu_util(g), max(each["util"] for each in g)) for at, g in gpu("util")]
+    chart("GPU use, % (mean of its GPUs; the band reaches the busiest)", util, unit="%")
+    memory = [(at, sum(each["mem_bytes"] for each in g) / _GB, None) for at, g in gpu("mem_bytes")]
+    total = max((sum(each["mem_total_bytes"] for each in g) for _, g in gpu("mem_total_bytes")), default=0) / _GB
+    chart("GPU memory, GB (all its GPUs)", memory, limit=total or None)
+    hottest = [(at, max(each["temp_c"] for each in g), None) for at, g in gpu("temp_c")]
+    chart("GPU temperature, \u00b0C (the hottest)", hottest, floor=90)
+    power = [(at, sum(each["power_w"] for each in g), None) for at, g in gpu("power_w")]
+    watts = max((sum(each["power_limit_w"] for each in g) for _, g in gpu("power_limit_w")), default=0)
+    chart("GPU power, W (all its GPUs)", power, limit=watts or None)
+    return charts
+
+
+@router.get("/admin/compute/partner/machines/{machine_id}")
+def partner_machine_page(
+    request: Request,
+    machine_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    now = datetime.now(UTC)
+    use = partner_usage.use_of(db_session, machine_id, now=now)
+    return templates.TemplateResponse(
+        request,
+        "admin/compute_partner_machine.html",
+        {"use": use, "charts": _use_charts(use.rows, now=now), "hours": partner_usage.USE_HOURS},
     )
 
 

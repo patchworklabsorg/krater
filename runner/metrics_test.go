@@ -535,3 +535,23 @@ func TestARecordIsMadeEveryMinuteNotEveryMinuteAndASample(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRunnersTransfersArePartOfASandboxedJobsNetwork(t *testing.T) {
+	net := withTransfers(func() (uint64, uint64, bool) { return 10, 20, true },
+		func() []areaTotal { return []areaTotal{{"checkpoints", 1, 200}, {"inputs", 3000, 0}} })
+	if in, out, ok := net(); in != 3011 || out != 220 || !ok {
+		t.Errorf("%d in, %d out, %v", in, out, ok)
+	}
+}
+
+// A sandboxed job's disk comes from the count that its disk watch makes anyway, not from the file system.
+func TestADisksOwnCountIsUsedForTheMetrics(t *testing.T) {
+	m := &Metrics{DiskPath: "/", Disk: func() (int64, int64, bool) { return 7, 100, true }}
+	if s := m.read(context.Background(), &cgroupReader{}); !s.diskOK || s.diskUsed != 7 || s.diskTotal != 100 {
+		t.Errorf("disk: %d of %d, %v", s.diskUsed, s.diskTotal, s.diskOK)
+	}
+	m.Disk = func() (int64, int64, bool) { return 0, 100, false }
+	if s := m.read(context.Background(), &cgroupReader{}); s.diskOK {
+		t.Error("a disk before the first count")
+	}
+}

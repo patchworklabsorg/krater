@@ -88,7 +88,7 @@
           {% for line in machines %}
             {% set machine = line.machine %}
             <tr>
-              <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
+              <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.name }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
               <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
               <td class="num">{{ line.jobs }}</td>
               <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at %}

@@ -39,6 +39,13 @@ def make_sites(**overrides) -> Sites:
     return parse({"sites": [site_entry(**overrides)]})
 
 
+def always_open() -> Sites:
+    """For a test at the real time, whatever that is."""
+    days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    halves = [("00:00", "12:00"), ("12:00", "00:00")]
+    return make_sites(windows=[{"days": days, "start": start, "end": end} for start, end in halves])
+
+
 class Clock:
     def __init__(self, now: datetime) -> None:
         self.now = now
@@ -86,6 +93,7 @@ def poll(
     jobs: list[dict] | None = None,
     token: str = TOKEN,
     runner_sha256: str | None = None,
+    **more,
 ) -> dict:
     """One poll from the agent on `machine`: two 24 GB RTX 3090s unless told otherwise."""
     body = {
@@ -96,6 +104,7 @@ def poll(
         "available": available,
         "agent_version": "0.1.0",
         "jobs": jobs or [],
+        **more,
     }
     return agent.poll(db_session, sites, token, body, store=STORE, now=now, runner_sha256=runner_sha256)
 

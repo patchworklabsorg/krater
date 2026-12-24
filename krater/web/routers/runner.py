@@ -103,6 +103,12 @@ def cluster_join(request: Request, db_session: Annotated[Session, Depends(get_se
     return _together(request, db_session, body, clusters.join)
 
 
+@router.post("/cluster/fetch-failed")
+def cluster_fetch_failed(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    """A checkpoint couldn't be had from the machine that has the copy."""
+    return _together(request, db_session, body, clusters.fetch_failed)
+
+
 @router.post("/cluster/ended")
 def cluster_command_ended(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     return _together(request, db_session, body, clusters.command_ended)

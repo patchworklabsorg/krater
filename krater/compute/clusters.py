@@ -27,12 +27,14 @@ import ipaddress
 import uuid
 from collections import Counter
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute import cluster_copies, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -78,6 +80,9 @@ FAULT_EVENT = "cluster_links_down"
 #: `actor=None` audit events for the project's channel (`krater.services.slack_notify`).
 AUDIT_LOST = "compute_cluster_machine_lost"
 AUDIT_BACK = "compute_cluster_running_again"
+
+#: How long the machines try to copy one step before they turn to a newer one.
+COPY_LIMIT = timedelta(hours=3)
 
 MAX_ADDRESSES = 8
 MAX_STEPS = 1000
@@ -190,6 +195,59 @@ def _addresses(value: Any) -> list[dict[str, Any]]:
     return found
 
 
+def _copies(value: Any, machines: int) -> dict[str, dict[str, int]]:
+    """The copies on a machine: number -> step -> round. What isn't that is left out."""
+    if not isinstance(value, dict):
+        return {}
+    found: dict[str, dict[str, int]] = {}
+    for number, steps in list(value.items())[:machines]:
+        if not (number.isascii() and number.isdigit() and 1 <= int(number[:9]) <= machines and isinstance(steps, dict)):
+            continue
+        kept = {
+            step: round_
+            for step, round_ in list(steps.items())[:MAX_STEPS]
+            if step.isascii() and step.isdigit() and len(step) < 20 and int(step) <= MAX_STEP
+            if isinstance(round_, int) and not isinstance(round_, bool) and 0 < round_ < 2**31
+        }
+        if kept:
+            found[number] = kept
+    return found
+
+
+def _have(link: ComputeClusterLink, payload: dict[str, Any], cluster: ComputeCluster) -> None:
+    """Note what a runner says it has. One from before copies says only its steps, when it joins."""
+    link.steps = _numbers(payload.get("steps"), MAX_STEP, MAX_STEPS)
+    link.stored = _numbers(payload.get("stored"), MAX_STEP, MAX_STEPS)
+    link.copies = _copies(payload.get("copies"), cluster.machines)
+    link.fetches, link.keeps = payload.get("fetches") is True, payload.get("keeps") is True
+
+
+def _speeds(value: Any, machines: int, own: int) -> list[dict[str, Any]] | None:
+    """The speeds of a machine's links: one for each other machine of the cluster, and nothing else that it sent."""
+    found: dict[int, dict[str, Any]] = {}
+    for item in value[:machines] if isinstance(value, list) else []:
+        peer = item.get("machine") if isinstance(item, dict) else None
+        if not isinstance(peer, int) or isinstance(peer, bool) or not 1 <= peer <= machines or peer == own:
+            continue
+        figures = {key: metrics.number(item.get(key), 0, metrics.MAX_BPS) for key in ("in_bps", "out_bps")}
+        kept = {key: each for key, each in figures.items() if each is not None}
+        if kept:
+            found[peer] = {"machine": peer, **kept}
+    return [found[peer] for peer in sorted(found)] or None
+
+
+def _held(links: dict[int, ComputeClusterLink]) -> dict[int, cluster_copies.Held]:
+    return {
+        number: cluster_copies.Held(
+            steps=frozenset(link.steps),
+            stored=frozenset(link.stored),
+            copies={int(n): {int(step): r for step, r in steps.items()} for n, steps in link.copies.items()},
+            keeps=link.keeps,
+        )
+        for number, link in links.items()
+    }
+
+
 def _numbers(value: Any, highest: int, limit: int) -> list[int]:
     if not isinstance(value, list) or len(value) > limit:
         return []
@@ -237,10 +295,11 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     if job.cluster_id is None:
         raise InvalidState("This job runs on one machine.")
     key, addresses = _key(payload.get("public_key")), _addresses(payload.get("addresses"))
-    steps = _numbers(payload.get("steps"), MAX_STEP, MAX_STEPS)
     cluster = lock(session, job.cluster_id)
     if cluster.is_final:
         return _over(cluster)
+    if payload.get("fetches") is True and _old_runners(session, cluster, instance):
+        return {"state": "restore", "round": cluster.round}
     link = session.get(ComputeClusterLink, instance.id)
     if link is not None and link.round == cluster.round and link.public_key != key and _running(cluster):
         # Its command can't still run with the key that the others know: they all start again.
@@ -251,8 +310,9 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     if link.round != cluster.round or link.public_key != key:
         link.joined_at = now
         link.silent, link.silent_since, link.reported_at = [], None, None
-        link.exit_code = link.exited_at = None
-    link.round, link.public_key, link.addresses, link.steps = cluster.round, key, addresses, steps
+        link.exit_code = link.exited_at = link.speeds = None
+    link.round, link.public_key, link.addresses = cluster.round, key, addresses
+    _have(link, payload, cluster)
     instance.last_heartbeat_at = now
     session.flush()
     links = _links(session, cluster)
@@ -260,6 +320,8 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
         return {"state": "wait", "round": cluster.round, "ready": len(links), "again_seconds": WAIT_SECONDS}
     if not _running(cluster):
         _start_round(session, cluster, links, now=now)
+        if cluster.is_final:
+            return _over(cluster)
     peers = []
     for number, other in links.items():
         if other is not link:
@@ -271,7 +333,49 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
         "peers": peers,
         "resume_step": cluster.resume_step,
         "restarts": cluster.restarts,
+        "fetch": cluster.fetch,
     }
+
+
+def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeInstance) -> bool:
+    """Whether another of its machines has a runner from before copies, which neither sends nor gets any."""
+    return (
+        session.scalar(
+            sa.select(ComputeClusterLink.instance_id)
+            .join(ComputeInstance, ComputeInstance.id == ComputeClusterLink.instance_id)
+            .where(
+                ComputeClusterLink.cluster_id == cluster.id,
+                ComputeClusterLink.instance_id != instance.id,
+                ComputeClusterLink.fetches.is_(False),
+                ComputeInstance.destroy_requested_at.is_(None),
+                ComputeInstance.destroyed_at.is_(None),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def fetch_failed(
+    session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime
+) -> dict[str, Any]:
+    """The machine couldn't get the round's step from the one that has the copy. All of them start again, after a few
+    times without that copy."""
+    job = instance.job
+    if job.cluster_id is None:
+        raise InvalidState("This job runs on one machine.")
+    cluster = lock(session, job.cluster_id)
+    instance.last_heartbeat_at = now
+    if cluster.is_final:
+        return _over(cluster)
+    number = job.cluster_number
+    said = {"machine": number, "step": payload.get("step"), "from": payload.get("from")}
+    if payload.get("round") == cluster.round and said in cluster.fetch:
+        cluster.failed_copies = [*cluster.failed_copies, [number, said["from"]]][-200:]
+        words = f"Machine {number} couldn't get its checkpoint of step {said['step']} from machine {said['from']}."
+        event(session, job, "cluster_copy_failed", words, now=now, instance=instance)
+        _next_round(session, cluster, f"{words} All of them start again.", now=now)
+    return {"state": "again", "round": cluster.round}
 
 
 def _running(cluster: ComputeCluster) -> bool:
@@ -281,11 +385,27 @@ def _running(cluster: ComputeCluster) -> bool:
 def _start_round(
     session: Session, cluster: ComputeCluster, links: dict[int, ComputeClusterLink], *, now: datetime
 ) -> None:
+    held = _held(links)
+    if all(link.fetches for link in links.values()):
+        found = cluster_copies.plan(held, cluster.resumes, cluster.failed_copies)
+        if found.step is None and cluster.failed_copies:
+            lost = cluster_copies.plan(held, cluster.resumes)
+            if lost.step is not None:  # to begin again from nothing would throw the work away
+                words = (
+                    f"A machine couldn't get its checkpoint of step {lost.step} from the machine that has it. "
+                    "What is in Krater's storage is kept."
+                )
+                end(session, cluster, ComputeClusterState.FAILED, words, now=now)
+                return
+        cluster.resume_step, cluster.fetch = found.step, found.fetch
+    else:
+        cluster.resume_step, cluster.fetch = resume_step(link.steps for link in links.values()), []
+    cluster.resumes = cluster_copies.note_resume(cluster.resumes, cluster.round, cluster.resume_step)
+    cluster.copy_step = cluster.copy_since = None
     again = cluster.started_at is not None
     cluster.state, cluster.state_reason = ComputeClusterState.RUNNING, None
     cluster.round_started_at = now
     cluster.started_at = cluster.started_at or now
-    cluster.resume_step = resume_step(link.steps for link in links.values())
     first = members_of(session, cluster)[0]
     if not again:
         event(session, first, "cluster_running", f"All {cluster.machines} machines are ready. They start.", now=now)
@@ -327,21 +447,130 @@ def _next_round(session: Session, cluster: ComputeCluster, reason: str, *, now: 
 
 
 def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: datetime) -> dict[str, Any]:
-    """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers]}`, and what it gets back:
-    the round it should be in, and whether the cluster is over."""
+    """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers], "links": [speeds]}`, and
+    what it gets back: the round it should be in, and whether the cluster is over."""
     cluster = instance.job.cluster
     session.refresh(cluster)
     said = payload if isinstance(payload, dict) else {}
+    copying: dict[str, Any] = {}
     link = session.get(ComputeClusterLink, instance.id)
     if link is not None and said.get("round") == cluster.round == link.round and not cluster.is_final:
         silent = _numbers(said.get("silent"), cluster.machines, cluster.machines)
         link.silent, link.reported_at = silent, now
         link.silent_since = (link.silent_since or now) if silent else None
+        link.speeds = _speeds(said.get("links"), cluster.machines, instance.job.cluster_number)
+        if link.fetches and "steps" in said:
+            _have(link, said, cluster)
+            copying = _copying(session, cluster, instance.job.cluster_number, now=now)
         session.flush()
         if silent or _crashed(_links(session, cluster)):
             cluster = lock(session, cluster.id)
             _judge(session, cluster, now=now)
-    return {"round": cluster.round, "state": "over" if cluster.is_final else "going"}
+    elif link is not None and link.speeds is not None:
+        # Its round is over. Only its own row: the others' heartbeats lock theirs before the cluster's.
+        link.speeds = None
+        session.flush()
+    return {"round": cluster.round, "state": "over" if cluster.is_final else "going", **copying}
+
+
+def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: datetime) -> dict[str, Any]:
+    """What the machine copies now and to which one, and the steps that must stay on all of them."""
+    session.flush()
+    links = _links(session, cluster)
+    if not _running(cluster) or len(links) < cluster.machines or not all(link.fetches for link in links.values()):
+        return {}
+    held = _held(links)
+    if cluster.failed_copies and all(cluster.resume_step in has.steps for has in held.values()):
+        cluster.failed_copies = []  # all of them got what they needed: the next time is another matter
+
+    def choose() -> int | None:
+        late = cluster.copy_since is not None and now - cluster.copy_since >= COPY_LIMIT
+        return cluster_copies.next_copy(held, cluster.resumes, cluster.copy_step, give_up=late)
+
+    if choose() != cluster.copy_step:
+        round_ = cluster.round
+        lock(session, cluster.id)
+        if cluster.round != round_:
+            return {}
+        if (step := choose()) != cluster.copy_step:
+            cluster.copy_step, cluster.copy_since = step, now if step is not None else None
+    step = cluster.copy_step
+    order = {"step": step, "to": cluster_copies.holder_for(held, number)} if step is not None else None
+    return {"copy": order, "keep": cluster_copies.keep(held, cluster.resumes)}
+
+
+def protection(session: Session, cluster: ComputeCluster) -> dict[str, Any] | None:
+    """What the loss of one machine would cost a running cluster: `step` is the one that it would go on from, `None` for
+    the beginning, and `newest` the last one that every machine finished. `None`: nobody knows."""
+    if not _running(cluster):
+        return None
+    links = _links(session, cluster)
+    if len(links) < cluster.machines or not all(link.fetches for link in links.values()):
+        return None
+    held = _held(links)
+    newest = max(frozenset.intersection(*(has.steps for has in held.values())), default=None)
+    return {"step": next(iter(cluster_copies.safe_steps(held, cluster.resumes)), None), "newest": newest}
+
+
+@dataclass(frozen=True)
+class LinkSpeeds:
+    """What goes over a running cluster's links, in bytes per second since the heartbeat before. For admins."""
+
+    #: By machine number: (in, out), each summed over its links; None without a figure.
+    machines: dict[int, tuple[float | None, float | None]]
+    #: The two machines whose link moves the least, in and out together as one of them says, and how much that is.
+    slowest: tuple[int, int, float]
+
+
+def link_speeds(session: Session, cluster: ComputeCluster, *, now: datetime) -> LinkSpeeds | None:
+    """What the machines said lately of their links. None when nobody did, or the cluster doesn't run."""
+    if not _running(cluster):
+        return None
+    machines: dict[int, tuple[float | None, float | None]] = {}
+    links_seen: list[tuple[float, int, int]] = []
+    for own, link in _links(session, cluster).items():
+        if not link.speeds or link.exited_at is not None or link.reported_at is None:
+            continue
+        if now - link.reported_at >= LOST_AFTER:
+            continue
+        sums: list[float | None] = []
+        for key in ("in_bps", "out_bps"):
+            known = [each[key] for each in link.speeds if key in each]
+            sums.append(sum(known) if known else None)
+        machines[own] = (sums[0], sums[1])
+        for each in link.speeds:
+            peer = each["machine"]
+            total = each.get("in_bps", 0) + each.get("out_bps", 0)
+            links_seen.append((total, min(own, peer), max(own, peer)))
+    if not links_seen:
+        return None
+    total, first, second = min(links_seen)
+    return LinkSpeeds(machines=machines, slowest=(first, second, total))
+
+
+def over_ones(session: Session, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """Of these, the clusters that nobody goes on with: over and saved, or unknown."""
+    wanted = set(ids)
+    if not wanted:
+        return set()
+    unfinished = sa.exists().where(
+        ComputeJob.cluster_id == ComputeCluster.id, ComputeJob.state.not_in(FINISHED_JOB_STATES)
+    )
+    alive = sa.select(ComputeCluster.id).where(
+        ComputeCluster.id.in_(wanted), sa.or_(ComputeCluster.ended_at.is_(None), unfinished)
+    )
+    return wanted - set(session.scalars(alive))
+
+
+def last_machines(session: Session, cluster: ComputeCluster) -> dict[int, str]:
+    """The machine that had each number last, by its provider's id."""
+    rows = session.execute(
+        sa.select(ComputeJob.cluster_number, ComputeInstance.provider_machine_id)
+        .join(ComputeInstance, ComputeInstance.job_id == ComputeJob.id)
+        .where(ComputeJob.cluster_id == cluster.id, ComputeInstance.provider_machine_id.is_not(None))
+        .order_by(ComputeInstance.created_at)
+    )
+    return {number: machine for number, machine in rows}
 
 
 def command_ended(
@@ -492,7 +721,7 @@ def _degrade(
             session,
             cluster,
             ComputeClusterState.FAILED,
-            f"It lost {MAX_LOSSES} machines within an hour, so Krater stopped it. Its checkpoints are kept.",
+            f"It lost {MAX_LOSSES} machines within an hour, so Krater stopped it. What is in Krater's storage is kept.",
             now=now,
         )
         return

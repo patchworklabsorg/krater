@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -71,7 +76,8 @@ func TestPacketsArriveAsTheyWereSent(t *testing.T) {
 	source, in := pair(23101, 23102)
 	between, across := pair(23103, 23104)
 	out, sink := pair(23105, 23106)
-	first, second := startPeerLink(1, in, between), startPeerLink(2, across, out)
+	var counts [2]linkBytes
+	first, second := startPeerLink(1, in, between, &counts[0]), startPeerLink(2, across, out, &counts[1])
 	defer peerLinks{first, second}.Close()
 	defer syscall.Close(source)
 	defer syscall.Close(sink)
@@ -105,9 +111,143 @@ func TestPacketsArriveAsTheyWereSent(t *testing.T) {
 			}
 		}
 	}
+	// Every byte once: both links took it from their own namespace's side, which is out.
+	want := linkTotals{}
+	for _, size := range sizes {
+		want.Out += 40 * uint64(size)
+	}
+	for i := range counts {
+		if got := counts[i].totals(); got != want {
+			t.Errorf("link %d counted %+v, not %+v", i+1, got, want)
+		}
+	}
 	second.last.Store(1)
 	if silent, _ := (peerLinks{second}).silent(); !slices.Equal(silent, []int{2}) {
 		t.Errorf("silent: %v", silent)
+	}
+}
+
+// A job's totals are of the relay's link and the others together, and a new round's links go on from them.
+func TestAJobsNetworkIsCountedAndDoesntGoDownWithNewLinks(t *testing.T) {
+	box := &apptainerBox{}
+	// sockets are a link's two and the far end of each.
+	sockets := func() (inner, outer, job, far int) {
+		ends := [2][2]int{}
+		for i := range ends {
+			pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+			must(t, err)
+			ends[i] = pair
+		}
+		return ends[0][0], ends[1][0], ends[0][1], ends[1][1]
+	}
+	move := func(from, to, size int) {
+		t.Helper()
+		_ = syscall.SetsockoptTimeval(to, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5})
+		_, err := syscall.Write(from, make([]byte, size))
+		must(t, err)
+		if n, err := syscall.Read(to, make([]byte, 2000)); err != nil || n != size {
+			t.Fatalf("%d bytes arrived of %d: %v", n, size, err)
+		}
+	}
+	totals := func(in, out uint64) {
+		t.Helper()
+		eventually(t, fmt.Sprintf("%d in and %d out", in, out), func() bool {
+			gotIn, gotOut, ok := box.netTotals()
+			return ok && gotIn == in && gotOut == out
+		})
+	}
+	totals(0, 0)
+	for round := range uint64(2) {
+		inner, outer, job, relay := sockets()
+		tunnel := startTunnel(inner, outer, func(string) {}, &box.traffic.relay)
+		move(job, relay, 100)
+		move(relay, job, 30)
+		inner, outer, peerJob, peer := sockets()
+		link := startPeerLink(2, inner, outer, &box.traffic.peers[2])
+		move(peerJob, peer, 1000)
+		move(peer, peerJob, 500)
+		totals(round*530+530, round*1100+1100)
+		box.peers = peerLinks{link}
+		if got := box.Carried()[2]; got != (linkTotals{In: (round + 1) * 500, Out: (round + 1) * 1000}) {
+			t.Errorf("machine 2 in round %d: %+v", round+1, got)
+		}
+		box.peers = nil
+		tunnel.Close()
+		link.Close()
+		for _, fd := range []int{job, relay, peerJob, peer} {
+			syscall.Close(fd)
+		}
+		totals(round*530+530, round*1100+1100) // the links are gone, and what they carried stays
+	}
+}
+
+// The same through the sandbox: what one machine's job sends the other is counted on both.
+func TestSandboxTheBytesOfAClustersLinksAreCounted(t *testing.T) {
+	boxes := linkedBoxes(t)
+	const size = 20 << 20
+	got := make(chan int64, 1)
+	boxes[0].Linked(func(_ context.Context, network peerNetwork) error {
+		go func() {
+			c, err := network.Accept()
+			if err != nil {
+				got <- 0
+				return
+			}
+			defer c.Close()
+			n, _ := io.CopyN(io.Discard, c, size)
+			_, _ = c.Write([]byte("k"))
+			got <- n
+		}()
+		return nil
+	})
+	boxes[1].Linked(func(ctx context.Context, network peerNetwork) error {
+		c, err := network.Dial(ctx, 1)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		if _, err = c.Write(make([]byte, size)); err != nil {
+			return err
+		}
+		// As every request does: the socket is used again, and closing it drops what isn't there yet.
+		_, err = io.ReadFull(c, make([]byte, 1))
+		return err
+	})
+	var all sync.WaitGroup
+	for _, box := range boxes {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			cmd, err := startLinked(box, "sleep 100", io.Discard)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			t.Cleanup(func() { box.Kill(cmd) })
+		}()
+	}
+	all.Wait()
+	if t.Failed() {
+		return
+	}
+	select {
+	case n := <-got:
+		if n != size {
+			t.Fatalf("%d bytes arrived", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing arrived")
+	}
+	sent, received := boxes[1].Carried()[1], boxes[0].Carried()[2]
+	if sent.Out < size || received.In < size || sent.Out > 2*size || received.In > 2*size {
+		t.Errorf("sent %+v, received %+v, of %d", sent, received, size)
+	}
+	if in, _, _ := boxes[0].netTotals(); in < received.In {
+		t.Errorf("the job's total %d is less than the link's %d", in, received.In)
+	}
+	boxes[0].Kill(nil)
+	if in, _, _ := boxes[0].netTotals(); in < received.In {
+		t.Errorf("the total went down to %d", in)
 	}
 }
 
@@ -285,5 +425,231 @@ func TestSandboxAWeakenedClusterStartsNothing(t *testing.T) {
 	var out strings.Builder
 	if _, err := box.Start("echo ran", nil, &out); err == nil || strings.Contains(out.String(), "ran") {
 		t.Errorf("a job started without the link that it should have: %v", err)
+	}
+}
+
+// linkedBoxes are two sandboxes of one cluster without the runners around them.
+func linkedBoxes(t *testing.T) []*apptainerBox {
+	t.Helper()
+	_, jobs := clusterJobs(t)
+	plans, public := make([]*clusterPlan, 2), make([]string, 2)
+	for i := range plans {
+		private, key, err := newLinkKey()
+		must(t, err)
+		plans[i], public[i] = &clusterPlan{Number: i + 1, Machines: 2, Private: private}, key
+	}
+	var boxes []*apptainerBox
+	for i, j := range jobs {
+		other := 1 - i
+		plans[i].Peers = []clusterPeer{{Number: other + 1, PublicKey: public[other], Local: fmt.Sprint("127.0.1.", i+1), Remote: fmt.Sprint("127.0.1.", other+1)}}
+		j.image(j.spec.SIF)
+		box := j.box()
+		box.Join(plans[i])
+		boxes = append(boxes, box)
+	}
+	return boxes
+}
+
+// startLinked starts one of the linked boxes. Two machines that ask each other for a handshake at the same instant both
+// throw the answer away, and ask again 5 s later. On one computer they have one clock, so that can go on until the wait is
+// over. The runners then begin another round, and this does the same.
+func startLinked(box *apptainerBox, command string, out io.Writer) (*exec.Cmd, error) {
+	cmd, err := box.Start(command, nil, out)
+	if missing := (errPeers{}); errors.As(err, &missing) {
+		return box.Start(command, nil, out)
+	}
+	return cmd, err
+}
+
+func TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches(t *testing.T) {
+	boxes := linkedBoxes(t)
+	boxes[0].Linked(func(_ context.Context, network peerNetwork) error {
+		go func() {
+			for {
+				c, err := network.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					what := make([]byte, 1)
+					if _, err := io.ReadFull(c, what); err != nil {
+						return
+					}
+					switch what[0] {
+					case 'e': // echo
+						_, _ = c.Write(what)
+					case 'b': // it breaks off
+						_, _ = c.Write(make([]byte, 100_000))
+						_ = c.(*net.TCPConn).SetLinger(0)
+					case 'm': // much
+						for range 300 {
+							if _, err := c.Write(make([]byte, 1<<20)); err != nil {
+								return
+							}
+						}
+					}
+				}()
+			}
+		}()
+		return nil
+	})
+	boxes[1].Linked(func(ctx context.Context, network peerNetwork) error {
+		say := func(c net.Conn, what string) error { _, err := c.Write([]byte(what)); return err }
+		for i := range 40 { // five times as many as there are sockets
+			c, err := network.Dial(ctx, 1)
+			if err != nil {
+				return fmt.Errorf("connection %d: %w", i, err)
+			}
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			switch i % 4 {
+			case 0, 1:
+				if err := say(c, "e"); err != nil {
+					return fmt.Errorf("connection %d: %w", i, err)
+				}
+				if got, err := io.ReadAll(c); err != nil || string(got) != "e" {
+					return fmt.Errorf("connection %d: %q, %w", i, got, err)
+				}
+			case 2:
+				_ = say(c, "b")
+				_, _ = io.ReadAll(c)
+			case 3: // this end breaks off
+				_ = say(c, "m")
+				_, _ = io.ReadFull(c, make([]byte, 1000))
+			}
+			c.Close()
+		}
+		var open []net.Conn
+		for range runnerSockets {
+			c, err := network.Dial(ctx, 1)
+			if err != nil {
+				return fmt.Errorf("all at once: %w", err)
+			}
+			open = append(open, c)
+		}
+		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		if _, err := network.Dial(short, 1); !errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("one more than there are sockets: %v", err)
+		}
+		if c, err := network.Dial(short, 1); err == nil || c != nil {
+			return errors.New("a socket was given twice")
+		}
+		for _, c := range open {
+			c.Close()
+		}
+		c, err := network.Dial(ctx, 1)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		began := time.Now()
+		_ = say(c, "m")
+		n, err := io.Copy(io.Discard, c)
+		t.Logf("%d MB at %d Mb/s", n>>20, int(float64(n)*8/1e6/time.Since(began).Seconds()))
+		return err
+	})
+	var logs [2]strings.Builder
+	commands := []string{`python3 -c '
+import socket
+s = socket.create_server(("0.0.0.0", 7100)); c, _ = s.accept(); print("the jobs reach each other", c.recv(9)); c.recv(9)'`, `python3 -c '
+import socket, time
+def tries(where, port, mark=None):
+    s = socket.socket(); s.settimeout(1)
+    try:
+        if mark: s.setsockopt(socket.SOL_SOCKET, 36, mark)
+        s.connect((where, port)); return "REACHED"
+    except OSError as e: return "closed (%s)" % e
+for where in ("machine-1", "machine-2", "127.0.0.1"): print(where, tries(where, 21100))
+print("with the mark", tries("machine-1", 21100, 0x6b72))
+for _ in range(100):
+    try: s = socket.create_connection(("machine-1", 7100), 2); break
+    except OSError: time.sleep(0.1)
+s.sendall(b"hello")'`}
+	var all sync.WaitGroup
+	for i, box := range boxes {
+		all.Add(1)
+		go func() {
+			defer all.Done()
+			cmd, err := startLinked(box, commands[i], &logs[i])
+			if err != nil {
+				t.Errorf("machine %d: %v", i+1, err)
+				return
+			}
+			_ = cmd.Wait()
+			<-box.copied
+		}()
+	}
+	all.Wait()
+	t.Log(logs[1].String())
+	if log := logs[1].String(); strings.Contains(log, "REACHED") || strings.Count(log, "closed") != 4 || !strings.Contains(log, "with the mark closed ([Errno 1]") {
+		t.Errorf("a job found a runner's port:\n%s", log)
+	}
+	if !strings.Contains(logs[0].String(), "the jobs reach each other b'hello'") {
+		t.Errorf("machine 1: %s", logs[0].String())
+	}
+}
+
+func TestSandboxAStepIsCopiedAndComesBack(t *testing.T) {
+	c, jobs := clusterJobs(t)
+	c.fetches = true
+	var folders []string
+	for _, j := range jobs {
+		j.spec.Copies, j.spec.Limits.CopiesBytes = j.folder+"-copies", 2<<30
+		must(t, os.Mkdir(j.spec.Copies, 0o700))
+		folders = append(folders, j.spec.Copies)
+	}
+	command := `cd $KRATER_CHECKPOINT_DIR
+[ -n "$KRATER_RESUME_STEP" ] && sha256sum step-7/deep/weights && exit
+mkdir -p step-7/deep; dd if=/dev/urandom of=step-7/deep/weights bs=1M count=200; sha256sum step-7/deep/weights; touch step-7/DONE
+ls -d /krater/* | tr '\n' ' '; sleep 100`
+	go func() {
+		deadline := time.Now().Add(70 * time.Second)
+		saved := func(j *hostJob) bool {
+			_, err := os.Stat(filepath.Join(j.folder, "data", "checkpoints", "step-7", stepDone))
+			return err == nil
+		}
+		for !(saved(jobs[0]) && saved(jobs[1])) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		c.mu.Lock()
+		c.copies = map[int]map[string]any{1: {"step": 7, "to": 2}, 2: {"step": 7, "to": 1}}
+		c.mu.Unlock()
+		whole := func(i, number int) bool {
+			_, err := os.Stat(filepath.Join(folders[i], fmt.Sprint(number), "step-7.r1"))
+			return err == nil
+		}
+		for !(whole(0, 2) && whole(1, 1)) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		// Another machine takes the second one's place: it has nothing.
+		err := os.RemoveAll(filepath.Join(jobs[1].folder, "data", "checkpoints", "step-7"))
+		c.mu.Lock()
+		c.copies, c.fetch = nil, []map[string]any{{"machine": 2, "step": 7, "from": 1}}
+		c.mu.Unlock()
+		c.nextRound(7)
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	codes := runCluster(jobs, command, command)
+	for i, j := range jobs {
+		log := j.log()
+		t.Logf("machine %d (%d):\n%s", i+1, codes[i], log)
+		var sums []string
+		for _, line := range strings.Split(log, "\n") {
+			if f := strings.Fields(line); len(f) > 1 && f[len(f)-1] == "step-7/deep/weights" {
+				sums = append(sums, f[len(f)-2])
+			}
+		}
+		if len(sums) != 2 || sums[0] != sums[1] || codes[i] != 0 {
+			t.Errorf("machine %d has %v", i+1, sums)
+		}
+		if strings.Contains(log, "copies") {
+			t.Errorf("machine %d's job sees the folder for copies", i+1)
+		}
+	}
+	if !strings.Contains(jobs[1].log(), "got step 7: 200 MB") {
+		t.Error("the second machine didn't get its step from the first")
 	}
 }

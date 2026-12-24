@@ -141,7 +141,7 @@ class StartInfo:
     smoke_seconds: int = 0
     # One of the machines of a cluster job (`krater.compute.clusters`): its number, from 1, and how many there are. The
     # runner then joins the others before it starts the command.
-    cluster: dict[str, int] | None = None
+    cluster: dict[str, Any] | None = None
 
     def wire(self) -> dict:
         """The JSON body of the answer to /start."""
@@ -232,7 +232,9 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
         inputs=bool(job.input_names),
         smoke_seconds=(job.smoke_minutes or 0) * 60,
         checkpoint_sync_seconds=checkpoint_sync_seconds(job),
-        cluster={"number": job.cluster_number, "machines": job.cluster.machines} if job.cluster is not None else None,
+        cluster={"number": job.cluster_number, "machines": job.cluster.machines, "fetches": True}
+        if job.cluster is not None
+        else None,
         heartbeat_seconds=clusters.HEARTBEAT_SECONDS if job.cluster is not None else HEARTBEAT_SECONDS,
     )
 

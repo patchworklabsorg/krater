@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -47,12 +48,30 @@ func clusterAddress(number int) netip.Addr {
 type ClusterInfo struct {
 	Number   int `json:"number"` // from 1
 	Machines int `json:"machines"`
+	// Fetches: this Krater can tell a machine to get a checkpoint from another one (joinAnswer.Fetch).
+	Fetches bool `json:"fetches"`
 }
 
 // ClusterReply is what a heartbeat's answer says about the cluster.
 type ClusterReply struct {
 	Round int    `json:"round"`
 	State string `json:"state"` // going, or over
+	// Copy is the step to copy to another machine now; Keep are the steps that must stay where they are.
+	Copy *copyOrder `json:"copy"`
+	Keep []int64    `json:"keep"`
+}
+
+type copyOrder struct {
+	Step int64 `json:"step"`
+	To   int   `json:"to"`
+}
+
+// stepFetch: before the round starts, a machine gets the step that all go on from. From 0 is Krater's storage, and from
+// itself a copy that it has.
+type stepFetch struct {
+	Machine int   `json:"machine"`
+	Step    int64 `json:"step"`
+	From    int   `json:"from"`
 }
 
 // localAddress is one of this machine's own in its network. It goes to Krater, for the cluster's other machines only.
@@ -70,13 +89,14 @@ type clusterPeer struct {
 }
 
 type joinAnswer struct {
-	State        string        `json:"state"` // wait, ready or over
+	State        string        `json:"state"` // wait, ready, over, or restore: download what is stored first
 	Round        int           `json:"round"`
 	Ready        int           `json:"ready"`
 	AgainSeconds int           `json:"again_seconds"`
 	Peers        []clusterPeer `json:"peers"`
 	ResumeStep   *int64        `json:"resume_step"`
 	Restarts     int           `json:"restarts"`
+	Fetch        []stepFetch   `json:"fetch"`
 }
 
 // clusterPlan is what a sandbox needs to link its command to the other machines'.
@@ -152,6 +172,39 @@ type clusterSandbox interface {
 	Join(*clusterPlan)
 	// Silent are the machines that nothing comes from. `up` is false while there are no links.
 	Silent() (numbers []int, up bool)
+	// Carried is what went over the links that there are now, by the other machine's number.
+	Carried() map[int]linkTotals
+	// Linked is done at each start, when the links are up and before the command runs. Its error is the start's.
+	Linked(func(context.Context, peerNetwork) error)
+}
+
+// linkTotals are the bytes that went over a link since the job's first start on this machine.
+type linkTotals struct{ In, Out uint64 }
+
+// linkSpeed is one link in a heartbeat: bytes per second since the last one. By the machine's number only, never by an
+// address.
+type linkSpeed struct {
+	Machine int     `json:"machine"`
+	InBps   float64 `json:"in_bps"`
+	OutBps  float64 `json:"out_bps"`
+}
+
+// speeds says how fast each link was since the last call. A link that had no reading then is left out. t.mu is held.
+func (t *clusterTeam) speeds(now map[int]linkTotals, at time.Time) []linkSpeed {
+	seconds := at.Sub(t.carriedAt).Seconds()
+	// Two beats close together say little: the next one measures from the same reading. Links that are down drop it.
+	if len(t.carried) > 0 && len(now) > 0 && seconds < 1 {
+		return nil
+	}
+	var out []linkSpeed
+	for _, number := range slices.Sorted(maps.Keys(now)) {
+		was, known := t.carried[number]
+		if is := now[number]; known && seconds > 0 && is.In >= was.In && is.Out >= was.Out {
+			out = append(out, linkSpeed{number, float64(is.In-was.In) / seconds, float64(is.Out-was.Out) / seconds})
+		}
+	}
+	t.carried, t.carriedAt = now, at
+	return out
 }
 
 // errPeers: the links to these machines didn't come up.
@@ -171,16 +224,27 @@ type clusterTeam struct {
 	info        ClusterInfo
 	box         clusterSandbox
 	checkpoints *Syncer
+	copies      *copyStore // nil: this machine keeps none
+	restored    bool       // all that was stored is here, for machines that fetch nothing
 
 	mu      sync.Mutex
 	round   int   // the one that this machine joined
 	named   int   // the newest that Krater spoke of
 	over    bool  // no round follows
+	closed  bool  // and that is because the cluster is over
 	missing []int // whose links didn't come up when the command was to start
 	stop    func(why string)
+	joined  *joinAnswer // of this round
+	mbps    int         // of the slowest of this machine's networks with others
+	copy    *copyOrder
+	keep    []int64
+
+	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
+	carriedAt time.Time
 }
 
 var (
+	errPast       = errors.New("the machines of the cluster start again")
 	errOver       = errors.New("the cluster is over")
 	joinPause     = 3 * time.Second // variables for the tests
 	clusterRetry  = 5 * time.Second
@@ -193,15 +257,43 @@ func (t *clusterTeam) beat() map[string]any {
 		return nil
 	}
 	silent, up := t.box.Silent()
+	carried := map[int]linkTotals{}
+	if up {
+		carried = t.box.Carried()
+	}
+	at := time.Now() // here: the look at the checkpoints below can take a while
+	have := t.have(stepsSaid)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !up {
 		silent = t.missing
 	}
+	links := t.speeds(carried, at)
 	if t.round == 0 || (!up && len(silent) == 0) {
 		return nil
 	}
-	return map[string]any{"round": t.round, "silent": append([]int{}, silent...)}
+	if len(links) > 0 {
+		have["links"] = links
+	}
+	have["round"], have["silent"] = t.round, append([]int{}, silent...)
+	return have
+}
+
+const stepsSaid = 20 // the newest, in each heartbeat
+
+// have is which finished checkpoints are where, as far as this machine knows.
+func (t *clusterTeam) have(most int) map[string]any {
+	steps := finishedSteps(t.checkpoints.files(), t.checkpoints.Dir)
+	out := map[string]any{"steps": steps[max(len(steps)-most, 0):]}
+	if !t.info.Fetches {
+		return out
+	}
+	out["fetches"], out["keeps"] = !t.restored, t.copies != nil
+	out["stored"], out["copies"] = t.checkpoints.storedSteps(most), map[int]map[int64]int{}
+	if t.copies != nil {
+		out["copies"] = t.copies.held()
+	}
+	return out
 }
 
 // heard takes a heartbeat's answer. The command stops when its round is past.
@@ -211,7 +303,12 @@ func (t *clusterTeam) heard(reply *Reply) {
 	}
 	t.mu.Lock()
 	t.named = max(t.named, reply.Cluster.Round)
-	t.over = t.over || reply.Cluster.State == "over"
+	if reply.Cluster.State == "over" {
+		t.over, t.closed = true, true
+	}
+	if reply.Cluster.Round == t.round {
+		t.copy, t.keep = reply.Cluster.Copy, reply.Cluster.Keep
+	}
 	stop, why := t.stop, ""
 	switch {
 	case t.over:
@@ -239,15 +336,15 @@ func (t *clusterTeam) running(stop func(why string)) {
 	}
 }
 
-func (t *clusterTeam) end() {
+func (t *clusterTeam) end(closed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.over = true
+	t.over, t.closed = true, t.closed || closed
 }
 
 // leave is for when Krater wants the job stopped, or doesn't know this machine any more.
 func (t *clusterTeam) leave() {
-	t.end()
+	t.end(false)
 	t.mu.Lock()
 	stop := t.stop
 	t.mu.Unlock()
@@ -297,8 +394,9 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			return nil, errOver
 		}
 		var answer joinAnswer
-		err := t.api.post(ctx, "/cluster/join",
-			map[string]any{"public_key": public, "addresses": addresses, "steps": finishedSteps(t.checkpoints.files(), t.checkpoints.Dir)}, &answer)
+		body := t.have(stepsMost)
+		body["public_key"], body["addresses"] = public, addresses
+		err := t.api.post(ctx, "/cluster/join", body, &answer)
 		pause := joinPause
 		var denied *ErrDenied
 		switch {
@@ -313,7 +411,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			logf("can't ask Krater for the other machines: %v", err)
 			pause = clusterErrors
 		case answer.State == "over":
-			t.end()
+			t.end(true)
 			return nil, errOver
 		case answer.State == "ready":
 			plan := &clusterPlan{Number: t.info.Number, Machines: t.info.Machines, Private: private, Peers: answer.Peers}
@@ -322,9 +420,18 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			}
 			t.mu.Lock()
 			t.round, t.named = answer.Round, max(t.named, answer.Round)
+			t.joined, t.copy, t.keep = &answer, nil, nil
+			t.mbps = slowest(addresses)
 			t.mu.Unlock()
 			t.box.Join(plan)
 			return &answer, nil
+		case answer.State == "restore" && !t.restored:
+			logf("getting this machine's checkpoints from storage: not all machines of the cluster can copy them")
+			if err := retry(ctx, checkpointRestoreWindow, func() error { return t.checkpoints.RestoreSteps(ctx, nil) }); err != nil {
+				return nil, err
+			}
+			t.restored = true
+			pause = 0
 		case answer.Ready != ready:
 			ready = answer.Ready
 			logf("machine %d of %d is ready; %d are", t.info.Number, t.info.Machines, ready)
@@ -371,6 +478,13 @@ func runRounds(ctx context.Context, team *clusterTeam, stops *stopWatch, env []s
 			if err == nil {
 				ran = true
 				break
+			}
+			if errors.Is(err, errPast) {
+				continue
+			}
+			if errors.Is(err, errNoCluster) {
+				why := strings.TrimPrefix(err.Error(), errUnsafe.Error()+": ") // the sandbox had no part in it
+				return SetupFailed, fmt.Errorf("%w: %s", errNoCluster, strings.TrimPrefix(why, errNoCluster.Error()+": "))
 			}
 			if !errors.As(err, &away) && !(errors.Is(err, errNoRelay) && joined.Restarts > 0) {
 				return code, err
@@ -429,7 +543,7 @@ func (t *clusterTeam) ended(ctx context.Context, code int) (again bool, err erro
 		case err != nil:
 			logf("can't tell Krater that the command ended: %v", err)
 		case answer.State == "over":
-			t.end()
+			t.end(true)
 			return false, nil
 		case answer.State == "again":
 			return true, nil
@@ -520,6 +634,9 @@ func finishedSteps(files tree, dir string) []int64 {
 func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
 	given := func(n int64) bool { return joined.ResumeStep == nil || n > *joined.ResumeStep }
 	s := t.checkpoints
+	if t.copies != nil {
+		t.copies.Rewind(joined.ResumeStep)
+	}
 	for name, n := range doneFiles(s.files(), s.Dir) {
 		if !given(n) {
 			continue

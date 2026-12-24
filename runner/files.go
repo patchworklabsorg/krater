@@ -48,6 +48,12 @@ type Syncer struct {
 	// Steps: this is a cluster's machine, whose checkpoints are folders step-<n>. One that the job deleted here, when a
 	// later one is stored, goes from storage too: with a folder for each step nothing is ever written over.
 	Steps bool
+	// Later: Restore only learns which step folders are stored. One of the cluster's machines may have a newer step, and
+	// what this machine needs it gets when all of them know that (RestoreSteps).
+	Later bool
+	// The steps whose DONE is in storage.
+	whole   map[int64]bool
+	wholeMu sync.Mutex
 	// Held while files DONE go up (clusterTeam.rewind).
 	dones sync.Mutex
 	// One push at a time: the timed sync and a save Krater asks for can overlap.
@@ -85,7 +91,96 @@ func (s *Syncer) Restore(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if s.Steps {
+		files = s.learn(files)
+	}
 	return s.restoreFiles(ctx, files, false)
+}
+
+// notHere is the time in the stamp of a stored file that this machine doesn't have.
+const notHere = -1
+
+// learn notes which steps are stored. With Later it returns the files that aren't of a step.
+func (s *Syncer) learn(files []RemoteFile) []RemoteFile {
+	var others []RemoteFile
+	for _, f := range files {
+		n, file, ok := stepOf(f.Name)
+		if ok && file == stepDone {
+			s.storedStep(n, true)
+		}
+		if !ok || !s.Later {
+			others = append(others, f)
+		} else if _, known := s.uploaded[f.Name]; !known {
+			s.uploaded[f.Name] = fileStamp{f.Size, notHere}
+		}
+	}
+	return others
+}
+
+func (s *Syncer) storedStep(n int64, there bool) {
+	s.wholeMu.Lock()
+	defer s.wholeMu.Unlock()
+	if s.whole == nil {
+		s.whole = map[int64]bool{}
+	}
+	if there {
+		s.whole[n] = true
+	} else {
+		delete(s.whole, n)
+	}
+}
+
+// storedSteps are the newest finished steps in storage.
+func (s *Syncer) storedSteps(most int) []int64 {
+	s.wholeMu.Lock()
+	defer s.wholeMu.Unlock()
+	return sortedSteps(s.whole, most)
+}
+
+// RestoreSteps downloads one step from storage, or with nil all that are there. Each one's DONE comes last.
+func (s *Syncer) RestoreSteps(ctx context.Context, only *int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files, err := s.API.List(ctx, s.Area)
+	if err != nil {
+		return err
+	}
+	var rest, dones []RemoteFile
+	for _, f := range files {
+		n, file, ok := stepOf(f.Name)
+		switch {
+		case !ok || (only != nil && n != *only):
+		case file == stepDone:
+			dones = append(dones, f)
+		default:
+			rest = append(rest, f)
+		}
+	}
+	if only != nil && len(dones) == 0 {
+		return fmt.Errorf("step %d isn't in storage any more", *only)
+	}
+	for _, part := range [][]RemoteFile{rest, dones} {
+		if _, err := s.restoreFiles(ctx, part, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adopt is for a step that came from a machine: what storage has of it already needn't go up again. s.mu is held.
+func (s *Syncer) adopt(step int64) {
+	for name, stamp := range s.uploaded {
+		if n, _, ok := stepOf(name); !ok || n != step || stamp.modTime != notHere {
+			continue
+		}
+		local, err := s.localPath(name)
+		if err != nil {
+			continue
+		}
+		if info, err := s.files().Stat(local); err == nil && info.Size() == stamp.size {
+			s.uploaded[name] = stampOf(info)
+		}
+	}
 }
 
 // restoreFiles downloads each listed file that isn't here at the same size; with `onlyMissing`, only those not
@@ -369,6 +464,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		errs = append(errs, sent...)
 		for i, name := range same {
 			if n, file, ok := stepOf(name); ok && file == stepDone && sent[i] == nil {
+				s.storedStep(n, true)
 				here[n] = true
 			}
 		}
@@ -458,6 +554,11 @@ func (s *Syncer) deleteStored(ctx context.Context, names []string) error {
 		return strings.Compare(a, b)
 	})
 	for batch := range slices.Chunk(names, deleteBatch) {
+		for _, name := range batch { // before the call: it can work without an answer
+			if n, file, ok := stepOf(name); ok && file == stepDone {
+				s.storedStep(n, false)
+			}
+		}
 		if err := s.API.Delete(ctx, s.Area, batch); err != nil {
 			return err
 		}

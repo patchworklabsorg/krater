@@ -40,6 +40,65 @@ class Runner:
         self.info = runner_api.start(fleet.session, self._instance(), now=fleet.now, settings=get_settings())
         self.number = self.info.cluster["number"] if self.info.cluster else None
         self.saved = False
+        self.steps: dict[int, int] = {}  # in its job's folder: step -> the round in which it was saved
+        self.cluster = machine.cluster_of(token) if fleet.copying else None
+
+    def _have(self) -> dict:
+        """What a runner that copies says (`clusterTeam.have` in Go). Without `fleet.copying` it is one from before."""
+        if not self.fleet.copying:
+            return {"steps": self.machine.steps}
+        copies = {
+            str(n): {str(step): round_ for step, (round_, _) in steps.items()} for n, steps in self._copies().items()
+        }
+        stored = sorted(self.fleet.stored.get(self.number, {}))
+        return {"steps": sorted(self.steps), "stored": stored, "copies": copies, "fetches": True, "keeps": True}
+
+    def _copies(self) -> dict[int, dict[int, tuple[int, int]]]:
+        """The cluster's folder on its machine: number -> step -> (the round of the copy, of the save)."""
+        return self.machine.copies.setdefault(self.cluster, {})
+
+    def save(self, step: int) -> None:
+        self.steps[step] = self.round
+
+    def keep_own(self) -> None:
+        for step in sorted(self.steps)[-3:]:
+            self._copies().setdefault(self.number, {})[step] = (self.round, self.steps[step])
+
+    def _copy(self, said: dict) -> None:
+        order, kept = said.get("copy"), said.get("keep") or []
+        if len(kept) == 2:
+            for steps in self._copies().values():
+                for step in [step for step in steps if step < min(kept)]:
+                    del steps[step]
+        if order and order["step"] in self.steps and self.hears(order["to"]):
+            other = self.fleet.runner(order["to"])
+            other._copies().setdefault(self.number, {})[order["step"]] = (self.round, self.steps[order["step"]])
+
+    def _fetch(self) -> bool:
+        """Get the round's step, when this machine lacks it."""
+        at = self.ready["resume_step"]
+        gone = lambda step: at is None or step > at  # noqa: E731
+        self.steps = {step: saved for step, saved in self.steps.items() if not gone(step)}
+        stored = self.fleet.stored.get(self.number, {})
+        for steps in (stored, *self._copies().values()):
+            for step in [step for step in steps if gone(step)]:
+                del steps[step]
+        for each in self.ready["fetch"]:
+            if each["machine"] != self.number:
+                continue
+            step, source = each["step"], each["from"]
+            if source == 0:
+                self.steps[step] = stored[step]
+            elif source == self.number:
+                self.steps[step] = self._copies()[self.number].pop(step)[1]
+            elif source in self.fleet.broken:
+                said = {"round": self.round, "step": step, "from": source}
+                clusters.fetch_failed(self.fleet.session, self._instance(), said, now=self.fleet.now)
+                return False
+            else:
+                self.steps[step] = self.fleet.runner(source)._copies()[self.number][step][1]
+        assert at is None or at in self.steps
+        return True
 
     def _instance(self) -> ComputeInstance:
         return runner_api.authenticate(self.fleet.session, self.token)
@@ -51,6 +110,8 @@ class Runner:
             self._step()
         except NotAllowed:  # the machine isn't Krater's any more
             self.running, self.exited = False, True
+            if self.fleet.copying and self.number is not None:
+                self.keep_own()
 
     def _step(self) -> None:
         session, now = self.fleet.session, self.fleet.now
@@ -58,13 +119,19 @@ class Runner:
         if self.running:
             silent = [peer["number"] for peer in self.ready["peers"] if not self.hears(peer["number"])]
             beat["cluster"] = {"round": self.round, "silent": sorted(silent)}
+            if self.fleet.copying:
+                beat["cluster"].update(self._have())
         reply = runner_api.heartbeat(session, self._instance(), beat, now=now)
         if reply.sync:
             runner_api.synced(session, self._instance(), now=now)
             self.saved = True
         if reply.stop:
             self.running, self.exited = False, True
+            if self.fleet.copying and self.number is not None:
+                self.keep_own()
             return
+        if self.running and self.fleet.copying and reply.cluster["round"] == self.round:
+            self._copy(reply.cluster)
         if self.number is None:
             return
         if reply.cluster["state"] == "over":
@@ -86,14 +153,15 @@ class Runner:
             answer = clusters.join(
                 session,
                 self._instance(),
-                {"public_key": self.key, "addresses": self.machine.addresses, "steps": self.machine.steps},
+                {"public_key": self.key, "addresses": self.machine.addresses, **self._have()},
                 now=now,
             )
             if answer["state"] == "over":
                 return self._leave(0)
             self.round = answer["round"]
             if answer["state"] == "ready":
-                self.ready, self.running = answer, True
+                self.ready = answer
+                self.running = self._fetch() if self.fleet.copying else True
 
     def hears(self, number: int) -> bool:
         return any(
@@ -121,7 +189,14 @@ class Machine:
         self.jobs: dict[str, str] = {}  # assignment id -> phase
         self.runners: dict[str, Runner] = {}
         self.steps: list[int] = []
+        self.copies: dict[str, dict[int, dict[int, tuple[int, int]]]] = {}  # cluster -> what its folder holds
+        self._clusters: dict[str, str] = {}
+        self.images: list[str] | None = None  # whole ones on its disk; None: an agent from before it says so
+        self.ahead: list[dict] = []  # what Krater's last answer wants it to download
         self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
+
+    def cluster_of(self, token: str) -> str | None:
+        return self._clusters.get(token)
 
 
 class Fleet:
@@ -130,6 +205,9 @@ class Fleet:
         self.machines = {f"m-{n:02}": Machine(f"m-{n:02}", n) for n in range(1, count + 1)}
         self.unheard: str | None = None  # the machine that no other machine hears, though Krater does
         self.passes = 0
+        self.copying = False  # the runners copy checkpoints
+        self.stored: dict[int, dict[int, int]] = {}  # in Krater's storage: number -> step -> the round of the save
+        self.broken: set[int] = set()  # nobody gets a copy from these numbers' machines
         for machine in self.machines.values():
             self._poll(machine)
 
@@ -142,16 +220,29 @@ class Fleet:
     def _poll(self, machine: Machine) -> None:
         reports = [{"id": key, "phase": phase, "detail": None} for key, phase in machine.jobs.items()]
         answer = poll(
-            self.session, self.sites, self.now, machine=machine.name, available=machine.available, jobs=reports
+            self.session,
+            self.sites,
+            self.now,
+            machine=machine.name,
+            available=machine.available,
+            jobs=reports,
+            clusters=list(machine.copies),
+            images=machine.images,
         )
+        machine.ahead = answer["prefetch"]
+        for cluster in answer["forget_clusters"]:
+            del machine.copies[cluster]
         for key, phase in list(machine.jobs.items()):
             if phase == "exited" or key in answer["stop"]:
                 machine.jobs.pop(key)
-                machine.runners.pop(key, None)
+                runner = machine.runners.pop(key, None)
+                if runner is not None and not runner.exited and self.copying:
+                    runner.keep_own()  # the agent stops it
         for job in answer["jobs"]:
             if job["id"] in machine.jobs or "env" not in job:
                 continue
             machine.jobs[job["id"]] = "running"
+            machine._clusters[job["env"]["KRATER_JOB_TOKEN"]] = job["cluster"]
             machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
 
     def schedule(self, *, only_clusters: bool = False) -> scheduler.PassResult:

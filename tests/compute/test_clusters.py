@@ -9,7 +9,8 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.compute import clusters
+from krater.compute import clusters, runner_api
+from krater.compute.sif import Sif
 from krater.db import get_session
 from krater.models import (
     AuditEvent,
@@ -353,6 +354,227 @@ def test_a_machine_of_a_cluster_deletes_its_own_steps_and_nothing_else(db_sessio
     assert len(left) == 5 and not any(str(instance.job_id) in key and "checkpoints/step-8" in key for key in left)
 
 
+# -- Copies of checkpoints ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def copying(db_session, member, project, fleet):
+    """A running cluster whose machines copy their checkpoints, on a site with spares."""
+
+    def make(machines: int, spares: int, **overrides):
+        site = fleet(machines + spares)
+        site.copying = True
+        cluster = _cluster(db_session, member, project, machines, **overrides)
+        site.run(3)
+        assert cluster.state is RUNNING
+        return site, cluster
+
+    return make
+
+
+def _save(site: Fleet, *steps: int, numbers=None) -> None:
+    for runner in site.runners():
+        if numbers is None or runner.number in numbers:
+            for step in steps:
+                runner.save(step)
+
+
+def _same_run(site: Fleet, step: int) -> bool:
+    return len({runner.steps[step] for runner in site.runners()}) == 1
+
+
+def test_a_lost_machines_part_comes_back_from_another_machine(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    _save(site, 100)
+    assert clusters.protection(db_session, cluster) == {"step": None, "newest": None}
+    site.run(1)
+    assert clusters.protection(db_session, cluster) == {"step": 100, "newest": 100}
+    _save(site, 200, numbers=(1, 3))  # it was lost while the machines saved
+    lost = site.runner(2).machine
+    lost.on = False
+    site.run(5)
+    assert cluster.state is RUNNING and cluster.resume_step == 100
+    assert site.runner(1).ready["fetch"] == [{"machine": 2, "step": 100, "from": 3}] and _same_run(site, 100)
+    # Until the copy that was on the lost machine is made again, another loss would cost more. That comes first.
+    site.run(1)
+    assert clusters.protection(db_session, cluster) == {"step": 100, "newest": 100}
+
+
+def test_a_machine_that_comes_back_with_an_old_runs_step_doesnt_mix_it_in(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    _save(site, 100)
+    site.run(1)
+    _save(site, 200)
+    site.run(1)
+    away = site.runner(2).machine  # it has everybody's copies of the first run's step 200
+    assert away.copies[str(cluster.id)][1][200] == (1, 1)
+    away.on = False
+    for number in (1, 3):  # the others' disks lose it, so all go on from 100
+        site.runner(number).steps.pop(200)
+        for steps in site.runner(number)._copies().values():
+            steps.pop(200, None)
+    site.run(5)
+    assert cluster.resume_step == 100 and cluster.round == 2
+    _save(site, 200)
+    away.jobs, away.runners, away.on = {}, {}, True
+    site.runner(3).machine.on = False
+    site.run(6)
+    assert cluster.state is RUNNING and _same_run(site, cluster.resume_step)
+
+
+def test_after_the_window_each_goes_on_from_its_own_disk(db_session, copying) -> None:
+    site, cluster = copying(3, 0, max_runtime_minutes=20 * 60)
+    where = {job.cluster_number: site.where(job) for job in cluster.members}
+    site.now = NOW.replace(hour=13, minute=20)
+    site.run(1)
+    _save(site, 100)
+    site.run(40)
+    assert cluster.state is QUEUED and not site.runners()
+    site.now = NOW + timedelta(days=1)
+    for machine in site.machines.values():
+        site._poll(machine)
+    site.run(5)
+    assert cluster.state is RUNNING and cluster.resume_step == 100
+    assert {job.cluster_number: site.where(job) for job in cluster.members} == where
+    assert all(each["machine"] == each["from"] for each in cluster.fetch) and len(cluster.fetch) == 3
+
+
+def test_a_free_machine_with_the_copies_comes_before_others(db_session, copying) -> None:
+    site, cluster = copying(2, 2)
+    spare = max(set(site.machines) - {site.where(job) for job in cluster.members})
+    site.machines[spare].copies[str(cluster.id)] = {}
+    site.run(1)
+    site.runner(2).machine.on = False
+    site.run(4)
+    assert cluster.state is RUNNING and site.where(cluster.members[1]) == spare
+
+
+def test_a_copy_that_cant_be_had_isnt_tried_for_ever(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    _save(site, 100)
+    site.stored = {n: {100: 1} for n in (1, 2, 3)}
+    site.run(1)
+    _save(site, 200)
+    site.run(1)
+    site.broken = {1, 2, 3}
+    site.runner(2).machine.on = False
+    site.run(8)
+    assert _kinds(db_session, cluster).count("cluster_copy_failed") == 3
+    assert cluster.state is RUNNING and cluster.resume_step == 100
+    assert site.runner(1).ready["fetch"] == [{"machine": 2, "step": 100, "from": 0}]
+    assert cluster.failed_copies == []
+
+
+def test_a_cluster_ends_rather_than_begin_from_nothing(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    _save(site, 100)
+    site.run(1)
+    site.broken = {1, 2, 3}
+    site.runner(2).machine.on = False
+    site.run(8)
+    assert cluster.state is ComputeClusterState.FAILED and "checkpoint of step 100" in cluster.state_reason
+
+
+def test_the_copies_go_when_the_cluster_is_over(db_session, copying) -> None:
+    site, cluster = copying(2, 0)
+    _save(site, 100)
+    site.run(1)
+    assert all(str(cluster.id) in machine.copies for machine in site.machines.values())
+    assert {row.clusters[0] for row in db_session.scalars(sa.select(PartnerMachine))} == {str(cluster.id)}
+    for runner in site.runners():
+        runner.end(0)
+    site.run(2)
+    assert cluster.state is ComputeClusterState.SUCCEEDED
+    assert not any(machine.copies for machine in site.machines.values())
+    assert clusters.protection(db_session, cluster) is None
+
+
+def test_a_new_runner_beside_old_ones_gets_all_from_storage_first(db_session, member, project, fleet) -> None:
+    """A deploy while the cluster runs: the machine that comes in has a runner that copies, the others' can't."""
+    site, cluster = _running(db_session, member, project, fleet, 2, 1)
+    site.runner(1).machine.steps = [100]
+    site.runner(2).machine.on = False
+    new = next(m for m in site.machines.values() if not m.jobs)
+    site.run(1)
+    row = site.runner(1)._instance()
+    other = next(i for i in cluster.members[1].instances)
+    body = {"public_key": new_key(), "addresses": new.addresses, "steps": [], "stored": [100], "fetches": True}
+    assert clusters.join(db_session, other, body, now=site.now)["state"] == "restore"
+    answer = clusters.join(db_session, other, {**body, "steps": [100], "fetches": False}, now=site.now)
+    assert answer["state"] in ("wait", "ready") and db_session.get(ComputeClusterLink, row.id).fetches is False
+
+
+# -- The image in advance ----------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def image(monkeypatch) -> Sif:
+    found = Sif(key="images/x.sif", sha256="ab" * 32, bytes=5 << 30)
+    monkeypatch.setattr("krater.compute.sif.for_job", lambda job: found)
+    return found
+
+
+def test_the_next_machines_get_a_running_clusters_image(db_session, member, project, fleet, image) -> None:
+    site = fleet(5)
+    for machine in site.machines.values():
+        machine.images = []
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(5)
+    theirs = {site.where(job) for job in cluster.members}
+    offered = {name: machine.ahead for name, machine in site.machines.items() if machine.ahead}
+    assert len(offered) == 2 and not offered.keys() & theirs
+    assert cluster.spares == [f"PTN-4821/{name}" for name in sorted(offered)]
+    [link] = next(iter(offered.values()))
+    assert (link["sha256"], link["bytes"]) == (image.sha256, image.bytes) and image.key in link["url"]
+    # One has it now: no more links for it, and it comes before the other when a machine is lost.
+    has = max(offered)
+    site.machines[has].images = [image.sha256]
+    site.run(2)
+    assert site.machines[has].ahead == [] and has in cluster.spares[0]
+    site.runner(2).machine.on = False
+    site.run(5)
+    assert cluster.state is RUNNING and site.where(cluster.members[1]) == has
+
+
+def test_an_image_goes_to_no_machine_without_a_reason(db_session, member, project, fleet, image) -> None:
+    site = fleet(4)
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(4)
+    spare = next(m for m in site.machines.values() if not m.jobs)
+    assert len(cluster.spares) == 2 and spare.ahead == []  # its agent is from before images in advance
+    spare.images, spare.available = [], False
+    site._poll(spare)
+    assert spare.ahead == []  # the partner uses it
+    spare.available = True
+    site.run(2)
+    assert spare.ahead
+    for runner in site.runners():
+        runner.end(0)
+    site.run(3)
+    assert cluster.is_final and spare.ahead == []
+
+
+def test_a_machine_that_would_have_to_make_room_gets_the_image_too(
+    db_session, admin, member, project, fleet, image
+) -> None:
+    """The one that a lost machine's place would go to is known before, also when a small job runs there."""
+    site = fleet(3)
+    site.machines["m-03"].images = []
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(3)
+    _job(db_session, member, project, now=site.now)
+    site.run(3)
+    assert site.machines["m-03"].jobs and cluster.spares == ["PTN-4821/m-03"] and site.machines["m-03"].ahead
+
+
+@pytest.mark.parametrize(
+    "copies",
+    [None, [], {"x": {}}, {"99": {"1": 1}}, {"1": {"a": 1}}, {"1": {"1": "2"}}, {"1": {"1": 0}}, {"\u0661": {"1": 1}}],
+)
+def test_what_isnt_a_copy_is_left_out(copies) -> None:
+    assert clusters._copies(copies, 3) == {}
+
+
 # -- The window, a stop of all compute ------------------------------------------------------------------------------
 
 
@@ -536,6 +758,23 @@ def test_the_runner_joins_over_http(db_session, member, project, fleet) -> None:
     assert beat.json()["cluster"] == {"round": cluster.round, "state": "going"}
 
 
+def test_a_runner_says_over_http_that_a_copy_cant_be_had(db_session, copying) -> None:
+    site, cluster = copying(2, 1)
+    _save(site, 100)
+    site.run(1)
+    site.runner(2).machine.on = False
+    site.run(4)
+    assert cluster.round == 2 and cluster.fetch == [{"machine": 2, "step": 100, "from": 1}]
+    said = {"round": 2, "step": 100, "from": 1}
+    assert _http(db_session, "/cluster/fetch-failed", None, said).status_code == 403
+    # Another machine's fetch, and one of a round that is past, change nothing.
+    for number, body in ((1, said), (2, {**said, "round": 1}), (2, {**said, "from": 0})):
+        answer = _http(db_session, "/cluster/fetch-failed", site.runner(number).token, body)
+        assert answer.json() == {"state": "again", "round": 2}
+    answer = _http(db_session, "/cluster/fetch-failed", site.runner(2).token, said)
+    assert answer.json() == {"state": "again", "round": 3} and cluster.failed_copies == [[2, 1]]
+
+
 def test_a_single_job_has_no_others_to_join(db_session, member, project, fleet) -> None:
     site = fleet(1)
     _job(db_session, member, project)
@@ -588,3 +827,71 @@ def test_a_final_run_is_all_of_its_machines(db_session, member, project, fleet) 
     second.state = ComputeJobState.SUCCEEDED
     result_archive.mark_final(db_session, member, job=first, now=NOW)
     assert first.final_run_at == second.final_run_at == NOW
+
+
+# -- Link speeds ---------------------------------------------------------------------------------------------------
+
+
+def _beat(db_session, site: Fleet, number: int, **said) -> ComputeClusterLink:
+    runner = site.runner(number)
+    payload = {"cluster": {"round": runner.round, "silent": [], **said}}
+    runner_api.heartbeat(db_session, runner._instance(), payload, now=site.now)
+    link = db_session.get(ComputeClusterLink, runner._instance().id)
+    db_session.refresh(link)
+    return link
+
+
+def test_a_runner_says_how_fast_its_links_are(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    links = [
+        {"machine": 2, "in_bps": 4.0, "out_bps": 2.0, "address": "10.9.0.2"},
+        {"machine": 3, "in_bps": float("nan"), "out_bps": 1.0},
+        # Itself, no machine of this cluster, twice, or nonsense.
+        {"machine": 1, "in_bps": 1.0},
+        {"machine": 4, "in_bps": 1.0},
+        {"machine": 0, "in_bps": 1.0},
+    ]
+    link = _beat(db_session, site, 1, links=links)
+
+    assert link.speeds == [{"machine": 2, "in_bps": 4.0, "out_bps": 2.0}, {"machine": 3, "out_bps": 1.0}]
+    found = clusters.link_speeds(db_session, cluster, now=site.now)
+    assert found.machines == {1: (4.0, 3.0)} and found.slowest == (1, 3, 1.0)
+    # Old ones aren't shown, and a heartbeat without any has none.
+    assert clusters.link_speeds(db_session, cluster, now=site.now + timedelta(minutes=2)) is None
+    assert _beat(db_session, site, 1).speeds is None
+
+
+@pytest.mark.parametrize(
+    "links",
+    [None, "fast", {}, [1], [{"machine": "2", "in_bps": 1}], [{"machine": True, "in_bps": 1}], [{"machine": 2}]],
+)
+def test_speeds_that_make_no_sense_are_dropped(db_session, member, project, fleet, links) -> None:
+    site = fleet(3)
+    _cluster(db_session, member, project, 3)
+    site.run(3)
+    _beat(db_session, site, 1, links=[{"machine": 2, "in_bps": 1.0}])
+
+    assert _beat(db_session, site, 1, links=links).speeds is None
+
+
+def test_speeds_are_gone_when_a_round_ends(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    speeds = [{"machine": 2, "in_bps": 1.0, "out_bps": 1.0}]
+    first = _beat(db_session, site, 1, links=speeds)
+    clusters._next_round(db_session, cluster, "Again.", now=site.now)
+    assert clusters.link_speeds(db_session, cluster, now=site.now) is None
+    # Its next heartbeat, still of the old round, clears what is stored.
+    assert _beat(db_session, site, 1, links=speeds).speeds is None
+    db_session.refresh(first)
+
+    site.run(2)
+    assert cluster.state is RUNNING
+    second = _beat(db_session, site, 1, links=speeds)
+    assert second.speeds == speeds
+    clusters.end(db_session, cluster, ComputeClusterState.FAILED, "Over.", now=site.now)
+    assert clusters.link_speeds(db_session, cluster, now=site.now) is None
+    assert _beat(db_session, site, 1, links=speeds).speeds is None and second.speeds is None

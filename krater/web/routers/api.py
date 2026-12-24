@@ -206,6 +206,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
             data["cluster"] = {
                 "number": job.cluster_number,
                 "restarts": job.cluster.restarts,
+                "resume_step": job.cluster.resume_step,
                 "members": [
                     {
                         "number": row.cluster_number,

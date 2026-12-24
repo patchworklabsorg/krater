@@ -612,9 +612,15 @@ served publicly.
 - **Cluster jobs** (decided Dec 23, 2026; [compute/clusters.md](compute/clusters.md)). On partner compute, one job can run
   on several machines that start together and reach each other over encrypted links. Admins set the most machines of one
   job; until then there are none. Each machine costs the price of a machine. A lost machine is replaced, and the command
-  starts again everywhere from the newest checkpoint that all machines have. Machines that finish are kept free for the
+  starts again everywhere from the newest checkpoint that every machine has or can get. Machines keep copies of each
+  other's checkpoints; when one can't be had and the only choice left is to start from nothing, the job ends as failed
+  instead. Machines that finish are kept free for the
   cluster next in line. Krater may stop smaller jobs to replace a lost machine, and only if an admin allows it to start a
   cluster; never a job with a higher priority. Machines' addresses go only to the same cluster's runners.
+- **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
+  disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
+  the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how
+  fast data goes over its machines' links; members don't. No page shows an address. Nothing is billed or stopped on these figures.
 - **Who pays** (added Nov 26, 2026). Each provider is funded by `cash` (Vast), `credits` (a cloud's credits) or is
   `free` (nothing billed). Cash and credits spend both count against the budget: the ceiling, the warnings and the
   stop read the total. Quilt hears only the cash part. A free provider's machines accrue nothing and hold no budget, so

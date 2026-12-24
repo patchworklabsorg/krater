@@ -22,6 +22,7 @@ from krater.compute import (
     egress_guard,
     image_cleanup,
     image_scan,
+    machine_use,
     sif_upload,
 )
 from krater.compute import image_copy as compute_image_copy
@@ -725,11 +726,14 @@ def sif_uploads(timestamp: int) -> None:
 @app.task(name="compute_metrics_cleanup")
 def compute_metrics_cleanup(timestamp: int) -> None:
     """Daily: delete the machines' resource use older than `compute_metrics_retention_days`
-    (`krater.compute.metrics`). Runs with compute off too, so rows from when it was on still go."""
+    (`krater.compute.metrics`, and partner machines' own, `krater.compute.machine_use`). Runs with compute off too, so
+    rows from when it was on still go."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
     session = get_sessionmaker()()
     try:
-        deleted = compute_metrics.delete_old(session, now=now, days=get_settings().compute_metrics_retention_days)
+        days = get_settings().compute_metrics_retention_days
+        deleted = compute_metrics.delete_old(session, now=now, days=days)
+        deleted += machine_use.delete_old(session, now=now, days=days)
         session.commit()
         if deleted:
             logger.info("krater compute_metrics_cleanup: deleted %d old rows", deleted)
