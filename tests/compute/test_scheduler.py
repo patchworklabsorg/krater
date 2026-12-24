@@ -2075,6 +2075,22 @@ def test_limits_refuse_a_cap_under_what_it_cost_and_a_smoke_tests_runtime(
     assert "smoke test" in refused.value.errors["max_runtime_minutes"]
 
 
+def test_limits_refuse_a_runtime_that_is_already_over(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    before = job.max_runtime_minutes
+    row.run_seconds = 10 * 60 + 5
+    for minutes in (1, 10, 11):
+        with pytest.raises(ValidationFailed) as refused:
+            compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=minutes)
+        assert "already run 11 minutes" in refused.value.errors["max_runtime_minutes"]
+    assert job.max_runtime_minutes == before
+    assert compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=12)
+
+    # A stopped box starts a new run when it is resumed, so what it ran before doesn't count.
+    row.state = ComputeInstanceState.STOPPED
+    assert compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=5)
+
+
 def test_a_box_at_its_spend_cap_is_not_resumed_until_the_cap_is_raised() -> None:
     from types import SimpleNamespace
 

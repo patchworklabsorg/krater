@@ -413,9 +413,7 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--project", help="the project the sweep is in")
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
-    limits.add_argument(
-        "--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes (at most 7d)"
-    )
+    limits.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
     limits.add_argument(
         "--max-spend", metavar="DOLLARS", help="stop it once it has cost this much; `none` removes the cap"
     )

@@ -108,6 +108,20 @@ def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_sessio
     assert all(job.num_gpus == 2 for job in cluster.members)
 
 
+def test_a_runtime_that_one_machine_already_had_is_refused(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(3)
+    for job, ran in zip(cluster.members, (60, 30 * 60), strict=True):
+        next(row for row in job.instances if row.is_live).run_seconds = ran
+
+    with pytest.raises(ValidationFailed) as refused:
+        compute_jobs.change_limits(db_session, member, job=cluster.members[0], now=site.now, max_runtime_minutes=20)
+    assert "already run 30 minutes" in refused.value.errors["max_runtime_minutes"]
+    compute_jobs.change_limits(db_session, member, job=cluster.members[0], now=site.now, max_runtime_minutes=31)
+    assert [job.max_runtime_minutes for job in cluster.members] == [31, 31]
+
+
 def test_renting_names_all_the_gpus_a_machine_gives_and_not_those_asked_for(db_session, member, project, fleet) -> None:
     site = fleet(2)
     cluster = _job(db_session, member, project, machines=2, num_gpus=1).cluster
