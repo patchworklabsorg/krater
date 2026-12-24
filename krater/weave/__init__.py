@@ -11,20 +11,23 @@ from functools import lru_cache
 
 from krater.config import get_settings
 from krater.weave.client import WeaveClient
-from krater.weave.errors import WeaveAuthError, WeaveError, WeaveUnavailableError
+from krater.weave.errors import WeaveAuthError, WeaveError, WeaveReportRefused, WeaveUnavailableError
 from krater.weave.live import LiveWeaveClient
 from krater.weave.roles import RoleMapping
 from krater.weave.stub import StubWeaveClient
-from krater.weave.types import WeaveIdentity, WeaveUser
+from krater.weave.types import ReportEmail, ReportReceipt, WeaveIdentity, WeaveUser
 
 __all__ = [
     "LiveWeaveClient",
+    "ReportEmail",
+    "ReportReceipt",
     "RoleMapping",
     "StubWeaveClient",
     "WeaveAuthError",
     "WeaveClient",
     "WeaveError",
     "WeaveIdentity",
+    "WeaveReportRefused",
     "WeaveUnavailableError",
     "WeaveUser",
     "get_weave_client",

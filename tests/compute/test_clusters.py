@@ -4,6 +4,7 @@ machine is replaced while the others keep theirs, a crash ends them, and other j
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 import sqlalchemy as sa
@@ -27,13 +28,14 @@ from krater.models import (
 )
 from krater.partner import agent
 from krater.providers.types import OfferQuery
-from krater.services import compute_jobs, queue_priority
+from krater.services import compute_jobs, partner_reports, queue_priority
 from krater.services.errors import InvalidState, ValidationFailed
+from krater.services.report_blocks import Month
 from krater.web.app import create_app
 from tests.compute.fleet import Fleet, new_key
 from tests.compute.test_partner_provider import partner as partner_fixture
 from tests.compute.test_scheduler import _submit
-from tests.partner.support import STORE, TOKEN, poll_body
+from tests.partner.support import CODE, STORE, TOKEN, poll_body
 
 partner = partner_fixture
 
@@ -103,6 +105,18 @@ def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_sessio
     assert ready["peers"][0]["remote"] == site.runner(1).machine.addresses[0]["address"]
     assert ready["peers"][0]["local"] == site.runner(2).machine.addresses[0]["address"]
     assert all(job.num_gpus == 2 for job in cluster.members)
+
+
+def test_the_sites_monthly_report_has_one_job_and_every_machines_hours(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 0)
+    site.run(12)
+
+    [(used_by, use)] = partner_reports.lent(db_session, CODE, Month.of(NOW)).by_project
+
+    seconds = [job.instances[0].run_seconds for job in cluster.members]
+    assert len(seconds) == 3 and all(seconds)
+    assert used_by is project and use.jobs == 1
+    assert use.gpu_hours == Decimal(sum(seconds) * 2) / 3600 and set(use.gpus) == {"RTX 3090"}
 
 
 def test_it_waits_until_all_are_free_and_has_none_before(db_session, member, project, fleet) -> None:

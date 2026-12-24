@@ -40,6 +40,7 @@ everyone Weave lets use the Krater app is a Ganymede member. An admin must add `
 | Claims `slack_id`, `slack_member` (scope `slack`) | Mapping Slack clicks to users, and the Slack membership gate |
 | The client_credentials grant, scope `directory` | Krater's own token for the directory API |
 | The client_credentials grant, scopes `quilt` and `stash` | Krater's own tokens for Quilt's patch API and Stash's archive API |
+| The client_credentials grant, scope `reports`, and `POST /api/v1/monthly_reports` | Having Weave email the monthly reports Krater writes (see "Monthly reports") |
 | `GET /api/v1/directory/users/{sub}` | The fresh role check before every action, the verification check before a project's compute starts, the demographics gate before every grant application, and names and emails when a page needs them |
 | The page `/profile/demographics?return_to=<url>` | Where a member answers the demographics form. Weave sends them back to `return_to` after they save |
 | The page `/verification` | Where a member does ID verification. The project and new-job pages link to it |
@@ -54,8 +55,10 @@ Weave is the one place that stores member data (patchworklabsorg/internal-docs, 
 Krater keeps only each member's Patchwork ID (`users.weave_sub`), plus Weave's `slack_id` and roles for routing Slack
 clicks and for navigation. It stores no names, emails or other personal details:
 
-- **The one exception** is the gallery's projects from before Krater (`past_projects.credit_names`): the public names
+- **One exception** is the gallery's projects from before Krater (`past_projects.credit_names`): the public names
   of people who built one and have no Patchwork account, so Weave holds nothing about them. Each agreed to it.
+- **The other** is the addresses of people at groups that lend compute (`partner_contacts`). They have no Patchwork
+  account; an admin adds and removes them, and the audit log leaves the address out.
 - **Names and emails** are read from the directory when Krater needs them (`krater.services.people`), through the
   directory client's short in-memory cache. A page that can't reach Weave shows the Patchwork ID instead of failing.
 - **Who did what** is recorded by Patchwork ID: audit events carry `actor_sub`, the worker's admin-override notice
@@ -77,7 +80,8 @@ content they wrote (proposals, reviews), which belongs to their projects.
    to the Krater app's scopes, or the directory API answers 403. Without `patches` in the app's scopes, Weave refuses
    Krater's sign-in request with `invalid_scope`, and the directory leaves out `patches`. Add `quilt` to send events to Quilt
    ([quilt-integration.md](quilt-integration.md)) and `stash` to archive submitted links in Stash
-   ([stash-integration.md](stash-integration.md)); each is a client_credentials scope of the same app.
+   ([stash-integration.md](stash-integration.md)); each is a client_credentials scope of the same app. A Weave
+   superadmin adds `reports` to send the monthly reports.
 4. A superadmin links the Krater app to the patch `ganymede` (the Patch field on the app). On that patch, a Weave superadmin creates the patch roles
    `krater:reviewer` and `krater:admin`. Until the follow-up in "Patch roles" ships, the app roles `reviewer` and
    `admin` on the Krater app page still count too.
@@ -217,6 +221,7 @@ class WeaveClient(Protocol):
     def exchange_code(self, *, code: str, code_verifier: str, redirect_uri: str, nonce: str) -> WeaveIdentity: ...
     def get_user(self, sub: str) -> WeaveUser | None: ...  # None on 404
     def list_users_with_role(self, role: str) -> list[WeaveUser]: ...  # role is a Krater name
+    def send_report(self, report: ReportEmail) -> ReportReceipt: ...  # a monthly report, for Weave to email
 ```
 
 `WeaveIdentity` (from the id_token) and `WeaveUser` (from the directory) carry `sub`, `name`, `email`,
@@ -350,6 +355,22 @@ a registered redirect URI origin of its OAuth app. The member then submits again
 so the page names the form but has no link.
 
 Only the submission is gated. Saving a draft is not. A completion asks for no budget, so it is not gated.
+
+### Monthly reports
+
+`WeaveClient.send_report` posts to `/api/v1/monthly_reports` with a token of the scope `reports`. Krater sends plain
+text in blocks (`krater.services.report_blocks`), never HTML, and Weave lays them out. The body has `kind`,
+`reference`, `subject`, `blocks`, and `sub` (the reader, or for `guardian` the member the report is about); a `partner`
+report has `to` and a `pdf` instead of `sub`.
+
+- `202` with `queued`, `sent` and `skipped`: Weave took it. `skipped` is `opted_out` or `no_recipients`.
+  For a `guardian` report the answer is always `0`, `0` and nothing skipped, so Krater can't tell whether a parent
+  asked for reports, or how many did. Krater marks it `sent`.
+- The same `reference` sends nothing twice, so Krater repeats a request whose answer it never got.
+- `422`: Weave won't send it as written. Krater marks it failed and an admin looks.
+- `503` with `reports_off`: Weave has no reply address yet (its `REPORTS_REPLY_TO`). Like any other failure, the
+  report waits and is tried again.
+- Links may lead only to the origins of the Krater app's redirect URIs in Weave.
 
 ### Disabling someone
 

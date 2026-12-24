@@ -15,6 +15,10 @@ class WeaveAuthError(WeaveError):
     verify (signature, issuer, audience, expiry or nonce)."""
 
 
+class WeaveReportRefused(WeaveError):
+    """Weave won't send a monthly report as Krater wrote it (422). Asking again won't help."""
+
+
 class WeaveUnavailableError(WeaveError):
     """Weave couldn't be reached, or answered with an error we can't attribute to the caller (a 5xx, a
     malformed response, a network timeout)."""
