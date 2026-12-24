@@ -1073,17 +1073,19 @@ reaches the others directly over an encrypted network:
 
 ```bash
 krater submit vision --name train-8 --image ghcr.io/you/train:v1 --machines 8 --gpu "RTX 3090" --max-runtime 10d \
-  --command 'cd /app && torchrun --nnodes $KRATER_NODE_COUNT --node-rank $KRATER_NODE_RANK \
-    --master-addr $KRATER_MASTER_ADDR --master-port $KRATER_MASTER_PORT --nproc-per-node gpu train.py'
+  --command 'cd /app && torchrun train.py'
 ```
 
-In PowerShell, write that command on one line, or keep it in a [job file](#keep-a-jobs-options-in-a-file).
+`torchrun` needs no options for this: Krater sets their defaults (`PET_NNODES`, `PET_NODE_RANK`, `PET_NPROC_PER_NODE`,
+`PET_MASTER_ADDR` and `PET_MASTER_PORT`), with one process for each GPU of every machine. An option that you give, or a
+variable that your job sets, comes first. If each machine should run a `torchrun` of its own that doesn't know the
+others, give it `--nnodes 1`.
 
 | Variable | Meaning |
 | --- | --- |
 | `KRATER_MACHINE` | This machine's number, from 1 |
 | `KRATER_NODE_COUNT`, `KRATER_NODE_RANK` | How many machines there are, and this one's number from 0 |
-| `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | Machine 1's address, and a port to use there |
+| `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | Machine 1's address, and a port to use there. Also as `MASTER_ADDR` and `MASTER_PORT` |
 | `KRATER_RESUME_STEP` | The newest step of which every machine has, or can get, its finished checkpoint. Not set when there is none |
 
 The machines are also called `machine-1`, `machine-2` and so on. PyTorch, NCCL and Gloo use the right network by

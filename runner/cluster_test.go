@@ -350,7 +350,9 @@ func TestTheMachinesOfAClusterStartTogetherAndEndTogether(t *testing.T) {
 	}
 	env := string(one.f.object("checkpoints/env"))
 	for _, want := range []string{"KRATER_MACHINE=1", "KRATER_NODE_COUNT=2", "KRATER_NODE_RANK=0", "KRATER_MASTER_ADDR=198.19.0.1",
-		"KRATER_MASTER_PORT=29500", "GLOO_SOCKET_IFNAME=krater1", "NCCL_SOCKET_IFNAME=krater1", "KRATER_RESUMED=0"} {
+		"KRATER_MASTER_PORT=29500", "GLOO_SOCKET_IFNAME=krater1", "NCCL_SOCKET_IFNAME=krater1", "KRATER_RESUMED=0",
+		"PET_NNODES=2", "PET_NODE_RANK=0", "PET_NPROC_PER_NODE=auto", "PET_MASTER_ADDR=198.19.0.1", "PET_MASTER_PORT=29500",
+		"MASTER_ADDR=198.19.0.1", "MASTER_PORT=29500"} {
 		if !strings.Contains(env, want+"\n") {
 			t.Errorf("the command's environment lacks %s:\n%s", want, env)
 		}
@@ -363,6 +365,23 @@ func TestTheMachinesOfAClusterStartTogetherAndEndTogether(t *testing.T) {
 	}
 	if len(c.beats[1]) == 0 { // one second for a heartbeat may be too little for a command that ends at once
 		t.Log("no heartbeat with links")
+	}
+}
+
+func TestAJobsOwnVariablesComeBeforeTheClusters(t *testing.T) {
+	team := &clusterTeam{info: ClusterInfo{Number: 2, Machines: 3}}
+	env := team.env([]string{"PET_NNODES=1", "MASTER_PORT=1234", "GLOO_SOCKET_IFNAME=lo"}, &joinAnswer{})
+	for name, want := range map[string]string{"PET_NNODES": "1", "MASTER_PORT": "1234", "GLOO_SOCKET_IFNAME": "lo",
+		"PET_NODE_RANK": "1", "PET_MASTER_PORT": "29500"} {
+		var got []string
+		for _, entry := range env {
+			if value, ok := strings.CutPrefix(entry, name+"="); ok {
+				got = append(got, value)
+			}
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%s is %v, not %s", name, got, want)
+		}
 	}
 }
 
