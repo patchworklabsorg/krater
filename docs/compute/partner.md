@@ -559,15 +559,16 @@ jobs, a job that tries to become root, a pause, a crash, an update and a reboot.
 ## Usage
 
 `krater.services.partner_usage` reads partner compute's use from Krater's own rental records (`compute_instances` of
-the provider `partner`). GPU-hours are each rental's run time times the GPUs its job had. The notional value is what
-the rental accrued at its stored rate.
+the provider `partner`). GPU-hours are each rental's run time times the GPUs it had: for a cluster job, all the GPUs of
+each machine. The notional value is what the rental accrued at its stored rate.
 
 - **The project page** shows "Partner compute" with the project's GPU-hours and their notional value, once the
   project has used it. Members never see a site code: the machine id is on no page they can open.
 - **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, grouped by the partner it
   belongs to (its site code), with its GPUs, live jobs, token and last poll, and the use per calendar month (UTC), in
-  total and by site code. A rental counts in the month it started, all of it. A partner's GPU totals leave out machines
-  that aren't approved, which get no jobs. The price of a machine is at the top.
+  total and by site code. A rental that ran past a month's end counts in each month for the time it ran in it, and its
+  notional value is shared out in the same way. A partner's GPU totals leave out machines that aren't approved, which
+  get no jobs. The price of a machine is at the top.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

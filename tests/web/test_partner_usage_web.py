@@ -85,6 +85,18 @@ def test_use_by_month_is_split_by_site_code(db_session, used) -> None:
     assert list(november.by_site) == ["PTN-0093"] and november.total.notional_cents == 45
 
 
+def test_a_long_rental_is_shared_out_over_the_months_it_ran_in(db_session, login_as, project) -> None:
+    job = _job(db_session, project, login_as(MEMBER_SUB))
+    began = datetime(2026, 11, 30, 23, tzinfo=UTC)
+    _rental(db_session, job, machine="PTN-4821/m-1", at=began, hours=31 * 24 + 3, microusd=1_000_001)
+
+    january, december, november = partner_usage.by_month(db_session)
+
+    assert [str(p.total.gpu_hours) for p in (november, december, january)] == ["1.0", "744.0", "2.0"]
+    parts = [p.total.notional_microusd for p in (november, december, january)]
+    assert sum(parts) == 1_000_001 and parts[1] > 990_000  # to the micro-dollar, by the time in each
+
+
 def test_the_project_page_shows_partner_compute_without_a_site_code(client: TestClient, login_as, used) -> None:
     login_as(MEMBER_SUB)
 

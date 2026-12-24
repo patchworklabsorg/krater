@@ -821,7 +821,8 @@ on later waits for the next 1st.
 - **Members read theirs in Krater** at `/account/reports`, with the parents' version next to it when there is one.
 - **Partners** (`krater.services.partner_reports`): a group is a partner site, by its `PTN-` code, or the OSPool. Its
   report counts only its own machines' or grants' use, in hours and never in dollars, and says nothing of other
-  groups. The breakdown gives each ticked project's hours by GPU model at a site, and by GPU and CPU for the OSPool,
+  groups. A machine's use counts in the month it ran: a job that ran past the month's end has the rest of its hours in
+  the next report. The breakdown gives each ticked project's hours by GPU model at a site, and by GPU and CPU for the OSPool,
   whose accounting doesn't say which GPU a job used (the model on a grant only prices the hours, so the report never
   gives it). Projects not ticked are one line together, so the lines add up. A project is listed as completed when it
   was completed in the month and used the group's compute at any time; it links to its public gallery post and starts

@@ -3,9 +3,10 @@
 
 Read from Krater's own rental records (`compute_instances` of the provider `partner`): GPU-hours are the time each
 machine ran times the GPUs its job had, and the notional value is what the rental accrued at its notional rate
-(`gpu_microusd`, stored when it was rented). Members and the public see only "Partner compute"; admins also see each
-site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`), and on the admin page the name an admin
-gave the partner.
+(`gpu_microusd`, stored when it was rented). A rental that ran past a month's end counts in each month it ran in
+(`Rental.within`), here and in the partners' reports. Members and the public see only "Partner compute"; admins also
+see each site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`), and on the admin page the name
+an admin gave the partner.
 """
 
 from __future__ import annotations
@@ -89,31 +90,75 @@ def codes_for_job(job: ComputeJob) -> dict[uuid.UUID, str]:
     }
 
 
-def _rows(session: Session, *where):
-    return session.execute(
+#: When a rental began to run. The rare one that Krater never saw running has only its start.
+_BEGAN = sa.func.coalesce(ComputeInstance.running_since, ComputeInstance.created_at)
+
+
+@dataclass(frozen=True)
+class Rental:
+    """One partner machine that one job had. It ran in one piece from `began`: a partner's machine is never paused."""
+
+    project_id: uuid.UUID
+    #: The job as people count them: the same for all the machines of a cluster.
+    job: uuid.UUID
+    site: str
+    gpu_name: str
+    gpus: int
+    began: datetime
+    run_seconds: int
+    notional_microusd: int
+
+    def _until(self, at: datetime) -> tuple[int, int]:
+        """What it had run by `at`, in seconds, and what that was worth."""
+        ran = min(max(int((at - self.began).total_seconds()), 0), self.run_seconds)
+        if ran == self.run_seconds:
+            return ran, self.notional_microusd if at > self.began else 0
+        return ran, self.notional_microusd * ran // self.run_seconds
+
+    def within(self, start: datetime, end: datetime) -> tuple[int, Usage]:
+        """The seconds it ran from `start` to `end`, and that use. Over periods that follow each other these add up to
+        exactly the whole rental."""
+        (ran_before, worth_before), (ran, worth) = self._until(start), self._until(end)
+        seconds = ran - ran_before
+        return seconds, Usage(gpu_seconds=seconds * self.gpus, notional_microusd=worth - worth_before)
+
+    @property
+    def usage(self) -> Usage:
+        return Usage(gpu_seconds=self.run_seconds * self.gpus, notional_microusd=self.notional_microusd)
+
+
+def rentals(session: Session, *where, start: datetime | None = None, end: datetime | None = None) -> list[Rental]:
+    """The rentals that match `where`, and that ran after `start` and before `end` when given."""
+    if start is not None:
+        ran = sa.func.make_interval(0, 0, 0, 0, 0, 0, ComputeInstance.run_seconds)
+        where = (*where, _BEGAN + ran > start)
+    if end is not None:
+        where = (*where, end > _BEGAN)
+    # The GPUs it had, not the ones its job has now: a cluster gets whole machines, and the next may have more.
+    gpus = sa.func.coalesce(sa.func.jsonb_array_length(PartnerAssignment.gpu_indexes), ComputeJob.num_gpus)
+    rows = session.execute(
         sa.select(
-            ComputeInstance.created_at,
+            ComputeJob.project_id,
+            sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id),
             ComputeInstance.provider_machine_id,
+            ComputeInstance.gpu_name,
+            gpus,
+            _BEGAN,
             ComputeInstance.run_seconds,
             ComputeInstance.accrued_microusd,
-            ComputeJob.num_gpus,
         )
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .outerjoin(PartnerAssignment, PartnerAssignment.label == ComputeInstance.label)
         .where(ComputeInstance.provider == PROVIDER, *where)
+        .order_by(_BEGAN, ComputeInstance.id)
     )
-
-
-def _usage(run_seconds: int, accrued_microusd: int, num_gpus: int) -> Usage:
-    return Usage(gpu_seconds=(run_seconds or 0) * max(num_gpus or 0, 1), notional_microusd=accrued_microusd or 0)
+    return [Rental(project, job, site_code(machine), *rest) for project, job, machine, *rest in rows]
 
 
 def for_project(session: Session, project: Project | uuid.UUID) -> Usage:
     """Everything `project` used of partner compute."""
     project_id = project.id if isinstance(project, Project) else project
-    total = Usage()
-    for _, _, run_seconds, accrued, num_gpus in _rows(session, ComputeJob.project_id == project_id):
-        total += _usage(run_seconds, accrued, num_gpus)
-    return total
+    return sum((each.usage for each in rentals(session, ComputeJob.project_id == project_id)), Usage())
 
 
 @dataclass(frozen=True)
@@ -123,21 +168,25 @@ class Period:
     by_site: dict[str, Usage]
 
 
-def by_month(session: Session, *, since: datetime | None = None) -> list[Period]:
-    """Partner compute's use per calendar month (UTC), newest first, in total and by site code. A rental counts in the
-    month it started, all of it: at a site that is always open, one long rental can cross a month's end."""
-    where = [ComputeInstance.created_at >= since] if since is not None else []
+def by_month(session: Session) -> list[Period]:
+    """Partner compute's use per calendar month (UTC), newest first, in total and by site code. A rental that ran past
+    a month's end counts in each month it ran in."""
     months: dict[date, dict[str, Usage]] = defaultdict(lambda: defaultdict(Usage))
-    for created_at, machine_id, run_seconds, accrued, num_gpus in _rows(session, *where):
-        month = created_at.astimezone(UTC).date().replace(day=1)
-        months[month][site_code(machine_id)] += _usage(run_seconds, accrued, num_gpus)
+    for rental in rentals(session):
+        start = rental.began.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        last = rental.began + timedelta(seconds=rental.run_seconds)
+        while True:
+            end = (start + timedelta(days=32)).replace(day=1)
+            _, usage = rental.within(start, end)
+            if usage.used:
+                months[start.date()][rental.site] += usage
+            if end >= last:
+                break
+            start = end
     periods = []
     for month in sorted(months, reverse=True):
         sites = dict(sorted(months[month].items()))
-        total = Usage()
-        for usage in sites.values():
-            total += usage
-        periods.append(Period(month=month, total=total, by_site=sites))
+        periods.append(Period(month=month, total=sum(sites.values(), Usage()), by_site=sites))
     return periods
 
 
@@ -340,6 +389,7 @@ __all__ = [
     "MachineLine",
     "MachineUse",
     "Period",
+    "Rental",
     "SiteLine",
     "Usage",
     "by_month",
@@ -351,6 +401,7 @@ __all__ = [
     "gpu_util",
     "machines",
     "names",
+    "rentals",
     "set_name",
     "site_code",
     "sites",
