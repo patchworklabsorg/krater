@@ -189,7 +189,10 @@ class Machine:
     def __init__(self, name: str, number: int) -> None:
         self.name = name
         self.on = True
+        self.away = False  # it and its runners work, but don't reach Krater
         self.available = True
+        self.gpus = 2
+        self.polls_at = 0  # the second at which its agent polls, and half a minute later again
         self.jobs: dict[str, str] = {}  # assignment id -> phase
         self.runners: dict[str, Runner] = {}
         self.steps: list[int] = []
@@ -229,6 +232,7 @@ class Fleet:
             self.sites,
             self.now,
             machine=machine.name,
+            gpus=machine.gpus,
             available=machine.available,
             jobs=reports,
             clusters=list(machine.copies),
@@ -273,13 +277,13 @@ class Fleet:
             second = self.now.second
             hurry = clusters.waits_for_machines(self.session)
             for machine in self.machines.values():
-                if not machine.on:
+                if not machine.on or machine.away:
                     continue
                 for key, runner in list(machine.runners.items()):
                     runner.step()
                     if runner.exited:
                         machine.jobs[key] = "exited"
-                if second % 30 == 0 or hurry:
+                if second % 30 == machine.polls_at or hurry:
                     self._poll(machine)
             if second == 0:
                 self.schedule()

@@ -907,6 +907,8 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
     elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
         for row in rows:
             row.make_room_at = now
+        for job in missing:
+            job.made_room_at = now  # as the others get when they have left
         cluster.state = ComputeClusterState.QUEUED
         cluster.state_reason = (
             "No other machine came free within an hour, so it gave its machines back. It is first in line and goes on "

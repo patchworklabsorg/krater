@@ -701,6 +701,7 @@ class Scheduler:
                 found = None
             if found is not None:
                 row.provider_instance_id = found.id
+                job.made_room_at = None
                 row.state = ComputeInstanceState.PROVISIONING
                 row.provider_machine_id = found.machine_id
                 _event(
@@ -2607,6 +2608,8 @@ class Scheduler:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
         limit = job.target_microusd
+        if job.made_room_at is not None:
+            return rental_type, limit  # it had a machine and gave it up for Krater: its max wait can't end it
         if self.now - job.queued_at >= timedelta(minutes=job.max_wait_minutes):
             match job.on_max_wait:
                 case ComputeEscalation.CANCEL:
@@ -3199,6 +3202,7 @@ class Scheduler:
             return False  # the provider answers: the next job gets its turn
         for (job, row), instance_id in zip(rows, given, strict=True):
             row.provider_instance_id = instance_id
+            job.made_room_at = None  # not before: a refused rental leaves the job first in line
             row.state = ComputeInstanceState.PROVISIONING
             _event(
                 self.session,
@@ -3300,7 +3304,7 @@ class Scheduler:
         job.state = ComputeJobState.STARTING
         job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
         job.hold_cents = hold_cents
-        job.made_room_at = None
+
         if job.cluster_id is not None:
             job.num_gpus = choice.offer.num_gpus  # it has the whole machine
         _event(
