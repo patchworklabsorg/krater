@@ -16,6 +16,7 @@ import (
 // it is under Agent.mu but for what never changes: the first line.
 type agentJob struct {
 	ID, Label, Project string
+	Cluster            string // blank: it isn't one of a cluster's machines
 	machine            *machine
 	gpus               []GPUDevice
 	disk               int64 // bytes it asked for
@@ -28,8 +29,9 @@ type agentJob struct {
 	stopping      time.Time
 	why           string // it was asked to stop
 	killing       bool
-	sharesFolder  bool // it has the project's shared folder, or had it
-	sharedFull    bool // the runner didn't start it for that
+	sharesFolder  bool  // it has the project's shared folder, or had it
+	sharedFull    bool  // the runner didn't start it for that
+	copies        int64 // bytes that its cluster's checkpoint copies may take here
 
 	cancel context.CancelFunc
 	proc   jobProcess
@@ -42,6 +44,7 @@ type jobRecord struct {
 	Machine string      `json:"machine"`
 	Label   string      `json:"label"`
 	Project string      `json:"project"`
+	Cluster string      `json:"cluster,omitempty"`
 	GPUs    []GPUDevice `json:"gpus"`
 }
 
@@ -75,6 +78,7 @@ func (a *Agent) findOldJobs() error {
 		var record jobRecord
 		if data, err := os.ReadFile(filepath.Join(folder, recordFile)); err == nil && json.Unmarshal(data, &record) == nil {
 			j.Label, j.Project, j.gpus, j.sharesFolder = record.Label, record.Project, record.GPUs, true
+			j.Cluster = record.Cluster
 			for _, m := range a.machines {
 				if m.ID == record.Machine {
 					j.machine = m
@@ -122,7 +126,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 		return
 	}
 	j := &agentJob{ID: job.ID, Label: printable(truncate(job.Label, 100)), Project: job.Project, machine: m, phase: phaseStarting,
-		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256}
+		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256, Cluster: job.Cluster}
 	folder := filepath.Join(a.State, "jobs", j.ID)
 	err := a.accept(m, j, job, folder)
 	a.jobs[j.ID] = j
@@ -136,6 +140,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 	var ctx context.Context
 	ctx, j.cancel = context.WithCancel(context.Background())
 	a.images.hold(j.sif.SHA256, 1)
+	a.lookAhead() // a job's download comes first
 	go a.live(ctx, j, job, folder)
 }
 
@@ -166,6 +171,8 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 		return errors.New("there is no runner for this machine")
 	case !uuidPattern.MatchString(job.Project):
 		return errors.New("the project has no proper id")
+	case job.Cluster != "" && !uuidPattern.MatchString(job.Cluster):
+		return errors.New("the cluster has no proper id")
 	case job.Env["KRATER_JOB_TOKEN"] == "" || !strings.HasPrefix(job.Env["KRATER_RUNNER_URL"], "https://"):
 		return errors.New("the job's environment is missing")
 	case len(job.GPUIndexes) == 0 || job.DiskGB <= 0 || job.DiskGB > 1<<20:
@@ -187,7 +194,7 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 	}
 	// Krater gives the job's environment until the first poll that reports the job, so it is on the disk before that.
 	env, err := json.Marshal(job.Env)
-	record, err2 := json.Marshal(jobRecord{m.ID, j.Label, j.Project, gpus})
+	record, err2 := json.Marshal(jobRecord{m.ID, j.Label, j.Project, j.Cluster, gpus})
 	if err = errors.Join(err, err2); err == nil {
 		err = os.Mkdir(folder, 0o700)
 	}
@@ -301,7 +308,7 @@ func (a *Agent) emptyShared(project string) {
 		return out
 	}
 	// Until the mark is off, no job gets the folder (shareFolder).
-	if a.shared.Empty(project, sharing) {
+	if a.shared.Empty(project, "it is full, or its files can't be counted", sharing) {
 		a.mu.Lock()
 		delete(a.full, project)
 		a.mu.Unlock()
@@ -341,6 +348,58 @@ func (a *Agent) shareFolder(ctx context.Context, j *agentJob) (string, error) {
 	}
 }
 
+// --- a cluster's checkpoint copies ---
+
+// copiesFolder gives the job its cluster's folder, and how much it may hold: as much as the job's own disk, or what the
+// machine has left. Blank: too little is left, and the cluster has no copies here.
+func (a *Agent) copiesFolder(j *agentJob) (string, int64) {
+	if j.Cluster == "" {
+		return "", 0
+	}
+	folder, err := a.clusters.Folder(j.Cluster)
+	if err != nil {
+		logf("%s: no folder for checkpoint copies: %v", j.Label, err)
+		return "", 0
+	}
+	used, err := a.Host.Used(folder)
+	if err != nil {
+		logf("%s: its cluster's checkpoint copies can't be counted: %v", j.Label, err)
+		return "", 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spare, err := a.spare()
+	// What Krater must still find free for a next job here (request), so that the machine that has the copies fits.
+	spare -= int64(a.places()) * (biggestImage + a.Config.SharedGB<<30)
+	most := min(used+max(spare, 0), j.disk)
+	if err != nil || most < leastCopies {
+		logf("%s: there is no room for checkpoint copies", j.Label)
+		return "", 0
+	}
+	j.copies = most
+	return folder, most
+}
+
+const leastCopies = 1 << 30
+
+func (a *Agent) liveClusters() map[string]bool {
+	out := map[string]bool{}
+	for _, j := range a.held(nil) {
+		out[j.Cluster] = out[j.Cluster] || !j.gone
+	}
+	return out
+}
+
+// forget removes the copies of a cluster that is over. While a job of it is here, the next answers ask again.
+func (a *Agent) forget(cluster string) {
+	if _, err := os.Lstat(filepath.Join(a.State, "clusters", cluster)); err != nil {
+		return
+	}
+	if a.clusters.Empty(cluster, "it is over", a.liveClusters) {
+		a.clusters.Clean(a.liveClusters)
+	}
+}
+
 // keepFree is the disk that must stay free: the machine's own, and what the jobs here may still write.
 func (a *Agent) keepFree() int64 {
 	left := func(most int64, folders ...string) int64 {
@@ -355,6 +414,9 @@ func (a *Agent) keepFree() int64 {
 			data := filepath.Join(a.State, "jobs", j.ID, "data")
 			keep += left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
 			projects[j.Project] = true
+			if j.copies > 0 {
+				keep += left(j.copies, filepath.Join(a.State, "clusters", j.Cluster))
+			}
 		}
 	}
 	for project := range projects {
@@ -421,6 +483,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if sharedFolder != "" {
 		spec.Shared, spec.SharedScope, spec.Limits.SharedBytes = sharedFolder, "machine", a.Config.SharedGB<<30
 	}
+	spec.Copies, spec.Limits.CopiesBytes = a.copiesFolder(j)
 
 	proc, err := a.start(ctx, j, folder, runner, spec)
 	if errors.Is(err, errAccount) {
@@ -687,6 +750,7 @@ func (a *Agent) liveProjects() map[string]bool {
 // clean removes what no job needs any more: runners of old deploys, and shared folders.
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
+	a.clusters.Clean(a.liveClusters)
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
 		used[filepath.Base(j.runner)] = true

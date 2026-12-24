@@ -28,7 +28,7 @@ const (
 	guardPath   = guardFolder + "/guard"
 	jobFolder   = "/krater"
 	sharedPath  = "/krater-shared"
-	boxHostname = "krater"
+	boxHostname = boxName
 	imageMeta   = "/.singularity.d"          // the image's own scripts: hidden
 	imageEnv    = guardFolder + "/image-env" // but its environment, for the command
 	driverLibs  = guardFolder + "/libs"
@@ -44,7 +44,8 @@ type guardOrder struct {
 	Listeners      []string          `json:"listeners"` // open on the host: none may answer
 	Devices        []string          `json:"devices"`   // the job's GPU nodes, all of them and no others
 	Shared         bool              `json:"shared"`
-	Escape         *escapeTargets    `json:"escape,omitempty"` // try to get out, and run no command
+	Cluster        string            `json:"cluster,omitempty"` // the machine's address in a cluster job; blank: none
+	Escape         *escapeTargets    `json:"escape,omitempty"`  // try to get out, and run no command
 }
 
 var namespaceKinds = []string{"user", "pid", "ipc", "net", "mnt", "uts", "cgroup"}
@@ -129,17 +130,26 @@ func leaveCommand(job jobCommand) error {
 	if e != 0 {
 		return e
 	}
-	f := os.NewFile(fd, "command")
-	if err := json.NewEncoder(f).Encode(job); err != nil {
-		return err
+	// No os.File: Go closes one that is out of use when it likes, by number. That number may be 3, and by then another
+	// file's.
+	data, err := json.Marshal(job)
+	for err == nil && len(data) > 0 {
+		var n int
+		n, err = syscall.Write(int(fd), data)
+		data = data[max(n, 0):]
 	}
-	if _, err := f.Seek(0, 0); err != nil {
+	if err == nil {
+		_, err = syscall.Seek(int(fd), 0, 0)
+	}
+	if err != nil {
+		syscall.Close(int(fd))
 		return err
 	}
 	if fd == 3 {
 		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, fd, syscall.F_SETFD, 0)
 		return errnoOf(e)
 	}
+	defer syscall.Close(int(fd))
 	return syscall.Dup3(int(fd), 3, 0)
 }
 
@@ -588,11 +598,20 @@ func checkNetwork(order guardOrder) []string {
 	if err != nil {
 		return []string{"the network can't be read"}
 	}
+	clustered := false
 	for _, l := range links {
+		if order.Cluster != "" && l.Name == clusterLink {
+			addrs, err := l.Addrs()
+			clustered = err == nil && len(addrs) == 1 && addrs[0].String() == fmt.Sprintf("%s/%d", order.Cluster, clusterRange.Bits())
+			continue
+		}
 		// Some kernels put links such as tunl0 in every namespace. They are down, and only root can change that.
 		if addrs, err := l.Addrs(); l.Name != "lo" && l.Name != jobLink && (err != nil || l.Flags&net.FlagUp != 0 || len(addrs) > 0) {
 			wrong = append(wrong, "the network link "+l.Name+" is visible")
 		}
+	}
+	if order.Cluster != "" && !clustered {
+		wrong = append(wrong, "the link to the other machines isn't as it was set")
 	}
 	if len(order.Listeners) == 0 {
 		wrong = append(wrong, "nothing on the machine to test the network rules with")

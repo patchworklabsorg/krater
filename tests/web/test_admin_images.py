@@ -301,8 +301,9 @@ FOUND = {"id": "CVE-2026-1", "severity": "CRITICAL", "package": "<b>torch</b>", 
 
 @pytest.fixture
 def scan(job, db_session, monkeypatch) -> ImageScan:
-    """A blocked scan of `job`'s image."""
+    """A scan of `job`'s image, with a vulnerability that blocks it."""
     monkeypatch.setattr(get_settings(), "compute_image_scans", True)
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
     at = datetime(2026, 12, 22, 9, 30, tzinfo=UTC)
     job.image_copy = ImageCopy(
         project_id=job.project_id, source_digest=DIGEST, source_image=IMAGE, state=IMPORT_FAILED, created_at=at
@@ -335,6 +336,24 @@ def test_the_pages_show_what_a_scan_found_as_text(client, login_as, job, scan, m
     assert "Image scan" in page and "/allow" not in page
     monkeypatch.setattr(get_settings(), "compute_image_scans", False)
     assert "Image scan" not in client.get(job_page).text
+
+
+def test_a_vulnerability_with_a_fix_that_only_warns_says_so(client, login_as, job, scan, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", False)
+    scan.vulnerabilities = [FOUND, FOUND | {"id": "CVE-2026-2", "package": "bash", "fixed": ""}]
+    login_as(ADMIN_SUB)
+    admins = client.get("/admin/images").text.split(f'id="scan-{scan.id}"')[1].split("</section>")[0]
+    assert "Jobs may run" in admins and "Blocked" not in admins and "/allow" not in admins
+    login_as(MEMBER_SUB)
+    members = client.get(f"/projects/{job.project_id}/compute/{job.id}").text.split('id="image-scan"')[1]
+    members = members.split("</section>")[0]
+    assert "Warnings" in members and "None of this stops a job." in members and "Blocked" not in members
+    for page in (admins, members):
+        fixed, unfixed = page.split("<tbody>")[1].split("</tbody>")[0].split("</tr>")[:2]
+        for said in ("&lt;b&gt;torch&lt;/b&gt;", ">1.0<", ">2.0<", "CVE-2026-1, critical", "<td>no</td>"):
+            assert said in fixed
+        assert "CVE-2026-2" in unfixed and "no fix yet" in unfixed
+        assert "0 stop jobs." in page and "1 has a fix, but only warns. Update that package" in page
 
 
 def test_a_scan_names_its_image(client, login_as, job, scan, approved_project, db_session) -> None:
@@ -419,7 +438,7 @@ def test_an_admin_allows_an_image_with_a_reason(client, login_as, scan, db_sessi
 
 
 def test_a_private_key_has_no_button_and_no_way_round(client, login_as, scan, db_session) -> None:
-    scan.blocked = "private_key"
+    scan.secrets, scan.blocked = [{"type": "private-key", "title": "Key", "path": "/k"}], "private_key"
     db_session.flush()
     login_as(ADMIN_SUB)
     assert f"/admin/images/scans/{scan.id}/allow" not in client.get("/admin/images").text

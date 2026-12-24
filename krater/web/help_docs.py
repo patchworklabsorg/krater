@@ -32,6 +32,11 @@ class Guide:
     #: Listed and served only to admins: the guides that name OSPool (docs/SPEC.md "OSPool grants").
     admins_only: bool = False
 
+    def readable_by(self, *, is_reviewer: bool, is_admin: bool) -> bool:
+        """Everybody reads the members' guides, signed in or not. The others are for the people whose work they are
+        about: they are no secret (the repository is public), but a member can use nothing in them."""
+        return self.audience == "members" or is_admin or (is_reviewer and not self.admins_only)
+
 
 #: The Help index, in the order shown.
 GUIDES: tuple[Guide, ...] = (

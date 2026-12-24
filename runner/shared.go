@@ -14,17 +14,23 @@ import (
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // sharedFolders gives each project a folder on this machine that outlives its jobs (docs/compute/partner.md "Shared
-// files"). All jobs run as one user, so file permissions don't keep projects apart: only its own folder is in a job's
+// files"). There is a second set, of each cluster's folder for copies of checkpoints, which no sandbox ever has: there a
+// `project` is a cluster. All jobs run as one user, so file permissions don't keep projects apart: only its own folder is in a job's
 // sandbox.
 type sharedFolders struct {
 	root string
 	used string // one empty file for each project, whose time is the last use; out of the jobs' reach
 	keep time.Duration
+	what string     // for the journal
 	mu   sync.Mutex // a job that starts, or a removal
 }
 
 func newSharedFolders(state string, keepDays int) (*sharedFolders, error) {
-	s := &sharedFolders{root: filepath.Join(state, "shared"), used: filepath.Join(state, "shared-used"),
+	return keptFolders(state, "shared", "the shared folder of project", keepDays)
+}
+
+func keptFolders(state, name, what string, keepDays int) (*sharedFolders, error) {
+	s := &sharedFolders{root: filepath.Join(state, name), used: filepath.Join(state, name+"-used"), what: what,
 		keep: time.Duration(keepDays) * 24 * time.Hour}
 	return s, errors.Join(os.MkdirAll(s.root, 0o700), os.MkdirAll(s.used, 0o700))
 }
@@ -104,21 +110,32 @@ func (s *sharedFolders) cleanProject(project string, live func() map[string]bool
 func (s *sharedFolders) setAside(project, why string) bool {
 	away := fmt.Sprintf(".removing-%s-%d", project, time.Now().UnixNano())
 	if err := os.Rename(filepath.Join(s.root, project), filepath.Join(s.root, away)); err != nil {
-		logf("removing a shared folder: %v", err)
+		logf("removing %s %s: %v", s.what, project, err)
 		return false
 	}
-	logf("removing the shared folder of project %s: %s", project, why)
+	logf("removing %s %s: %s", s.what, project, why)
 	_ = os.Remove(filepath.Join(s.used, project))
 	return true
 }
 
-// Empty removes a project's folder that is full, or whose files can't be counted. It does nothing, and says so, while
-// one of the `live` projects is this one.
-func (s *sharedFolders) Empty(project string, live func() map[string]bool) bool {
+// Empty removes a project's folder. It does nothing, and says so, while one of the `live` projects is this one.
+func (s *sharedFolders) Empty(project, why string, live func() map[string]bool) bool {
 	s.mu.Lock()
-	gone := !live()[project] && s.setAside(project, "it is full, or its files can't be counted")
+	gone := !live()[project] && s.setAside(project, why)
 	s.mu.Unlock()
 	return gone
+}
+
+// Names are the projects that have a folder, at most `most` of them.
+func (s *sharedFolders) Names(most int) []string {
+	entries, _ := os.ReadDir(s.root)
+	names := []string{}
+	for _, e := range entries {
+		if e.IsDir() && uuidPattern.MatchString(e.Name()) && len(names) < most {
+			names = append(names, e.Name())
+		}
+	}
+	return names
 }
 
 // capped keeps the first `max` bytes written to it.

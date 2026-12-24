@@ -1,7 +1,7 @@
 """add partner_names, what admins call each partner
 
 Revision ID: e4b8c1d6a2f9
-Revises: c7d2e9a4f1b8
+Revises: b9e4d7a2c6f3
 Create Date: 2026-12-23 00:30:00.000000
 
 See docs/compute/partner.md "Sites and their codes".
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "e4b8c1d6a2f9"
-down_revision: str | Sequence[str] | None = "c7d2e9a4f1b8"
+down_revision: str | Sequence[str] | None = "b9e4d7a2c6f3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

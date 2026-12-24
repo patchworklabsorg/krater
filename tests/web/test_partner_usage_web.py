@@ -15,7 +15,7 @@ from krater.config import get_settings
 from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.partner.support import price
+from tests.partner.support import always_open, poll
 from tests.web.conftest import actor_for
 from tests.web.test_compute_pages import _job
 
@@ -111,6 +111,8 @@ def test_admins_see_use_by_site_and_machines(client: TestClient, login_as, db_se
             num_gpus=2,
             gpu_ram_mb=24_576,
             available=True,
+            token_sha256="a" * 64,
+            token_at=now,
             first_seen_at=now,
             last_seen_at=now,
         )
@@ -134,6 +136,8 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         num_gpus=2,
         gpu_ram_mb=24_576,
         available=True,
+        token_sha256="a" * 64,
+        token_at=now,
         first_seen_at=now,
         last_seen_at=now,
     )
@@ -163,6 +167,7 @@ def test_machines_are_grouped_by_the_partner_they_belong_to(client: TestClient, 
                 machine_key=key,
                 gpu_name="RTX 3090",
                 num_gpus=gpus,
+                site_token_ok=True,
                 first_seen_at=now,
                 last_seen_at=seen,
             )
@@ -178,6 +183,30 @@ def test_machines_are_grouped_by_the_partner_they_belong_to(client: TestClient, 
     assert page.count("Partner <code>PTN-") == 2
     assert "1 machine · 1 GPU, 0 in use</p>" in page
     assert "2 machines · 4 GPUs, 0 in use · 1 not polling</p>" in page
+
+
+def test_a_partners_totals_leave_out_machines_that_arent_approved(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    for key, gpus, token, seen in (("m-1", 2, "a" * 64, now), ("m-2", 8, None, now - timedelta(minutes=6))):
+        db_session.add(
+            PartnerMachine(
+                site_code="PTN-4821",
+                machine_key=key,
+                gpu_name="RTX 3090",
+                num_gpus=gpus,
+                token_sha256=token,
+                token_at=now if token else None,
+                first_seen_at=now,
+                last_seen_at=seen,
+            )
+        )
+    db_session.flush()
+
+    page = client.get("/admin/compute/partner").text
+
+    assert "2 machines · 2 GPUs, 0 in use · 1 not approved</p>" in page
+    assert "<code>m-2</code>" in page and "Not approved" in page
 
 
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:
@@ -209,22 +238,10 @@ def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_
     ]
 
 
-def test_a_machine_whose_gpu_has_no_price_says_so(client: TestClient, login_as, db_session) -> None:
+def test_the_page_says_what_a_machine_costs(client: TestClient, login_as) -> None:
     login_as(ADMIN_SUB)
-    now = datetime.now(UTC)
-    price(db_session, now - timedelta(hours=1), "RTX 4090")
-    for code, gpu in (("PTN-4821", "RTX 4090"), ("PTN-0093", "Rare GPU 9000")):
-        db_session.add(
-            PartnerMachine(
-                site_code=code, machine_key="m-1", gpu_name=gpu, num_gpus=1, first_seen_at=now, last_seen_at=now
-            )
-        )
-    db_session.flush()
-
-    lines = {line.machine.site_code: line.rate_microusd for line in partner_usage.machines(db_session, now=now)}
-
-    assert lines["PTN-0093"] is None and lines["PTN-4821"] > 0
-    assert client.get("/admin/compute/partner").text.count("No price") == 1
+    page = client.get("/admin/compute/partner").text
+    assert "$0.15" in page and "/admin/compute#provider-partner" in page
 
 
 def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:
@@ -311,3 +328,164 @@ def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_
     assert "save the name. Try again." in page.text
     assert "couldn't save the name of PTN-4821" in caplog.text
     assert "Example" not in caplog.text and "Example" not in page.text
+
+
+# -- Tokens --------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def machine(db_session) -> PartnerMachine:
+    now = datetime.now(UTC)
+    row = PartnerMachine(
+        site_code="PTN-4821", machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, first_seen_at=now, last_seen_at=now
+    )
+    db_session.add(row)
+    db_session.flush()
+    return row
+
+
+def _decide(client: TestClient, machine: PartnerMachine, decision: str, *, reason: str = "Compared.", **more):
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    data = {"machine_id": str(machine.id), "decision": decision, "reason": reason, "csrf_token": token, **more}
+    return client.post("/admin/compute/partner/machines", data=data)
+
+
+def test_an_admin_approves_then_cancels_a_machines_token(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+    machine.asked_sha256, machine.asked_at = "3f9a0c1d77e2b804" + "0" * 48, datetime.now(UTC)
+    db_session.flush()
+    page = client.get("/admin/compute/partner").text
+    assert "asks to join" in page and "3f9a 0c1d 77e2 b804" in page and "Not approved" in page
+
+    page = _decide(client, machine, "approve", asked=machine.asked_sha256).text
+
+    assert "has its token" in page and "asks to join" not in page and "Its own" in page
+    assert machine.token_sha256 is not None
+
+    page = _decide(client, machine, "cancel").text
+
+    assert "is cancelled" in page and "Not approved" in page and machine.token_sha256 is None
+
+
+def test_a_machine_goes_off_the_list(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+
+    page = _decide(client, machine, "remove").text
+
+    assert "is off the list" in page and "No partner machine has polled" in page
+
+
+def test_a_decision_that_cant_be_made_says_why(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+
+    assert "A reason is required." in _decide(client, machine, "remove", reason=" ").text
+    assert "has no token to cancel" in _decide(client, machine, "cancel").text
+    assert "ask for a token" in _decide(client, machine, "approve", asked="").text
+    assert "Choose what to do" in _decide(client, machine, "dance").text
+    assert "Choose a machine." in _decide(client, machine, "cancel", machine_id="").text
+
+
+def test_the_page_counts_the_machines_on_the_sites_token(client: TestClient, login_as, db_session, machine) -> None:
+    login_as(ADMIN_SUB)
+    assert "shared token" not in client.get("/admin/compute/partner").text
+    machine.site_token_ok = True
+    db_session.flush()
+
+    assert "1 machine still uses the site's shared token" in client.get("/admin/compute/partner").text
+
+
+def test_only_admins_decide_about_machines(client: TestClient, login_as, machine) -> None:
+    login_as(REVIEWER_SUB)
+    token = get_csrf_token(client.get("/").text)
+    data = {"machine_id": str(machine.id), "decision": "remove", "reason": "r"}
+
+    assert client.post("/admin/compute/partner/machines", data={**data, "csrf_token": token}).status_code == 403
+    login_as(ADMIN_SUB)
+    assert client.post("/admin/compute/partner/machines", data=data).status_code == 403
+
+
+def _reporting(db_session, *, ago: int = 0, available: bool = True, **use) -> PartnerMachine:
+    """A machine whose agent polled with its use `ago` minutes back."""
+    reading = {
+        "age_seconds": 1,
+        "cpu_percent": 41.2,
+        "mem_bytes": 2**30,
+        "mem_total_bytes": 2**36,
+        "disk_used_bytes": 2**35,
+        "disk_total_bytes": 2**40,
+        "net_in_bps": 80 * 2**20,
+        "net_out_bps": 2**20,
+        "net_speed_bps": 125_000_000,
+        "gpus": [{"index": 0, "util": 97, "mem_bytes": 2**30, "temp_c": 66, "power_w": 310, "power_limit_w": 350}],
+        "address": "10.77.1.9",
+        **use,
+    }
+    at = datetime.now(UTC) - timedelta(minutes=ago)
+    poll(db_session, always_open(), at, available=available, use=reading)
+    return db_session.scalar(sa.select(PartnerMachine))
+
+
+def test_a_machines_row_says_its_newest_use_and_links_to_its_page(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    machine = _reporting(db_session)
+
+    page = client.get("/admin/compute/partner").text
+
+    assert "CPU 41%, GPU 97%, network 80 MB/s in" in page
+    assert f'href="/admin/compute/partner/machines/{machine.id}"' in page
+
+    machine.use_at -= timedelta(minutes=6)
+    db_session.flush()
+    assert "CPU 41%" not in client.get("/admin/compute/partner").text
+
+
+def test_a_machines_page_shows_its_figures_and_charts(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    for ago in (12, 6, 0):
+        machine = _reporting(db_session, ago=ago)
+
+    page = client.get(f"/admin/compute/partner/machines/{machine.id}")
+
+    assert page.status_code == 200
+    assert "41%" in page.text and "80.0 MB/s" in page.text and "10.77.1.9" not in page.text
+    for caption in ("CPU", "Memory", "Disk", "Network in", "Network out", "GPU use", "GPU memory", "temperature",
+                    "GPU power"):  # fmt: skip
+        assert caption in page.text
+    # Rows five minutes apart make lines, not dots.
+    assert page.text.count("<polyline") == 9
+
+
+def test_a_machine_that_the_partner_uses_shows_nothing_current(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    _reporting(db_session, ago=10)
+    machine = _reporting(db_session, available=False)
+
+    page = client.get(f"/admin/compute/partner/machines/{machine.id}").text
+
+    assert "Partner using it" in page and "<dt>CPU</dt>" not in page
+    assert "CPU 41%" not in client.get("/admin/compute/partner").text
+
+
+def test_a_machine_whose_agent_is_too_old_says_so(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    poll(db_session, always_open(), datetime.now(UTC))
+    machine = db_session.scalar(sa.select(PartnerMachine))
+
+    page = client.get(f"/admin/compute/partner/machines/{machine.id}").text
+
+    assert "No figures now" in page and "No readings in the last 24 hours" in page
+    assert "CPU" not in client.get("/admin/compute/partner").text.split("<tbody>")[-1]
+
+
+def test_an_unknown_machine_is_not_found(client: TestClient, login_as) -> None:
+    login_as(ADMIN_SUB)
+
+    assert client.get(f"/admin/compute/partner/machines/{uuid.uuid4()}").status_code == 404
+
+
+@pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
+def test_only_admins_see_a_machines_page(client: TestClient, login_as, db_session, sub) -> None:
+    machine = _reporting(db_session)
+    login_as(sub)
+
+    assert client.get(f"/admin/compute/partner/machines/{machine.id}").status_code == 403

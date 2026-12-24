@@ -11,11 +11,12 @@ KRATER = Path(__file__).resolve().parents[2] / "krater"
 PROVIDER_PACKAGES = ("krater.vast", "krater.lambda_cloud", "krater.ospool", "krater.partner")
 REGISTRATION = KRATER / "providers" / "__init__.py"
 #: Modules of a provider package that aren't the compute provider: OSG's usage accounting, which the OSPool grants
-#: import reads (`krater.services.ospool_grants`); partner compute's agent API, sites file and notional rate, which
-#: the portal serves and its pages read.
+#: import reads (`krater.services.ospool_grants`); partner compute's agent API, its machines' tokens, sites file and
+#: notional rate, which the portal serves and its pages read.
 NOT_A_PROVIDER = (
     "krater.ospool.accounting",
     "krater.partner.agent",
+    "krater.partner.machine_tokens",
     "krater.partner.notional",
     "krater.partner.sites",
 )

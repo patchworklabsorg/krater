@@ -8,8 +8,10 @@
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
     <h1>New job or box</h1>
     <p class="page-subtitle">
-      Prices are the full hourly cost: the GPU plus your disk. This project's cap is {{ cap_cents | dollars }}/h.
-      Interruptible machines are much cheaper but can pause when outbid; save checkpoints to
+      <span data-needs="price">Prices are the full hourly cost: the GPU plus your disk. This project's cap is {{ cap_cents | dollars }}/h.</span>
+      <span data-needs="bids">Interruptible machines are much cheaper but can pause when outbid.</span>
+      {% for shape in provider_facts %}<span data-needs="is-{{ shape.name }}">A job on {{ shape.title }} can be moved to another machine at any time.</span>{% endfor %}
+      Save checkpoints to
       <code>$KRATER_CHECKPOINT_DIR</code> and resume from them when <code>$KRATER_RESUMED</code> is 1.
       <a href="/help/compute-jobs#submitting-a-job-on-the-web">Every field explained</a>.
     </p>
@@ -24,7 +26,7 @@
       minutes for about a cent; once that passes, choose <strong>Run again</strong> on its page and untick it for the
       full 20 minutes. <a href="/help/first-job">Your first job</a> does the same from a terminal.</p>
   </div>
-{% elif not source and not posted %}
+{% elif starter_fits and not source and not posted %}
   <p class="muted">New to Krater compute? <a href="/projects/{{ project.id }}/compute/new?starter=1">Try the starter
     job</a>: everything filled in, a few cents.</p>
 {% endif %}
@@ -45,14 +47,36 @@
     queue the job.</p>
 {% endif %}
 
+{% if nowhere %}
+  <div class="notice notice--warn" role="alert"><p>{{ nowhere }}</p></div>
+{% endif %}
+
 <section class="card form-card">
   {% if errors.form %}<p class="flash flash--error" role="alert">Not queued: {{ errors.form }}</p>
   {% elif errors %}<p class="flash flash--error" role="alert">Not queued yet: fix what's marked below.</p>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-steps{% if posted.name %} data-start="last"{% endif %} data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
+  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-steps data-providers="{{ provider_shapes | tojson | forceescape }}"{% if posted.name %} data-start="last"{% endif %} data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <fieldset class="form-fieldset" data-step="What to run">
       <legend>What to run</legend>
+      {% if provider_choices %}
+        <div class="field" data-needs-one="provider" data-needed="Choose where it runs.">
+          <span class="field-label">Where it runs</span>
+          {% if provider_lost %}
+            {# Sent when nothing is chosen, so that Krater refuses the job rather than run it somewhere else. #}
+            <input type="hidden" name="provider" value="{{ provider_lost.name }}">
+            <p class="notice notice--warn">The earlier job ran on {{ provider_lost.title }}, which this project can't use now. Choose where this one runs, and check its price.</p>
+          {% endif %}
+          <div class="choice-list">
+            {% for choice in provider_choices %}
+              <label><input type="radio" name="provider" value="{{ choice.name }}" {% if posted.provider == choice.name or (not posted.provider and loop.first) %}checked{% endif %}> {{ choice.title }}</label>
+            {% endfor %}
+          </div>
+          {% if errors.provider %}<p class="field-error">{{ errors.provider }}</p>{% endif %}
+        </div>
+      {% elif errors.provider %}
+        <p class="field-error">{{ errors.provider }}</p>
+      {% endif %}
       <div class="field">
         <label for="job-name">Name</label>
         <input type="text" id="job-name" data-needed="Give it a name." name="name" maxlength="200" value="{{ posted.name or '' }}">
@@ -62,8 +86,9 @@
         <span class="field-label">Kind</span>
         <div class="choice-list choice-list--stacked">
           <label><input type="radio" name="kind" value="job" {% if posted.kind != "box" %}checked{% endif %}> Job: runs a command, then the machine is destroyed</label>
-          <label><input type="radio" name="kind" value="box" {% if posted.kind == "box" %}checked{% endif %}> Box: a workspace you SSH into, stopped when idle</label>
+          <label data-needs="boxes"><input type="radio" name="kind" value="box" {% if posted.kind == "box" %}checked{% endif %}> Box: a workspace you SSH into, stopped when idle</label>
         </div>
+        {% if errors.kind %}<p class="field-error">{{ errors.kind }}</p>{% endif %}
         <p class="field-hint" data-kind="box">A box needs one of your <a href="/account/ssh-keys">SSH keys</a>. Krater admins' SSH keys go on every box too, so they can help or check on it; an admin who logs in can read the project's secrets.</p>
       </div>
       {% if not has_ssh_key %}
@@ -103,30 +128,38 @@
         {% if errors.workspace %}<p class="field-error">{{ errors.workspace }}</p>{% endif %}
         {% if errors.workspace_name %}<p class="field-error">{{ errors.workspace_name }}</p>{% endif %}
       </div>
-      <div class="field">
+      <div class="field" data-needs="image">
         <label for="job-image">Container image</label>
         <input type="text" id="job-image" name="image" placeholder="{{ default_image }}" value="{{ posted.image if 'image' in posted else default_image }}" autocomplete="off" spellcheck="false">
         <p class="field-hint">A public image's name, as <code>docker pull</code> takes it, not a web link: <code>{{ default_image }}</code> (PyTorch with CUDA), <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
         {% if errors.image %}<p class="field-error">{{ errors.image }}</p>{% endif %}
       </div>
+      <div class="field" data-kind="job" data-needs="only-own-software"{% if definitions or sifs or sifs_on or posted.definition or posted.sif %} data-needs-one="definition sif" data-needed="Choose a definition file or a SIF."{% endif %}>
+        {% if definitions or sifs or sifs_on or posted.definition or posted.sif %}
+          <p class="field-hint">Runs your project's own software here, not a public image: choose it below.</p>
+        {% else %}
+          <p class="notice notice--warn">This runs your project's own software, not a public image, and the project has none ready yet.
+            Send in a <a href="/projects/{{ project.id }}/definitions">definition file</a> first; once it's approved and built, you can choose it here.</p>
+        {% endif %}
+      </div>
       {% if definitions or posted.definition %}
       {% set known = definitions | map(attribute="id") | map("string") | list %}
-      <div class="field" data-kind="job">
-        <label for="job-definition">Or your own definition file</label>
+      <div class="field" data-kind="job" data-needs="own-software">
+        <label for="job-definition">Your own definition file</label>
         <select id="job-definition" name="definition">
-          <option value="">Use the container image above</option>
+          <option value="">None</option>
           {# "Run again" on a version that was revoked, or with definition files off: chosen, so that the submit refuses
              it. Left out, the job would run on the image above. #}
           {% if posted.definition and posted.definition not in known %}<option value="{{ posted.definition }}" selected>The earlier version, which can't run now</option>{% endif %}
           {% for each in definitions %}<option value="{{ each.id }}" {% if posted.definition == each.id | string %}selected{% endif %}>Version {{ each.version }} ({{ each.content_sha256[:12] }})</option>{% endfor %}
         </select>
-        <p class="field-hint">Approved and built versions of the project's <a href="/projects/{{ project.id }}/definitions">definition files</a>, for jobs on a provider that runs Apptainer. The image above is then not used.</p>
+        <p class="field-hint">Approved and built versions of the project's <a href="/projects/{{ project.id }}/definitions">definition files</a>.<span data-needs="image"> The image above is then not used.</span></p>
         {% if errors.definition %}<p class="field-error">{{ errors.definition }}</p>{% endif %}
       </div>
       {% endif %}
       {% if sifs_on or posted.sif %}
       {% set known = sifs | map(attribute="id") | map("string") | list %}
-      <div class="field" data-kind="job">
+      <div class="field" data-kind="job" data-needs="own-software">
         <label for="job-sif">Or your own SIF</label>
         <select id="job-sif" name="sif">
           <option value="">No uploaded SIF</option>
@@ -134,10 +167,10 @@
           {% if posted.sif and posted.sif not in known %}<option value="{{ posted.sif }}" selected>{{ sif_kept }}</option>{% endif %}
           {% for each in sifs %}<option value="{{ each.id }}" {% if posted.sif == each.id | string %}selected{% endif %}>{{ each.name }} ({{ each.sif_sha256[:12] }})</option>{% endfor %}
         </select>
-        <p class="field-hint">One of the project's <a href="/projects/{{ project.id }}/sifs">uploaded SIFs</a>, for jobs on a provider that runs Apptainer. The image above is then not used, and Krater skips the checks that read an image from its registry: it can't warn about a CUDA version or a missing tool.</p>
+        <p class="field-hint">One of the project's <a href="/projects/{{ project.id }}/sifs">uploaded SIFs</a>.<span data-needs="image"> The image above is then not used.</span> Krater skips the checks that read an image from its registry: it can't warn about a CUDA version or a missing tool.</p>
         {% if errors.sif %}<p class="field-error">{{ errors.sif }}</p>{% endif %}
       </div>
-      {% if sifs_on %}<div data-kind="job">{% include "compute/_sif_upload.html" %}</div>{% endif %}
+      {% if sifs_on %}<div data-kind="job" data-needs="own-software">{% include "compute/_sif_upload.html" %}</div>{% endif %}
       {% endif %}
       <div class="field" data-kind="job">
         <label for="job-command">Command (jobs)</label>
@@ -145,28 +178,43 @@
         <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
         {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
       </div>
+      {% if clusters or posted.commands or (posted.machines or "1") != "1" %}
+      <div class="field" data-kind="job" data-needs="cluster">
+        <label for="job-machines">Machines</label>
+        <input type="text" inputmode="numeric" id="job-machines" name="machines" value="{{ posted.machines or '1' }}">
+        {% for name, most in clusters %}<p class="field-hint" data-needs="is-{{ name }}">1 to {{ most }}. With more than 1, all of them run the command at the same time and reach each other directly over an encrypted network. Krater waits until enough machines are free. Final results go to Krater's storage and count against the project's storage quota. Keep at least your last two <code>step-</code> checkpoint folders.</p>{% endfor %}
+        {% if errors.machines %}<p class="field-error">{{ errors.machines }}</p>{% endif %}
+        <details class="estimator__more" data-role="own-commands"{% if posted.commands or errors.machine_commands or (posted.machines or "1") != "1" %} open{% endif %}>
+          <summary>Connecting the machines, and another command on some of them</summary>
+          <p class="field-hint">Every machine gets <code>$KRATER_MACHINE</code> (its number, from 1), <code>$KRATER_NODE_COUNT</code>, <code>$KRATER_NODE_RANK</code> (from 0), <code>$KRATER_MASTER_ADDR</code> and <code>$KRATER_MASTER_PORT</code>. For PyTorch: <code>torchrun --nnodes $KRATER_NODE_COUNT --node-rank $KRATER_NODE_RANK --master-addr $KRATER_MASTER_ADDR --master-port $KRATER_MASTER_PORT --nproc-per-node gpu train.py</code>. <a href="/help/compute-jobs#several-machines">How jobs on several machines work</a>.</p>
+          <div class="form">
+          {% for row in (posted.commands or []) + [{"machine": "", "command": ""}] %}
+          <div class="form" data-role="own-command">
+            <div class="field">
+              <label for="command-machine-{{ loop.index }}">Machine number</label>
+              <input type="text" inputmode="numeric" id="command-machine-{{ loop.index }}" name="command_machine" value="{{ row.machine }}">
+            </div>
+            <div class="field">
+              <label for="machine-command-{{ loop.index }}">Its command</label>
+              <textarea id="machine-command-{{ loop.index }}" name="machine_command" rows="2" placeholder="bash main.sh">{{ row.command }}</textarea>
+            </div>
+          </div>
+          {% endfor %}
+          </div>
+          <p class="field-hint" data-role="own-command-note">Leave it blank to run the command above on every machine. For more than one, submit an estimate: the form comes back with another blank row.</p>
+          {% if errors.machine_commands %}<p class="field-error">{{ errors.machine_commands }}</p>{% endif %}
+        </details>
+      </div>
+      {% endif %}
     </fieldset>
 
     <fieldset class="form-fieldset" data-step="Machine">
       <legend>Machine</legend>
       {% set cpu_job = posted.machine == "cpu" %}
-      {% if provider_choices %}
-        <div class="field">
-          <span class="field-label">Where it runs</span>
-          <div class="choice-list">
-            {% for choice in provider_choices %}
-              <label><input type="radio" name="provider" value="{{ choice.name }}" {% if posted.provider == choice.name or (not posted.provider and loop.first and not choice.refused) %}checked{% endif %} {% if choice.refused %}disabled{% endif %}> {{ choice.title }}{% if choice.refused %} <span class="field-hint">({{ choice.refused }})</span>{% endif %}</label>
-            {% endfor %}
-          </div>
-          {% if errors.provider %}<p class="field-error">{{ errors.provider }}</p>{% endif %}
-        </div>
-      {% elif errors.provider %}
-        <p class="field-error">{{ errors.provider }}</p>
-      {% endif %}
       {% if errors.num_gpus and cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
       {% for note in multiplier_notes %}<p class="field-hint">{{ note }}</p>{% endfor %}
       {% if cpu_titles %}
-        <div class="field">
+        <div class="field" data-needs="cpu">
           <span class="field-label">Machine</span>
           <div class="choice-list">
             <label><input type="radio" name="machine" value="gpu" data-role="machine-choice" {% if not cpu_job %}checked{% endif %}> GPUs</label>
@@ -179,7 +227,7 @@
         <span class="field-label">GPU models</span>
         <div class="choice-list">
           {% for name in gpus %}
-            <label><input type="checkbox" name="gpu" value="{{ name }}" {% if name in (posted.gpu or []) %}checked{% endif %}> {{ name }}</label>
+            <label data-gpu="{{ name }}"><input type="checkbox" name="gpu" value="{{ name }}" {% if name in (posted.gpu or []) %}checked{% endif %}> {{ name }}</label>
           {% endfor %}
         </div>
         {% if errors.gpu_names %}<p class="field-error">{{ errors.gpu_names }}</p>{% endif %}
@@ -191,17 +239,18 @@
           {% if errors.min_gpu_ram_gb %}<p class="field-error">{{ errors.min_gpu_ram_gb }}</p>{% endif %}
         </div>
         <div class="field"{% if cpu_titles %} data-machine="gpu"{% endif %}>
-          <label for="job-gpus">How many GPUs</label>
+          <label for="job-gpus">{{ "GPUs per machine" if clusters else "How many GPUs" }}</label>
           <input type="text" inputmode="numeric" id="job-gpus" name="num_gpus" value="{{ posted.num_gpus or '1' }}">
+          {% if clusters %}<p class="field-hint">With several machines, at least this many: the job gets all GPUs of each.</p>{% endif %}
           {% if errors.num_gpus and not cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
         </div>
         {% if cpu_titles %}
-          <div class="field">
+          <div class="field" data-needs="cpu">
             <label for="job-cores">CPU cores (at least; required for CPU only)</label>
             <input type="text" inputmode="numeric" id="job-cores" name="cpu_cores" value="{{ posted.cpu_cores or '' }}">
             {% if errors.cpu_cores %}<p class="field-error">{{ errors.cpu_cores }}</p>{% endif %}
           </div>
-          <div class="field">
+          <div class="field" data-needs="cpu">
             <label for="job-memory">Memory (GB, at least; optional)</label>
             <input type="text" inputmode="numeric" id="job-memory" name="memory_gb" value="{{ posted.memory_gb or '' }}">
             {% if errors.memory_gb %}<p class="field-error">{{ errors.memory_gb }}</p>{% endif %}
@@ -220,20 +269,20 @@
       {# Open whenever it holds something: a value that's folded away would be a surprise on the bill. #}
       <details class="estimator__more"{% if posted.data_in_gb or posted.data_out_gb or posted.checkpoint_upload_minutes or posted.inputs or errors.data_in_gb or errors.data_out_gb or errors.checkpoint_upload_minutes or errors.inputs %} open{% endif %}>
       <summary>Inputs, checkpoints and data transfer (all optional)</summary>
-      <p class="field-hint">
+      <p class="field-hint" data-needs="bids">
         Vast bills each GB into and out of the machine at the host's own price, on top of the hourly price.
         Krater only rents hosts that charge at most ${{ transfer_cap_per_tb }} per TB each way, and with an estimate it prefers hosts where your data costs less.
         Krater counts the image pull itself (from the image's size), again on every move to another machine, and counts
         what the machine actually moves as it runs.
       </p>
       <div class="form-grid">
-        <div class="field">
+        <div class="field" data-needs="price">
           <label for="job-data-in">Data into the machine (GB, optional)</label>
           <input type="text" inputmode="numeric" id="job-data-in" name="data_in_gb" value="{{ posted.data_in_gb or '' }}">
           <p class="field-hint">Datasets and model weights it downloads. Leave out the image: Krater adds it.</p>
           {% if errors.data_in_gb %}<p class="field-error">{{ errors.data_in_gb }}</p>{% endif %}
         </div>
-        <div class="field">
+        <div class="field" data-needs="price">
           <label for="job-data-out">Data out of the machine (GB, optional)</label>
           <input type="text" inputmode="numeric" id="job-data-out" name="data_out_gb" value="{{ posted.data_out_gb or '' }}">
           <p class="field-hint">Checkpoints, outputs and anything it uploads elsewhere.</p>
@@ -243,7 +292,7 @@
       <div class="field" data-kind="job">
         <label for="job-checkpoint-upload">Upload checkpoints every (minutes, jobs only, optional)</label>
         <input type="text" inputmode="numeric" id="job-checkpoint-upload" name="checkpoint_upload_minutes" placeholder="{{ checkpoint_upload_default }}" value="{{ posted.checkpoint_upload_minutes or '' }}">
-        <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work. Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</p>
+        <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work.<span data-needs="price"> Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</span></p>
         {% if errors.checkpoint_upload_minutes %}<p class="field-error">{{ errors.checkpoint_upload_minutes }}</p>{% endif %}
       </div>
       <div class="field">
@@ -257,8 +306,15 @@
 
     <fieldset class="form-fieldset" data-step="Price">
       <legend>Price</legend>
-      {% set limit_order = posted.order == "limit" or not posted %}
-      <div class="field">
+      {% set limit_order = posted.order == "limit" or not (posted.target or posted.max) %}
+      {% for shape in provider_facts %}
+        <div class="field" data-needs="is-{{ shape.name }}">
+          <p><strong data-role="fixed-price">{{ shape.rate | rate }}</strong> for {{ "each machine" if shape.most_machines > 1 else "the machine" }}, however many of its GPUs the job uses. It counts against the project's budget. There is nothing else to pay.</p>
+          {% if errors.max %}<p class="field-error">{{ errors.max }}</p>{% endif %}
+        </div>
+      {% endfor %}
+      {% if errors.interruptible %}<p class="field-error">{{ errors.interruptible }}</p>{% endif %}
+      <div class="field" data-needs="bids">
         <span class="field-label">Order</span>
         <div class="choice-list choice-list--stacked">
           <label><input type="radio" name="order" value="limit" data-role="order-choice" {% if limit_order %}checked{% endif %}> One price (a limit order, best for most jobs): it never pays more. If it's outbid it waits with its files, or moves when another machine is free under your price.</label>
@@ -267,13 +323,13 @@
         </div>
         {% if errors.on_outbid %}<p class="field-error">{{ errors.on_outbid }}</p>{% endif %}
       </div>
-      <div class="field" data-order="limit">
+      <div class="field" data-order="limit" data-needs="price">
         <label for="job-limit">Limit (USD per hour)</label>
         <input type="text" inputmode="decimal" id="job-limit" data-needed="Enter the most you'll pay per hour." name="limit" placeholder="0.12" value="{{ posted.limit or '' }}">
-        <p class="field-hint">Interruptible machines pay their bid: Krater bids just enough to win, up to your limit.</p>
+        <p class="field-hint" data-needs="bids">Interruptible machines pay their bid: Krater bids just enough to win, up to your limit.</p>
         {% if errors.limit %}<p class="field-error">{{ errors.limit }}</p>{% endif %}
       </div>
-      <div class="form-grid" data-order="range">
+      <div class="form-grid" data-order="range" data-needs="price">
         <div class="field">
           <label for="job-target">Start at or under (USD per hour)</label>
           <input type="text" inputmode="decimal" id="job-target" data-needed="Enter a target price." name="target" placeholder="0.12" value="{{ posted.target or '' }}">
@@ -285,7 +341,7 @@
           {% if errors.max %}<p class="field-error">{{ errors.max }}</p>{% endif %}
         </div>
       </div>
-      <div class="field">
+      <div class="field" data-needs="rental-choice">
         <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible: much cheaper, but it can pause when someone bids more. Untick it to rent on demand, which never pauses.</label>
       </div>
       <div class="form-grid">
@@ -298,13 +354,14 @@
           <label for="job-escalation">Then</label>
           <select id="job-escalation" name="on_max_wait">
             {% for value, label in escalations.items() %}
-              <option value="{{ value.value }}" {% if posted.on_max_wait == value.value %}selected{% endif %}>{{ label }}</option>
+              <option value="{{ value.value }}"{% if value.value == "raise_bid" %} data-needs="bids"{% elif value.value == "on_demand" %} data-needs="rental-choice"{% endif %} {% if posted.on_max_wait == value.value %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
           </select>
         </div>
         <div class="field">
           <label for="job-runtime">Stop after (minutes of running)</label>
           <input type="text" inputmode="numeric" id="job-runtime" name="max_runtime_minutes" value="{{ posted.max_runtime_minutes or '480' }}">
+          {% for name, title, longest in runtimes %}<p class="field-hint" data-needs="is-{{ name }}">Up to {{ "{:,}".format(longest) }} ({{ longest | longest_runtime }}).</p>{% endfor %}
           {% if errors.max_runtime_minutes %}<p class="field-error">{{ errors.max_runtime_minutes }}</p>{% endif %}
         </div>
         <div class="field">
@@ -332,15 +389,16 @@
     {% if estimate %}
       <div class="notice" role="status" id="estimate">
         <p><strong>What it may cost.</strong>
+          {% if estimate.fixed %}{{ estimate.summary() }}{% else %}
           Up to {{ estimate.up_to_cents | dollars }} if it runs its full {{ "%g" | format(estimate.runtime_hours | float) }} hours
           at its max price of {{ estimate.max_hourly_microusd | rate }}{% if estimate.data_cents %}, plus up to
           {{ estimate.data_cents | dollars }} for the data you estimated, at the transfer price cap{% endif %}.
-          Most jobs finish sooner and cost less; the image pull comes on top, at the host's price.</p>
+          Most jobs finish sooner and cost less; the image pull comes on top, at the host's price.{% endif %}</p>
         {% if estimate.market %}
           <p>In the last day this shape cost {{ estimate.market.low_microusd | rate }} at the cheapest and
             {{ estimate.market.typical_microusd | rate }} typically{% if estimate.market_above_max %}: even the cheapest
             is above your max price, so expect it to wait{% endif %}.</p>
-        {% elif posted.gpu %}
+        {% elif posted.gpu and not estimate.fixed %}
           <p class="muted">No recent prices for these GPU models: see the <a href="/pricing/history">price history</a>.</p>
         {% endif %}
         {% if image_warnings %}
@@ -359,13 +417,14 @@
     <div class="form-actions">
       <button type="submit" class="button button--primary">Queue it</button>
       <button type="submit" class="button" name="action" value="estimate">Estimate the cost</button>
-      <p class="muted">It starts when an offer at or under your price appears.</p>
+      <p class="muted" data-needs="price">It starts when an offer at or under your price appears.</p>
+      {% for shape in provider_facts %}<p class="muted" data-needs="is-{{ shape.name }}">It starts when {{ "enough machines are" if shape.most_machines > 1 else "a machine is" }} free.</p>{% endfor %}
     </div>
     </div>
   </form>
 </section>
 
-<section class="card">
+<section class="card" data-needs="bids">
   <div class="card-head">
     <h2>{% if prices_sampled_at %}Prices at {{ prices_sampled_at | clock }}{% else %}Recent prices{% endif %}</h2>
     <a class="muted" href="/pricing/history">Price history</a>

@@ -45,6 +45,7 @@ def test_an_agent_polls_and_its_machine_is_recorded(client, db_session, sites_fi
 
 def test_a_job_comes_with_a_link_to_its_sif_that_nothing_may_cache(client, db_session, sites_file, monkeypatch) -> None:
     _poll(client)
+    db_session.execute(sa.update(PartnerMachine).values(token_sha256=hashlib.sha256(b"its own").hexdigest()))
     launch = {"project": str(uuid.uuid4()), "image": "python:3.12", "bootstrap": "true", "box": False}
     launch |= {"runner_sha256": "b" * 64, "sif_key": "images/one.sif", "sif_sha256": "a" * 64, "sif_bytes": 7}
     machine = db_session.scalar(sa.select(PartnerMachine))
@@ -58,13 +59,43 @@ def test_a_job_comes_with_a_link_to_its_sif_that_nothing_may_cache(client, db_se
     runner.write_bytes(b"the runner Krater serves now")
     monkeypatch.setattr(get_settings(), "compute_runner_binary_path", str(runner))
 
-    response = _poll(client)
+    response = _poll(client, token="its own")
 
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
     [job] = response.json()["jobs"]
     assert job["runner_sha256"] == hashlib.sha256(runner.read_bytes()).hexdigest()
     assert (job["sif"]["sha256"], job["sif"]["bytes"]) == ("a" * 64, 7)
     assert "images/one.sif" in job["sif"]["url"]
+
+
+def _ask(client, sum_, token=TOKEN, **change):
+    body = {**BODY, **change, "token_sha256": sum_}
+    return client.post("/partner/v1/token", json=body, headers={"Authorization": f"Bearer {token}"})
+
+
+def test_an_agent_asks_for_its_machines_token(client, db_session, sites_file) -> None:
+    sum_ = hashlib.sha256(b"its own").hexdigest()
+
+    response = _ask(client, sum_)
+
+    assert response.status_code == 200 and response.json() == {"state": "waiting"}
+    assert db_session.scalar(sa.select(PartnerMachine)).asked_sha256 == sum_
+    assert _poll(client, token="its own").status_code == 403
+
+
+def test_asking_needs_the_sites_token_and_a_readable_sum(client, db_session, sites_file) -> None:
+    assert _ask(client, "a" * 64, token="not-the-token").status_code == 403
+    assert client.post("/partner/v1/token", json=BODY).status_code == 403
+    for wrong in (None, "", "A" * 64, "a" * 63, "a" * 64 + "\n", 7):
+        response = _ask(client, wrong)
+        assert response.status_code == 422 and "token_sha256" in response.json()["fields"]
+    assert _ask(client, "a" * 64, gpus=[]).status_code == 422
+
+
+def test_with_a_sites_file_that_cant_be_read_nobody_gets_a_token(client, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(get_settings(), "partner_sites_file", str(tmp_path / "missing.json"))
+
+    assert _ask(client, "a" * 64).status_code == 503
 
 
 def test_a_wrong_or_missing_token_is_refused(client, sites_file) -> None:
@@ -158,3 +189,21 @@ def test_a_nul_in_the_agents_text_is_dropped_not_a_server_error(client, db_sessi
 
     machine = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-1"))
     assert (machine.gpu_name, machine.cuda, machine.agent_version) == ("Some GPU", "12.4", None)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        '"busy"',
+        "[1]",
+        '{"age_seconds": NaN, "cpu_percent": 1}',
+        '{"age_seconds": 1e400}',
+        '{"age_seconds": 1, "cpu_percent": Infinity, "mem_bytes": 1' + "0" * 400 + "}",
+        '{"age_seconds": 1, "gpus": [{"index": 0, "util": 1' + "0" * 400 + "}]}",
+    ],
+)
+def test_a_use_that_makes_no_sense_never_fails_a_poll(client, sites_file, use) -> None:
+    body = json.dumps(BODY)[:-1] + f', "use": {use}}}'
+    headers = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+
+    assert client.post("/partner/v1/poll", content=body, headers=headers).status_code == 200

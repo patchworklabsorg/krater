@@ -61,6 +61,9 @@ func TestStandInKrater(t *testing.T) {
 					k.answer.StopBy = time.Now().Add(8 * time.Hour).Format(time.RFC3339)
 				})
 				poll.ServeHTTP(w, r)
+				if len(k.seen()) == 0 { // a poll that was refused
+					return
+				}
 				line, _ := json.Marshal(k.last())
 				out, err := os.OpenFile(filepath.Join(dir, "polls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 				if err != nil {
@@ -69,7 +72,7 @@ func TestStandInKrater(t *testing.T) {
 				}
 				_, _ = out.Write(append(line, '\n'))
 				out.Close()
-			case "/runner/v1/krater-runner", "/sif":
+			case "/runner/v1/krater-runner", "/sif", "/partner/v1/token":
 				poll.ServeHTTP(w, r)
 			default:
 				f.handle(w, r)

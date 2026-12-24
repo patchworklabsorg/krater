@@ -59,7 +59,7 @@ Machines are either **interruptible** or **on demand**:
   depending on how you priced it.
 - **On demand** machines cost more, but nobody can take them from you.
 
-A machine is one host with 1 to 8 GPUs. Krater doesn't spread a job across several machines.
+A machine is one host with 1 to 8 GPUs. A job runs on one, unless Krater allows [several](#several-machines).
 
 ## Before your first job
 
@@ -129,8 +129,9 @@ Things to know:
 - **The image must be public, or on a registry that lets anyone pull it without a login.** Machines pull it from the
   internet, or, when Patchwork has image imports on, Krater makes a private copy first and machines pull that: the
   first job with an image waits for its copy. Don't bake secrets into it: use [project secrets](#secrets) instead.
-  Krater can scan images: then no job starts on one with a private key in any layer, or with a high or critical
-  vulnerability that an update fixes. The job page says what was found.
+  Krater can scan images: then no job starts on one with a private key in any layer. The job page says what was found. It
+  also warns about packages with known high or critical vulnerabilities, and names the version that fixes each one, if
+  there is one: update those when you build the image again. Patchwork can later decide that they stop jobs too.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from.
 - **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed
@@ -315,7 +316,8 @@ reviews it, so an admin has to allow it for your project first: ask one. Then th
 3. **Queue jobs with it:** choose it under **Or your own SIF** on the job form, or use `krater submit --sif lab.sif`.
    Choose where the job runs too: a machine that runs only Docker images can't run a SIF. The container image on the
    form is then not used. The first job waits until Krater has scanned the file, and fails if the scan finds a private
-   key, or a high or critical vulnerability that an update fixes.
+   key. Known vulnerabilities give a warning on the job's page: Patchwork can later
+   decide that those with a fix stop jobs too.
 
 Good to know:
 
@@ -459,10 +461,14 @@ field at once, choose **Show the whole form**; Krater remembers that.
 small PyTorch training run of about 20 minutes on a cheap GPU, as a smoke test first. Krater puts its script in the
 project's inputs as `starter/train.py`. Queue it as it is to see the whole flow, or change it.
 
+The form shows only the fields that count for where the job runs. If your project can use more than one place, **Where it
+runs** is the first question.
+
 ### What to run
 
 | Field | What to enter |
 | --- | --- |
+| **Where it runs** | Only shown when your project has a choice. It decides the rest of the form: the GPUs on offer, whether you can have a box, and how the price works |
 | **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat |
 | **Kind** | **Job** runs a command and ends. **Box** is an SSH workspace (see [Boxes](#boxes-working-interactively)) |
 | **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
@@ -476,13 +482,18 @@ project's inputs as `starter/train.py`. Queue it as it is to see the whole flow,
 | **GPU models** | Tick every model you'd accept. With several, Krater picks the best performance per dollar among the offers at your price |
 | **Or any GPU with at least (GB of memory)** | Instead of models: any GPU with that much memory (1 to 256 GB). Useful when memory is what matters, such as "anything with 24 GB" |
 | **GPUs** | 1 to 8, all on one machine. Your code must use them itself (for example with `torchrun --nproc_per_node=N`) |
+| **Machines** (under *What to run*) | Only where a job may have several: [how that works](#several-machines) |
 | **Disk (GB)** | 8 to 2,000; 32 by default. It has to hold the image, your data, checkpoints and outputs. Disk is billed by the hour, so don't ask for far more than you need |
 
 Choose GPU models or a minimum memory: one of the two is required.
 
 ### Price
 
-See [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
+**Partner compute** has a fixed price for each hour of a machine, shown on the form. There is no price to choose and
+nothing else to pay, and the price is the same whether the job uses one of the machine's GPUs or all of them. It counts
+against your budget like any other.
+
+Elsewhere, see [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
 
 | Field | What it does |
 | --- | --- |
@@ -492,7 +503,7 @@ See [Choosing a price](#choosing-a-price). In short, choose an order type and fi
 | **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand, which never pauses |
 | **Wait at most (minutes)** | How long to wait for a machine at your price. 720 (12 hours) by default, up to 7 days |
 | **Then** | What happens after that wait: keep waiting, accept offers up to your max price, rent on demand up to your max price, or cancel the job |
-| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default, up to 7 days |
+| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
 | **Stop once it has cost ($)** | Optional. A spend cap for this job: once its machine and data together have cost this much, the job fails with "Stopped at its spend cap" and its machine is destroyed (a box is stopped instead, keeping its disk). Krater checks it every minute or so, so it can go a few cents over. `--max-spend 25` from a terminal |
 
 Both limits can be changed while the job is queued or running: **Change limits** on the job page, or `krater limits
@@ -639,6 +650,7 @@ when Krater moves it to another machine.
 | **starting** | A machine is rented and pulling your image. The disk bills from now; the GPU from when it runs |
 | **running** | Your command is running |
 | **paused** | The machine stopped without Krater stopping it. An interruptible one was outbid: see [Choosing a price](#choosing-a-price) for what happens next. An on-demand one can't be outbid: Vast stopped it (its host went down, say), and Krater moves it if it doesn't come back. If Vast stopped it because Patchwork's Vast account ran out of credit, the reason says so, and Krater keeps it, with its disk, until credit is added |
+| **replacing** | A job on [several machines](#several-machines) lost one. The others keep their files and wait for another machine |
 | **stopped** | A box that was stopped (idle, or you stopped it). Its disk is kept, and only the disk bills, until it's resumed or destroyed (after 24 hours by default) |
 | **succeeded** | The command exited with 0. The machine is destroyed within a minute or so |
 | **failed** | The command exited with another code, ran past its max runtime, or the machine never got going. The reason is on the page |
@@ -938,6 +950,8 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--gpu MODEL` | A GPU model you accept; repeat it for several |
 | `--min-vram GB` | Or any GPU with at least this much memory |
 | `--gpus N` | GPUs on the machine (1 by default) |
+| `--machines N` | Run it on this many machines at the same time, where that is allowed ([how](#several-machines)) |
+| `--command-for N COMMAND` | With `--machines`: what machine N runs instead; repeatable |
 | `--disk GB` | 32 by default |
 | `--limit $/h` | A limit order |
 | `--expires 12h` | Cancel a limit order that hasn't started within this long (`90m`, `12h`, `2d`) |
@@ -953,7 +967,7 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
 | `--sweep NAME=V1,V2`, `--count N` | Queue one job per value (and N of each), with `$NAME` and `$KRATER_SWEEP_INDEX` set ([how](#a-hyperparameter-sweep)) |
 
-Leave the price out, and `krater submit` shows current prices for the GPUs you named, explains the options, and
+Where the price is fixed, leave the price out. Elsewhere, leave it out and `krater submit` shows current prices for the GPUs you named, explains the options, and
 queues nothing.
 
 ### Other commands
@@ -1051,6 +1065,73 @@ krater submit vision --name train-4x --image ghcr.io/you/train:v1 --gpus 4 --gpu
 
 Only rank 0 should write checkpoints and outputs.
 
+### Several machines
+
+Where Krater allows it, one job can run on several machines at the same time. The form then asks for **Machines**, and
+the CLI has `--machines`. The job gets every machine whole, with all its GPUs. Every machine runs the command, and
+reaches the others directly over an encrypted network:
+
+```bash
+krater submit vision --name train-8 --image ghcr.io/you/train:v1 --machines 8 --gpu "RTX 3090" --max-runtime 10d \
+  --command 'cd /app && torchrun --nnodes $KRATER_NODE_COUNT --node-rank $KRATER_NODE_RANK \
+    --master-addr $KRATER_MASTER_ADDR --master-port $KRATER_MASTER_PORT --nproc-per-node gpu train.py'
+```
+
+In PowerShell, write that command on one line, or keep it in a [job file](#keep-a-jobs-options-in-a-file).
+
+| Variable | Meaning |
+| --- | --- |
+| `KRATER_MACHINE` | This machine's number, from 1 |
+| `KRATER_NODE_COUNT`, `KRATER_NODE_RANK` | How many machines there are, and this one's number from 0 |
+| `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | Machine 1's address, and a port to use there |
+| `KRATER_RESUME_STEP` | The newest step of which every machine has, or can get, its finished checkpoint. Not set when there is none |
+
+The machines are also called `machine-1`, `machine-2` and so on. PyTorch, NCCL and Gloo use the right network by
+themselves.
+
+**Another command on some machines.** For example a server on machine 1 and workers on the others: on the form, open
+*Connecting the machines*. In the CLI, add `--command-for 1 "bash server.sh"`; in a job file, add a table:
+
+```toml
+machines = 8
+command = "bash worker.sh"
+
+[command-for]
+1 = "bash server.sh"
+```
+
+**Save checkpoints, or a lost machine costs you everything.** When a machine is lost, the command stops on every machine.
+Krater puts another machine in its place and starts the command again everywhere. Write each checkpoint into its own
+folder, and a file `DONE` when it is complete:
+
+```python
+folder = f"{os.environ['KRATER_CHECKPOINT_DIR']}/step-{step}"
+shutil.rmtree(folder, ignore_errors=True)  # left from before a restart
+os.makedirs(folder)
+torch.save(state, f"{folder}/rank-{rank}.pt")
+open(f"{folder}/DONE", "w").close()  # last
+```
+
+At the start, load `step-$KRATER_RESUME_STEP` if that is set. Every machine has its own checkpoint folder, and has to
+write each step, also when it has little to save. The machines copy finished steps to each other, and upload them to
+storage every 10 minutes unless you change that. What all machines store counts towards the project's storage quota, so
+delete old steps, but keep at least the last two, better three if you save often: a step is copied while your job runs,
+and one that you delete too soon never counts as copied. When you delete a step's folder, Krater deletes its stored copy
+too, once a later step is stored. `$KRATER_SHARED_DIR` isn't enough for checkpoints, because the machine that replaces
+another one doesn't have those files.
+
+**When it starts and ends.** It waits until enough machines are free, and starts on all of them at once. It succeeds when
+the command ended with code 0 on every machine. Five minutes after machine 1's did, Krater stops those that still run.
+If the command fails on one machine, the job fails on all. A project runs one such job at a time.
+
+**Cost.** The price of a machine, times the machines. A spend cap counts all of them together.
+
+**Output.** The job's page has a table of its machines; choose one to see its output, use and files. In a terminal:
+`krater logs train-8 --machine 3`, `krater download train-8 --machine 3`.
+
+**Speed.** The slowest machine's network decides how fast machines exchange data, and it is much slower than between the
+GPUs of one machine. Exchange little and seldom, and try a short run first.
+
 ### Develop in a box, then run as a job
 
 1. Start a box on a cheap GPU, clone your code into `/workspace`, and get it working.
@@ -1078,6 +1159,7 @@ Only rank 0 should write checkpoints and outputs.
 | No **New job or box** button | You're not on the team, the project isn't approved, it has a funding hold, or compute isn't open yet. The project page says which |
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
+| Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |
@@ -1108,12 +1190,13 @@ Admins can change the defaults per project.
 
 | What | Limit or default |
 | --- | --- |
-| GPUs per machine | 1 to 8, one machine per job |
+| GPUs per machine | 1 to 8 |
+| Machines per job | 1. On partner compute, as many as an admin allows ([several machines](#several-machines)) |
 | Disk | 8 to 2,000 GB; 32 by default |
 | GPU memory filter | 1 to 256 GB |
 | Command | Up to 2,000 characters |
 | Wait for a price | Up to 7 days; 12 hours by default |
-| Max runtime | Up to 7 days; 8 hours by default |
+| Max runtime | Up to 30 days on partner compute, 7 days elsewhere; 8 hours by default |
 | Hourly cap per machine | $5 by default |
 | Data transfer price cap | $20 per TB each way by default |
 | Data transfer warning | 10% of the budget by default |

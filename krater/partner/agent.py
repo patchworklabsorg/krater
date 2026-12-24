@@ -1,18 +1,20 @@
 """What a partner machine's agent may ask Krater, and nothing more (docs/compute/partner.md "The agent").
 
 The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. It
-authenticates with its site's agent token (the sites file keeps only its hash), and each poll:
+authenticates with its machine's own token, which it asks for with its site's token (`ask_for_token`,
+`krater.partner.machine_tokens`). A machine from before these tokens may poll with the site's until it asks. Each poll:
 
 - says what the machine is (an opaque machine key, never a host name; its GPUs, CUDA and free disk) and whether the
   partner lets Krater use it now (`available`; false takes back every job on it);
+- may say what the machine's own use is (`use`, `krater.compute.machine_use`), never while the partner uses it or
+  outside the site's hours;
 - reports each of its jobs' phase: `starting`, `running`, `exited` or `interrupted`;
 - gets back the work Krater gives the machine, and which jobs to stop. A job's environment, which holds its runner's
   token, is sent until the agent first reports the job, and Krater drops its copy then. Until the job runs, each answer
   also has a fresh, short link to the job's SIF.
 
 `stop_by` is when the site's window closes (now, while it's closed): the agent stops its jobs by then even when Krater
-can't be reached. All machines of a site share its token, so one agent could speak for another machine of the same
-site; that stays inside the partner's own trust.
+can't be reached. A machine without a token of its own that an admin has yet to approve gets no jobs.
 Framework-free; `krater.web.routers.partner_agent` maps it onto HTTP.
 """
 
@@ -29,9 +31,12 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.compute import clusters, machine_use, sif
+from krater.models import ComputeCluster, ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
+from krater.partner import machine_tokens
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
-from krater.partner.sites import BusyTimes, Sites
+from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
@@ -40,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
+#: How often it polls while a cluster gets its machines, or another one for a machine it lost: all of them wait.
+HURRY_SECONDS = 5
 #: How long after its last report a job that the agent leaves out of its polls counts as lost, at the earliest.
 LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
 #: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
@@ -50,6 +57,9 @@ UNKNOWN_STOP = timedelta(minutes=30)
 MACHINE_KEY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 MAX_GPUS = 16
 MAX_JOBS = 16
+MAX_CLUSTERS = 64
+MAX_IMAGES = 64
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
 #: The largest GPU memory (MB) and free disk (GB) Krater records; past them a figure is surely wrong.
@@ -80,6 +90,12 @@ class Poll:
     available: bool
     agent_version: str | None
     jobs: tuple[Report, ...]
+    #: The clusters whose checkpoint copies are on it. An older agent has none.
+    clusters: tuple[uuid.UUID, ...] = ()
+    #: The images on its disk. `None`: an older agent, which also gets none in advance.
+    images: tuple[str, ...] | None = None
+    #: The machine's own use. `None`: not said, or nothing usable.
+    use: machine_use.Reading | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -97,6 +113,20 @@ def _text(value: object, limit: int) -> str | None:
 
 def _whole(value: object, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _ids(value: object, most: int) -> tuple[uuid.UUID, ...]:
+    found = []
+    for item in value[:most] if isinstance(value, list) else []:
+        try:
+            found.append(uuid.UUID(item))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return tuple(found)
+
+
+def _sums(value: list) -> tuple[str, ...]:
+    return tuple(sorted({s for s in value[:MAX_IMAGES] if isinstance(s, str) and SHA256_RE.fullmatch(s)}))
 
 
 def parse(body: dict[str, Any]) -> Poll:
@@ -151,7 +181,49 @@ def parse(body: dict[str, Any]) -> Poll:
         available=available,
         agent_version=_text(body.get("agent_version"), 32),
         jobs=tuple(reports),
+        clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
+        images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
+        use=machine_use.parse(body.get("use")),
     )
+
+
+def ask_for_token(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """The agent asks for a token of its machine's own: `body` is a poll's with `token_sha256`, and `token` the site's.
+    Answers with one of `machine_tokens`' words. Raises as `poll`. Commits."""
+    site = sites.for_token(token)
+    if site is None:
+        raise NotAllowed("No live partner site has this token.")
+    machine = _machine(session, site.code, parse(body), now)
+    state = machine_tokens.ask(session, machine, body.get("token_sha256"), now=now)
+    session.commit()
+    return {"state": state}
+
+
+def _sign_in(session: Session, sites: Sites, token: str, body: dict[str, Any]) -> tuple[Site, Poll, bool]:
+    """The live site and the checked report of the agent whose `token` this is, and whether it is the machine's own
+    token rather than the site's."""
+    site = sites.for_token(token)
+    own = machine_tokens.machine_for(session, sites, token) if site is None else None
+    if site is None and own is None:
+        raise NotAllowed("No live partner site or machine has this token.")
+    report = parse(body)
+    if own is not None:
+        site, machine = own
+        if machine.machine_key != report.machine_key:
+            logger.warning("krater.partner: the token of %s was used for another machine", machine.name)
+            raise NotAllowed("This token is another machine's.")
+    return site, report, own is not None
+
+
+def _check_token(session: Session, machine: PartnerMachine, token: str, now: datetime, *, own: bool) -> None:
+    """Under the machine's lock, so that a token which an admin cancelled in the meantime gets nothing any more."""
+    if own:
+        if machine.token_sha256 != machine_tokens.digest(token):
+            raise NotAllowed("No live partner site or machine has this token.")
+    elif machine.token_sha256 is not None:
+        machine_tokens.refuse_site_token(machine, now=now)
+        session.commit()
+        raise NotAllowed("This machine has a token of its own, so the site's doesn't work for it.")
 
 
 def poll(
@@ -166,21 +238,25 @@ def poll(
 ) -> dict[str, Any]:
     """Record what the agent says and answer with the machine's work. `store` holds the jobs' SIF files, and
     `runner_sha256` is the checksum of the runner Krater serves now (`None`: keep the assignment's). Raises
-    `NotAllowed` for a token of no live site, `ValidationFailed` for a body Krater can't read."""
-    site = sites.for_token(token)
-    if site is None:
-        raise NotAllowed("No live partner site has this token.")
-    report = parse(body)
+    `NotAllowed` for a token that isn't this machine's, `ValidationFailed` for a body Krater can't read."""
+    site, report, own = _sign_in(session, sites, token, body)
     # Before any lock: a busy source may be slow.
     busy, known = _busy.get(site, now)
     closes = site.open_until(now, busy)
     if closes is not None and not known:
         closes = min(closes, now + UNKNOWN_STOP)
     machine = _machine(session, site.code, report, now)
+    _check_token(session, machine, token, now, own=own)
+    # Without a token it gets no jobs and keeps none, as when the partner takes it back.
+    takes_jobs = report.available and machine.trusted
     previous_poll = machine.last_seen_at
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
+    over = clusters.over_ones(session, report.clusters)
+    machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
+    machine.images = list(report.images or ())
+    machine_use.record(session, machine, report.use, hours=closes is not None, now=now)
     session.flush()
 
     live = {
@@ -222,19 +298,19 @@ def poll(
         row.launch_env = None
         if item.phase == "running" and row.running_at is None:
             row.running_at = now
-        if not report.available and row.agent_phase not in ENDING_PHASES:
+        if not takes_jobs and row.agent_phase not in ENDING_PHASES:
             # Told to stop below: it stays ended even if the machine is free again before the next pass.
             row.agent_phase = "interrupted"
         if item.detail and item.phase in ENDING_PHASES:
             logger.info("krater.partner: %s: %s %s: %s", site.code, row.label, item.phase, item.detail)
     for row in live.values():
         if row.id not in reported and row.agent_phase not in ENDING_PHASES and _lost(row, previous_poll, now):
-            row.agent_phase = LOST if report.available else "interrupted"
+            row.agent_phase = LOST if takes_jobs else "interrupted"
             logger.warning("krater.partner: %s: the agent no longer reports %s", site.code, row.label)
     jobs = []
     for row in live.values():
-        if not report.available or row.agent_phase in ENDING_PHASES:
-            # Ended on the machine, or the partner took it back: the next pass ends it in Krater too.
+        if not takes_jobs or row.agent_phase in ENDING_PHASES:
+            # Ended on the machine, or the machine takes no jobs now: the next pass ends it in Krater too.
             if row.id in reported:
                 stop.append(str(row.id))
             continue
@@ -257,12 +333,15 @@ def poll(
             job["env"] = row.launch_env
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
+    ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
     session.commit()
     return {
-        "poll_seconds": POLL_SECONDS,
+        "poll_seconds": HURRY_SECONDS if clusters.waits_for_machines(session) else POLL_SECONDS,
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
+        "prefetch": ahead,
+        "forget_clusters": sorted(str(each) for each in over),
     }
 
 
@@ -290,7 +369,8 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
     """The job's image as the agent gets it: what to check the file against, and until the job runs a `link` to it.
 
     The link is made for each answer and is nowhere else, neither in the database nor in the log: whoever has it can
-    read a private image until it expires. It reads that one file, and only a live job's own machine gets it."""
+    read a private image until it expires. It reads that one file, and only a live job's own machine gets it, and the
+    ones that would replace a machine of a cluster (`_prefetch`)."""
     key = row.launch.get("sif_key")
     if key is None:
         return None
@@ -308,10 +388,36 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
     }
 
 
+def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
+    """The images that the machine should have before it gets a job with them: those of the running clusters that would
+    turn to it if they lost a machine (`cluster_schedule.name_spares`). Until it has one, each answer has a new link."""
+    ahead = []
+    for cluster in session.scalars(
+        sa.select(ComputeCluster)
+        .where(
+            ComputeCluster.provider == "partner",
+            ComputeCluster.state.in_(ACTIVE_CLUSTER_STATES),
+            ComputeCluster.spares.contains([machine.name]),
+        )
+        .order_by(ComputeCluster.created_at)
+    ):
+        image = sif.for_job(cluster.members[0])
+        if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in ahead):
+            continue
+        try:
+            url = store.presign_download(image.key, expires=SIF_URL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - as in `_sif`
+            logger.error("krater.partner: %s: no link to an image in advance (%s)", machine.name, type(exc).__name__)
+            continue
+        ahead.append({"sha256": image.sha256, "bytes": image.bytes, "url": url})
+    return ahead
+
+
 def _machine(session: Session, code: str, report: Poll, now: datetime) -> PartnerMachine:
     """The reporting machine's row, locked; new machines are added (two first polls at once add one row)."""
     where = (PartnerMachine.site_code == code, PartnerMachine.machine_key == report.machine_key)
-    machine = session.scalar(sa.select(PartnerMachine).where(*where).with_for_update())
+    locked = sa.select(PartnerMachine).where(*where).with_for_update().execution_options(populate_existing=True)
+    machine = session.scalar(locked)
     if machine is not None:
         return machine
     count = session.scalar(sa.select(sa.func.count()).where(PartnerMachine.site_code == code))
@@ -332,7 +438,7 @@ def _machine(session: Session, code: str, report: Poll, now: datetime) -> Partne
         .on_conflict_do_nothing(index_elements=["site_code", "machine_key"])
     )
     logger.info("krater.partner: %s: new machine %s", code, report.machine_key)
-    return session.scalar(sa.select(PartnerMachine).where(*where).with_for_update())
+    return session.scalar(locked)
 
 
-__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "parse", "poll", "polling"]
+__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "ask_for_token", "parse", "poll", "polling"]

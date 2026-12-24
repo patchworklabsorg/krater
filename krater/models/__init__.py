@@ -5,6 +5,7 @@ from krater.models.approval_policy import ApprovalPolicy
 from krater.models.audit_event import AuditEvent
 from krater.models.box_admin import BoxAdmin
 from krater.models.budget_entry import BudgetEntry
+from krater.models.compute_cluster import ComputeCluster, ComputeClusterLink
 from krater.models.compute_job import ComputeEvent, ComputeInstance, ComputeJob, SpendReconciliation
 from krater.models.compute_market import ComputeWaitSample, GpuOfferObservation, ImageSize
 from krater.models.compute_metric import ComputeMetric
@@ -16,6 +17,7 @@ from krater.models.draft_reminder import DraftReminder
 from krater.models.enums import (
     ApprovalStage,
     BudgetEntryKind,
+    ComputeClusterState,
     ComputeEscalation,
     ComputeInstanceState,
     ComputeJobKind,
@@ -45,7 +47,7 @@ from krater.models.image_scan import ImageScan
 from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
-from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerName
+from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerMachineMetric, PartnerName
 from krater.models.past_project import PastProject, PastProjectInvite
 from krater.models.project import Project
 from krater.models.project_member import ProjectMember
@@ -60,7 +62,7 @@ from krater.models.site_settings import SiteSettings
 from krater.models.slack_notification import SlackDirectMessage, SlackNotification
 from krater.models.spend_snapshot import SpendSnapshot
 from krater.models.ssh_key import UserSshKey
-from krater.models.stash_archive import StashArchive
+from krater.models.stash_archive import StashArchive, StashLastArchive
 from krater.models.stash_event import StashEvent
 from krater.models.stash_follow import StashFollow
 from krater.models.storage_reservation import StorageReservation
@@ -75,6 +77,9 @@ __all__ = [
     "AuditEvent",
     "BudgetEntry",
     "BudgetEntryKind",
+    "ComputeCluster",
+    "ComputeClusterLink",
+    "ComputeClusterState",
     "ComputeEscalation",
     "ComputeOutbid",
     "ComputeEvent",
@@ -106,6 +111,7 @@ __all__ = [
     "OspoolUsageDay",
     "PartnerAssignment",
     "PartnerMachine",
+    "PartnerMachineMetric",
     "PartnerName",
     "PastProject",
     "PastProjectInvite",
@@ -145,6 +151,7 @@ __all__ = [
     "StashArchiveState",
     "StashEvent",
     "StashFollow",
+    "StashLastArchive",
     "StashFollowAction",
     "StorageReservation",
     "StorageUsage",

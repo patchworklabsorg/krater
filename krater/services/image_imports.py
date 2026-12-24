@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from krater.compute import image_import
 from krater.config import get_settings
 from krater.models import ComputeJob, ComputeJobState, ImageImport, Project
+from krater.models.compute_job import one_row_each
 from krater.models.image_import import FILES_DELETED, IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY, IMPORT_STATES
 from krater.services import audit
 from krater.services.actor import Actor
@@ -70,7 +71,7 @@ def list_imports(session: Session, actor: Actor, *, state: str | None = None, li
     if unready:
         for job in session.scalars(
             sa.select(ComputeJob)
-            .where(ComputeJob.image_import_id.in_(unready), ComputeJob.state == ComputeJobState.QUEUED)
+            .where(ComputeJob.image_import_id.in_(unready), ComputeJob.state == ComputeJobState.QUEUED, one_row_each())
             .order_by(ComputeJob.queued_at)
         ):
             waiting.setdefault(job.image_import_id, []).append(job)

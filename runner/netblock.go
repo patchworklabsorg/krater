@@ -43,6 +43,7 @@ const maxSiteNetworks = 50 // as many as fit in one packet to the relay
 type netPlan struct {
 	Site      []netip.Prefix // public networks of the machine and its site, which the relay must refuse
 	Resolvers []netip.Addr
+	Cluster   bool // krater1 is there, to the other machines of a cluster job
 }
 
 // planNetwork finds the public ones among the networks that the host has a route or an address in (on any interface and
@@ -121,7 +122,16 @@ const refuse = "reject with icmpx admin-prohibited"
 // outRules are the output chain's rules in order. Everything that no rule accepts is dropped: IPv6, ICMP and all
 // other protocols, and mail to port 25 so that nobody sends spam from the relay's address.
 func (p netPlan) outRules() []string {
-	rules := []string{`oifname "lo" accept`}
+	var rules []string
+	if p.Cluster {
+		// The runners' own port, on this machine and the others: first, and also for what stays on this machine.
+		rules = append(rules, fmt.Sprintf("tcp dport %d meta mark != 0x%08x drop", runnerPort, runnerMark))
+	}
+	rules = append(rules, `oifname "lo" accept`)
+	if p.Cluster {
+		// Before the refusals, whose ranges have these addresses. At the other end is a job's namespace like this one.
+		rules = append(rules, `oifname "`+clusterLink+`" ip daddr `+clusterRange.String()+` accept`)
+	}
 	for _, b := range specialNetworks {
 		rules = append(rules, "ip daddr "+nftPrefix(b)+" "+refuse)
 	}
@@ -135,7 +145,13 @@ func (p netPlan) outRules() []string {
 		"meta nfproto ipv6 "+refuse)
 }
 
-var inRules = []string{`iifname "lo" accept`, "ct state established,related accept"}
+func (p netPlan) inRules() []string {
+	rules := []string{`iifname "lo" accept`, "ct state established,related accept"}
+	if p.Cluster {
+		rules = append(rules, `iifname "`+clusterLink+`" ip saddr `+clusterRange.String()+` accept`)
+	}
+	return rules
+}
 
 func nftPrefix(p netip.Prefix) string {
 	if p.IsSingleIP() {
@@ -156,7 +172,7 @@ func (p netPlan) script() string {
 		b.WriteString("\t}\n")
 	}
 	chain("job_out", "output", p.outRules())
-	chain("job_in", "input", inRules)
+	chain("job_in", "input", p.inRules())
 	chain("job_forward", "forward", nil)
 	b.WriteString("}\n")
 	return b.String()
@@ -173,7 +189,7 @@ func (p netPlan) check(listed string) error {
 		want = append(append(want, rules...), "}")
 	}
 	chain("job_out", "output", p.outRules())
-	chain("job_in", "input", inRules)
+	chain("job_in", "input", p.inRules())
 	chain("job_forward", "forward", nil)
 	want = append(want, "}")
 	var got []string

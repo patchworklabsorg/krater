@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -22,6 +23,10 @@ type diskWatch struct {
 	box    cgroup
 	stop   func(StopRequest)
 	kill   func()
+
+	// What the last count of the job's own files found, for its metrics (use).
+	used    atomic.Int64
+	counted atomic.Bool
 }
 
 var (
@@ -95,6 +100,10 @@ func (w *diskWatch) ownFault() string {
 		deleted, err = deletedButOpen(w.box, w.folder)
 		used += deleted
 	}
+	if err == nil {
+		w.used.Store(used)
+		w.counted.Store(true)
+	}
 	switch {
 	case errors.Is(err, errHidden):
 		return "stopping the command: " + errHidden.Error()
@@ -105,6 +114,11 @@ func (w *diskWatch) ownFault() string {
 		return fmt.Sprintf("stopping the command: its files take %d GB, and it asked for %d GB of disk", used>>30, w.limits.DiskBytes>>30)
 	}
 	return ""
+}
+
+// use is the job's disk by the last count, and what it may take. It counts nothing itself.
+func (w *diskWatch) use() (used, total int64, ok bool) {
+	return w.used.Load(), w.limits.DiskBytes, w.counted.Load()
 }
 
 // checkShared: the shared folder has one limit for all jobs of the project together.
@@ -211,6 +225,42 @@ func (c *counting) entry(dir *os.Root, name string, depth int) error {
 	return c.folder(child, depth+1)
 }
 
+// hiddenPatience is how long one count waits in all for programs that show their open files a moment later.
+const hiddenPatience = time.Second
+
+// threadFiles lists what a thread has open. The kernel keeps that from all but root for a program that nobody may read, but
+// also for a moment when any program starts another one in its place, and from when a thread gives up its memory at its
+// end. Such a thread has no files any more, or is about to close them, so it hides nothing.
+func threadFiles(thread string, patience *time.Duration) ([]fs.DirEntry, error) {
+	const pause = 20 * time.Millisecond
+	for {
+		files, err := os.ReadDir(thread + "/fd")
+		switch {
+		case err == nil || noThread(err):
+			return files, nil
+		case !errors.Is(err, fs.ErrPermission):
+			return nil, fmt.Errorf("%w: %w", errUncounted, err)
+		case ending(thread):
+			return nil, nil
+		case *patience <= 0:
+			return nil, errHidden
+		}
+		*patience -= pause
+		time.Sleep(pause)
+	}
+}
+
+func noThread(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) }
+
+// ending says whether a thread has given up its memory. Everybody may read that, also of a program that hides its files.
+func ending(thread string) bool {
+	status, err := os.ReadFile(thread + "/status")
+	if err != nil {
+		return noThread(err)
+	}
+	return !strings.Contains(string(status), "\nVmSize:")
+}
+
 // deletedButOpen counts files without a name that the job still has open or mapped: they take space that no folder
 // shows. One that is on its way between two programs, in a message of a Unix socket, is in neither list and isn't
 // counted.
@@ -225,19 +275,18 @@ func deletedButOpen(box cgroup, folder string) (int64, error) {
 	}
 	sizes := map[uint64]int64{}
 	device := fmt.Sprintf("%02x:%02x", (disk.Dev>>8)&0xfff, (disk.Dev&0xff)|((disk.Dev>>12)&0xfff00))
+	patience := hiddenPatience
 	for _, pid := range pids {
+		var maps []byte // one list for all threads, but one that ended shows none
 		// Threads can have open files of their own.
 		threads, err := filepath.Glob(procFile(pid, "task/*"))
 		if err != nil {
 			return 0, err
 		}
 		for _, thread := range threads {
-			files, err := os.ReadDir(thread + "/fd")
-			if errors.Is(err, fs.ErrPermission) {
-				return 0, errHidden
-			}
-			if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
-				return 0, fmt.Errorf("%w: %w", errUncounted, err)
+			files, err := threadFiles(thread, &patience)
+			if err != nil {
+				return 0, err
 			}
 			for _, f := range files {
 				var st syscall.Stat_t
@@ -246,8 +295,10 @@ func deletedButOpen(box cgroup, folder string) (int64, error) {
 					sizes[st.Ino] = max(sizes[st.Ino], st.Blocks*512)
 				}
 			}
+			if len(maps) == 0 {
+				maps, _ = os.ReadFile(thread + "/maps")
+			}
 		}
-		maps, _ := os.ReadFile(procFile(pid, "maps"))
 		for _, line := range strings.Split(string(maps), "\n") {
 			f := strings.Fields(line)
 			if len(f) < 7 || f[len(f)-1] != "(deleted)" || f[3] != device {

@@ -396,3 +396,27 @@ func TestOnlyAPersonAtTheMachineCounts(t *testing.T) {
 		t.Error("a machine without logind is in use")
 	}
 }
+
+func TestTheDiskWatchKeepsItsLastCountForTheMetrics(t *testing.T) {
+	folder := t.TempDir()
+	for _, dir := range []string{"data", "work"} {
+		must(t, os.Mkdir(filepath.Join(folder, dir), 0o700))
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "cgroup.procs"), nil, 0o600)) // the folder stands in for the job's cgroup
+	w := &diskWatch{limits: Limits{DiskBytes: 1 << 30}, folder: folder, box: cgroup(folder)}
+	if _, _, ok := w.use(); ok {
+		t.Error("a count before the first one")
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "data", "file"), make([]byte, 1<<20), 0o600))
+	if why := w.ownFault(); why != "" {
+		t.Fatal(why)
+	}
+	used, total, ok := w.use()
+	if !ok || used < 1<<20 || used > 2<<20 || total != 1<<30 {
+		t.Errorf("use: %d of %d, %v", used, total, ok)
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "work", "more"), make([]byte, 1<<20), 0o600))
+	if again, _, _ := w.use(); again != used {
+		t.Errorf("it counted again: %d", again)
+	}
+}

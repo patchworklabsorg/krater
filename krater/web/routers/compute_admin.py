@@ -1,8 +1,8 @@
 """Krater Compute's admin pages: `/admin/compute` (the stop switch, the organization-wide limits and the global
 defaults), `/admin/compute/projects/{id}` (one project's overrides), `/admin/compute/overview` (spend, machines and
-storage by project) and `/admin/compute/partner` (partner compute's machines and use). Admins only; every change
-needs a reason and writes an `AuditEvent`
-(`krater.services.compute_settings`, `krater.services.compute_halt`)."""
+storage by project), `/admin/compute/partner` (partner compute's machines, their tokens and use, and each machine's
+own) and `/admin/compute/queue` (the queue and its priorities). Admins only; every change needs a reason and writes an
+`AuditEvent` (`krater.partner.machine_tokens`, `krater.services.compute_settings`, `krater.services.compute_halt`)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import io
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -33,6 +34,10 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
+from krater.partner.machine_tokens import approve as approve_machine
+from krater.partner.machine_tokens import cancel as cancel_machine_token
+from krater.partner.machine_tokens import remove as remove_machine
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import SearchQuota
 from krater.services import (
     budget,
@@ -43,9 +48,11 @@ from krater.services import (
     ops_alerts,
     partner_usage,
     provider_settings,
+    queue_priority,
 )
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.web.charts import metric_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
 from krater.web.flash import flash
@@ -118,7 +125,48 @@ def _switch_view(db_session: Session) -> dict:
     }
 
 
+def _usd_text(microusd: int | None) -> str:
+    return "" if microusd is None else f"{microusd_to_usd(microusd).normalize():f}"
+
+
+def _days_text(minutes: int | None) -> str:
+    return (
+        "" if minutes is None else format((Decimal(minutes) / (24 * 60)).quantize(Decimal("0.0001")).normalize(), "f")
+    )
+
+
+def _parse_days(raw: str) -> int | None:
+    """Days, like "30" or "0.5", as whole minutes. Blank is `None`: the provider's default."""
+    if not raw:
+        return None
+    try:
+        return int((Decimal(raw) * 24 * 60).to_integral_value())
+    except (ArithmeticError, ValueError):
+        raise ValidationFailed({"max_runtime": "Enter a number of days, like 30, or leave it blank."}) from None
+
+
+def _parse_machine_hour(raw: str) -> int | None:
+    if not raw:
+        return None
+    try:
+        return usd_to_microusd(Decimal(raw))
+    except (ArithmeticError, ValueError):
+        raise ValidationFailed({"machine_hour": "Enter a price in USD, like 0.15, or leave it blank."}) from None
+
+
 _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "transfer_cap_microusd_per_gb")
+
+
+#: What Krater may do for a cluster job, each a tick on the provider's form.
+CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_stops_to_start")
+
+
+def _whole_or_none(raw: str, field: str) -> int | None:
+    if not raw:
+        return None
+    if not raw.isdecimal():
+        raise ValidationFailed({field: "Enter a whole number, or leave it blank for none."})
+    return int(raw)
 
 
 def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[dict]:
@@ -145,6 +193,15 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "max_concurrent": mine.get("max_concurrent", "")
                 if mine
                 else ("" if own.max_concurrent_per_project is None else str(own.max_concurrent_per_project)),
+                "machine_hour": mine.get("machine_hour", "") if mine else _usd_text(own.machine_hour_microusd),
+                "default_machine_hour": _usd_text(info.machine_hour_microusd),
+                "max_runtime": mine.get("max_runtime", "") if mine else _days_text(own.max_runtime_minutes),
+                "default_max_runtime": _days_text(info.max_runtime_minutes),
+                "clusters": info.clusters,
+                "max_cluster_machines": mine.get("max_cluster_machines", "")
+                if mine
+                else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),
+                **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
             }
@@ -373,7 +430,10 @@ def compute_overview_page(
     )
     queued = dict(
         db_session.execute(
-            sa.select(ComputeJob.project_id, sa.func.count())
+            sa.select(
+                ComputeJob.project_id,
+                sa.func.count(sa.distinct(sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id))),
+            )
             .where(ComputeJob.state == ComputeJobState.QUEUED)
             .group_by(ComputeJob.project_id)
         ).all()
@@ -475,16 +535,21 @@ def partner_compute_page(
             headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
         )
     now = datetime.now(UTC)
+    sites = partner_usage.sites(db_session, now=now)
+    machines = [line for site in sites for line in site.machines]
     return templates.TemplateResponse(
         request,
         "admin/compute_partner.html",
         {
             "periods": periods,
-            "sites": partner_usage.sites(db_session, now=now),
+            "sites": sites,
             "names": partner_usage.names(db_session),
             "name_max": partner_usage.NAME_MAX,
+            "machines": machines,
+            "on_site_token": sum(line.machine.site_token_ok for line in machines),
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
+            "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
     )
 
@@ -514,6 +579,141 @@ def name_partner(
     return RedirectResponse(f"/admin/compute/partner#partner-{code}", status_code=303)
 
 
+@router.post("/admin/compute/partner/machines", dependencies=[Depends(verify_csrf_token)])
+def decide_partner_machine(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    form: PostedForm,
+):
+    """Approve the token that a partner machine asks for, cancel the one it has, or take the machine off the list."""
+    reason, decision = str(form.get("reason", "")), str(form.get("decision", ""))
+    try:
+        try:
+            machine_id = uuid.UUID(str(form.get("machine_id", "")))
+        except ValueError:
+            raise InvalidState("Choose a machine.") from None
+        if decision == "approve":
+            asked = str(form.get("asked", ""))
+            machine = approve_machine(
+                db_session, actor, machine_id, asked_sha256=asked, reason=reason, now=datetime.now(UTC)
+            )
+            message = f"{machine.name} has its token. It gets jobs from its next poll on."
+        elif decision == "cancel":
+            machine = cancel_machine_token(db_session, actor, machine_id, reason=reason)
+            message = f"The token of {machine.name} is cancelled. Its jobs move within a minute or so."
+        elif decision == "remove":
+            message = f"{remove_machine(db_session, actor, machine_id, reason=reason)} is off the list."
+        else:
+            raise InvalidState("Choose what to do with the machine.")
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        said = " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
+        flash(request, said, "error")
+        return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
+    db_session.commit()
+    flash(request, message, "success")
+    return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
+
+
+_GB = 1024**3
+_MB = 1024**2
+#: A machine's rows are 5 minutes apart or a little more: only a longer hole breaks a chart's line.
+_USE_GAP_SECONDS = 15 * 60
+
+
+def _use_charts(rows: list, *, now: datetime) -> list[dict]:
+    """Small charts of a partner machine's last `partner_usage.USE_HOURS`, as a job's page has them."""
+    start = now - timedelta(hours=partner_usage.USE_HOURS)
+    charts = []
+
+    def chart(caption: str, points: list, *, floor: float = 0, limit: float | None = None, unit: str = "") -> None:
+        if unit == "%":
+            y_max = 100.0
+        else:
+            tallest = max((max(mean, peak or 0) for _, mean, peak in points), default=0)
+            y_max = max(floor, limit or 0, tallest, 1e-9) * 1.05
+        svg = metric_chart_svg(
+            points,
+            title=caption,
+            start=start,
+            end=now,
+            y_max=y_max,
+            unit=unit,
+            limit=limit,
+            gap_seconds=_USE_GAP_SECONDS,
+        )
+        if svg:
+            charts.append({"caption": caption, "svg": svg})
+
+    def points(name: str, scale: float = 1) -> list:
+        return [(r.sampled_at, getattr(r, name) / scale, None) for r in rows if getattr(r, name) is not None]
+
+    def most(name: str, scale: float) -> float | None:
+        return max((getattr(r, name) or 0 for r in rows), default=0) / scale or None
+
+    cpu = [(r.sampled_at, r.cpu_percent, r.cpu_peak_percent) for r in rows if r.cpu_percent is not None]
+    chart("CPU, %; the band reaches the peak", cpu, unit="%")
+    chart("Memory, GB", points("mem_bytes", _GB), limit=most("mem_total_bytes", _GB))
+    chart("Disk, GB", points("disk_used_bytes", _GB), limit=most("disk_total_bytes", _GB))
+    card = most("net_speed_bps", _MB)
+    chart("Network in, MB/s", points("net_in_bps", _MB), limit=card)
+    chart("Network out, MB/s", points("net_out_bps", _MB), limit=card)
+
+    def gpu(figure: str) -> list:
+        """(time, the GPUs' values) for each row in which a GPU had `figure`."""
+        found = ((r.sampled_at, [g for g in r.gpus if figure in g]) for r in rows)
+        return [(at, gpus) for at, gpus in found if gpus]
+
+    util = [(at, partner_usage.gpu_util(g), max(each["util"] for each in g)) for at, g in gpu("util")]
+    chart("GPU use, % (mean of its GPUs; the band reaches the busiest)", util, unit="%")
+    memory = [(at, sum(each["mem_bytes"] for each in g) / _GB, None) for at, g in gpu("mem_bytes")]
+    total = max((sum(each["mem_total_bytes"] for each in g) for _, g in gpu("mem_total_bytes")), default=0) / _GB
+    chart("GPU memory, GB (all its GPUs)", memory, limit=total or None)
+    hottest = [(at, max(each["temp_c"] for each in g), None) for at, g in gpu("temp_c")]
+    chart("GPU temperature, \u00b0C (the hottest)", hottest, floor=90)
+    power = [(at, sum(each["power_w"] for each in g), None) for at, g in gpu("power_w")]
+    watts = max((sum(each["power_limit_w"] for each in g) for _, g in gpu("power_limit_w")), default=0)
+    chart("GPU power, W (all its GPUs)", power, limit=watts or None)
+    return charts
+
+
+@router.get("/admin/compute/partner/machines/{machine_id}")
+def partner_machine_page(
+    request: Request,
+    machine_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    now = datetime.now(UTC)
+    use = partner_usage.use_of(db_session, machine_id, now=now)
+    return templates.TemplateResponse(
+        request,
+        "admin/compute_partner_machine.html",
+        {"use": use, "charts": _use_charts(use.rows, now=now), "hours": partner_usage.USE_HOURS},
+    )
+
+
+@router.post("/admin/compute/partner/machines/{machine_id}/clear", dependencies=[Depends(verify_csrf_token)])
+def clear_partner_machine(
+    machine_id: uuid.UUID,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    reason: Annotated[str, Form()] = "",
+):
+    """Let clusters use a machine again that they lost too often."""
+    try:
+        machine = partner_usage.clear_for_clusters(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
+    else:
+        db_session.commit()
+        flash(request, f"Jobs on several machines may use {machine.name} again.", "success")
+    return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
+
+
 def _get_project(db_session: Session, project_id: uuid.UUID) -> Project:
     project = db_session.get(Project, project_id)
     if project is None:
@@ -532,6 +732,7 @@ def _project_page(
     status_code=200,
     provider_errors=None,
     sif_errors=None,
+    priority_errors=None,
 ):
     overrides = compute_settings.project_overrides(db_session, project)
     defaults = compute_settings.global_policy(db_session).values()
@@ -553,6 +754,9 @@ def _project_page(
             "sifs_allowed": sif_upload.allowed(db_session, project.id),
             "sifs_possible": sif_upload.scans_on(get_settings()),
             "sif_errors": sif_errors or {},
+            "priority": queue_priority.of_project(db_session, project),
+            "priorities": queue_priority.LEVELS,
+            "priority_errors": priority_errors or {},
         },
         status_code=status_code,
     )
@@ -641,6 +845,69 @@ def update_project_sifs(
 __all__ = ["router"]
 
 
+@router.post("/admin/compute/projects/{project_id}/priority", dependencies=[Depends(verify_csrf_token)])
+def update_project_priority(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    priority: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """The priority of the project's jobs in the queue (`queue_priority.set_for_project`)."""
+    project = _get_project(db_session, project_id)
+    try:
+        level = queue_priority.parse(priority) or queue_priority.NORMAL
+        queue_priority.set_for_project(db_session, actor, project, level, reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _project_page(request, db_session, project, priority_errors=exc.errors, status_code=422)
+    db_session.commit()
+    flash(request, f"Saved: this project's jobs have {queue_priority.LEVELS[level]} priority.", "success")
+    return RedirectResponse(f"/admin/compute/projects/{project.id}#priority", status_code=303)
+
+
+@router.get("/admin/compute/queue")
+def compute_queue_page(
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+):
+    """Every queued job in the order the scheduler starts them, with its priority to change."""
+    lines: dict[str, list[dict]] = {}
+    for job, priority in queue_priority.queue(db_session):
+        info = providers.info(job.provider)
+        line = {"job": job, "priority": priority, "project": queue_priority.of_project(db_session, job.project)}
+        lines.setdefault(info.title if info is not None else job.provider, []).append(line)
+    context = {"queues": lines, "priorities": queue_priority.LEVELS}
+    return templates.TemplateResponse(request, "admin/compute_queue.html", context)
+
+
+@router.post("/admin/compute/queue/{job_id}", dependencies=[Depends(verify_csrf_token)])
+def update_job_priority(
+    request: Request,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    priority: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """Give one job a priority of its own, or its project's again (`queue_priority.set_for_job`)."""
+    job = db_session.get(ComputeJob, job_id)
+    if job is None:
+        raise NotFound("No such job.")
+    try:
+        queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message, "error")
+    else:
+        db_session.commit()
+        level = queue_priority.LEVELS[queue_priority.of_job(db_session, job)]
+        flash(request, f"Saved: {job.name} has {level} priority.", "success")
+    return RedirectResponse("/admin/compute/queue", status_code=303)
+
+
 def _provider_or_404(name: str) -> providers.ProviderInfo:
     info = providers.registered().get(name)
     if info is None:
@@ -668,6 +935,14 @@ def update_provider_settings(
     concurrent = provider_settings.UNCHANGED
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
+    # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
+    for field in ("machine_hour", "max_runtime", "max_cluster_machines"):
+        if field in form:
+            posted[field] = str(form.get(field, "")).strip()
+    clusters = {}
+    if "cluster_rules" in form:  # a tick that is off isn't sent
+        posted.update({rule: str(form.get(rule, "")) for rule in CLUSTER_RULES})
+        clusters = {rule: posted[rule] == "on" for rule in CLUSTER_RULES}
     try:
         multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
         try:
@@ -675,13 +950,9 @@ def update_provider_settings(
         except ValidationFailed:
             raise ValidationFailed({"transfer_cap": "Enter a price in USD per TB, or leave it blank."}) from None
         if "max_concurrent" in posted:
-            raw = posted["max_concurrent"]
-            if not raw:
-                concurrent = None
-            elif raw.isdecimal():
-                concurrent = int(raw)
-            else:
-                raise ValidationFailed({"max_concurrent": "Enter a whole number, or leave it blank for none."})
+            concurrent = _whole_or_none(posted["max_concurrent"], "max_concurrent")
+        if "max_cluster_machines" in posted:
+            clusters["max_cluster_machines"] = _whole_or_none(posted["max_cluster_machines"], "max_cluster_machines")
         provider_settings.update(
             db_session,
             actor,
@@ -690,6 +961,13 @@ def update_provider_settings(
             transfer_cap_microusd_per_gb=cap,
             reason=posted["reason"],
             max_concurrent_per_project=concurrent,
+            machine_hour_microusd=_parse_machine_hour(posted["machine_hour"])
+            if "machine_hour" in posted
+            else provider_settings.UNCHANGED,
+            max_runtime_minutes=_parse_days(posted["max_runtime"])
+            if "max_runtime" in posted
+            else provider_settings.UNCHANGED,
+            **clusters,
         )
     except ValidationFailed as exc:
         db_session.rollback()

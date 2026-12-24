@@ -28,6 +28,8 @@ type JobSpec struct {
 	Shared       string      `json:"shared"`       // the project's shared folder on the host; blank: none
 	SharedScope  string      `json:"shared_scope"` // machine: one that other machines share isn't supported
 	Relay        RelaySpec   `json:"relay"`
+	// The cluster's folder on the host for copies of checkpoints (copies.go); blank: none. An older agent doesn't write it.
+	Copies string `json:"copies,omitempty"`
 }
 
 // The job folder on the host. Only data and work are ever in the sandbox.
@@ -56,6 +58,8 @@ type Limits struct {
 	DiskBytes   int64   `json:"disk_bytes"`
 	// What the project's shared folder may hold, for all its jobs on this machine together.
 	SharedBytes int64 `json:"shared_bytes"`
+	// What the folder for copies may hold.
+	CopiesBytes int64 `json:"copies_bytes,omitempty"`
 	// Free space and files that must stay on the job folder's disk, whoever uses them up.
 	DiskReserve int64 `json:"disk_reserve_bytes"`
 }
