@@ -502,8 +502,8 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	}
 }
 
-// errNoNetwork: this machine has no address in a network with others.
-var errNoNetwork = errors.New("this machine has no address in a network with others")
+// errNoNetwork: this machine has no address in a local network, or none now.
+var errNoNetwork = errors.New("this machine has no address in a local network with others")
 
 var networkPatience = 2 * time.Minute // a variable for the tests
 

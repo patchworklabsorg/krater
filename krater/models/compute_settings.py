@@ -196,6 +196,10 @@ class ComputeProviderSettings(Base):
     cluster_stops_to_start: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=False, server_default=sa.false()
     )
+    # While a cluster waits for another machine, the ones that it still has cost nothing and use up no runtime.
+    cluster_wait_is_free: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

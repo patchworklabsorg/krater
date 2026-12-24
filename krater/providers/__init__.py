@@ -67,6 +67,7 @@ __all__ = [
     "enabled",
     "get_provider",
     "info",
+    "free",
     "not_cash",
     "register",
     "registered",
@@ -299,6 +300,12 @@ def not_cash() -> list[str]:
     """Registered providers whose spend isn't Patchwork's cash (`funding` other than `cash`). A row whose provider
     isn't registered counts as cash: real money until shown otherwise."""
     return sorted(name for name, found in _REGISTRY.items() if found.funding != FUNDING_CASH)
+
+
+def free() -> list[str]:
+    """Registered providers that bill nothing (`funding == "free"`): what a project pays for them is a figure of
+    Krater's own, never money."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding == FUNDING_FREE)
 
 
 def client_for(name: str, settings: Settings) -> ComputeProvider | None:

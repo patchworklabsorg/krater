@@ -158,7 +158,7 @@ _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "t
 
 
 #: What Krater may do for a cluster job, each a tick on the provider's form.
-CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_stops_to_start")
+CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_stops_to_start", "cluster_wait_is_free")
 
 
 def _whole_or_none(raw: str, field: str) -> int | None:

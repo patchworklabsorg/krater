@@ -109,7 +109,9 @@ machine is lost, so Krater waits up to 90 seconds before it decides which of the
 too, and are then stopped. Each machine stores its files before it is given back.
 
 **Limits.** After an hour without a replacement, the other machines store their files and are given back, and the
-cluster goes first in the queue. Five losses within an hour end it. A machine that clusters lost twice within 6 hours gets no more of
+cluster goes first in the queue. While it is short of several machines, it waits for all of them, and those that are
+there meanwhile are kept for it. Five losses within an hour end it; machines lost within 3 minutes of each other, as in a
+power cut, are one loss. A machine that clusters lost twice within 6 hours gets no more of
 their work until an admin allows it again on `/admin/compute/partner`; other jobs still run on it.
 
 ## Copies on another machine
@@ -187,11 +189,16 @@ An admin decides what Krater may do for a cluster, in the provider's settings:
 | Keep machines free | on | When it is next in line and can't start yet, machines that finish are kept for it. A job of up to an hour may still use one, if it is sure to end before the cluster can start |
 | Stop smaller jobs to replace a lost machine | on | |
 | Stop smaller jobs to start | off | Only a job that ran for an hour, and at most twice in a day |
+| Stop its runtime and its cost while it waits | off | While it waits to replace a lost machine, until its command runs again, the machines that it still has cost its budget nothing and use up none of its max runtime. A provider's report doesn't count that time either |
 
 Krater never stops a job with a higher priority than the cluster's, nor a machine of another cluster, and stops none
 unless that gives the cluster all it needs. A job that is stopped stores its files first and goes back in the queue. Its
 history says why. Its max wait doesn't end it then, since it already had a machine. The same goes for a cluster that gave
 its machines back.
+
+**When an admin changes the settings.** A cluster in the queue doesn't start while jobs on several machines are turned
+off, while fewer machines are allowed than it needs, or while its project may not use the provider. Its page says so, and
+its max wait stands still. One that runs already goes on, also when it loses a machine.
 
 Nothing is kept free or stopped for a cluster whose project can't pay an hour of the machines that it is short of. A
 machine that still has an ended job after half an hour isn't waited for: something on it doesn't stop. While a cluster
@@ -216,7 +223,7 @@ open such a socket or choose where it goes.
 | | |
 | --- | --- |
 | Ports on the machines' network | UDP `21000 + n` for machine `n`, up to 21064. Both ends are fixed |
-| Which addresses | The runner leaves out loopback, link-local and virtual ones, and says how fast each card is. Krater picks the fastest pair in one network |
+| Which addresses | Only those of a local network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16): the machines never link up over the internet. The runner leaves out virtual ones too, and says how fast each card is. Krater picks the fastest pair in one network |
 | Speed | One link carries as much as one or two CPU cores can encrypt and copy. The runner copies packets in rows (`UDP_SEGMENT`, `UDP_GRO`) where the kernel has that |
 
 **For a site.** The machines must be able to send each other UDP on ports 21001 to 21064. With links faster than

@@ -258,6 +258,36 @@ def test_snapshots_keep_the_list_cost_where_it_differs(db_session, member, proje
     assert (latest.estimated_spend_cents, latest.list_spend_cents) == (2, 10)
 
 
+def test_the_org_caps_dont_count_a_provider_that_bills_nothing(
+    db_session,
+    member,
+    project,
+    client,
+    fake,
+    monkeypatch,  # noqa: F811
+) -> None:
+    from krater import providers
+
+    _multiplier(db_session, 2000)
+    job = _on_demand(db_session, member, project)
+    _pass(db_session, client)
+    db_session.get(ComputeSettings, 1).org_daily_cap_cents = 500
+    _instance(db_session, job).accrued_microusd = 6_000_000
+    db_session.flush()
+    free = ["vast"]
+    monkeypatch.setattr(providers, "free", lambda: free)
+    spend.record_snapshots(db_session, {project.id}, now=NOW + timedelta(minutes=1))
+
+    assert compute_halt.halt_reason(db_session, NOW + timedelta(minutes=2)) is None
+    assert compute_halt.spend_since(db_session, None) == {project.id: 600}  # its own budget still pays
+
+    free.clear()
+    _instance(db_session, job).accrued_microusd = 6_100_000
+    db_session.flush()
+    spend.record_snapshots(db_session, {project.id}, now=NOW + timedelta(minutes=3))
+    assert compute_halt.halt_reason(db_session, NOW + timedelta(minutes=4)) is not None
+
+
 def test_the_credit_reserve_counts_list_cost(db_session, member, project, client, fake) -> None:  # noqa: F811
     from krater.services import compute_watch
 

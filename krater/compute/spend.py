@@ -28,9 +28,12 @@ from sqlalchemy.orm import Session
 from krater import providers
 from krater.compute.offers import bytes_cost_microusd
 from krater.models import (
+    ComputeCluster,
+    ComputeClusterState,
     ComputeInstance,
     ComputeInstanceState,
     ComputeJob,
+    ComputeProviderSettings,
     Project,
     SpendSnapshot,
     SpendSource,
@@ -109,6 +112,7 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
             )
         )
     )
+    waiting = _free_waits(session)
     touched_jobs: set[uuid.UUID] = set()
     for row in rows:
         if _accrue_image(row) | _accrue_bytes(row):
@@ -121,6 +125,9 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
             # Billing stops at the terminate call, though the machine is listed (`terminating`) for a while after.
             end = min(now, max(row.destroy_requested_at, start))
         if end <= start:
+            continue
+        if row.job_id in waiting:
+            row.accrued_until = end  # neither its price nor its runtime
             continue
         seconds = (end - start).total_seconds()
         gpu_from = gpu_billed_from(row)
@@ -153,6 +160,22 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
         projects.add(job.project_id)
     session.flush()
     return projects
+
+
+def _free_waits(session: Session) -> set[uuid.UUID]:
+    """The jobs of clusters that wait for another machine, on a provider where an admin chose that this costs nothing
+    and doesn't count towards the runtime (`ComputeProviderSettings.cluster_wait_is_free`)."""
+    return set(
+        session.scalars(
+            sa.select(ComputeJob.id)
+            .join(ComputeCluster, ComputeCluster.id == ComputeJob.cluster_id)
+            .join(ComputeProviderSettings, ComputeProviderSettings.provider == ComputeCluster.provider)
+            .where(
+                ComputeCluster.state == ComputeClusterState.REPLACING,
+                ComputeProviderSettings.cluster_wait_is_free.is_(True),
+            )
+        )
+    )
 
 
 #: States in which the provider has the machine, so its host is pulling (or has pulled) the image.
@@ -222,8 +245,9 @@ def project_cash_spend_cents(session: Session, project: Project) -> int:
 
 
 def project_list_spend_cents(session: Session, project: Project) -> int:
-    """The project's compute spend at the providers' own prices (`list_microusd`), rounded up once."""
-    total = session.scalar(
+    """What the organization's caps count of the project's compute spend, rounded up once: the providers' own prices
+    (`list_microusd`), and nothing for a provider that bills nothing (`providers.free`)."""
+    stmt = (
         sa.select(
             sa.func.coalesce(
                 sa.func.sum(
@@ -235,9 +259,9 @@ def project_list_spend_cents(session: Session, project: Project) -> int:
             )
         )
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeJob.project_id == project.id)
+        .where(ComputeJob.project_id == project.id, ComputeInstance.provider.not_in(providers.free()))
     )
-    return ceil_div(int(total or 0), MICROUSD_PER_CENT)
+    return ceil_div(int(session.scalar(stmt) or 0), MICROUSD_PER_CENT)
 
 
 def record_snapshots(
@@ -263,7 +287,7 @@ def record_snapshots(
             SpendSnapshot(
                 project_id=project.id,
                 estimated_spend_cents=total,
-                # Kept only where a multiplier makes it differ, so the caps read it (`compute_halt`).
+                # Kept only where a multiplier or a free provider makes it differ: the caps read it (`compute_halt`).
                 list_spend_cents=listed if listed != total else None,
                 # Kept only where credits spend makes it differ: what Quilt is told (`quilt_events`).
                 cash_spend_cents=cash if cash != total else None,

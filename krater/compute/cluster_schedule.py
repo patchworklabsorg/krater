@@ -72,6 +72,11 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
             job.state_reason = reason
         return False
 
+    if not replacing:  # one that lost a machine runs on
+        blocked = provider_settings.lets_cluster(session, cluster.project, sched.provider, cluster.machines)
+        if blocked is not None:
+            lead.held_since = lead.held_since or now  # `may_start`: its max wait is for machines, not for this
+            return wait(blocked)
     if not sched.may_start(lead):
         if lead.state is ComputeJobState.QUEUED:
             wait(lead.state_reason or "Waiting.")
@@ -105,6 +110,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         stop_jobs=settings.cluster_stops_to_replace if replacing else settings.cluster_stops_to_start,
         stop_after=timedelta(0) if replacing else STOP_AFTER,
         spare=frozenset() if replacing else _stopped_often(session, now=now),
+        keep_some=replacing,
     )
     own = {row.provider_machine_id for row in rows} if replacing else set()
     machines = [_machine(each, work, cluster) for name, each in found.items() if name not in own]
@@ -112,7 +118,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     placement = place((machine for machine in machines if machine.id not in lost), need, now=now)
     if not placement.start and lost:
         again = place(machines, need, now=now)
-        placement = again if again.start or not placement.hold else placement
+        placement = again if again.start or len(placement.hold) < need.machines else placement
     if leaving and placement.start:
         placement = Placement(hold=placement.start, starts_by=now)
     if not placement.start:
@@ -350,9 +356,12 @@ def _hold(sched: Scheduler, cluster: ComputeCluster, placement: Placement, *, re
 
 def _waiting(cluster: ComputeCluster, need: Need, placement: Placement, *, replacing: bool) -> str:
     if replacing:
-        if placement.hold:
-            return "Another machine gets ready for it."
-        return "Waiting for another machine."
+        kept = len(placement.hold)
+        if need.machines == 1:
+            return "Another machine gets ready for it." if kept else "Waiting for another machine."
+        if kept < need.machines:
+            return f"Waiting for {need.machines} other machines. Krater keeps {kept} for it so far."
+        return f"{need.machines} other machines get ready for it."
     if not placement.hold:
         return (
             f"Waiting: {placement.possible} machines that fit are switched on and may be used now, and it needs "

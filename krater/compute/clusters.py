@@ -68,8 +68,10 @@ OTHERS_END = timedelta(minutes=5)
 SAVE_LIMIT = timedelta(minutes=15)
 #: A cluster that is short of a machine keeps the others this long, then gives them back and goes first in the queue.
 REPLACE_LIMIT = timedelta(hours=1)
-#: This many machines lost within the window end the cluster: something else is wrong.
+#: This many losses within the window end the cluster: something else is wrong.
 MAX_LOSSES, LOSS_WINDOW = 5, timedelta(hours=1)
+#: Machines that are lost this soon after another one count as one loss with it: a power cut, or a switch.
+AT_ONCE = timedelta(minutes=3)
 #: A machine that clusters lost this often within the window gets no more of their work until an admin looks at it.
 BENCH_LOSSES, BENCH_WINDOW = 2, timedelta(hours=6)
 
@@ -95,12 +97,8 @@ COPY_LIMIT = timedelta(hours=3)
 MAX_ADDRESSES = 8
 MAX_STEPS = 1000
 MAX_STEP = 2**62
-#: Never an address of a machine on a provider's network: what the runner should have left out. The last is the jobs'
-#: own range (`runner/jobspec.go`).
-_NOT_LOCAL = [
-    ipaddress.ip_network(text)
-    for text in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "198.18.0.0/15")
-]
+#: The machines link up over a local network only, never over the internet.
+_LOCAL = [ipaddress.ip_network(text) for text in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
 def lock(session: Session, cluster_id: uuid.UUID) -> ComputeCluster:
@@ -214,9 +212,12 @@ def _addresses(value: Any) -> list[dict[str, Any]]:
             prefix, mbps = int(item["prefix"]), int(item.get("mbps") or 0)
         except (TypeError, KeyError, ValueError, AttributeError):
             raise wrong from None
-        if not 1 <= prefix <= 32 or not 0 <= mbps <= 10_000_000 or any(address in net for net in _NOT_LOCAL):
+        if not 1 <= prefix <= 32 or not 0 <= mbps <= 10_000_000:
             raise wrong
-        found.append({"address": str(address), "prefix": prefix, "mbps": mbps})
+        if any(address in net for net in _LOCAL):  # a runner from before this rule sends others too
+            found.append({"address": str(address), "prefix": prefix, "mbps": mbps})
+    if not found:
+        raise wrong
     return found
 
 
@@ -245,6 +246,22 @@ def _have(link: ComputeClusterLink, payload: dict[str, Any], cluster: ComputeClu
     link.stored = _numbers(payload.get("stored"), MAX_STEP, MAX_STEPS)
     link.copies = _copies(payload.get("copies"), cluster.machines)
     link.fetches, link.keeps = payload.get("fetches") is True, payload.get("keeps") is True
+
+
+def _losses_since(session: Session, cluster: ComputeCluster, since: datetime) -> int:
+    """How often it lost machines: those within `AT_ONCE` of the first of them are one loss."""
+    session.flush()
+    times = session.scalars(
+        sa.select(ComputeEvent.at)
+        .join(ComputeJob, ComputeJob.id == ComputeEvent.job_id)
+        .where(ComputeJob.cluster_id == cluster.id, ComputeEvent.kind == LOST_EVENT, ComputeEvent.at >= since)
+        .order_by(ComputeEvent.at)
+    )
+    count, first = 0, None
+    for at in times:
+        if first is None or at - first > AT_ONCE:
+            count, first = count + 1, at
+    return count
 
 
 def _speeds(value: Any, machines: int, own: int) -> list[dict[str, Any]] | None:
@@ -794,12 +811,13 @@ def _degrade(
 ) -> None:
     number = job.cluster_number
     _count_loss(session, job, why, now=now, instance=instance)
-    if _events_since(session, cluster, LOST_EVENT, now - LOSS_WINDOW) >= MAX_LOSSES:
+    if _losses_since(session, cluster, now - LOSS_WINDOW) >= MAX_LOSSES:
         end(
             session,
             cluster,
             ComputeClusterState.FAILED,
-            f"It lost {MAX_LOSSES} machines within an hour, so Krater stopped it. What is in Krater's storage is kept.",
+            f"It lost machines {MAX_LOSSES} times within an hour, so Krater stopped it. What is in Krater's storage is "
+            "kept.",
             now=now,
         )
         return
