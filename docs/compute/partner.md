@@ -17,6 +17,8 @@ example `PTN-1234`.
   again and its agent token stops working.
 - **Where it shows.** Admins see the code on jobs, usage records, admin pages, log lines and reports. Members and the
   public see only "Partner compute".
+- **Names.** An admin can name a partner on `/admin/compute/partner`. The name is in Krater's database, and only that
+  page shows it. Log lines, audit entries and reports have the code only.
 
 To add a site, run:
 
@@ -562,9 +564,10 @@ the rental accrued at its stored rate.
 
 - **The project page** shows "Partner compute" with the project's GPU-hours and their notional value, once the
   project has used it. Members never see a site code: the machine id is on no page they can open.
-- **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
-  jobs, token and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
-  started, all of it. The price of a machine is at the top.
+- **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, grouped by the partner it
+  belongs to (its site code), with its GPUs, live jobs, token and last poll, and the use per calendar month (UTC), in
+  total and by site code. A rental counts in the month it started, all of it. A partner's GPU totals leave out machines
+  that aren't approved, which get no jobs. The price of a machine is at the top.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

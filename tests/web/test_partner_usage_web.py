@@ -3,6 +3,7 @@ and the admin page `/admin/compute/partner` with its grant report."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -11,10 +12,11 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
-from krater.models import ComputeInstance, ComputeInstanceState, PartnerMachine
+from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import always_open, poll
+from tests.web.conftest import actor_for
 from tests.web.test_compute_pages import _job
 
 
@@ -121,7 +123,7 @@ def test_admins_see_use_by_site_and_machines(client: TestClient, login_as, db_se
 
     assert page.status_code == 200
     assert "December 2026" in page.text and "PTN-4821" in page.text and "PTN-0093" in page.text
-    assert "PTN-4821/m-1" in page.text and "2 &times; RTX 3090" in page.text
+    assert "<code>m-1</code>" in page.text and "2 &times; RTX 3090" in page.text
 
 
 def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, login_as, db_session) -> None:
@@ -149,6 +151,62 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         db_session.flush()
         page = client.get("/admin/compute/partner").text
         assert "Not polling" in page and "<td>Yes</td>" not in page
+
+
+def test_machines_are_grouped_by_the_partner_they_belong_to(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    for code, key, gpus, seen in (
+        ("PTN-4821", "m-1", 2, now),
+        ("PTN-0093", "m-1", 1, now),
+        ("PTN-4821", "m-2", 2, now - timedelta(minutes=6)),
+    ):
+        db_session.add(
+            PartnerMachine(
+                site_code=code,
+                machine_key=key,
+                gpu_name="RTX 3090",
+                num_gpus=gpus,
+                site_token_ok=True,
+                first_seen_at=now,
+                last_seen_at=seen,
+            )
+        )
+    db_session.flush()
+
+    small, large = partner_usage.sites(db_session, now=now)
+
+    assert (small.code, small.gpus, small.not_polling) == ("PTN-0093", 1, 0)
+    assert (large.code, large.gpus, large.gpus_in_use, large.not_polling) == ("PTN-4821", 4, 0, 1)
+    assert [line.machine.machine_key for line in large.machines] == ["m-1", "m-2"]
+    page = client.get("/admin/compute/partner").text
+    assert page.count("Partner <code>PTN-") == 2
+    assert "1 machine · 1 GPU, 0 in use</p>" in page
+    assert "2 machines · 4 GPUs, 0 in use · 1 not polling</p>" in page
+
+
+def test_a_partners_totals_leave_out_machines_that_arent_approved(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    for key, gpus, token, seen in (("m-1", 2, "a" * 64, now), ("m-2", 8, None, now - timedelta(minutes=6))):
+        db_session.add(
+            PartnerMachine(
+                site_code="PTN-4821",
+                machine_key=key,
+                gpu_name="RTX 3090",
+                num_gpus=gpus,
+                token_sha256=token,
+                token_at=now if token else None,
+                first_seen_at=now,
+                last_seen_at=seen,
+            )
+        )
+    db_session.flush()
+
+    page = client.get("/admin/compute/partner").text
+
+    assert "2 machines · 2 GPUs, 0 in use · 1 not approved</p>" in page
+    assert "<code>m-2</code>" in page and "Not approved" in page
 
 
 def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClient, login_as, used) -> None:
@@ -191,6 +249,85 @@ def test_only_admins_see_the_partner_page(client: TestClient, login_as) -> None:
 
     assert client.get("/admin/compute/partner").status_code == 403
     assert client.get("/admin/compute/partner?format=csv").status_code == 403
+
+
+def _machine(db_session, code: str = "PTN-4821") -> None:
+    now = datetime.now(UTC)
+    db_session.add(
+        PartnerMachine(
+            site_code=code, machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, first_seen_at=now, last_seen_at=now
+        )
+    )
+    db_session.flush()
+
+
+def test_an_admin_names_a_partner_on_its_page_only(client: TestClient, login_as, db_session, used) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    url = "/admin/compute/partner"
+    token = get_csrf_token(client.get(url).text)
+
+    def save(name: str) -> str:
+        return client.post(f"{url}/PTN-4821/name", data={"name": name, "csrf_token": token}).text
+
+    page = save("  Example   <Lab> ")
+    assert "Example &lt;Lab&gt; <code>PTN-4821</code></h3>" in page
+    assert '<td class="break">Example &lt;Lab&gt; <code>PTN-4821</code></td>' in page
+    save("Example <Lab>")  # no change, no entry
+
+    for other in (f"{url}?format=csv&by=site", "/admin/activity", f"/projects/{used.id}"):
+        response = client.get(other)
+        assert response.status_code == 200 and "Example" not in response.text
+
+    assert "at most 80 characters" in save("x" * 81)
+    assert "Partner <code>PTN-4821</code></h3>" in save(" ")
+    entries = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == partner_usage.AUDIT_NAMED)).all()
+    assert sorted(entry.payload["named"] for entry in entries) == [False, True]
+    assert all(entry.payload["site"] == "PTN-4821" for entry in entries)
+
+
+def test_only_a_partner_with_machines_can_be_named_and_only_by_an_admin(
+    client: TestClient, login_as, db_session
+) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    data = {"name": "Example", "csrf_token": token}
+    assert client.post("/admin/compute/partner/PTN-0001/name", data=data).status_code == 404
+
+    for sub in (MEMBER_SUB, REVIEWER_SUB):
+        login_as(sub)
+        data["csrf_token"] = get_csrf_token(client.get("/account/ssh-keys").text)
+        assert client.post("/admin/compute/partner/PTN-4821/name", data=data).status_code == 403
+    assert partner_usage.names(db_session) == {}
+
+
+def test_two_admins_who_name_a_partner_at_once_both_succeed(db_session, login_as, monkeypatch) -> None:
+    _machine(db_session)
+    admin = actor_for(login_as(ADMIN_SUB))
+    monkeypatch.setattr(partner_usage, "names", lambda session: {})  # neither sees the other's name yet
+    partner_usage.set_name(db_session, admin, "PTN-4821", "First")
+    partner_usage.set_name(db_session, admin, "PTN-4821", "Second")
+    monkeypatch.undo()
+    assert partner_usage.names(db_session) == {"PTN-4821": "Second"}
+
+
+def test_a_name_that_cant_be_saved_isnt_logged(client: TestClient, login_as, db_session, monkeypatch, caplog) -> None:
+    _machine(db_session)
+    login_as(ADMIN_SUB)
+    token = get_csrf_token(client.get("/admin/compute/partner").text)
+    db_session.commit()  # the failed save rolls back
+    # Alembic's `fileConfig` (run when the test database is migrated) disables loggers that already exist.
+    for name in ("krater.services.partner_usage", "krater.web.app"):
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+
+    page = client.post(  # Postgres takes no NUL in a text
+        "/admin/compute/partner/PTN-4821/name", data={"name": "Example\x00Lab", "csrf_token": token}
+    )
+
+    assert "save the name. Try again." in page.text
+    assert "couldn't save the name of PTN-4821" in caplog.text
+    assert "Example" not in caplog.text and "Example" not in page.text
 
 
 # -- Tokens --------------------------------------------------------------------------------------------------------

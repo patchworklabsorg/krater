@@ -535,12 +535,16 @@ def partner_compute_page(
             headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
         )
     now = datetime.now(UTC)
-    machines = partner_usage.machines(db_session, now=now)
+    sites = partner_usage.sites(db_session, now=now)
+    machines = [line for site in sites for line in site.machines]
     return templates.TemplateResponse(
         request,
         "admin/compute_partner.html",
         {
             "periods": periods,
+            "sites": sites,
+            "names": partner_usage.names(db_session),
+            "name_max": partner_usage.NAME_MAX,
             "machines": machines,
             "on_site_token": sum(line.machine.site_token_ok for line in machines),
             "now": now,
@@ -548,6 +552,31 @@ def partner_compute_page(
             "machine_rate": provider_settings.machine_rate(db_session, "partner"),
         },
     )
+
+
+@router.post("/admin/compute/partner/{code}/name", dependencies=[Depends(verify_csrf_token)])
+def name_partner(
+    request: Request,
+    code: str,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    name: Annotated[str, Form()] = "",
+):
+    """Set or remove what admins call a partner."""
+    try:
+        partner_usage.set_name(db_session, actor, code, name)
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from None
+    except ValidationFailed as exc:
+        db_session.rollback()
+        flash(request, " ".join(exc.errors.values()), "error")
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+    else:
+        db_session.commit()
+        flash(request, f"Name of {code} saved.", "success")
+    return RedirectResponse(f"/admin/compute/partner#partner-{code}", status_code=303)
 
 
 @router.post("/admin/compute/partner/machines", dependencies=[Depends(verify_csrf_token)])

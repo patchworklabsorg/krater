@@ -109,7 +109,7 @@ def give_token(db_session: Session, sites: Sites, body: dict, now: datetime, sit
         "state": machine_tokens.ASSIGNED
     }:
         machine = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.asked_sha256 == sum_)).one()
-        machine.token_sha256, machine.asked_sha256 = sum_, None
+        machine.token_sha256, machine.token_at, machine.asked_sha256 = sum_, now, None
         db_session.flush()
     return token
 

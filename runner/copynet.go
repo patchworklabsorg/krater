@@ -55,8 +55,8 @@ func newRunnersPort(copies *copyStore, network peerNetwork) *runnersPort {
 	dial := func(ctx context.Context, _, address string) (net.Conn, error) {
 		host, _, _ := net.SplitHostPort(address)
 		number, err := strconv.Atoi(host)
-		if err != nil {
-			return nil, err
+		if err != nil || number < 1 || number > clusterMost {
+			return nil, fmt.Errorf("%q isn't a machine's number", host)
 		}
 		return network.Dial(ctx, number)
 	}
