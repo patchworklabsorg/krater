@@ -83,7 +83,12 @@ def _psycopg_conninfo(database_url: str) -> str:
     return database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
+#: Seconds a stopping worker lets its tasks run before `context.should_abort` tells the long ones to stop. Until the
+#: last task has ended no new worker starts, so in every deploy a long task holds up every job's start.
+STOP_GRACE_SECONDS = 5.0
+
 app = procrastinate.App(
+    worker_defaults={"shutdown_graceful_timeout": STOP_GRACE_SECONDS},
     # `min_size`/`max_size`: the web app also opens this same connector (see `krater.web.app`'s
     # lifespan) purely to defer jobs, which needs far fewer connections than a worker actually running
     # tasks -- kept small so `create_app()` (and every test that builds one) doesn't reserve a large
@@ -254,9 +259,10 @@ PRICE_HISTORY_SEARCH_PAUSE_SECONDS = 2.0
 
 
 @app.periodic(cron=_price_history_cron())
-@app.task(name="price_history_record")
-def price_history_record(timestamp: int) -> None:
-    """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history."""
+@app.task(name="price_history_record", pass_context=True)
+def price_history_record(context: procrastinate.JobContext, timestamp: int) -> None:
+    """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history. A worker
+    that is stopping keeps what it has, and the next worker takes the rest."""
     settings = get_settings()
     client = _price_client(settings)
     if client is None:
@@ -271,6 +277,7 @@ def price_history_record(timestamp: int) -> None:
             now=datetime.fromtimestamp(timestamp, tz=UTC),
             # Vast rate-limits about 30 searches in quick succession (staging, 2026-10-11).
             pause_seconds=PRICE_HISTORY_SEARCH_PAUSE_SECONDS,
+            should_stop=context.should_abort,
         )
         compute_search_quota.record(session, client.search_quota, now=datetime.now(UTC))
         price_history.prune_observations(session, now=datetime.now(UTC))
@@ -281,6 +288,8 @@ def price_history_record(timestamp: int) -> None:
             result.failed,
             " (stopped early)" if result.stopped_early else "",
         )
+        if result.cut_off:
+            price_history_record.defer(timestamp=timestamp)
     except Exception as exc:
         logger.exception("krater.price_history_record failed")
         session.rollback()

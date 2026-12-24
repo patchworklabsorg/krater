@@ -6,13 +6,14 @@ import dataclasses
 from datetime import timedelta
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater import providers
 from krater.compute import runner_api
 from krater.config import get_settings
 from krater.db import get_session
-from krater.models import ComputeJobKind, ComputeJobState
+from krater.models import ComputeEvent, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs
 from krater.storage import FakeObjectStore
 from krater.web.app import create_app
@@ -54,6 +55,61 @@ def vast_mode(monkeypatch) -> None:
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _started(db_session, job) -> ComputeEvent:
+    return db_session.scalars(
+        sa.select(ComputeEvent)
+        .where(ComputeEvent.job_id == job.id, ComputeEvent.kind == "runner_started")
+        .order_by(ComputeEvent.at.desc(), ComputeEvent.id.desc())
+    ).first()
+
+
+def test_a_slow_start_says_where_the_time_went(http, db_session, machine) -> None:
+    job, _, token = machine
+    before = {"setup_seconds": 75, "waited_seconds": 240, "tries": 4, "failed": "no answer"}
+
+    assert http.post("/runner/v1/start", headers=_auth(token), json=before).status_code == 200
+
+    event = _started(db_session, job)
+    assert event.message == (
+        "The runner started. The machine took 75 seconds to get ready. "
+        "It couldn't reach Krater for 240 seconds before that."
+    )
+    assert {name: event.payload[name] for name in before} == before
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"setup_seconds": 8, "waited_seconds": 0, "tries": 0, "failed": ""},
+        {"setup_seconds": -1, "waited_seconds": "240", "tries": True, "failed": "dial tcp 10.0.0.7: i/o timeout"},
+        {"setup_seconds": 10**9, "waited_seconds": 10**9, "tries": 10**9, "failed": ["connect"]},
+    ],
+)
+def test_a_quick_start_or_nonsense_about_it_adds_no_words(http, db_session, machine, before) -> None:
+    job, _, token = machine
+
+    assert http.post("/runner/v1/start", headers=_auth(token), json=before).status_code == 200
+
+    event = _started(db_session, job)
+    assert event.message == "The runner started."
+    assert "failed" not in event.payload
+
+
+def test_a_start_whose_answer_got_lost_is_no_resume(http, machine) -> None:
+    _, row, token = machine
+
+    first = http.post("/runner/v1/start", headers=_auth(token), json={"waited_seconds": 0, "tries": 0})
+    again = http.post(
+        "/runner/v1/start", headers=_auth(token), json={"waited_seconds": 17, "tries": 1, "failed": "no answer"}
+    )
+    assert first.json()["resumed"] is again.json()["resumed"] is False
+    assert row.runner_starts == 1
+
+    restarted = http.post("/runner/v1/start", headers=_auth(token), json={"waited_seconds": 0, "tries": 0})
+    assert restarted.json()["resumed"] is True
+    assert row.runner_starts == 2
 
 
 def test_start_tells_the_runner_its_command_and_whether_it_resumes(http, machine) -> None:

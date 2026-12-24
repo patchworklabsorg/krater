@@ -25,7 +25,12 @@ three).
 
 The runner then:
 
-1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume;
+1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume. It sends how long it
+   needed before this (`setup_seconds`), and when earlier tries got no answer, for how long, how many, and in one or two
+   words how the last one failed (`waited_seconds`, `tries`, `failed`; never an address). Krater keeps them in the
+   "runner started" event, whose text names a slow start's reason. A try takes 15 seconds at most, with at most 5 between
+   two. Every connection of the runner's, also those to storage, is tried anew each 5 seconds until one gets through
+   (`runner/dial.go`): a network can lose new connections for minutes;
 2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
    `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
    `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -167,7 +166,7 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	gpus := jobGPUs(spec.GPUs)
 	cfg.Metrics = NewMetrics(gpus.nvidia, withTransfers(box.netTotals, transfers.Totals))
 	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath, cfg.Metrics.Disk = string(box.Cgroup.child("box")), "", disk.use
-	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), gpus.use)
+	code, err := Run(context.Background(), cfg, apiClient(), storageClient(), gpus.use)
 	switch {
 	case errors.Is(err, errInterrupted):
 		return ExitInterrupted
