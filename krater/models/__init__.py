@@ -45,9 +45,19 @@ from krater.models.image_import import ImageImport
 from krater.models.image_inspection import ImageInspection
 from krater.models.image_scan import ImageScan
 from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
+from krater.models.monthly_report import (
+    MonthlyReport,
+    MonthlyReportKind,
+    MonthlyReportState,
+    PartnerContact,
+    PartnerReport,
+    PartnerReportState,
+    ReportAudience,
+    ReportSend,
+)
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
-from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerMachineMetric
+from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerMachineMetric, PartnerName
 from krater.models.past_project import PastProject, PastProjectInvite
 from krater.models.project import Project
 from krater.models.project_member import ProjectMember
@@ -105,13 +115,20 @@ __all__ = [
     "ImageInspection",
     "DraftReminder",
     "EdgePing",
+    "MonthlyReport",
+    "MonthlyReportKind",
+    "MonthlyReportState",
     "OpsAlert",
     "OpsAlertFailure",
     "OspoolGrant",
     "OspoolUsageDay",
     "PartnerAssignment",
+    "PartnerContact",
+    "PartnerReport",
+    "PartnerReportState",
     "PartnerMachine",
     "PartnerMachineMetric",
+    "PartnerName",
     "PastProject",
     "PastProjectInvite",
     "Project",
@@ -130,6 +147,8 @@ __all__ = [
     "ProjectStatus",
     "QuiltOutbox",
     "QuiltOutboxState",
+    "ReportAudience",
+    "ReportSend",
     "ResultArchive",
     "ResultArchiveFile",
     "ResultArchiveState",

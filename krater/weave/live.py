@@ -6,7 +6,8 @@ that JWKS with `joserfc` (signature, `iss`, `aud`, `exp`, `nonce`); PKCE is S256
 The directory API is called with an access token from Krater's own OAuth app (the client_credentials
 grant, scope `directory`). The token is cached until shortly before it expires, and refetched once if
 Weave answers 401. A second client_credentials token, scope `quilt`, is what Krater shows Quilt (see
-`quilt_token`), and a third, scope `stash`, is what it shows Stash (`stash_token`); each scope has its own cache
+`quilt_token`), a third, scope `stash`, is what it shows Stash (`stash_token`), and a fourth, scope `reports`, asks
+Weave to email a monthly report (`send_report`); each scope has its own cache
 entry. `get_user` answers are cached for a short TTL to absorb
 bursts of lookups from page views; `get_user(fresh=True)`, which every state-changing action uses, skips that
 cache. See `docs/weave-integration.md` for the full contract.
@@ -29,9 +30,9 @@ from joserfc.jwt import JWTClaimsRegistry
 from krater.config import Settings
 from krater.http_client import api_client
 from krater.weave.cache import MISSING, TTLCache
-from krater.weave.errors import WeaveAuthError, WeaveUnavailableError
+from krater.weave.errors import WeaveAuthError, WeaveReportRefused, WeaveUnavailableError
 from krater.weave.roles import RoleMapping
-from krater.weave.types import WeaveIdentity, WeaveUser
+from krater.weave.types import ReportEmail, ReportReceipt, WeaveIdentity, WeaveUser
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ QUILT_SCOPE = "quilt"
 
 #: The scope Krater asks for on its client_credentials token for Stash's archive API.
 STASH_SCOPE = "stash"
+
+#: The scope Krater asks for on its client_credentials token to have Weave email a monthly report.
+REPORTS_SCOPE = "reports"
 
 #: How long a `get_user` answer is trusted before re-fetching. Page views only: `fresh=True` lookups ignore it.
 DIRECTORY_CACHE_TTL_SECONDS = 60.0
@@ -337,6 +341,49 @@ class LiveWeaveClient:
         self._cli_tokens[key] = (sub, time.monotonic() + ttl)
         return sub
 
+    # -- Monthly reports -------------------------------------------------------------------------
+
+    def send_report(self, report: ReportEmail) -> ReportReceipt:
+        body: dict = {
+            "kind": report.kind,
+            "reference": report.reference,
+            "subject": report.subject,
+            "blocks": report.blocks,
+        }
+        if report.sub is not None:
+            body["sub"] = report.sub
+        if report.to is not None:
+            body["to"] = report.to
+        if report.pdf is not None:
+            body["pdf"] = {"name": report.pdf_name, "data": base64.b64encode(report.pdf).decode("ascii")}
+        response = self._post_report(body)
+        if response.status_code == 401:
+            # The token may have been revoked or rotated early: fetch a new one and try once more.
+            self._service_tokens.pop(REPORTS_SCOPE, None)
+            response = self._post_report(body)
+        if response.status_code == 422:
+            raise WeaveReportRefused(_string(self._object(response).get("error_description")) or "Weave refused it")
+        if response.status_code == 403:
+            raise WeaveUnavailableError("Weave refused the reports token (403): allow the `reports` scope on the app")
+        if response.status_code == 503 and "reports_off" in response.text:
+            raise WeaveUnavailableError("Weave has no reply address for reports yet (REPORTS_REPLY_TO)")
+        if response.status_code not in (200, 202):
+            raise WeaveUnavailableError(f"Weave answered {response.status_code} to a monthly report")
+        answer = self._object(response)
+        return ReportReceipt(
+            queued=_count(answer.get("queued")),
+            sent=_count(answer.get("sent")),
+            skipped=_string(answer.get("skipped")) or None,
+        )
+
+    def _post_report(self, body: dict) -> httpx.Response:
+        base = (self._settings.weave_api_base_url or self._settings.weave_issuer).rstrip("/")
+        headers = {"Authorization": f"Bearer {self._service_token(REPORTS_SCOPE)}"}
+        try:
+            return self._http.post(f"{base}/api/v1/monthly_reports", json=body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise WeaveUnavailableError("could not reach Weave to send a monthly report") from exc
+
     # -- client_credentials tokens ---------------------------------------------------------------
 
     def quilt_token(self) -> str:
@@ -426,6 +473,10 @@ class LiveWeaveClient:
 
 def _string(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _optional_bool(value: object) -> bool | None:

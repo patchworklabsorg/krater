@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% from "_report.html" import report_body %}
+
+{% block title %}Report for {{ label }}{% endblock %}
+
+{% block content %}
+{% set approved = report and report.state.value == "approved" %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin/reports">&larr; Monthly reports</a>
+    <h1>Report for {{ label }}</h1>
+    <p class="page-subtitle">It covers only the compute this group lent: hours and jobs, never dollars, other groups or
+      members' names.</p>
+  </div>
+</div>
+
+<section class="card" aria-labelledby="contacts">
+  <h2 id="contacts">Who gets it</h2>
+  {% if contacts %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Email</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Remove</span></th></tr></thead>
+        <tbody>
+          {% for contact in contacts %}
+            {% set send = sends.get(contact.id | string) %}
+            <tr>
+              <td class="cell-title">{{ contact.email }}
+                {% if send %}<span class="cell-sub">{{ chosen.label }}: {{ send.detail or {"sent": "sent", "waiting": "waiting to go out"}.get(send.state.value, send.state.value) }}</span>{% endif %}
+              </td>
+              <td class="nowrap">{{ contact.created_at | day }}</td>
+              <td class="num">
+                <form method="post" action="/admin/reports/partners/contacts/{{ contact.id }}/delete">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="button button--small">Remove</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p>Nobody yet.</p>
+  {% endif %}
+  <form method="post" action="/admin/reports/partners/{{ source }}/contacts" class="form after-table">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="contact-email">Add an email address</label>
+      <input type="email" id="contact-email" name="email" maxlength="254" autocomplete="off" required>
+    </div>
+    <div class="form-actions"><button type="submit" class="button">Add</button></div>
+  </form>
+</section>
+
+{% if not chosen %}
+  <div class="empty-state">
+    <p class="empty-state__title">No report to write yet.</p>
+    <p>The first one covers January 2027. You can write it from February 1.</p>
+  </div>
+{% else %}
+  {% if months | length > 1 %}
+    <nav class="pager" aria-label="Months">
+      {% for month in months %}
+        <a href="/admin/reports/partners/{{ source }}?month={{ month.key }}"{% if month == chosen %} aria-current="page"{% endif %}>{{ month.label }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+  {% if not approved %}
+    <section class="card form-card" aria-labelledby="write">
+      <h2 id="write">Write the report for {{ chosen.label }}</h2>
+      <form method="post" action="/admin/reports/partners/{{ source }}/save" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="month" value="{{ chosen.key }}">
+        {% if lent.projects %}
+          <div class="field">
+            <fieldset class="choice-list choice-list--stacked">
+              <legend class="field-label">Projects to name, with their summaries and hours</legend>
+              {% for project in lent.projects %}
+                {% set ticked = (project.id | string in report.project_ids) if report else (project in lent.completed) %}
+                <label class="choice">
+                  <input type="checkbox" name="project_id" value="{{ project.id }}"{% if ticked %} checked{% endif %}>
+                  <span>{{ project.title or "Untitled proposal" }}{% if project in lent.completed %} <span class="badge badge--good">Completed</span>{% endif %}</span>
+                </label>
+              {% endfor %}
+            </fieldset>
+            <p class="field-hint">These used the group's compute in {{ chosen.label }}, or used it before and were completed then. The report names only the ones you tick, and puts the others' hours together. A completed project gets a link to its gallery post, which is public already, so it starts ticked.</p>
+          </div>
+        {% else %}
+          <p>No project used this group's compute in {{ chosen.label }}.</p>
+        {% endif %}
+        <div class="field">
+          <label for="report-note">A note from you (optional)</label>
+          <textarea id="report-note" name="note" rows="4" maxlength="{{ note_max }}">{{ report.note if report }}</textarea>
+        </div>
+        <div class="form-actions"><button type="submit" class="button{{ '' if report else ' button--primary' }}">{{ "Save again" if report else "Save and preview" }}</button></div>
+      </form>
+    </section>
+  {% endif %}
+  {% if report %}
+    <section class="card" aria-labelledby="read">
+      <div class="card-head">
+        <h2 id="read">{{ report.subject }}</h2>
+        {% if approved %}<span class="badge badge--good">Approved</span>{% else %}<span class="badge badge--info">Not approved yet</span>{% endif %}
+      </div>
+      <p class="muted">
+        {% if approved %}Approved {{ report.approved_at | when }}. It can't change now.
+        {% else %}Written {{ report.updated_at | when }}. This is exactly what goes out, with the same text as a PDF.{% endif %}
+        <a href="/admin/reports/partners/{{ source }}/{{ chosen.key }}.pdf">Download the PDF</a>
+      </p>
+      {{ report_body(report.blocks) }}
+      {% if without_it %}
+        <form method="post" action="/admin/reports/partners/{{ source }}/send-again" class="form" data-confirm="Send it to {{ without_it | length }} contact{{ 's' if without_it | length != 1 }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="month" value="{{ chosen.key }}">
+          <p class="notice">{{ without_it | length }} of the people above {{ "hasn't" if without_it | length == 1 else "haven't" }} had it: added since it was approved, or it failed.{% if not enabled %} Turn partner reports on to send it.{% endif %}</p>
+          <div class="form-actions"><button type="submit" class="button"{% if not enabled %} disabled{% endif %}>Send it to them</button></div>
+        </form>
+      {% endif %}
+      {% if not approved %}
+        <form method="post" action="/admin/reports/partners/{{ source }}/approve" class="form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="month" value="{{ chosen.key }}">
+          <input type="hidden" name="read" value="{{ read }}">
+          {% if not enabled %}<p class="notice">Partner reports are off. Turn them on under Monthly reports before you approve one.</p>
+          {% elif not contacts %}<p class="notice">Add someone to send it to before you approve it.</p>{% endif %}
+          <div class="form-actions">
+            <button type="submit" class="button button--primary"{% if not enabled or not contacts %} disabled{% endif %}>Approve and send</button>
+          </div>
+        </form>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endif %}
+{% endblock %}

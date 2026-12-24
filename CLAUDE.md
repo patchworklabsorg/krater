@@ -82,12 +82,14 @@ tests/             mirrors krater/ layout
   Krater has no role tables, no admin users page and no disable switch: those are done in Weave.
 - **Weave owns member data.** Krater stores a member's Patchwork ID (`users.weave_sub`), never their name, email or
   other personal details: read those from Weave when needed (`krater.services.people`) and record who acted by
-  Patchwork ID (`docs/weave-integration.md` "Member data"). The one exception: `past_projects.credit_names`, the public
-  names of people without a Patchwork account.
+  Patchwork ID (`docs/weave-integration.md` "Member data"). Two exceptions, both about people without a
+  Patchwork account: `past_projects.credit_names`, their public names, and `partner_contacts`, the addresses at groups
+  that lend compute.
 - **All Weave access goes through `krater.weave`.** Nothing else imports httpx for Weave or knows Weave's URLs.
   Krater asks for `openid profile email groups roles slack patches`, and calls the directory with a client_credentials token
   of its own app (scope `directory`). Its token for Quilt (scope `quilt`) comes from `WeaveClient.quilt_token`, and
-  its token for Stash (scope `stash`) from `WeaveClient.stash_token`.
+  its token for Stash (scope `stash`) from `WeaveClient.stash_token`. Krater never emails anyone: Weave sends the
+  monthly reports it writes (`WeaveClient.send_report`, docs/SPEC.md "Monthly reports").
 - **All Vast access goes through `krater.vast`**, and only from the worker: the organization's Vast key never
   reaches the portal or a member's machine. Every Vast path ends with a slash (without it Vast answers 308 and does
   nothing); see `docs/compute/vast-api.md`.

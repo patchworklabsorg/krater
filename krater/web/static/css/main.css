@@ -1098,6 +1098,7 @@ form {
 
 .field input[type="text"],
 .field input[type="url"],
+.field input[type="email"],
 .field input[type="search"],
 .field input[type="date"],
 .field input[type="month"],
@@ -1956,6 +1957,16 @@ h1 .badge {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
+}
+
+/* A note or a form right under a table. */
+.after-table {
+  margin-top: var(--space-4);
+}
+
+/* A monthly report: space between one project and the next. */
+.report h3:not(:first-child) {
+  margin-top: var(--space-6);
 }
 
 .card .table-scroll {
