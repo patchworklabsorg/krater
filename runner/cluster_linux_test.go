@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -62,6 +63,23 @@ func TestTheMachinesWithoutAHandshakeAreNamed(t *testing.T) {
 	}
 	if _, ok := peersOf(noRelayWord); ok {
 		t.Error("another word was read as machines")
+	}
+}
+
+// The machine lost its address, for example with its cable: the others are missing then, and the sandbox has no fault.
+func TestALinkWithoutThisMachinesAddressIsOneThatIsMissing(t *testing.T) {
+	p := aPlan(3)
+	for i := range p.Peers {
+		p.Peers[i].Local = "192.0.2.1"
+	}
+	if fds, err := p.connectPeers(); fds != nil || !reflect.DeepEqual(err, errPeers{[]int{2, 3}}) {
+		t.Errorf("%v, %v", fds, err)
+	}
+	p.Peers[0].Local, p.Peers[0].Remote = "127.0.0.1", "127.0.0.2" // one that works, whose socket must be closed again
+	for range 2 {
+		if _, err := p.connectPeers(); !reflect.DeepEqual(err, errPeers{[]int{3}}) {
+			t.Errorf("%v", err)
+		}
 	}
 }
 
@@ -450,15 +468,46 @@ func linkedBoxes(t *testing.T) []*apptainerBox {
 	return boxes
 }
 
-// startLinked starts one of the linked boxes. Two machines that ask each other for a handshake at the same instant both
-// throw the answer away, and ask again 5 s later. On one computer they have one clock, so that can go on until the wait is
-// over. The runners then begin another round, and this does the same.
+// startLinked starts one of the linked boxes, and again if another doesn't answer, as the runners do.
 func startLinked(box *apptainerBox, command string, out io.Writer) (*exec.Cmd, error) {
 	cmd, err := box.Start(command, nil, out)
 	if missing := (errPeers{}); errors.As(err, &missing) {
 		return box.Start(command, nil, out)
 	}
 	return cmd, err
+}
+
+func TestSandboxMachinesWhoseJobsSendNothingStillHearEachOther(t *testing.T) {
+	boxes := linkedBoxes(t)
+	for i, box := range boxes {
+		box.Linked(func(context.Context, peerNetwork) error { return nil })
+		cmd := make(chan *exec.Cmd, 1)
+		go func() {
+			started, err := startLinked(box, "sleep 100", io.Discard)
+			if err != nil {
+				t.Errorf("machine %d: %v", i+1, err)
+			}
+			cmd <- started
+		}()
+		t.Cleanup(func() {
+			if c := <-cmd; c != nil {
+				box.Kill(c)
+			}
+		})
+	}
+	// Longer than what the handshakes at the start account for. The first seconds are for the start itself.
+	time.Sleep(5*time.Second + 4*clusterKeepalive)
+	for i, box := range boxes {
+		box.mu.Lock()
+		peers := box.peers
+		box.mu.Unlock()
+		if len(peers) != 1 {
+			t.Fatalf("machine %d has %d links", i+1, len(peers))
+		}
+		if quiet := time.Since(time.Unix(0, peers[0].last.Load())); quiet > 2*clusterKeepalive {
+			t.Errorf("machine %d heard nothing from machine %d for %s", i+1, peers[0].number, quiet)
+		}
+	}
 }
 
 func TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches(t *testing.T) {

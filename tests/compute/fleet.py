@@ -66,7 +66,7 @@ class Runner:
 
     def _copy(self, said: dict) -> None:
         order, kept = said.get("copy"), said.get("keep") or []
-        if len(kept) == 2:
+        if len(kept) >= 2:
             for steps in self._copies().values():
                 for step in [step for step in steps if step < min(kept)]:
                     del steps[step]
@@ -87,6 +87,10 @@ class Runner:
             if each["machine"] != self.number:
                 continue
             step, source = each["step"], each["from"]
+            if self.machine.name in self.fleet.full and source != self.number:
+                said = {"round": self.round, "step": step, "from": source, "full": True}
+                clusters.fetch_failed(self.fleet.session, self._instance(), said, now=self.fleet.now)
+                return False
             if source == 0:
                 self.steps[step] = stored[step]
             elif source == self.number:
@@ -185,7 +189,10 @@ class Machine:
     def __init__(self, name: str, number: int) -> None:
         self.name = name
         self.on = True
+        self.away = False  # it and its runners work, but don't reach Krater
         self.available = True
+        self.gpus = 2
+        self.polls_at = 0  # the second at which its agent polls, and half a minute later again
         self.jobs: dict[str, str] = {}  # assignment id -> phase
         self.runners: dict[str, Runner] = {}
         self.steps: list[int] = []
@@ -208,6 +215,7 @@ class Fleet:
         self.copying = False  # the runners copy checkpoints
         self.stored: dict[int, dict[int, int]] = {}  # in Krater's storage: number -> step -> the round of the save
         self.broken: set[int] = set()  # nobody gets a copy from these numbers' machines
+        self.full: set[str] = set()  # the machines whose disk takes no checkpoint
         for machine in self.machines.values():
             self._poll(machine)
 
@@ -224,6 +232,7 @@ class Fleet:
             self.sites,
             self.now,
             machine=machine.name,
+            gpus=machine.gpus,
             available=machine.available,
             jobs=reports,
             clusters=list(machine.copies),
@@ -243,12 +252,20 @@ class Fleet:
                 continue
             machine.jobs[job["id"]] = "running"
             machine._clusters[job["env"]["KRATER_JOB_TOKEN"]] = job["cluster"]
-            machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
+            try:
+                machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
+            except NotAllowed:  # it ended before its runner started
+                machine.jobs[job["id"]] = "exited"
 
     def schedule(self, *, only_clusters: bool = False) -> scheduler.PassResult:
+        result = self.a_pass(only_clusters=only_clusters)
+        assert result.problems == []
+        return result
+
+    def a_pass(self, *, only_clusters: bool = False) -> scheduler.PassResult:
         self.client._clock.now = self.now
         self.passes += 1
-        result = scheduler.run_all(
+        return scheduler.run_all(
             self.session,
             RUN_SETTINGS,
             now=self.now,
@@ -257,8 +274,6 @@ class Fleet:
             clients={"partner": self.client},
             only_clusters=only_clusters,
         )
-        assert result.problems == []
-        return result
 
     def run(self, minutes: float) -> None:
         """Let time pass: runners every 10 seconds, agents every 30, a pass every minute, and between them the quick
@@ -268,13 +283,13 @@ class Fleet:
             second = self.now.second
             hurry = clusters.waits_for_machines(self.session)
             for machine in self.machines.values():
-                if not machine.on:
+                if not machine.on or machine.away:
                     continue
                 for key, runner in list(machine.runners.items()):
                     runner.step()
                     if runner.exited:
                         machine.jobs[key] = "exited"
-                if second % 30 == 0 or hurry:
+                if second % 30 == machine.polls_at or hurry:
                     self._poll(machine)
             if second == 0:
                 self.schedule()

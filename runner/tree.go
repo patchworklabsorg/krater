@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // tree is how a Syncer reaches the files it syncs. Paths are absolute, under the Syncer's Dir.
@@ -26,6 +27,9 @@ type tree interface {
 	MkdirAll(dir string) error
 	Rename(from, to string) error
 	Remove(path string) error
+	// RemoveAll removes a folder with all that is in it, whatever modes a job gave to that.
+	RemoveAll(path string) error
+	Chtimes(path string, modified time.Time) error
 	WalkDir(dir string, fn fs.WalkDirFunc) error
 }
 
@@ -37,6 +41,8 @@ func (osTree) Create(path string) (*os.File, error)        { return os.Create(pa
 func (osTree) MkdirAll(dir string) error                   { return os.MkdirAll(dir, 0o755) }
 func (osTree) Rename(from, to string) error                { return os.Rename(from, to) }
 func (osTree) Remove(path string) error                    { return os.Remove(path) }
+func (osTree) RemoveAll(path string) error                 { return os.RemoveAll(path) }
+func (osTree) Chtimes(path string, at time.Time) error     { return os.Chtimes(path, at, at) }
 func (osTree) WalkDir(dir string, fn fs.WalkDirFunc) error { return filepath.WalkDir(dir, fn) }
 
 // Limits on what the runner looks at in a job's folder: a job could otherwise keep the runner walking, or make it
@@ -178,6 +184,22 @@ func (t *jailTree) Remove(path string) error {
 		return err
 	}
 	return t.root.Remove(rel)
+}
+
+func (t *jailTree) RemoveAll(path string) error {
+	rel, err := t.rel(path)
+	if err != nil {
+		return err
+	}
+	return removeIn(t.root, rel)
+}
+
+func (t *jailTree) Chtimes(path string, modified time.Time) error {
+	rel, err := t.rel(path)
+	if err != nil {
+		return err
+	}
+	return t.root.Chtimes(rel, modified, modified)
 }
 
 // WalkDir visits `dir` and what is in it, by absolute path, as filepath.WalkDir does. It never enters a link and reads

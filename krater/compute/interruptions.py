@@ -26,6 +26,8 @@ PRIOR_HOURS = 20.0
 DEFAULT_RATE = 0.05
 #: `ComputeInstance.destroy_reason` of a machine that the provider took back (the scheduler's `ENDED_BY_PROVIDER`).
 TAKEN_BACK = "ended by the provider"
+#: The same, of one that Krater ended because compute was stopped (the scheduler's `HALTED`).
+STOPPED_ALL = "compute stopped"
 
 
 def seen(session: Session, provider: str, *, now: datetime) -> dict[str, tuple[int, float]]:

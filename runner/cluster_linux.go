@@ -341,36 +341,49 @@ func (r *row) oneByOne(to int) {
 }
 
 // connectPeers opens this machine's socket for each peer, in the plan's order. Each is bound to one address and
-// connected to one other, so that it takes nothing from anywhere else.
+// connected to one other, so that it takes nothing from anywhere else. Its error is an errPeers: a card that is away, or
+// has another address now, is no fault of the sandbox, and Krater hears which links are missing.
 func (p *clusterPlan) connectPeers() ([]int, error) {
 	var out []int
-	refuse := func(err error) ([]int, error) {
-		for _, fd := range out {
-			syscall.Close(fd)
-		}
-		return nil, err
-	}
+	var away errPeers
+	end := time.Now().Add(10 * time.Second)
 	for _, peer := range p.Peers {
-		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+		fd, err := p.connectPeer(peer, end)
 		if err != nil {
-			return refuse(err)
+			journalf("the link to machine %d: %v", peer.Number, err)
+			away.Numbers = append(away.Numbers, peer.Number)
+			continue
 		}
 		out = append(out, fd)
-		at := &syscall.SockaddrInet4{Port: hostClusterPort + peer.Number, Addr: netip.MustParseAddr(peer.Local).As4()}
-		for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-			if err = syscall.Bind(fd, at); !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(end) {
-				break // in use: by the last round's, for a moment
-			}
-		}
-		if err != nil {
-			return refuse(fmt.Errorf("can't open this machine's port %d for machine %d: %w", at.Port, peer.Number, err))
-		}
-		to := &syscall.SockaddrInet4{Port: hostClusterPort + p.Number, Addr: netip.MustParseAddr(peer.Remote).As4()}
-		if err := syscall.Connect(fd, to); err != nil {
-			return refuse(fmt.Errorf("there is no way to machine %d: %w", peer.Number, err))
-		}
+	}
+	if len(away.Numbers) > 0 {
+		closeAll(out)
+		return nil, away
 	}
 	return out, nil
+}
+
+func (p *clusterPlan) connectPeer(peer clusterPeer, end time.Time) (int, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	at := &syscall.SockaddrInet4{Port: hostClusterPort + peer.Number, Addr: netip.MustParseAddr(peer.Local).As4()}
+	for ; ; time.Sleep(200 * time.Millisecond) {
+		if err = syscall.Bind(fd, at); !errors.Is(err, syscall.EADDRINUSE) || time.Now().After(end) {
+			break // in use: by the last round's, for a moment
+		}
+	}
+	if err != nil {
+		syscall.Close(fd)
+		return -1, fmt.Errorf("can't open port %d: %w", at.Port, err)
+	}
+	to := &syscall.SockaddrInet4{Port: hostClusterPort + p.Number, Addr: netip.MustParseAddr(peer.Remote).As4()}
+	if err := syscall.Connect(fd, to); err != nil {
+		syscall.Close(fd)
+		return -1, fmt.Errorf("there is no way to it: %w", err)
+	}
+	return fd, nil
 }
 
 // --- in the stage ---
@@ -421,7 +434,7 @@ func (c *stageCluster) giveRunnerSockets(to int) error {
 
 // takeRunnerSockets is the other end. `said` is what the stage says instead, when something is wrong.
 func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
-	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets)))
+	data, rights := make([]byte, 2000), make([]byte, syscall.CmsgSpace(4*(1+runnerSockets+1)))
 	var n, on int
 	err = uninterrupted(func() (err error) {
 		n, on, _, _, err = syscall.Recvmsg(from, data, rights, syscall.MSG_CMSG_CLOEXEC)
@@ -437,7 +450,11 @@ func (l *jobLinks) takeRunnerSockets(from int) (said string, err error) {
 	if len(fds) == 0 {
 		return strings.TrimSpace(string(data[:n])), errors.New("it gave no sockets")
 	}
-	l.runners, err = newJobNetwork(fds)
+	var others []int
+	for _, p := range l.peers {
+		others = append(others, p.number)
+	}
+	l.runners, err = newJobNetwork(fds, others)
 	return "", err
 }
 

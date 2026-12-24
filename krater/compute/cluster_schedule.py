@@ -53,15 +53,19 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     members = clusters.members_of(session, cluster)
     missing = [job for job in members if job.state is ComputeJobState.QUEUED]
     replacing = cluster.state is ComputeClusterState.REPLACING
-    if not missing or not (replacing or (cluster.state is ComputeClusterState.QUEUED and len(missing) == len(members))):
-        return False  # its machines still save, or it is over
+    if not missing or not (replacing or cluster.state is ComputeClusterState.QUEUED):
+        return False  # its machines get ready, or it is over
     cluster.held_machines = cluster.starts_by = None
     rows = [row for job in members if (row := clusters.current(job)) is not None]
-    if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
+    # It gave its machines back, and some of them still save. It can't start, but those that are free are kept for it.
+    leaving = not replacing and len(missing) < len(members)
+    if not leaving and any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
         return False
     lead = missing[0]
 
     def wait(reason: str) -> bool:
+        if leaving:
+            return False  # its reason says that it gives them back
         if not replacing:
             cluster.state_reason = reason
         for job in missing:
@@ -84,28 +88,33 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         words = f"{cluster.machines} machines weren't free at once within {hours:g} hours."
         clusters.end(session, cluster, ComputeClusterState.CANCELLED, words, now=now)
         return False
+    if rate is not None and not leaving and (short := _short_of(sched, cluster, lead, len(missing) * rate)[1]):
+        return wait(short)  # before any machine is held or any job stopped for it
     rental_type, limit = plan or ("bid", lead.max_microusd)
     policy = sched._policy(cluster.project)
     cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
     if often := clusters.often_lost(session, sched.provider.name, now=now):
         sched.client.bench(often)
-    found = _fitting(sched, lead, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
+    found = _fitting(sched, missing, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
     work = _work(session, found.values(), now=now)
     settings = sched.provider_settings
     need = Need(
-        machines=len(missing),
+        machines=cluster.machines if leaving else len(missing),
         priority=queue_priority.of_job(session, lead),
         site=_site(rows),
         stop_jobs=settings.cluster_stops_to_replace if replacing else settings.cluster_stops_to_start,
         stop_after=timedelta(0) if replacing else STOP_AFTER,
         spare=frozenset() if replacing else _stopped_often(session, now=now),
     )
-    machines = [_machine(each, work, cluster) for each in found.values()]
+    own = {row.provider_machine_id for row in rows} if replacing else set()
+    machines = [_machine(each, work, cluster) for name, each in found.items() if name not in own]
     lost = clusters.lost_by(session, cluster, now=now)
     placement = place((machine for machine in machines if machine.id not in lost), need, now=now)
     if not placement.start and lost:
         again = place(machines, need, now=now)
         placement = again if again.start or not placement.hold else placement
+    if leaving and placement.start:
+        placement = Placement(hold=placement.start, starts_by=now)
     if not placement.start:
         if _hold(sched, cluster, placement, replacing=replacing):
             cluster.held_machines, cluster.starts_by = len(placement.hold), placement.starts_by
@@ -128,13 +137,9 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
             return wait("Waiting: its machines cost more an hour than the project's hourly cap.")
         choices.append(choice)
     session.execute(sa.select(Project.id).where(Project.id == cluster.project_id).with_for_update())
-    available = budget.remaining_cents(session, cluster.project) - sched._held_cents(cluster.project, exclude=lead)
-    hour_cents = spend.ceil_div(sum(choice.full_microusd for choice in choices), MICROUSD_PER_CENT)
-    if available < hour_cents:
-        return wait(
-            f"Waiting for budget: one hour of {len(choices)} machines needs ${hour_cents / 100:,.2f}, "
-            f"${max(available, 0) / 100:,.2f} is free."
-        )
+    available, short = _short_of(sched, cluster, lead, sum(choice.full_microusd for choice in choices))
+    if short is not None:
+        return wait(short)
     run_cents = max(
         spend.ceil_div(choice.full_microusd * smoke.runtime_cap_minutes(lead), 60 * MICROUSD_PER_CENT)
         for choice in choices
@@ -153,16 +158,36 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     return stop
 
 
+def _short_of(
+    sched: Scheduler, cluster: ComputeCluster, lead: ComputeJob, hour_microusd: int
+) -> tuple[int, str | None]:
+    """The project's free budget in cents, and why it isn't enough for an hour of the machines that are missing."""
+    available = budget.remaining_cents(sched.session, cluster.project) - sched._held_cents(
+        cluster.project, exclude=lead
+    )
+    hour_cents = spend.ceil_div(hour_microusd, MICROUSD_PER_CENT)
+    if available >= hour_cents:
+        return available, None
+    missing = sum(job.state is ComputeJobState.QUEUED for job in cluster.members)
+    return available, (
+        f"Waiting for budget: one hour of {missing} machines needs ${hour_cents / 100:,.2f}, "
+        f"${max(available, 0) / 100:,.2f} is free."
+    )
+
+
 def _fitting(
-    sched: Scheduler, lead: ComputeJob, *, rental_type: str, price_microusd: int, taken: set[str]
+    sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_microusd: int, taken: set[str]
 ) -> dict[str, ClusterMachine]:
-    """The machines that could each take one place of `lead`'s cluster, by id, but for those held for another one."""
+    """The machines that could each take the place of one of `jobs`, by id, but for those held for another cluster."""
+    lead = jobs[0]
     policy = sched._policy(lead.project)
     query = offers.shape_query(
         rental_type=rental_type,
         gpu_names=tuple(lead.gpu_names),
         min_gpu_ram_gb=lead.min_gpu_ram_gb,
-        num_gpus=lead.num_gpus,  # once it had a machine, as many as that one had (`Scheduler._prepare_rental`)
+        # Once a job had a machine, as many as that one had (`Scheduler._prepare_rental`). They may differ, and the
+        # cluster must be able to start again where it ran.
+        num_gpus=min(job.num_gpus for job in jobs),
         disk_gb=lead.disk_gb,
         box=False,
         reliability_floor=policy.reliability_floor,
@@ -198,7 +223,8 @@ def name_spares(sched: Scheduler) -> None:
             rows = [row for job in members if (row := clusters.current(job)) is not None]
             cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
             price = min(lead.max_microusd, cap)
-            found = _fitting(sched, lead, rental_type="bid", price_microusd=price, taken=set())
+            found = _fitting(sched, members, rental_type="bid", price_microusd=price, taken=set())
+
             theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
             work = _work(session, found.values(), now=now)
             machines = [_machine(each, work, cluster) for name, each in found.items() if name not in theirs]

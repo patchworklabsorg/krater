@@ -123,9 +123,18 @@ def test_random_sites_keep_every_promise() -> None:
         for machine in machines:
             on_it = {job.job_id for job in machine.work}
             if on_it & stopped:
-                assert on_it <= stopped and machine.id in plan.hold and not machine.clearing
+                assert on_it <= stopped and machine.id in plan.hold
                 for job in machine.work:
                     assert job.may_stop and job.priority <= need.priority
                     assert NOW - job.running_since >= need.stop_after
         if stopped:  # and it is enough
-            assert all(m.free or m.clearing or {j.job_id for j in m.work} <= stopped for m in chosen)
+            assert all({j.job_id for j in m.work} <= stopped for m in chosen)
+
+
+def test_a_machine_with_a_job_that_stays_isnt_about_to_be_free() -> None:
+    """One of its two jobs ended, and the other one may not be stopped."""
+    half = Machine("half", "a", (work(5, left=99 * HOUR),), clearing=True)
+    small = busy("small")
+    plan = place([half, small], Need(2, 3, stop_jobs=True), now=NOW)
+    assert plan.stop == ()  # it wouldn't be enough
+    assert place([half, small], Need(1, 3, stop_jobs=True), now=NOW).hold == ("small",)

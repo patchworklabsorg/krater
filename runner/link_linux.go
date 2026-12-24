@@ -40,10 +40,10 @@ const (
 	linkMTU     = 1200
 	insidePort  = 51820 // both on namespace A's loopback
 	outsidePort = 51821
-	// Where the relay answers a job that starts, inside the tunnel (relay/inner.go).
-	relayInside, helloPort = "198.18.0.1", 51821
-	helloText, readyText   = "krater-relay hello 1", "krater-relay ready 1"
-	openText               = "krater-relay open 1" // the relay doesn't refuse all networks that the hello named
+	// Where the relay answers a job that starts, at relayInside (relay/inner.go).
+	helloPort            = 51821
+	helloText, readyText = "krater-relay hello 1", "krater-relay ready 1"
+	openText             = "krater-relay open 1" // the relay doesn't refuse all networks that the hello named
 )
 
 // relayPlace is a RelaySpec that was checked, with its key locked: two jobs with one key would take each other's
@@ -56,9 +56,9 @@ type relayPlace struct {
 }
 
 func openRelay(r RelaySpec) (*relayPlace, error) {
-	address, err := netip.ParseAddr(r.Address)
-	if err != nil || !jobRange.Contains(address) || clusterRange.Contains(address) {
-		return nil, errors.New("the relay's settings have no address for the job")
+	address, err := relayAddress(r.Address)
+	if err != nil {
+		return nil, fmt.Errorf("the job's place at the relay: %w", err)
 	}
 	if _, _, err := net.SplitHostPort(r.Endpoint); err != nil {
 		return nil, errors.New("the relay's settings have no endpoint: jobs need the relay, so none runs")

@@ -38,6 +38,7 @@ type fakeCluster struct {
 	fetch    []map[string]any
 	copies   map[int]map[string]any // each machine's order
 	keep     []int64
+	stored   *int64           // the newest step that all have in storage
 	failed   []map[string]any // what the machines couldn't fetch
 	ports    map[int]string   // where each one's runner listens now
 	address  string           // what a machine's number is put after for its own; blank: 10.0.0.
@@ -88,7 +89,7 @@ func (c *fakeCluster) machine(t *testing.T, number int) *fakeKrater {
 			var answer map[string]any
 			_ = json.Unmarshal(rec.Body.Bytes(), &answer)
 			answer["cluster"] = map[string]any{"number": number, "machines": c.machines, "round": c.round, "state": state,
-				"fetches": c.fetches, "copy": c.copies[number], "keep": c.keep}
+				"fetches": c.fetches, "copy": c.copies[number], "keep": append([]int64{}, c.keep...), "stored": c.stored}
 			if said, ok := body["cluster"].(map[string]any); ok {
 				c.beats[number] = append(c.beats[number], said)
 			}
@@ -149,6 +150,7 @@ type linkedSandbox struct {
 	traffic map[int]linkTotals
 	refuse  []error // of the next starts
 	envs    [][]string
+	noCard  int // how often it has no address
 
 	number  int
 	cluster *fakeCluster
@@ -222,6 +224,12 @@ func (s *linkedSandbox) Abort() {
 }
 
 func (s *linkedSandbox) Addresses() ([]localAddress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noCard > 0 {
+		s.noCard--
+		return nil, nil
+	}
 	return []localAddress{{Address: "10.0.0.1", Prefix: 24, Mbps: 1000}}, nil
 }
 
@@ -428,6 +436,46 @@ func TestAMachineThatDoesntAnswerIsNamedAndTriedAgain(t *testing.T) {
 	}
 }
 
+// A card that is away when a round begins comes back. If it doesn't, another machine takes the place, and the others go on;
+// only a cluster that never ran ends.
+func TestAMachineWithoutAnAddressWaitsAndThenLeavesItsPlace(t *testing.T) {
+	quickRounds(t)
+	was := networkPatience
+	defer func() { networkPatience = was }()
+	networkPatience = 20 * time.Second
+	c := newFakeCluster(2)
+	one := c.start(t, 1, "true", func(m *memberRun) { m.box.noCard = 5 })
+	two := c.start(t, 2, "true", nil)
+	one.wait(t)
+	two.wait(t)
+	if one.code != 0 || one.err != nil || len(one.box.plans) != 1 {
+		t.Errorf("a card that came back: %d, %v", one.code, one.err)
+	}
+
+	networkPatience = 200 * time.Millisecond
+	for _, ran := range []bool{false, true} {
+		c := newFakeCluster(2)
+		one := c.start(t, 1, "sleep 60", func(m *memberRun) {
+			if m.box.noCard = 1000; ran {
+				m.box.noCard = 0
+			}
+		})
+		if ran {
+			two := c.start(t, 2, "sleep 60", nil)
+			defer func() { c.end(); two.wait(t) }()
+			eventually(t, "it runs", func() bool { return one.box.starts() > 0 })
+			one.box.mu.Lock()
+			one.box.noCard = 1000
+			one.box.mu.Unlock()
+			c.nextRound(1)
+		}
+		one.wait(t)
+		if told := len(one.f.setupErrors) + len(one.f.exitCodes); one.code != SetupFailed || errors.Is(one.err, errNoNetwork) == false || (told == 0) != ran {
+			t.Errorf("ran before: %v. Run = %d, %v; Krater was told %d times", ran, one.code, one.err, told)
+		}
+	}
+}
+
 func TestAClustersMachineThatIsTakenBackSavesAndReportsNoExit(t *testing.T) {
 	quickRounds(t)
 	for _, when := range []string{"while it runs", "while it waits for the others", "after its command ended"} {
@@ -488,6 +536,19 @@ func aPlan(machines int) *clusterPlan {
 		p.Peers = append(p.Peers, clusterPeer{Number: n, PublicKey: public, Local: "10.0.0.1", Remote: fmt.Sprintf("10.0.0.%d", n)})
 	}
 	return p
+}
+
+func TestTheEndsOfALinkDontAskAtTheSameTimeForever(t *testing.T) {
+	every := func(number, peer int) string {
+		p := &clusterPlan{Number: number, Machines: 3, Peers: []clusterPeer{{Number: peer, PublicKey: "k"}}}
+		_, after, _ := strings.Cut(p.config(), "PersistentKeepalive = ")
+		return strings.TrimSpace(after)
+	}
+	for _, ends := range [][2]int{{1, 2}, {1, 3}, {2, 3}} {
+		if one, other := every(ends[0], ends[1]), every(ends[1], ends[0]); one == other || one != "5" || other != "6" {
+			t.Errorf("machines %v: %s and %s", ends, one, other)
+		}
+	}
 }
 
 func TestAPlanThatCantBeRightIsRefused(t *testing.T) {
@@ -601,7 +662,7 @@ func TestAStepOfARunThatWasGivenUpNoLongerCounts(t *testing.T) {
 			m.f.objects["checkpoints/"+name] = []byte("x")
 		}
 	}
-	const command = `ls $DIR/step-7 $DIR/step-8 | grep DONE >> $DIR/seen; echo new > $DIR/step-8/DONE; echo >> $DIR/runs
+	const command = `ls $DIR/step-7 $DIR/step-8 2>&1 | grep DONE >> $DIR/seen; mkdir $DIR/step-8; echo new > $DIR/step-8/DONE; echo >> $DIR/runs
 [ "$KRATER_RESUMED" = 1 ] || sleep 60`
 	one, two := c.start(t, 1, command, stored), c.start(t, 2, command, stored)
 	eventually(t, "both run", func() bool {
@@ -910,7 +971,7 @@ func TestADeeperDoneNeitherFinishesAStepNorIsLeftOut(t *testing.T) {
 	if _, err := s.Push(context.Background()); err == nil {
 		t.Error("the refused upload isn't reported")
 	}
-	if len(f.deleted) != 0 {
-		t.Errorf("step 200 isn't stored as it is, and %v went", f.deleted)
+	if !slices.Equal(f.deleted, []string{"step-200/DONE"}) {
+		t.Errorf("step 200 isn't stored as it is, so only its own DONE goes, not %v", f.deleted)
 	}
 }

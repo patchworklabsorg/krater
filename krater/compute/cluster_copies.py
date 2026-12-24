@@ -117,8 +117,17 @@ def _on_two(held: Cluster, resumes: Resumes, step: int) -> bool:
 
 
 def keep(held: Cluster, resumes: Resumes) -> list[int]:
-    """The two newest steps that are on two machines for every number. Only what is older than both may go."""
-    return [step for step in _common(held) if _on_two(held, resumes, step)][:2]
+    """The two newest steps that are on two machines for every number. Only what is older than both may go. Before them,
+    a newer step that is whole without any one machine only because parts of it are stored: a machine with a full folder
+    makes room by removing what isn't named here."""
+    copied = [step for step in _common(held) if _on_two(held, resumes, step)][:2]
+    return [step for step in safe_steps(held, resumes)[:1] if step not in copied] + copied
+
+
+def stored_everywhere(held: Cluster) -> int | None:
+    """The newest step that every number has in storage. All can go on from it whatever machines are lost, so no machine
+    deletes it, or a later one, before there is a newer one."""
+    return max(set.intersection(*(set(has.stored) for has in held.values())), default=None) if held else None
 
 
 def next_copy(held: Cluster, resumes: Resumes, now: int | None, *, give_up: bool = False) -> int | None:

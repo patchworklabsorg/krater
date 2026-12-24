@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -59,6 +59,10 @@ type ClusterReply struct {
 	// Copy is the step to copy to another machine now; Keep are the steps that must stay where they are.
 	Copy *copyOrder `json:"copy"`
 	Keep []int64    `json:"keep"`
+	// Stored is the newest step that every machine has in storage, and Safe the newest that is still whole when any one
+	// machine is lost. Nil: there is none, or Krater doesn't say.
+	Stored *int64 `json:"stored"`
+	Safe   *int64 `json:"safe"`
 }
 
 type copyOrder struct {
@@ -127,12 +131,19 @@ func (p *clusterPlan) check() error {
 }
 
 // config is krater1's, for `wg setconf`. Each peer's encrypted side is a socket on namespace A's loopback.
+//
+// The two ends of a link have different keepalives. Two machines that ask each other for a handshake at the same instant
+// both throw the answer away, and the next keepalive asks again: with the same one they could go on like that.
 func (p *clusterPlan) config() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nListenPort = %d\n", p.Private, insideClusterPort)
 	for _, peer := range p.Peers {
+		keepalive := clusterKeepalive
+		if p.Number > peer.Number {
+			keepalive += time.Second
+		}
 		fmt.Fprintf(&b, "[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\nEndpoint = 127.0.0.1:%d\nPersistentKeepalive = %d\n",
-			peer.PublicKey, clusterAddress(peer.Number), outsideClusterPort+peer.Number, int(clusterKeepalive/time.Second))
+			peer.PublicKey, clusterAddress(peer.Number), outsideClusterPort+peer.Number, int(keepalive/time.Second))
 	}
 	return b.String()
 }
@@ -158,8 +169,9 @@ const (
 	// fixed, so a firewall that lets answers in lets these in. Below 32768, where systems begin to give ports out.
 	hostClusterPort = 21000
 
+	// WireGuard's, and a second more at the end with the higher number. Also how often a runner gives a sign of life.
 	clusterKeepalive = 5 * time.Second
-	// How long nothing came from a machine before this one says so: some keepalives.
+	// How long nothing came from a machine before this one says so: some signs of life (giveSignsOfLife).
 	clusterSilence = 20 * time.Second
 	boxName        = "krater"
 )
@@ -226,6 +238,7 @@ type clusterTeam struct {
 	checkpoints *Syncer
 	copies      *copyStore // nil: this machine keeps none
 	restored    bool       // all that was stored is here, for machines that fetch nothing
+	resumed     bool       // the cluster ran before
 
 	mu      sync.Mutex
 	round   int   // the one that this machine joined
@@ -238,6 +251,10 @@ type clusterTeam struct {
 	mbps    int         // of the slowest of this machine's networks with others
 	copy    *copyOrder
 	keep    []int64
+	stored  *int64 // as ClusterReply has them, of this round
+	safe    *int64
+	told    bool // Krater said it in this round, also that there is none
+	cleared int  // the round in which the folder for a step from elsewhere was emptied
 
 	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
 	carriedAt time.Time
@@ -288,7 +305,9 @@ func (t *clusterTeam) have(most int) map[string]any {
 	if !t.info.Fetches {
 		return out
 	}
+	t.mu.Lock()
 	out["fetches"], out["keeps"] = !t.restored, t.copies != nil
+	t.mu.Unlock()
 	out["stored"], out["copies"] = t.checkpoints.storedSteps(most), map[int]map[int64]int{}
 	if t.copies != nil {
 		out["copies"] = t.copies.held()
@@ -308,6 +327,9 @@ func (t *clusterTeam) heard(reply *Reply) {
 	}
 	if reply.Cluster.Round == t.round {
 		t.copy, t.keep = reply.Cluster.Copy, reply.Cluster.Keep
+		if t.keep != nil { // it is about the steps: after the command ended the last word stands
+			t.stored, t.safe, t.told = reply.Cluster.Stored, reply.Cluster.Safe, true
+		}
 	}
 	stop, why := t.stop, ""
 	switch {
@@ -334,6 +356,25 @@ func (t *clusterTeam) running(stop func(why string)) {
 	if stop != nil && past {
 		stop("the machines of the cluster start again together: stopping the command")
 	}
+}
+
+// mayGo is the checkpoints' Syncer.MayGo. What all have in storage stays until all have a newer step there. When storage
+// is full, a step that is on two machines does too, or the newest ones would never have room. Once the cluster is
+// over, each machine's last step is worth most. So it is without any step that all have, as when only one machine saves.
+func (t *clusterTeam) mayGo(full bool) int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	before := int64(-1)
+	if t.stored != nil {
+		before = *t.stored
+	}
+	if full && t.safe != nil {
+		before = max(before, *t.safe)
+	}
+	if full && (t.closed || (t.told && t.stored == nil && t.safe == nil)) {
+		before = math.MaxInt64
+	}
+	return before
 }
 
 func (t *clusterTeam) end(closed bool) {
@@ -378,15 +419,13 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	if err != nil {
 		return nil, err
 	}
-	addresses, err := t.box.Addresses()
+	addresses, err := t.addresses(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(addresses) == 0 {
-		return nil, errors.New("this machine has no address in a network with others")
-	}
 	t.mu.Lock()
 	t.missing = nil
+	t.restored = false // the job deleted steps since that are still stored, and the others may all fetch by now
 	t.mu.Unlock()
 	ready := -1
 	for {
@@ -420,7 +459,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			}
 			t.mu.Lock()
 			t.round, t.named = answer.Round, max(t.named, answer.Round)
-			t.joined, t.copy, t.keep = &answer, nil, nil
+			t.joined, t.copy, t.keep, t.stored, t.safe, t.told = &answer, nil, nil, nil, nil, false
 			t.mbps = slowest(addresses)
 			t.mu.Unlock()
 			t.box.Join(plan)
@@ -430,13 +469,45 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			if err := retry(ctx, checkpointRestoreWindow, func() error { return t.checkpoints.RestoreSteps(ctx, nil) }); err != nil {
 				return nil, err
 			}
+			t.mu.Lock()
 			t.restored = true
+			t.mu.Unlock()
 			pause = 0
 		case answer.Ready != ready:
 			ready = answer.Ready
 			logf("machine %d of %d is ready; %d are", t.info.Number, t.info.Machines, ready)
 		}
 		if !waitFor(ctx, pause) {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// errNoNetwork: this machine has no address in a network with others.
+var errNoNetwork = errors.New("this machine has no address in a network with others")
+
+var networkPatience = 2 * time.Minute // a variable for the tests
+
+// addresses are this machine's own. A card whose cable or switch was away has none for a while, and that is when a new
+// round begins.
+func (t *clusterTeam) addresses(ctx context.Context) ([]localAddress, error) {
+	said := false
+	for end := time.Now().Add(networkPatience); ; {
+		found, err := t.box.Addresses()
+		if err != nil || len(found) > 0 {
+			return found, err
+		}
+		if t.isOver() {
+			return nil, errOver
+		}
+		if time.Now().After(end) {
+			return nil, errNoNetwork
+		}
+		if !said {
+			said = true
+			logf("%v. Trying again for %s", errNoNetwork, networkPatience)
+		}
+		if !waitFor(ctx, joinPause) {
 			return nil, ctx.Err()
 		}
 	}
@@ -459,6 +530,8 @@ func runRounds(ctx context.Context, team *clusterTeam, stops *stopWatch, env []s
 		switch {
 		case errors.Is(err, errOver) || errors.As(err, &denied):
 			return code, nil
+		case errors.Is(err, errNoNetwork) && (team.resumed || team.joined != nil):
+			return SetupFailed, err // the others go on with another machine
 		case err != nil && ctx.Err() == nil:
 			return SetupFailed, fmt.Errorf("%w: %w", errNoCluster, err)
 		case err != nil:
@@ -628,20 +701,42 @@ func finishedSteps(files tree, dir string) []int64 {
 	return steps[max(len(steps)-stepsMost, 0):]
 }
 
-// rewind takes the DONE from every step after the one that the machines go on from, here and in storage, before the
-// command starts. Such a step is of a run that was given up. The command writes it again, and until all machines have,
-// the old one of one machine and the new one of another would pass for the same checkpoint.
+// stepFolders are the folders step-<n> in the checkpoints, by name, whatever is in them.
+func stepFolders(files tree, dir string) map[string]int64 {
+	found := map[string]int64{}
+	_ = files.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if rel, _ := filepath.Rel(dir, path); d != nil && d.IsDir() && rel != "." {
+			if n, _, ok := stepOf(rel + "/"); ok {
+				found[rel] = n
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return found
+}
+
+// rewind removes every step after the one that the machines go on from, before the command starts: their folders here,
+// and their DONE in storage. Such a step is of a run that was given up. The command writes it again, and until all
+// machines have, the old one of one machine and the new one of another would pass for the same checkpoint. Its other files
+// would pass for part of the new one. Without a step to go on from, only the DONEs go: a job of which not every machine
+// writes one never has a common step, and what its folders hold may be all of its work.
 func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
 	given := func(n int64) bool { return joined.ResumeStep == nil || n > *joined.ResumeStep }
 	s := t.checkpoints
 	if t.copies != nil {
 		t.copies.Rewind(joined.ResumeStep)
 	}
-	for name, n := range doneFiles(s.files(), s.Dir) {
+	done := doneFiles(s.files(), s.Dir)
+	goes := done
+	if joined.ResumeStep != nil {
+		goes = stepFolders(s.files(), s.Dir)
+	}
+	for name, n := range goes {
 		if !given(n) {
 			continue
 		}
-		if err := s.files().Remove(filepath.Join(s.Dir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
+		if err := s.files().RemoveAll(filepath.Join(s.Dir, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("setting an old checkpoint aside: %w", err)
 		}
 	}

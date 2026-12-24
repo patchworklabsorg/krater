@@ -34,13 +34,14 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies, metrics
+from krater.compute import cluster_copies, interruptions, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
     ComputeClusterState,
     ComputeEvent,
     ComputeInstance,
+    ComputeInstanceState,
     ComputeJob,
     ComputeJobState,
 )
@@ -74,7 +75,14 @@ BENCH_LOSSES, BENCH_WINDOW = 2, timedelta(hours=6)
 
 #: `destroy_reason` of a machine that a cluster lost. Its place goes back in the queue.
 MACHINE_LOST = "lost by its cluster"
+#: The same, when most of the cluster's machines went quiet with it: Krater or the site's network was away. It counts
+#: against neither the machine nor the cluster.
+SITE_QUIET = "its site went quiet"
 LOST_EVENT = "cluster_machine_lost"
+#: Its machine is gone, and that doesn't count as a loss (`MAX_LOSSES`).
+GONE_EVENT = "cluster_machine_gone"
+#: How long after a machine was given up it still says something about the others: a pass or two.
+JUST_GONE = timedelta(minutes=2)
 FAULT_EVENT = "cluster_links_down"
 
 #: `actor=None` audit events for the project's channel (`krater.services.slack_notify`).
@@ -316,7 +324,10 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     instance.last_heartbeat_at = now
     session.flush()
     links = _links(session, cluster)
-    if len(links) < cluster.machines:
+    # One that joined before an older runner still has its steps in storage alone. It gets them all when it asks again
+    # (`_old_runners`). Without that the machines would have no step in common, and begin from nothing.
+    mixed = not _running(cluster) and len({other.fetches for other in links.values()}) > 1
+    if len(links) < cluster.machines or mixed:
         return {"state": "wait", "round": cluster.round, "ready": len(links), "again_seconds": WAIT_SECONDS}
     if not _running(cluster):
         _start_round(session, cluster, links, now=now)
@@ -338,7 +349,8 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
 
 
 def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeInstance) -> bool:
-    """Whether another of its machines has a runner from before copies, which neither sends nor gets any."""
+    """Whether another machine that joined this round has a runner from before copies, which neither sends nor gets any.
+    What a machine said in an earlier round doesn't count: it may have got all from storage then, and fetch now."""
     return (
         session.scalar(
             sa.select(ComputeClusterLink.instance_id)
@@ -346,6 +358,7 @@ def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeIns
             .where(
                 ComputeClusterLink.cluster_id == cluster.id,
                 ComputeClusterLink.instance_id != instance.id,
+                ComputeClusterLink.round == cluster.round,
                 ComputeClusterLink.fetches.is_(False),
                 ComputeInstance.destroy_requested_at.is_(None),
                 ComputeInstance.destroyed_at.is_(None),
@@ -360,7 +373,8 @@ def fetch_failed(
     session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime
 ) -> dict[str, Any]:
     """The machine couldn't get the round's step from the one that has the copy. All of them start again, after a few
-    times without that copy."""
+    times without that copy. When its own disk has no room for it (`full`), another machine takes its place instead: the
+    copy is good, and without it all would go on from an older step."""
     job = instance.job
     if job.cluster_id is None:
         raise InvalidState("This job runs on one machine.")
@@ -370,7 +384,9 @@ def fetch_failed(
         return _over(cluster)
     number = job.cluster_number
     said = {"machine": number, "step": payload.get("step"), "from": payload.get("from")}
-    if payload.get("round") == cluster.round and said in cluster.fetch:
+    if payload.get("round") == cluster.round and said in cluster.fetch and payload.get("full") is True:
+        lose(session, cluster, instance, "its disk can't take its checkpoint", now=now)
+    elif payload.get("round") == cluster.round and said in cluster.fetch:
         cluster.failed_copies = [*cluster.failed_copies, [number, said["from"]]][-200:]
         words = f"Machine {number} couldn't get its checkpoint of step {said['step']} from machine {said['from']}."
         event(session, job, "cluster_copy_failed", words, now=now, instance=instance)
@@ -446,6 +462,18 @@ def _next_round(session: Session, cluster: ComputeCluster, reason: str, *, now: 
     session.flush()
 
 
+def lock_to_judge(session: Session, instance: ComputeInstance, payload: Any) -> None:
+    """Lock the cluster before a heartbeat writes the machine's own row, when `beat` may give another machine up. In the
+    other order, two machines that blame each other in one moment would each wait for the other's row."""
+    cluster = instance.job.cluster
+    said = payload if isinstance(payload, dict) else {}
+    crashed = sa.select(ComputeClusterLink.instance_id).where(
+        ComputeClusterLink.cluster_id == cluster.id, ComputeClusterLink.exit_code != 0
+    )
+    if _numbers(said.get("silent"), cluster.machines, cluster.machines) or session.scalar(crashed.limit(1)):
+        lock(session, cluster.id)
+
+
 def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: datetime) -> dict[str, Any]:
     """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers], "links": [speeds]}`, and
     what it gets back: the round it should be in, and whether the cluster is over."""
@@ -474,7 +502,8 @@ def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: date
 
 
 def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: datetime) -> dict[str, Any]:
-    """What the machine copies now and to which one, and the steps that must stay on all of them."""
+    """What the machine copies now and to which one, the steps that must stay on all of them, and the newest step that
+    all have in storage and that is safe: which stored ones a machine may delete follows from these."""
     session.flush()
     links = _links(session, cluster)
     if not _running(cluster) or len(links) < cluster.machines or not all(link.fetches for link in links.values()):
@@ -496,7 +525,12 @@ def _copying(session: Session, cluster: ComputeCluster, number: int, *, now: dat
             cluster.copy_step, cluster.copy_since = step, now if step is not None else None
     step = cluster.copy_step
     order = {"step": step, "to": cluster_copies.holder_for(held, number)} if step is not None else None
-    return {"copy": order, "keep": cluster_copies.keep(held, cluster.resumes)}
+    return {
+        "copy": order,
+        "keep": cluster_copies.keep(held, cluster.resumes),
+        "stored": cluster_copies.stored_everywhere(held),
+        "safe": next(iter(cluster_copies.safe_steps(held, cluster.resumes)), None),
+    }
 
 
 def protection(session: Session, cluster: ComputeCluster) -> dict[str, Any] | None:
@@ -631,6 +665,7 @@ def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
         return link.exited_at is None and link.reported_at is not None and now - link.reported_at < FRESH
 
     going = {number: link for number, link in links.items() if link.exited_at is None}
+    lost = []
     for number, link in going.items():
         if quiet_for(link) < LOST_AFTER:
             continue
@@ -642,8 +677,12 @@ def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
         hear = sum(number not in other.silent for other in there if reports(other))
         # With a crash there may be nobody left who listens: then its own silence has to do.
         if miss > hear or (miss == hear and (miss or crash is not None)):
-            lose(session, cluster, link.instance, "it stopped answering", now=now)
-            return
+            lost.append(link.instance)
+    for instance in lost:  # all of them now: once the next round begins, nobody says any more whom it hears
+        if not cluster.is_final:
+            lose(session, cluster, instance, "it stopped answering", now=now)
+    if lost:
+        return
 
     blamed: Counter[int] = Counter()
     for link in going.values():
@@ -699,6 +738,24 @@ def heard(session: Session, instance: ComputeInstance, *, now: datetime) -> bool
 # -- Losing a machine ------------------------------------------------------------------------------------------------
 
 
+def _most_are_quiet(jobs: Iterable[ComputeJob], *, now: datetime) -> bool:
+    """Whether most of these machines of a cluster went quiet together: that is Krater or the network, not one of them
+    (as in `_judge`). One that never reported says nothing."""
+    last = [max(job.instances, key=lambda row: row.attempt) for job in jobs if job.instances]
+    heard_of = [
+        now - row.last_heartbeat_at < LOST_AFTER
+        for row in last
+        if row.last_heartbeat_at is not None and (row.destroyed_at is None or now - row.destroyed_at < JUST_GONE)
+    ]
+    return bool(heard_of) and 2 * sum(heard_of) < len(heard_of)
+
+
+def why_lost(session: Session, job: ComputeJob, *, now: datetime) -> str:
+    """The `destroy_reason` of a cluster's machine that Krater hasn't heard for minutes."""
+    others = [other for other in members_of(session, job.cluster) if other.id != job.id]
+    return SITE_QUIET if _most_are_quiet(others, now=now) else MACHINE_LOST
+
+
 def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, why: str, *, now: datetime) -> None:
     """Give `instance` up: the scheduler ends its rental and finds another machine for its number."""
     if instance.destroy_requested_at is None:
@@ -708,7 +765,10 @@ def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, w
 
 def _count_loss(session: Session, job: ComputeJob, why: str, *, now: datetime, instance=None) -> None:
     words = f"Machine {job.cluster_number} was lost: {why}. Krater looks for another one."
-    event(session, job, LOST_EVENT, words, now=now, instance=instance)
+    last = instance or max(job.instances, key=lambda row: row.attempt, default=None)
+    # An outage, or a stop of all compute that was taken back before all of them had left.
+    blameless = last is not None and last.destroy_reason in (SITE_QUIET, interruptions.STOPPED_ALL)
+    event(session, job, GONE_EVENT if blameless else LOST_EVENT, words, now=now, instance=instance)
 
 
 def _degrade(
@@ -887,12 +947,16 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
     if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
         return  # Krater is stopping them all
     if missing and cluster.state is not ComputeClusterState.REPLACING:
+        if _most_are_quiet((job for job in members if job not in missing), now=now):
+            return  # the next passes show whether these are gone too, and then it isn't short of some, but stopped
         for job in missing[1:]:
             _count_loss(session, job, "its machine is gone", now=now)
         _degrade(session, cluster, missing[0], "its machine is gone", now=now)
     elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
         for row in rows:
             row.make_room_at = now
+        for job in missing:
+            job.made_room_at = now  # as the others get when they have left
         cluster.state = ComputeClusterState.QUEUED
         cluster.state_reason = (
             "No other machine came free within an hour, so it gave its machines back. It is first in line and goes on "
@@ -913,10 +977,7 @@ def waits_for_machines(session: Session) -> bool:
 def in_motion(session: Session) -> bool:
     """Whether a cluster waits for something the scheduler does, so that its next pass should come soon."""
     waiting = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.REPLACING)
-    leaving = sa.select(ComputeInstance.id).where(
-        ComputeInstance.make_room_at.is_not(None), ComputeInstance.destroyed_at.is_(None)
-    )
-    lost = sa.select(ComputeInstance.id).where(
-        ComputeInstance.destroy_reason == MACHINE_LOST, ComputeInstance.destroyed_at.is_(None)
-    )
+    exists = ComputeInstance.state.not_in([ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED])
+    leaving = sa.select(ComputeInstance.id).where(ComputeInstance.make_room_at.is_not(None), exists)
+    lost = sa.select(ComputeInstance.id).where(ComputeInstance.destroy_reason == MACHINE_LOST, exists)
     return any(session.scalar(stmt.limit(1)) is not None for stmt in (waiting, leaving, lost))

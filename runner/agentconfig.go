@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -59,9 +58,11 @@ func (r RelayConfig) check() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range r.Addresses {
-		a, err := netip.ParseAddr(s)
-		if err != nil || !jobRange.Contains(a) || a.String() != s || seen[s] {
-			return fmt.Errorf("relay.addresses must be different addresses in %s", jobRange)
+		if _, err := relayAddress(s); err != nil {
+			return fmt.Errorf("relay.addresses: %w. The relay's operator gives one to each GPU", err)
+		}
+		if seen[s] {
+			return fmt.Errorf("relay.addresses has %s twice: each GPU needs its own", s)
 		}
 		seen[s] = true
 	}

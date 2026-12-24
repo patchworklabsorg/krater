@@ -95,6 +95,9 @@ var alwaysBlocked = []string{
 // jobRange is where the jobs' own addresses are: a range for benchmarks, which no real network and no tailnet uses.
 var jobRange = netip.MustParsePrefix("198.18.0.0/15")
 
+// clusterRange is a part of it that the machines of a cluster use to reach each other (runner/cluster.go).
+var clusterRange = netip.MustParsePrefix("198.19.0.0/24")
+
 var (
 	interfaceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
 	peerName      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -213,6 +216,8 @@ func (c *Config) check() error {
 		}
 		if a, err := netip.ParseAddr(p.Address); err != nil || !jobRange.Contains(a) || a.String() != p.Address || p.Address == jobSide {
 			bad("peer %d: address isn't in %s, or is the relay's own", i, jobRange)
+		} else if clusterRange.Contains(a) {
+			bad("peer %d: address is in %s, which the machines of a cluster use to reach each other", i, clusterRange)
 		}
 		for _, value := range []string{"name " + p.Name, "key " + p.PublicKey, "address " + p.Address} {
 			if seen[value] {

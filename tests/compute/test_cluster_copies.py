@@ -7,7 +7,17 @@ import random
 
 import pytest
 
-from krater.compute.cluster_copies import Held, holder_for, keep, next_copy, note_resume, plan, safe_steps, valid
+from krater.compute.cluster_copies import (
+    Held,
+    holder_for,
+    keep,
+    next_copy,
+    note_resume,
+    plan,
+    safe_steps,
+    stored_everywhere,
+    valid,
+)
 
 
 def held(steps=(), stored=(), copies=None, keeps=True) -> Held:
@@ -75,8 +85,15 @@ def test_what_is_kept_is_whole_twice() -> None:
     }
     assert keep(cluster, []) == [20, 10]
     assert safe_steps(cluster, []) == [20, 10]
+    # Step 30 is whole without machine 1's copy, because that part is stored. Machine 2's copy must not make room.
     cluster[1] = held([10, 20, 30], stored=[30])
-    assert keep(cluster, []) == [] and safe_steps(cluster, []) == [30]
+    assert safe_steps(cluster, []) == [30] and keep(cluster, []) == [30]
+
+
+def test_what_all_have_in_storage() -> None:
+    assert stored_everywhere({1: held(stored=[10, 20]), 2: held(stored=[10, 20, 30])}) == 20
+    assert stored_everywhere({1: held([20], stored=[10]), 2: held(stored=[20])}) is None
+    assert stored_everywhere({}) is None
 
 
 class Model:
@@ -130,7 +147,16 @@ class Model:
                 del self.steps[n][min(self.steps[n])]
             if self.rng.random() < 0.2:
                 self.stored[n][self.next] = self.round
+                self.forget(n)
         self.next += 10
+
+    def forget(self, n: int) -> None:
+        """What `Syncer.stepsGiven` in Go deletes from storage after an upload."""
+        before = stored_everywhere(self.held())
+        whole = [s for s in self.stored[n] if s in self.steps[n]]
+        if before is not None and whole:
+            before = min(before, max(whole))
+            self.stored[n] = {s: c for s, c in self.stored[n].items() if s >= before or s in self.steps[n]}
 
     def copy(self) -> None:
         held_ = self.held()
@@ -140,7 +166,7 @@ class Model:
             if self.target is not None and self.rng.random() < 0.6:
                 to = holder_for(held_, n)
                 self.disks[self.at[to]][(n, self.target)] = (self.round, self.steps[n][self.target])
-            if len(kept) == 2:
+            if len(kept) >= 2:
                 disk = self.disks[self.at[n]]
                 for key in [key for key in disk if key[1] < min(kept)]:
                     del disk[key]
@@ -181,3 +207,24 @@ def test_no_loss_of_one_machine_costs_more_than_krater_says(seed) -> None:
             rng.shuffle(disks)
             model.at = dict(zip(model.numbers, disks, strict=True))
             assert model.start() == newest
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_what_all_have_in_storage_outlives_any_number_of_machines(seed) -> None:
+    rng = random.Random(seed)
+    model = Model(rng, rng.randint(2, 4))
+    model.start()
+    best = -1  # what all had in storage at any time
+    for _ in range(80):
+        best = max(best, stored_everywhere(model.held()) or -1)
+        what = rng.random()
+        if what < 0.7:
+            model.save()
+        elif what < 0.9:
+            model.copy()
+        else:  # several are lost one after another, with their disks
+            for n in rng.sample(model.numbers, rng.randint(1, len(model.numbers))):
+                model.disks[model.at[n]].clear()
+                model.steps[n], model.at[n] = {}, model.spare()
+                model.disks[model.at[n]].clear()
+            assert (model.start() or -1) >= best

@@ -107,6 +107,16 @@ def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_sessio
     assert all(job.num_gpus == 2 for job in cluster.members)
 
 
+def test_renting_names_all_the_gpus_a_machine_gives_and_not_those_asked_for(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    cluster = _job(db_session, member, project, machines=2, num_gpus=1).cluster
+    site.run(3)
+
+    stmt = sa.select(ComputeEvent.message).join(ComputeJob, ComputeJob.id == ComputeEvent.job_id)
+    said = db_session.scalars(stmt.where(ComputeJob.cluster_id == cluster.id, ComputeEvent.kind == "renting")).all()
+    assert len(said) == 2 and all(each.startswith("Renting 2 × RTX 3090") for each in said)
+
+
 def test_the_sites_monthly_report_has_one_job_and_every_machines_hours(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 3, 0)
     site.run(12)
@@ -492,6 +502,35 @@ def test_a_cluster_ends_rather_than_begin_from_nothing(db_session, copying) -> N
     assert cluster.state is ComputeClusterState.FAILED and "checkpoint of step 100" in cluster.state_reason
 
 
+def test_a_machine_with_a_full_disk_makes_way_for_another_one(db_session, copying) -> None:
+    """The copy is good: going on without it would take all of them back to an older step."""
+    site, cluster = copying(3, 2)
+    site.stored = {n: {50: 1} for n in (1, 2, 3)}
+    _save(site, 100)
+    site.run(1)
+    free = set(site.machines) - {site.where(job) for job in cluster.members}
+    site.full = {min(free)}  # Krater takes this one first
+    site.runner(2).machine.on = False
+    site.run(8)
+    assert cluster.state is RUNNING and cluster.resume_step == 100 and _same_run(site, 100)
+    assert site.where(cluster.members[1]) == max(free)
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 2 and cluster.failed_copies == []
+
+
+def test_without_another_machine_a_full_one_doesnt_end_the_cluster(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    site.stored = {n: {50: 1} for n in (1, 2, 3)}
+    _save(site, 100)
+    site.run(1)
+    [spare] = set(site.machines) - {site.where(job) for job in cluster.members}
+    site.full = {spare}
+    site.runner(2).machine.on = False
+    site.run(30)
+    assert cluster.state is clusters.ComputeClusterState.REPLACING
+    assert all(100 in site.runner(number).steps for number in (1, 3))
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) <= 3
+
+
 def test_the_copies_go_when_the_cluster_is_over(db_session, copying) -> None:
     site, cluster = copying(2, 0)
     _save(site, 100)
@@ -519,6 +558,48 @@ def test_a_new_runner_beside_old_ones_gets_all_from_storage_first(db_session, me
     assert clusters.join(db_session, other, body, now=site.now)["state"] == "restore"
     answer = clusters.join(db_session, other, {**body, "steps": [100], "fetches": False}, now=site.now)
     assert answer["state"] in ("wait", "ready") and db_session.get(ComputeClusterLink, row.id).fetches is False
+
+
+def test_a_new_runner_that_joins_before_an_old_one_gets_all_from_storage_too(
+    db_session, member, project, fleet
+) -> None:
+    """Else they would begin from nothing, and the new one would take the DONE from all that it has in storage."""
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    old, new = (site.runner(number)._instance() for number in (1, 2))
+    db_session.execute(sa.delete(ComputeClusterLink))  # as on machines that it gets from the queue
+    db_session.expire_all()
+    clusters._next_round(db_session, cluster, "again", now=site.now)
+    old_says = {"public_key": new_key(), "addresses": [_address("10.0.0.1")], "steps": [100]}
+    new_says = {"public_key": new_key(), "addresses": [_address("10.0.0.2")], "steps": [], "stored": [100]}
+    assert clusters.join(db_session, new, {**new_says, "fetches": True}, now=site.now)["state"] == "wait"
+    assert clusters.join(db_session, old, old_says, now=site.now)["state"] == "wait"
+    assert clusters.join(db_session, new, {**new_says, "fetches": True}, now=site.now)["state"] == "restore"
+    answer = clusters.join(db_session, new, {**new_says, "steps": [100], "fetches": False}, now=site.now)
+    assert answer["state"] == "ready" and answer["resume_step"] == 100
+
+
+def test_machines_that_restored_all_fetch_again_once_no_old_runner_is_left(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    instances = [site.runner(number)._instance() for number in (1, 2)]
+    for instance in instances:  # as after a round beside an old runner
+        db_session.get(ComputeClusterLink, instance.id).fetches = False
+    clusters._next_round(db_session, cluster, "again", now=site.now)
+    for instance, steps, stored in zip(instances, ([200], []), ([100], [100]), strict=True):
+        body = {"public_key": new_key(), "addresses": [_address(f"10.0.0.{len(steps) + 1}")], "steps": steps}
+        answer = clusters.join(db_session, instance, {**body, "stored": stored, "fetches": True}, now=site.now)
+    assert answer["state"] == "ready" and answer["resume_step"] == 100
+    assert [(each["machine"], each["from"]) for each in answer["fetch"]] == [(1, 0), (2, 0)]
+
+
+def test_a_runner_hears_which_stored_steps_may_go(db_session, copying) -> None:
+    site, cluster = copying(2, 0)
+    _save(site, 100, 200)
+    site.stored = {1: {100: 1}, 2: {100: 1, 200: 1}}
+    site.run(1)
+    runner = site.runner(1)
+    said = {"round": 1, "silent": [], **runner._have()}
+    answer = clusters.beat(db_session, runner._instance(), said, now=site.now)
+    assert answer["stored"] == 100 and answer["safe"] == 200
 
 
 # -- The image in advance ----------------------------------------------------------------------------------------------

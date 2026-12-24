@@ -103,6 +103,13 @@ def test_a_wrong_or_missing_token_is_refused(client, sites_file) -> None:
     assert client.post("/partner/v1/poll", json=BODY).status_code == 403
 
 
+def test_a_body_that_isnt_json_is_refused_like_an_empty_one(client, sites_file) -> None:
+    for body in (b"{", b"[1]", b"\xff", b"[" * 1_000_000):  # the last is too deep for Python to read
+        assert client.post("/partner/v1/poll", content=body).status_code == 403
+        assert client.post("/partner/v1/token", content=body).status_code == 403
+        assert client.post("/runner/v1/heartbeat", content=body).status_code == 403
+
+
 def test_an_ended_sites_token_is_refused(client, sites_file) -> None:
     sites_file.write_text(json.dumps({"sites": [site_entry(ended=True)]}))
 

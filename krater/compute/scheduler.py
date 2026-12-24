@@ -222,7 +222,7 @@ NETWORK_HOLD_REMINDER = timedelta(hours=1)
 #: `destroy_reason` of a box the member asked to start again elsewhere.
 MOVED_BY_MEMBER = "moved by member"
 #: `destroy_reason` of a machine Krater destroyed because compute was halted. Its job goes back in the queue.
-HALTED = "compute stopped"
+HALTED = interruptions.STOPPED_ALL
 #: `destroy_reason` of a machine the provider ended for good (`Phase.GONE`). Its job goes back in the queue.
 ENDED_BY_PROVIDER = interruptions.TAKEN_BACK
 #: How long before a provider takes a machine back (`Instance.ends_at`) a job saves and moves, at most.
@@ -253,6 +253,7 @@ _REQUEUE_REASONS = (
     UNAVAILABLE,
     MADE_ROOM,
     clusters.MACHINE_LOST,
+    clusters.SITE_QUIET,
 )
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
 #: that was down for a day shouldn't post a backlog).
@@ -701,6 +702,7 @@ class Scheduler:
                 found = None
             if found is not None:
                 row.provider_instance_id = found.id
+                job.made_room_at = None
                 row.state = ComputeInstanceState.PROVISIONING
                 row.provider_machine_id = found.machine_id
                 _event(
@@ -1227,7 +1229,9 @@ class Scheduler:
         if self._never_starts(row, job, seen.status_msg or "the machine ended"):
             return
         # A cluster counts how often a machine drops out (`clusters.often_lost`).
-        reason = clusters.MACHINE_LOST if job.cluster_id is not None and seen.silent else ENDED_BY_PROVIDER
+        reason = ENDED_BY_PROVIDER
+        if job.cluster_id is not None and seen.silent:
+            reason = clusters.why_lost(self.session, job, now=self.now)
         if self._destroy(row, reason) and self._still_active(job):
             _requeue(
                 self.session,
@@ -1862,7 +1866,7 @@ class Scheduler:
             if job.cluster_id is not None:
                 if clusters.heard(self.session, row, now=self.now):
                     return
-                if self._destroy(row, clusters.MACHINE_LOST):
+                if self._destroy(row, clusters.why_lost(self.session, job, now=self.now)):
                     self._requeue_moved(job)
                 return
             _finish(
@@ -2304,6 +2308,7 @@ class Scheduler:
             UNAVAILABLE: f"{title} had no machine to give",
             MADE_ROOM: "Its machine was needed for a cluster",
             clusters.MACHINE_LOST: "Its machine was lost",
+            clusters.SITE_QUIET: "Krater couldn't reach its machines",
         }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
 
     def _requeue_moved(self, job: ComputeJob) -> None:
@@ -2607,6 +2612,8 @@ class Scheduler:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
         limit = job.target_microusd
+        if job.made_room_at is not None:
+            return rental_type, limit  # it had a machine and gave it up for Krater: its max wait can't end it
         if self.now - job.queued_at >= timedelta(minutes=job.max_wait_minutes):
             match job.on_max_wait:
                 case ComputeEscalation.CANCEL:
@@ -3199,6 +3206,7 @@ class Scheduler:
             return False  # the provider answers: the next job gets its turn
         for (job, row), instance_id in zip(rows, given, strict=True):
             row.provider_instance_id = instance_id
+            job.made_room_at = None  # not before: a refused rental leaves the job first in line
             row.state = ComputeInstanceState.PROVISIONING
             _event(
                 self.session,
@@ -3298,12 +3306,11 @@ class Scheduler:
             login = pull_login.issue(row, image_copy.registry_host(self.settings), now=self.now)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
+        if job.cluster_id is not None:
+            job.num_gpus = choice.offer.num_gpus  # it has the whole machine
         job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
         # With what earlier machines cost: `_held_cents` takes all that the job spent off its hold.
         job.hold_cents = hold_cents + (job.spend_cents or 0) if hold_cents else 0
-        job.made_room_at = None
-        if job.cluster_id is not None:
-            job.num_gpus = choice.offer.num_gpus  # it has the whole machine
         _event(
             self.session,
             job,

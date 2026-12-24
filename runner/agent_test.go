@@ -957,10 +957,11 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		a.mu.Lock()
 		a.servedAt = time.Time{}
 		a.mu.Unlock()
-		a.askForRunner(context.Background())
-		a.askForRunner(context.Background())
-		until(t, "Krater is asked", func() bool { k.mu.Lock(); defer k.mu.Unlock(); return len(k.served) > 0 })
-		time.Sleep(50 * time.Millisecond)
+		look := a.askForRunner(context.Background())
+		if look == nil || a.askForRunner(context.Background()) != nil {
+			t.Fatal("not one look at a time")
+		}
+		<-look
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.misfit
@@ -1802,6 +1803,8 @@ func TestAWrongAgentConfigurationIsRefused(t *testing.T) {
 		{"relay", strings.Replace(relay, "r:1", "r", 1), "relay.endpoint"},
 		{"relay", strings.Replace(relay, "AQAA", "", 1), "relay.public_key"},
 		{"relay", strings.Replace(relay, "198.18.0.2", "10.0.0.2", 1), "relay.addresses"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.18.0.1", 1), "the relay's own address"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.19.0.2", 1), "which the machines of a cluster use"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, `"198.18.0.2", "198.18.0.2"`, 1), "relay.addresses"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, "", 1), "relay.addresses"},
 		{"reserve_disk_gb", "0", "too small"},

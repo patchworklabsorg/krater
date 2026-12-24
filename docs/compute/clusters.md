@@ -34,18 +34,30 @@ What the command gets, besides what [every job does](runner.md#what-a-members-jo
 The machines also have names: `machine-1`, `machine-2` and so on.
 
 **Checkpoints.** The job writes each one into a folder `step-<number>` in `$KRATER_CHECKPOINT_DIR`, and a file `DONE` in
-it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Each machine has its own
-checkpoint folder. A machine that replaces another one gets the lost machine's step from a
+it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Write the number without
+zeros in front: `step-007` is stored, but not copied to another machine. Each machine has its own checkpoint folder. A machine that replaces another one gets the lost machine's step from a
 [copy on another machine](#copies-on-another-machine), or from Krater's storage. A file that is only in
 `/krater-shared` isn't on the new machine.
 
-- **A run that was given up leaves no step behind.** Before the command starts in a round, the runner takes `DONE` from
-  every step after `KRATER_RESUME_STEP`, on the machine and in storage, and removes the copies of those steps that it
-  keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would count as the same
-  checkpoint. A copy also names the round in which it was taken, so an old one on a machine that was away doesn't count.
+- **A run that was given up leaves no step behind.** Before the command starts in a round, the runner removes the folder
+  of every step after `KRATER_RESUME_STEP` on the machine, takes `DONE` from those steps in storage, and removes the
+  copies of them that it keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would
+  count as the same checkpoint, or files of the old one as part of the new one. Without a step to go on from, only `DONE`
+  goes from the folders on the machine too: when not every machine writes one, there is never a common step, and the
+  files may be all that the job has. A copy also names the round in which it was
+  taken, so an old one on a machine that was away doesn't count.
+- **`DONE` in storage speaks for one save.** Just before it goes up, the runner looks at the folder again
+  (`Syncer.allStored`): each file must be stored as it is here, and stored files that aren't here any more go. Else the
+  upload counts as failed and is tried again. When a stored step is written again, its old `DONE` goes first. A folder
+  without `DONE` changes nothing of a step that storage has whole.
 - **Deleting an old step frees its stored copy.** A single job's stored checkpoints stay when it deletes them, because it
-  can write over `latest.pt`. A folder for each step is never written over. So when a job deletes the folder of a step
-  and a later one is stored, the runner deletes it from storage too. This is why a cluster's machine may delete files,
+  can write over `latest.pt`. A cluster's job makes a folder for each step. So when it deletes the folder of a step and a
+  later one is stored, the runner deletes it from storage too, but only a step before the newest one that **every**
+  machine has in storage (`stored` in the answer to a heartbeat): another machine may have no later one there. So a whole
+  step stays in storage, whatever machines are lost. When the project's storage is full, steps before the
+  newest one that is safe without any one machine (`safe`) go too. Once the cluster is over, or when there is no
+  such step because only one machine saves, all before the machine's own newest go then. Without room for two steps of all machines and without copies, storage stays on an older step
+  until then. This is why a cluster's machine may delete files,
   but only `step-<number>/` in its own checkpoints (`runner_api.delete_files`).
 
 ## In the database
@@ -80,9 +92,15 @@ the copies that it keeps.
 
 **Lost.** A runner of a cluster reports every 10 seconds. A machine is lost when Krater hasn't heard it for 45 seconds
 *and* the other machines don't hear it either. While they hear it, it runs on, so a deploy of the portal loses nothing.
+Machines that are lost together are replaced together. When most of a cluster's machines go quiet, Krater or the site's
+network was away: those that it gave up meanwhile count neither as losses of the cluster nor against the machines. The
+same goes for machines that left because an admin stopped compute, when it is started again before all have left.
 
 **A link that is down.** Machines that report but don't hear each other for 60 seconds start again together. If that
-happens again within an hour, the machine that most of them don't hear is replaced.
+happens again within an hour, the machine that most of them don't hear is replaced. A machine that has no address in a
+network with others when a round begins, for example because its cable or the switch is away, waits 2 minutes for one.
+After that it gives its place to another machine, and gets no jobs for a while. In a cluster that never ran, it ends the
+cluster with that reason.
 
 **A crash** ends the cluster, and its reason names the machine. The commands on the other machines crash too when a
 machine is lost, so Krater waits up to 90 seconds before it decides which of the two it was.
@@ -127,7 +145,12 @@ from the job's folder to the cluster's folder, on the same disk, so this takes n
 from one of them, that step moves back. A machine that lost its power or its runner does not get to do this; the
 copy on another machine is what is left.
 
-**When a copy can't be had.** The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start
+**A full disk.** A machine that can't write the step that it must get says so (`full` in the same call as below), and
+Krater counts it as lost and looks for another one. The copy isn't blamed, and the cluster doesn't go back to an older
+step for it.
+
+**When a copy can't be had.** That is also when files of a step that a machine kept itself are gone or shorter than they
+were, as after a power failure. The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start
 again. After 3 failures for one number from one machine, Krater goes on without that copy: with another, with storage,
 or from an older step. When the only other choice is to start from the beginning, Krater **ends the cluster** as
 failed, and keeps what is in storage.
@@ -135,14 +158,17 @@ failed, and keeps what is in storage.
 **Disk.** A cluster's folder on a machine may hold as much as the job's own disk, or less when the machine has less to
 spare after what it must still have free for a next job. With less than 1 GB, the machine keeps no copies. The runner
 also adds no copy that would leave less free disk than twice the machine's `reserve_disk_gb`. When there is no room,
-steps other than the one that comes in and those two go first, and then the copy is refused.
+steps go first, other than the one that comes in, those two, and the newest one that is safe without any one machine.
+From the start of a round until Krater names them, the step that the round goes on from stays. Then the copy is refused.
+A step that came back from a copy keeps its files' times, so that this copy still counts and isn't made anew.
 
 **When copies are deleted.** Old ones as above; those after the step that a round goes on from; one that moves back to
 the job's folder; the whole folder once the cluster is over (Krater says so in the answer to the agent's poll) and no
 job of it runs on the machine; and a folder that no job used for 14 days.
 
 **An older runner.** When Krater was deployed between the starts of two machines, one may have a runner from before
-copies. Then the others download all their steps from storage, and the cluster goes on without copies.
+copies. Then the others download all their steps from storage before the round starts, whoever joined first, and the
+cluster goes on without copies. Each round asks again, so copying begins once no such runner is left.
 
 The job's page says what losing a machine would cost now: the step that it would go on from, or that nothing is
 protected yet.
@@ -164,7 +190,12 @@ An admin decides what Krater may do for a cluster, in the provider's settings:
 
 Krater never stops a job with a higher priority than the cluster's, nor a machine of another cluster, and stops none
 unless that gives the cluster all it needs. A job that is stopped stores its files first and goes back in the queue. Its
-history says why.
+history says why. Its max wait doesn't end it then, since it already had a machine. The same goes for a cluster that gave
+its machines back.
+
+Nothing is kept free or stopped for a cluster whose project can't pay an hour of the machines that it is short of. A
+machine that still has an ended job after half an hour isn't waited for: something on it doesn't stop. While a cluster
+gives its machines back, those that are free already are kept for it, as for the first in line.
 
 `/admin/compute/queue` shows how many machines are kept free, for which cluster, and when it starts at the latest.
 
@@ -244,6 +275,8 @@ job runs it. If naming the machines fails, the rest of the pass goes on.
 
 - `tests/compute/test_clusters.py` runs whole clusters on a simulated site (`tests/compute/fleet.py`), with machines that
   lose power, lose Krater or don't hear each other. `test_cluster_plan.py` tries thousands of random sites.
+- `test_cluster_schedule.py` has what is held and stopped for clusters when things go wrong. `test_cluster_simulation.py`
+  plays a site where everything goes wrong by chance, from a seed; `cluster_sim.py` says how to run more seeds.
 - `runner/cluster_test.go` runs the rounds without a sandbox. `copies_test.go` and `agentcopies_test.go` cover the
   copies and the agent's folders for them, `ahead_test.go` the download in advance.
 - `tests/compute/test_cluster_copies.py` tries the choice of steps.
