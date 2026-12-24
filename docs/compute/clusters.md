@@ -35,7 +35,7 @@ The machines also have names: `machine-1`, `machine-2` and so on.
 
 **Checkpoints.** The job writes each one into a folder `step-<number>` in `$KRATER_CHECKPOINT_DIR`, and a file `DONE` in
 it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Write the number without
-zeros in front: `step-007` is stored, but not copied to another machine. Each machine has its own checkpoint folder. A machine that replaces another one gets the lost machine's step from a
+zeros in front: `step-007` is stored, but not copied to another machine, and the runner says so once in the job's log. Each machine has its own checkpoint folder. A machine that replaces another one gets the lost machine's step from a
 [copy on another machine](#copies-on-another-machine), or from Krater's storage. A file that is only in
 `/krater-shared` isn't on the new machine.
 

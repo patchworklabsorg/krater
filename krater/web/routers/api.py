@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import auto_build, runner_api, sif_upload
+from krater.compute import auto_build, preparing, runner_api, sif_upload
 from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
@@ -810,14 +810,24 @@ def job_logs(job_id: uuid.UUID, actor: Me, db_session: Db, attempt: int | None =
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     # The newest attempt, so a client can say when it has no output yet and an earlier one's is shown.
     latest = job.attempts or None
+    # What its machine does until the command runs. Only for the attempt that it runs now.
+    doing = preparing.words(db_session, job) if attempt in (None, latest) else None
     if tail is None:
-        return {"attempt": attempt, "text": "", "size_bytes": 0, "truncated": False, "latest_attempt": latest}
+        return {
+            "attempt": attempt,
+            "text": "",
+            "size_bytes": 0,
+            "truncated": False,
+            "latest_attempt": latest,
+            "preparing": doing,
+        }
     return {
         "attempt": tail.attempt,
         "text": tail.text,
         "size_bytes": tail.size_bytes,
         "truncated": tail.truncated,
         "latest_attempt": latest,
+        "preparing": doing,
     }
 
 

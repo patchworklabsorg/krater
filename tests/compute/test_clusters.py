@@ -427,6 +427,18 @@ def test_a_lost_machines_part_comes_back_from_another_machine(db_session, copyin
     assert clusters.protection(db_session, cluster) == {"step": 100, "newest": 100}
 
 
+def test_a_heartbeat_that_would_wait_for_the_cluster_answers_without_it(db_session, copying, monkeypatch) -> None:
+    """Its machine's own row is written by then. Who has the cluster may want that row next: neither would go on."""
+    site, cluster = copying(3, 1)
+    _save(site, 100)
+    with monkeypatch.context() as held:
+        held.setattr(clusters, "lock_if_free", lambda session, cluster_id: None)
+        site.run(2)
+        assert cluster.state is RUNNING and cluster.copy_step is None
+    site.run(2)
+    assert clusters.protection(db_session, cluster)["step"] == 100
+
+
 def test_a_machine_that_comes_back_with_an_old_runs_step_doesnt_mix_it_in(db_session, copying) -> None:
     site, cluster = copying(3, 1)
     _save(site, 100)

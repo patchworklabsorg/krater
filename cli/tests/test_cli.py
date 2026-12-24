@@ -450,6 +450,28 @@ def test_logs_prints_the_end_of_the_output(http, fake) -> None:
     assert any("attempt=2" in str(r.url) for r in fake.requests)
 
 
+def test_logs_says_what_a_preparing_machine_does(http, fake, monkeypatch) -> None:
+    _login(http, [])
+    answer = {"attempt": None, "text": "", "size_bytes": 0, "truncated": False, "latest_attempt": 2}
+    handler = fake.handler
+
+    def logs(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer) if request.url.path.endswith("/logs") else handler(request)
+
+    http = httpx.Client(transport=httpx.MockTransport(logs))
+
+    def said() -> list[str]:
+        lines: list[str] = []
+        assert run(["logs", JOB], http=http, say=lines.append) == 0
+        return lines
+
+    assert said() == ["No output yet."]  # a Krater from before it said so
+    answer["preparing"] = "It fetches files."
+    assert said() == ["No output yet. It fetches files."]
+    answer.update(attempt=1, text="hi")
+    assert said() == ["[attempt 2 has no output yet; showing attempt 1]", "[It fetches files.]", "hi"]
+
+
 def test_download_saves_each_file_under_its_kind_and_skips_odd_paths(http, fake, tmp_path) -> None:
     _login(http, [])
     said: list[str] = []

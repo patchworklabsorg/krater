@@ -237,7 +237,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -414,7 +414,7 @@
           <dt>Data transfer</dt>
           <dd>{{ instance.transfer_in_microusd_per_gb | per_tb }} in, {{ instance.transfer_out_microusd_per_gb | per_tb }} out, billed per GB on top</dd>
         {% endif %}
-        <dt>State</dt><dd>{{ instance.state.value }}</dd>
+        <dt>State</dt><dd>{{ instance.state.value }}{% if preparing %}<span class="cell-sub">{{ preparing }}</span>{% endif %}</dd>
         {% if box and box.destroy_at %}
           <dt>Destroyed</dt>
           <dd>at {{ box.destroy_at | when }} unless you resume it: the machine and its disk go;
