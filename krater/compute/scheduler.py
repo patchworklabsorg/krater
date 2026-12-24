@@ -253,6 +253,7 @@ _REQUEUE_REASONS = (
     UNAVAILABLE,
     MADE_ROOM,
     clusters.MACHINE_LOST,
+    clusters.SITE_QUIET,
 )
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
 #: that was down for a day shouldn't post a backlog).
@@ -1228,7 +1229,9 @@ class Scheduler:
         if self._never_starts(row, job, seen.status_msg or "the machine ended"):
             return
         # A cluster counts how often a machine drops out (`clusters.often_lost`).
-        reason = clusters.MACHINE_LOST if job.cluster_id is not None and seen.silent else ENDED_BY_PROVIDER
+        reason = ENDED_BY_PROVIDER
+        if job.cluster_id is not None and seen.silent:
+            reason = clusters.why_lost(self.session, job, now=self.now)
         if self._destroy(row, reason) and self._still_active(job):
             _requeue(
                 self.session,
@@ -1863,7 +1866,7 @@ class Scheduler:
             if job.cluster_id is not None:
                 if clusters.heard(self.session, row, now=self.now):
                     return
-                if self._destroy(row, clusters.MACHINE_LOST):
+                if self._destroy(row, clusters.why_lost(self.session, job, now=self.now)):
                     self._requeue_moved(job)
                 return
             _finish(
@@ -2305,6 +2308,7 @@ class Scheduler:
             UNAVAILABLE: f"{title} had no machine to give",
             MADE_ROOM: "Its machine was needed for a cluster",
             clusters.MACHINE_LOST: "Its machine was lost",
+            clusters.SITE_QUIET: "Krater couldn't reach its machines",
         }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
 
     def _requeue_moved(self, job: ComputeJob) -> None:

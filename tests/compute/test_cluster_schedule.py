@@ -14,7 +14,9 @@ from krater.models import (
     ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
+    ComputeInstanceState,
     ComputeJobState,
+    PartnerMachine,
 )
 from krater.partner.client import PartnerRequestFailedError
 from krater.services import budget, queue_priority
@@ -182,3 +184,79 @@ def test_machines_that_a_cluster_gives_back_are_kept_for_it(
     db_session.refresh(other)
     assert slow.machine.jobs  # one still saves
     assert other.state is ComputeJobState.QUEUED
+
+
+# -- Several at once -----------------------------------------------------------------------------------------------
+
+
+def test_machines_that_drop_together_are_all_replaced_at_once(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 5, 2)
+    for number in (2, 4):
+        site.runner(number).machine.on = False
+    site.run(4)
+    assert cluster.state is RUNNING and cluster.restarts == 1
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 2
+
+
+def _outage(site, minutes: float) -> None:
+    for machine in site.machines.values():
+        machine.away = True
+    site.run(minutes)
+    for machine in site.machines.values():
+        machine.away = False
+
+
+def test_a_site_that_cant_reach_krater_loses_no_cluster(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 6, 0)
+    last = site.runner(6).machine
+    last.polls_at = 20
+    for _ in range(2):  # twice, and no machine is blamed for it
+        site.run(1.5)
+        while site.now.second != 20:
+            site.run(1 / 6)
+        _outage(site, 9)
+        assert cluster.state is QUEUED, cluster.state_reason
+        site.run(6)
+        assert cluster.state is RUNNING
+    assert clusters.LOST_EVENT not in _kinds(db_session, cluster)
+    benched = sa.select(sa.func.count()).where(PartnerMachine.cluster_benched_at.is_not(None))
+    assert db_session.scalar(benched) == 0
+
+
+def test_an_outage_that_ends_while_some_were_given_up_ends_no_cluster(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 7, 0)
+    for number in (6, 7):
+        site.runner(number).machine.polls_at = 20
+    site.run(1.5)
+    while site.now.second != 20:
+        site.run(1 / 6)
+    _outage(site, 4 + 5 / 6)
+    assert sum(job.state is ComputeJobState.QUEUED for job in cluster.members) == 5
+    site.run(6)
+    assert cluster.state is RUNNING, cluster.state_reason
+    assert clusters.LOST_EVENT not in _kinds(db_session, cluster)
+
+
+# -- Machines that aren't alike ------------------------------------------------------------------------------------
+
+
+def test_a_cluster_goes_on_where_it_ran_when_its_machines_differ(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    site.machines["m-01"].gpus = 4
+    site.run(1)
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(3)
+    assert cluster.state is RUNNING and sorted(job.num_gpus for job in cluster.members) == [2, 4]
+    for job in cluster.members:
+        clusters.current(job).make_room_at = site.now
+    db_session.flush()
+    site.run(6)
+    assert cluster.state is RUNNING and all(job.attempts == 2 for job in cluster.members), cluster.state_reason
+
+
+def test_a_machine_that_was_never_rented_isnt_waited_for(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    row = clusters.current(cluster.members[0])
+    row.make_room_at, row.state = site.now, ComputeInstanceState.CREATE_FAILED
+    db_session.flush()
+    assert not clusters.in_motion(db_session)

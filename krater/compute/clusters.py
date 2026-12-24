@@ -41,6 +41,7 @@ from krater.models import (
     ComputeClusterState,
     ComputeEvent,
     ComputeInstance,
+    ComputeInstanceState,
     ComputeJob,
     ComputeJobState,
 )
@@ -74,7 +75,13 @@ BENCH_LOSSES, BENCH_WINDOW = 2, timedelta(hours=6)
 
 #: `destroy_reason` of a machine that a cluster lost. Its place goes back in the queue.
 MACHINE_LOST = "lost by its cluster"
+#: The same, when most of the cluster's machines went quiet with it: Krater or the site's network was away. It counts
+#: against neither the machine nor the cluster.
+SITE_QUIET = "its site went quiet"
 LOST_EVENT = "cluster_machine_lost"
+QUIET_EVENT = "cluster_machine_quiet"
+#: How long after a machine was given up it still says something about the others: a pass or two.
+JUST_GONE = timedelta(minutes=2)
 FAULT_EVENT = "cluster_links_down"
 
 #: `actor=None` audit events for the project's channel (`krater.services.slack_notify`).
@@ -645,6 +652,7 @@ def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
         return link.exited_at is None and link.reported_at is not None and now - link.reported_at < FRESH
 
     going = {number: link for number, link in links.items() if link.exited_at is None}
+    lost = []
     for number, link in going.items():
         if quiet_for(link) < LOST_AFTER:
             continue
@@ -656,8 +664,12 @@ def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
         hear = sum(number not in other.silent for other in there if reports(other))
         # With a crash there may be nobody left who listens: then its own silence has to do.
         if miss > hear or (miss == hear and (miss or crash is not None)):
-            lose(session, cluster, link.instance, "it stopped answering", now=now)
-            return
+            lost.append(link.instance)
+    for instance in lost:  # all of them now: once the next round begins, nobody says any more whom it hears
+        if not cluster.is_final:
+            lose(session, cluster, instance, "it stopped answering", now=now)
+    if lost:
+        return
 
     blamed: Counter[int] = Counter()
     for link in going.values():
@@ -713,6 +725,24 @@ def heard(session: Session, instance: ComputeInstance, *, now: datetime) -> bool
 # -- Losing a machine ------------------------------------------------------------------------------------------------
 
 
+def _most_are_quiet(jobs: Iterable[ComputeJob], *, now: datetime) -> bool:
+    """Whether most of these machines of a cluster went quiet together: that is Krater or the network, not one of them
+    (as in `_judge`). One that never reported says nothing."""
+    last = [max(job.instances, key=lambda row: row.attempt) for job in jobs if job.instances]
+    heard_of = [
+        now - row.last_heartbeat_at < LOST_AFTER
+        for row in last
+        if row.last_heartbeat_at is not None and (row.destroyed_at is None or now - row.destroyed_at < JUST_GONE)
+    ]
+    return bool(heard_of) and 2 * sum(heard_of) < len(heard_of)
+
+
+def why_lost(session: Session, job: ComputeJob, *, now: datetime) -> str:
+    """The `destroy_reason` of a cluster's machine that Krater hasn't heard for minutes."""
+    others = [other for other in members_of(session, job.cluster) if other.id != job.id]
+    return SITE_QUIET if _most_are_quiet(others, now=now) else MACHINE_LOST
+
+
 def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, why: str, *, now: datetime) -> None:
     """Give `instance` up: the scheduler ends its rental and finds another machine for its number."""
     if instance.destroy_requested_at is None:
@@ -722,7 +752,9 @@ def lose(session: Session, cluster: ComputeCluster, instance: ComputeInstance, w
 
 def _count_loss(session: Session, job: ComputeJob, why: str, *, now: datetime, instance=None) -> None:
     words = f"Machine {job.cluster_number} was lost: {why}. Krater looks for another one."
-    event(session, job, LOST_EVENT, words, now=now, instance=instance)
+    last = instance or max(job.instances, key=lambda row: row.attempt, default=None)
+    quiet = last is not None and last.destroy_reason == SITE_QUIET
+    event(session, job, QUIET_EVENT if quiet else LOST_EVENT, words, now=now, instance=instance)
 
 
 def _degrade(
@@ -901,6 +933,8 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
     if any(row.stop_requested_at is not None or row.make_room_at is not None for row in rows):
         return  # Krater is stopping them all
     if missing and cluster.state is not ComputeClusterState.REPLACING:
+        if _most_are_quiet((job for job in members if job not in missing), now=now):
+            return  # the next passes show whether these are gone too, and then it isn't short of some, but stopped
         for job in missing[1:]:
             _count_loss(session, job, "its machine is gone", now=now)
         _degrade(session, cluster, missing[0], "its machine is gone", now=now)
@@ -929,10 +963,7 @@ def waits_for_machines(session: Session) -> bool:
 def in_motion(session: Session) -> bool:
     """Whether a cluster waits for something the scheduler does, so that its next pass should come soon."""
     waiting = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.REPLACING)
-    leaving = sa.select(ComputeInstance.id).where(
-        ComputeInstance.make_room_at.is_not(None), ComputeInstance.destroyed_at.is_(None)
-    )
-    lost = sa.select(ComputeInstance.id).where(
-        ComputeInstance.destroy_reason == MACHINE_LOST, ComputeInstance.destroyed_at.is_(None)
-    )
+    exists = ComputeInstance.state.not_in([ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED])
+    leaving = sa.select(ComputeInstance.id).where(ComputeInstance.make_room_at.is_not(None), exists)
+    lost = sa.select(ComputeInstance.id).where(ComputeInstance.destroy_reason == MACHINE_LOST, exists)
     return any(session.scalar(stmt.limit(1)) is not None for stmt in (waiting, leaving, lost))

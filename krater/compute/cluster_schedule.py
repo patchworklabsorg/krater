@@ -95,7 +95,7 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
     if often := clusters.often_lost(session, sched.provider.name, now=now):
         sched.client.bench(often)
-    found = _fitting(sched, lead, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
+    found = _fitting(sched, missing, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
     work = _work(session, found.values(), now=now)
     settings = sched.provider_settings
     need = Need(
@@ -176,15 +176,18 @@ def _short_of(
 
 
 def _fitting(
-    sched: Scheduler, lead: ComputeJob, *, rental_type: str, price_microusd: int, taken: set[str]
+    sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_microusd: int, taken: set[str]
 ) -> dict[str, ClusterMachine]:
-    """The machines that could each take one place of `lead`'s cluster, by id, but for those held for another one."""
+    """The machines that could each take the place of one of `jobs`, by id, but for those held for another cluster."""
+    lead = jobs[0]
     policy = sched._policy(lead.project)
     query = offers.shape_query(
         rental_type=rental_type,
         gpu_names=tuple(lead.gpu_names),
         min_gpu_ram_gb=lead.min_gpu_ram_gb,
-        num_gpus=lead.num_gpus,  # once it had a machine, as many as that one had (`Scheduler._prepare_rental`)
+        # Once a job had a machine, as many as that one had (`Scheduler._prepare_rental`). They may differ, and the
+        # cluster must be able to start again where it ran.
+        num_gpus=min(job.num_gpus for job in jobs),
         disk_gb=lead.disk_gb,
         box=False,
         reliability_floor=policy.reliability_floor,
@@ -220,7 +223,8 @@ def name_spares(sched: Scheduler) -> None:
             rows = [row for job in members if (row := clusters.current(job)) is not None]
             cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
             price = min(lead.max_microusd, cap)
-            found = _fitting(sched, lead, rental_type="bid", price_microusd=price, taken=set())
+            found = _fitting(sched, members, rental_type="bid", price_microusd=price, taken=set())
+
             theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
             work = _work(session, found.values(), now=now)
             machines = [_machine(each, work, cluster) for name, each in found.items() if name not in theirs]
