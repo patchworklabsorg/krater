@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from krater import providers
 from krater.compute import scheduler
+from krater.compute.search_pacing import SearchPacer
 from krater.config import get_settings
 from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ComputeOutbid, PartnerAssignment
 from krater.partner.client import MIN_WINDOW_LEFT
@@ -43,7 +44,7 @@ def partner(monkeypatch, db_session, admin, project):  # noqa: F811
     return sites, clock, make_client(db_session, sites, clock)
 
 
-def _run(db_session, client, now) -> scheduler.PassResult:
+def _run(db_session, client, now, **more) -> scheduler.PassResult:
     client._clock.now = now
     return scheduler.run_all(
         db_session,
@@ -52,6 +53,7 @@ def _run(db_session, client, now) -> scheduler.PassResult:
         runner_sha256=RUNNER_SHA,
         weave_client=current_weave[0],
         clients={"partner": client},
+        **more,
     )
 
 
@@ -407,6 +409,29 @@ def test_a_machine_polls_soon_with_a_free_gpu_and_sooner_while_a_job_ends(db_ses
     assert running["poll_seconds"] == 30  # both GPUs are in use
     ended = poll(db_session, sites, NOW + timedelta(seconds=50), jobs=report(first, "exited"))
     assert ended["poll_seconds"] == 5 and ended["stop"]
+
+
+def test_a_job_that_waited_long_starts_on_the_first_pass_after_a_machine_is_free(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    partner,
+) -> None:
+    sites, clock, client = partner
+    pacer = SearchPacer()  # the worker's: at providers with a search quota, the job would be up to 15 minutes late
+    job = _job(db_session, member, project)
+    for minute in range(20):
+        _run(db_session, client, NOW + timedelta(minutes=minute), pacer=pacer)
+    assert job.state is ComputeJobState.QUEUED
+
+    free = NOW + timedelta(minutes=19, seconds=10)
+    poll(db_session, sites, free)
+    _run(db_session, client, free + timedelta(seconds=1), pacer=pacer)
+    assert job.state is not ComputeJobState.QUEUED
+
+    another = _job(db_session, member, project)
+    _run(db_session, client, free + timedelta(seconds=5), pacer=pacer)
+    assert another.state is not ComputeJobState.QUEUED
 
 
 def test_a_job_that_ends_asks_for_a_pass_only_while_another_waits(db_session, member, project, partner) -> None:  # noqa: F811

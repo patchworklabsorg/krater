@@ -3033,7 +3033,7 @@ class Scheduler:
             if quota is not None and quota.exhausted(self.now):
                 job.state_reason = _quota_reason(quota.reset_at, self.provider.title)
                 return None
-            if not self.pacer.due(pace_key, now=self.now, quota=quota):
+            if not self.provider.own_offers and not self.pacer.due(pace_key, now=self.now, quota=quota):
                 return None
             # Every price from here on is what the budget pays: the provider's own times its multiplier, or nothing at
             # all for a provider that bills nothing.
