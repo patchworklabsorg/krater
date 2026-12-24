@@ -90,6 +90,26 @@ def apply_security_headers(response: Response, settings: Settings) -> None:
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
 
 
+def apply_no_store(request: Request, response: Response) -> None:
+    """`Cache-Control: no-store` on a page rendered for a signed-in person.
+
+    A page of one person's is still that person's page when it loads again later, out of the browser's
+    back/forward cache or a proxy. Two people share a machine, the second signs in, presses Back far
+    enough to reach the first person's page, and that page carries the first person's `person` value: the
+    command bar then takes the recent-pick key back for them, and the second person's picks are gone (see
+    patchworklabsorg/needle, docs/PROTOCOL.md, "Do not let a signed-in page be cached"). The rows
+    themselves name projects and people.
+
+    Only `text/html`, so `/static` keeps its `no-cache` revalidation and the two image routes keep the
+    `private, max-age=600` they set on a presigned redirect, which is no page and holds no name.
+    """
+    if not request.session.get("user_id"):
+        return
+    if not response.headers.get("content-type", "").startswith("text/html"):
+        return
+    response.headers["Cache-Control"] = "no-store"
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Stamps CSP and friends onto every response. See the module docstring."""
 
@@ -100,7 +120,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
         apply_security_headers(response, self._settings)
+        apply_no_store(request, response)
         return response
 
 
-__all__ = ["SecurityHeadersMiddleware", "apply_security_headers", "build_csp"]
+__all__ = ["SecurityHeadersMiddleware", "apply_no_store", "apply_security_headers", "build_csp"]

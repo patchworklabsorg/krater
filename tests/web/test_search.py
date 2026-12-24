@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from krater.config import get_settings
+from krater.services import projects as project_service
 from krater.services import teams
 from krater.weave.errors import WeaveUnavailableError
 from krater.web import command_bar
@@ -79,6 +80,26 @@ class TestResults:
         characters here must not list every team's unfinished proposal either."""
         member = login_as("PWLMEMBERTWO")
         create_project(member, title="Gravitational lensing survey")
+        _sign_out(client)
+        login_as("PWLREVIEWERONE")
+
+        assert client.get("/search.json", params={"q": "lensing"}).json() == []
+
+    def test_a_reviewer_does_not_find_another_team_s_withdrawn_draft(
+        self,
+        client: TestClient,
+        login_as,
+        db_session: Session,
+        create_project: Callable[..., object],
+    ) -> None:
+        """`status != draft` is not the test, because a project leaves `draft` when it is withdrawn.
+
+        `projects.withdraw` accepts any state that is not terminal, so a proposal that was never
+        submitted and then withdrawn sits in `withdrawn`. No reviewer was ever asked to look at it.
+        """
+        member = login_as("PWLMEMBERTWO")
+        project = create_project(member, title="Gravitational lensing survey")
+        project_service.withdraw(db_session, actor_for(member), project=project)
         _sign_out(client)
         login_as("PWLREVIEWERONE")
 

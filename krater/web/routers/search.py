@@ -32,8 +32,7 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings, get_settings
 from krater.db import get_session
-from krater.models import Project, User
-from krater.models.enums import ProjectStatus
+from krater.models import Project, ProjectRevision, User
 from krater.services import teams
 from krater.services import users as user_service
 from krater.services.actor import Actor
@@ -129,9 +128,9 @@ def _projects(db_session: Session, actor: Actor, query: str) -> list[dict]:
 
     A list is narrower than a page, though, and this is a list. A reviewer may open any project by its
     id, but the one page that lists what a team has not submitted, `/admin/drafts`, is admins only, and
-    `/reviews` holds submitted revisions alone. So a reviewer who is not an admin finds a draft only
-    when it is their own team's: without that, two characters here would list the titles of every
-    team's unfinished proposal, which no page of theirs does.
+    `/reviews` holds submitted revisions alone. So a reviewer who is not an admin finds another team's
+    project only once it has been submitted: without that, two characters here would list the titles of
+    every team's unfinished proposal, which no page of theirs does.
     """
     pattern = f"%{_escape_like(query)}%"
     stmt = sa.select(Project).where(Project.title.ilike(pattern, escape="\\"))
@@ -139,7 +138,7 @@ def _projects(db_session: Session, actor: Actor, query: str) -> list[dict]:
     if actor.is_admin:
         pass
     elif actor.is_reviewer:
-        stmt = stmt.where(sa.or_(mine, Project.status != ProjectStatus.DRAFT))
+        stmt = stmt.where(sa.or_(mine, _was_submitted()))
     else:
         stmt = stmt.where(mine)
     stmt = stmt.order_by(Project.created_at.desc()).limit(LIMIT)
@@ -153,6 +152,20 @@ def _projects(db_session: Session, actor: Actor, query: str) -> list[dict]:
         }
         for project in db_session.scalars(stmt)
     ]
+
+
+def _was_submitted() -> sa.ColumnElement[bool]:
+    """True for a project that has been put up for review at least once.
+
+    Not `status != DRAFT`. A project can be withdrawn from any state that is not terminal
+    (`krater.services.projects.withdraw`), so a proposal that was never submitted and then withdrawn
+    sits in `withdrawn`, which that test lets through, although no reviewer was ever asked to look at
+    it. The revisions are the record of being asked.
+    """
+    return sa.exists().where(
+        ProjectRevision.project_id == Project.id,
+        ProjectRevision.submitted_at.is_not(None),
+    )
 
 
 def _escape_like(value: str) -> str:

@@ -223,3 +223,31 @@ def test_the_vendored_copy_reads_the_person_attribute() -> None:
 
     assert 'getAttribute("person")' in needle_js
     assert "forgetRecent" in needle_js
+
+
+def test_a_signed_in_page_may_not_be_cached(client: TestClient, login_as) -> None:
+    """The page carries `person`, so a copy of it that loads again later carries the person it was
+    rendered for. The second person at that browser would lose their recent picks to it, and a pick they
+    made on it would be stored under the first person (needle, docs/PROTOCOL.md)."""
+    login_as("PWLMEMBERONE")
+
+    assert client.get("/").headers["Cache-Control"] == "no-store"
+
+
+def test_a_signed_out_page_keeps_whatever_it_had(client: TestClient) -> None:
+    """The sign-in page names nobody, so there is nothing on it to keep out of a cache."""
+    response = client.get("/login")
+
+    assert response.status_code == 200
+    assert response.headers.get("Cache-Control") != "no-store"
+
+
+def test_the_assets_keep_their_revalidation(client: TestClient, login_as) -> None:
+    """`no-store` is for the pages. An asset holds no person's name, and `/static` answers `no-cache`, so
+    the browser keeps its copy and asks first. A rule by session alone would have thrown that away."""
+    login_as("PWLMEMBERONE")
+
+    response = client.get("/static/css/command-bar.css")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-cache"
