@@ -252,12 +252,20 @@ class Fleet:
                 continue
             machine.jobs[job["id"]] = "running"
             machine._clusters[job["env"]["KRATER_JOB_TOKEN"]] = job["cluster"]
-            machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
+            try:
+                machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
+            except NotAllowed:  # it ended before its runner started
+                machine.jobs[job["id"]] = "exited"
 
     def schedule(self, *, only_clusters: bool = False) -> scheduler.PassResult:
+        result = self.a_pass(only_clusters=only_clusters)
+        assert result.problems == []
+        return result
+
+    def a_pass(self, *, only_clusters: bool = False) -> scheduler.PassResult:
         self.client._clock.now = self.now
         self.passes += 1
-        result = scheduler.run_all(
+        return scheduler.run_all(
             self.session,
             RUN_SETTINGS,
             now=self.now,
@@ -266,8 +274,6 @@ class Fleet:
             clients={"partner": self.client},
             only_clusters=only_clusters,
         )
-        assert result.problems == []
-        return result
 
     def run(self, minutes: float) -> None:
         """Let time pass: runners every 10 seconds, agents every 30, a pass every minute, and between them the quick
