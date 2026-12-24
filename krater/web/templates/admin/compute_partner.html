@@ -10,7 +10,8 @@
     <p class="page-subtitle">
       Partner machines Krater runs jobs on while they are idle. They cost Patchwork nothing; an hour of a
       machine counts {{ machine_rate | rate }} against the project's budget, but not as cash
-      (<a href="/admin/compute#provider-partner">change the price</a>). Sites show only by their code. Never write which partner a code means here or anywhere public.
+      (<a href="/admin/compute#provider-partner">change the price</a>). Only admins see a partner's name, and only on
+      this page. Everywhere else use its code, and never write anywhere public which partner a code means.
     </p>
   </div>
   <div class="page-actions">
@@ -53,7 +54,7 @@
             {% for code, usage in period.by_site.items() %}
               <tr>
                 <td></td>
-                <td><code>{{ code }}</code></td>
+                <td class="break">{% if names[code] %}{{ names[code] }} {% endif %}<code>{{ code }}</code></td>
                 <td class="num">{{ usage.gpu_hours }}</td>
                 <td class="num">{{ usage.notional_cents | dollars }}</td>
               </tr>
@@ -70,8 +71,8 @@
 <section aria-labelledby="partner-machines" class="stack">
   <div class="section-head">
     <h2 id="partner-machines">Machines</h2>
-    <p>Every machine whose agent has polled Krater. An agent that hasn't polled for 5 minutes loses its jobs. Each
-      machine signs in with a token of its own. New ones wait here for an admin.</p>
+    <p>Every machine whose agent has polled Krater, under the partner it belongs to. An agent that hasn't polled for
+      5 minutes loses its jobs. Each machine signs in with a token of its own. New ones wait here for an admin.</p>
   </div>
   {% if on_site_token %}
     <p class="budget-banner budget-banner--warn" role="status">
@@ -105,47 +106,61 @@
       </form>
     </div>
   {% endfor %}
-  {% if machines %}
-    <div class="table-scroll">
-      <table class="table">
-        <thead>
-          <tr>
-            <th scope="col">Machine</th>
-            <th scope="col">GPUs</th>
-            <th scope="col" class="num">Jobs</th>
-            <th scope="col">Free for Krater</th>
-            <th scope="col">Token</th>
-            <th scope="col">Last poll</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for line in machines %}
-            {% set machine = line.machine %}
+  {% if sites %}
+    {% for site in sites %}
+      <div class="section-head">
+        <h3 class="break" id="partner-{{ site.code }}">{{ names[site.code] or "Partner" }} <code>{{ site.code }}</code></h3>
+        <p>{{ site.machines | length }} machine{{ "" if site.machines | length == 1 else "s" }} · {{ site.gpus }} GPU{{ "" if site.gpus == 1 else "s" }}, {{ site.gpus_in_use }} in use{% if site.not_approved %} · {{ site.not_approved }} not approved{% endif %}{% if site.not_polling %} · {{ site.not_polling }} not polling{% endif %}</p>
+      </div>
+      <form method="post" action="/admin/compute/partner/{{ site.code }}/name" class="filter-bar">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="field">
+          <label for="name-{{ site.code }}">Name (only admins see it)</label>
+          <input id="name-{{ site.code }}" name="name" type="text" maxlength="{{ name_max }}" autocomplete="off" value="{{ names[site.code] or "" }}">
+        </div>
+        <button type="submit" class="button">Save name</button>
+      </form>
+      <div class="table-scroll">
+        <table class="table" aria-labelledby="partner-{{ site.code }}">
+          <thead>
             <tr>
-              <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.name }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
-              <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
-              <td class="num">{{ line.jobs }}</td>
-              <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at %}
-                  <div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again. Other jobs still run on it.</span></div>
-                  <details>
-                    <summary>Use it again</summary>
-                    <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/clear" class="form">
-                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                      <div class="field">
-                        <label for="clear-{{ machine.id }}">Reason (required)</label>
-                        <input type="text" id="clear-{{ machine.id }}" name="reason" required>
-                      </div>
-                      <button type="submit" class="button">Use it for clusters again</button>
-                    </form>
-                  </details>
-                {% endif %}</td>
-              <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refused_at %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refused_at | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
-              <td>{{ machine.last_seen_at | when }}</td>
+              <th scope="col">Machine</th>
+              <th scope="col">GPUs</th>
+              <th scope="col" class="num">Jobs</th>
+              <th scope="col">Free for Krater</th>
+              <th scope="col">Token</th>
+              <th scope="col">Last poll</th>
             </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {% for line in site.machines %}
+              {% set machine = line.machine %}
+              <tr>
+                <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.machine_key }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
+                <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
+                <td class="num">{{ line.jobs }}</td>
+                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at %}
+                    <div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again. Other jobs still run on it.</span></div>
+                    <details>
+                      <summary>Use it again</summary>
+                      <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/clear" class="form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="field">
+                          <label for="clear-{{ machine.id }}">Reason (required)</label>
+                          <input type="text" id="clear-{{ machine.id }}" name="reason" required>
+                        </div>
+                        <button type="submit" class="button">Use it for clusters again</button>
+                      </form>
+                    </details>
+                  {% endif %}</td>
+                <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refused_at %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refused_at | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
+                <td>{{ machine.last_seen_at | when }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endfor %}
     <details class="estimator__more">
       <summary>Cancel a machine's token, or take a machine off the list</summary>
       <p class="field-hint">After a cancel the machine gets no jobs, its running jobs move to other machines, and its

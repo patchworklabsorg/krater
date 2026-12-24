@@ -4,11 +4,13 @@
 Read from Krater's own rental records (`compute_instances` of the provider `partner`): GPU-hours are the time each
 machine ran times the GPUs its job had, and the notional value is what the rental accrued at its notional rate
 (`gpu_microusd`, stored when it was rented). Members and the public see only "Partner compute"; admins also see each
-site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`).
+site's `PTN-` code, from the instance's machine id (`PTN-1234/<machine key>`), and on the admin page the name an admin
+gave the partner.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -16,6 +18,8 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from krater.compute import machine_use
@@ -25,6 +29,7 @@ from krater.models import (
     PartnerAssignment,
     PartnerMachine,
     PartnerMachineMetric,
+    PartnerName,
     Project,
 )
 from krater.partner.agent import polling
@@ -33,10 +38,14 @@ from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 
+logger = logging.getLogger(__name__)
+
 AUDIT_CLEARED = "partner_machine_cleared"
 PROVIDER = "partner"
 TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
+NAME_MAX = 80
+AUDIT_NAMED = "partner_named"
 #: A machine's newest reading counts as "now" for this long.
 USE_FRESH = timedelta(minutes=5)
 #: How far back a machine's page charts its use.
@@ -253,13 +262,85 @@ def gpu_models(session: Session) -> list[str]:
     return list(session.scalars(sa.select(PartnerMachine.gpu_name).distinct().order_by(PartnerMachine.gpu_name)))
 
 
+@dataclass(frozen=True)
+class SiteLine:
+    """One partner: its `PTN-` code and all its machines."""
+
+    code: str
+    machines: list[MachineLine]
+
+    @property
+    def approved(self) -> list[MachineLine]:
+        """The machines Krater gives jobs. The totals below count only these: whoever has the site's token can ask for
+        a machine to join, with any GPUs."""
+        return [line for line in self.machines if line.machine.trusted]
+
+    @property
+    def gpus(self) -> int:
+        return sum(line.machine.num_gpus for line in self.approved)
+
+    @property
+    def gpus_in_use(self) -> int:
+        return sum(line.gpus_in_use for line in self.approved)
+
+    @property
+    def not_approved(self) -> int:
+        return len(self.machines) - len(self.approved)
+
+    @property
+    def not_polling(self) -> int:
+        return sum(not line.polling for line in self.approved)
+
+
+def sites(session: Session, *, now: datetime) -> list[SiteLine]:
+    """The machines of `machines`, grouped by the partner they belong to."""
+    by_code: dict[str, list[MachineLine]] = defaultdict(list)
+    for line in machines(session, now=now):
+        by_code[line.machine.site_code].append(line)
+    return [SiteLine(code, lines) for code, lines in by_code.items()]
+
+
+def names(session: Session) -> dict[str, str]:
+    """What admins call each partner, by site code. For admins only."""
+    return dict(session.execute(sa.select(PartnerName.site_code, PartnerName.name)).tuples().all())
+
+
+def set_name(session: Session, actor: Actor, code: str, name: str) -> None:
+    """Name the partner with the site code `code`, or take its name away with a blank one. Admin only. The audit entry
+    has the code and not the name, which stays on the one page that needs it."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may name a partner.")
+    if not session.scalar(sa.select(sa.exists().where(PartnerMachine.site_code == code))):
+        raise NotFound("No machine of this partner has polled Krater.")
+    name = " ".join(name.split())
+    if len(name) > NAME_MAX:
+        raise ValidationFailed({"name": f"Use at most {NAME_MAX} characters."})
+    if names(session).get(code, "") == name:
+        return
+    if name:
+        write = insert(PartnerName).values(site_code=code, name=name)
+        write = write.on_conflict_do_update(index_elements=[PartnerName.site_code], set_={"name": name})
+    else:
+        write = sa.delete(PartnerName).where(PartnerName.site_code == code)
+    try:
+        session.execute(write)
+    except SQLAlchemyError as exc:
+        # Its type only: its text has the statement's values, so the name would go to the log.
+        logger.warning("couldn't save the name of %s: %s", code, type(getattr(exc, "orig", None) or exc).__name__)
+        raise InvalidState("Krater couldn't save the name. Try again.") from None
+    audit.record(session, actor, AUDIT_NAMED, payload={"site": code, "named": bool(name)})
+
+
 __all__ = [
+    "AUDIT_NAMED",
+    "NAME_MAX",
     "PROVIDER",
     "TITLE",
     "USE_HOURS",
     "MachineLine",
     "MachineUse",
     "Period",
+    "SiteLine",
     "Usage",
     "by_month",
     "clear_for_clusters",
@@ -269,6 +350,9 @@ __all__ = [
     "gpu_models",
     "gpu_util",
     "machines",
+    "names",
+    "set_name",
     "site_code",
+    "sites",
     "use_of",
 ]
