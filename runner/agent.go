@@ -188,7 +188,7 @@ type pollAnswer struct {
 
 const (
 	pollEvery   = 30 * time.Second // after no answer, and until Krater says otherwise
-	pollRefused = 5 * time.Minute  // after a 403 or 422
+	pollRefused = 5 * time.Minute  // after a 422, and the longest after a 403 (refusedWait)
 	maxGPUs     = 16               // of one machine in a poll
 	maxPollJobs = 16
 	maxClusters = 64
@@ -658,8 +658,9 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	switch {
 	case resp.status == http.StatusOK:
 	case resp.refused():
+		wait := refusedWait(m.fails)
 		a.trouble(m, "Krater refuses this agent's token: %s", printable(truncate(string(text), 300)))
-		return pollRefused
+		return wait
 	case resp.status == http.StatusUnprocessableEntity:
 		a.trouble(m, "Krater can't read this agent's report (version %s): %s", agentVersion, printable(truncate(string(text), 300)))
 		return pollRefused
@@ -715,6 +716,12 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 }
 
 // trouble logs the first of a row of failures, and then one an hour or so.
+// refusedWait: soon at first, since a refusal may be over in a moment (Krater restarts, an admin just approved this
+// machine), then no more often than every 5 minutes.
+func refusedWait(before int) time.Duration {
+	return min(pollEvery<<min(before, 4), pollRefused)
+}
+
 func (a *Agent) trouble(m *machine, format string, args ...any) {
 	if m.fails%120 == 0 {
 		logf(format, args...)

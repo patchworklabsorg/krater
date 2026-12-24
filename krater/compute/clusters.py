@@ -56,6 +56,8 @@ WAIT_SECONDS = 3
 #: A runner that hasn't reported for this long may be lost, and one that has this lately is there.
 LOST_AFTER = timedelta(seconds=45)
 FRESH = timedelta(seconds=25)
+#: While the machines wait for each other, one that is still silent this long after that was first seen is lost.
+GONE_AFTER = timedelta(seconds=45)
 #: How long a crash waits for the news that a machine was lost.
 CRASH_HOLD = timedelta(seconds=90)
 #: Machines that report but don't hear each other for this long start again together; the second time within
@@ -353,6 +355,8 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
         link.joined_at = now
         link.silent, link.silent_since, link.reported_at = [], None, None
         link.exit_code = link.exited_at = link.speeds = None
+    if not _running(cluster):
+        link.silent_since = None  # it answers (`_judge_waiting`)
     link.round, link.public_key, link.addresses = cluster.round, key, addresses
     _have(link, payload, cluster)
     instance.last_heartbeat_at = now
@@ -688,6 +692,7 @@ def _crashed(links: dict[int, ComputeClusterLink]) -> tuple[int, ComputeClusterL
 def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
     """Decide, from what all the machines said, if one is lost or the job is done. The cluster is locked."""
     if not _running(cluster):
+        _judge_waiting(session, cluster, now=now)
         return
     links = _links(session, cluster)
     crash = _crashed(links)
@@ -751,6 +756,28 @@ def _judge(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
         tested = links[1].instance.job.smoke_minutes
         reason = smoke.passed_reason(tested, stopped=True) if tested else "Finished."
         end(session, cluster, ComputeClusterState.SUCCEEDED, reason, now=now)
+
+
+def _judge_waiting(session: Session, cluster: ComputeCluster, *, now: datetime) -> None:
+    """Give up a machine that stops answering while the machines wait for each other. Their links are down then, so
+    none of them can say that it still hears it, and Krater may only just be back itself: it must stay silent, with
+    most of the others there, from one look to a later one. (`silent_since` of its own link holds the first.)"""
+    joined = []
+    for job in members_of(session, cluster):
+        row = current(job)
+        link = session.get(ComputeClusterLink, row.id) if row is not None else None
+        if link is not None:
+            heard_at = [link.joined_at, row.last_heartbeat_at, row.watch_resumed_at]
+            joined.append((row, link, now - max(at for at in heard_at if at is not None)))
+    for row, link, quiet in joined:
+        others = [other for each, _, other in joined if each is not row]
+        there = sum(other < FRESH for other in others)
+        if quiet < LOST_AFTER or not there or 2 * there < len(others):
+            link.silent_since = None
+        elif link.silent_since is None:
+            link.silent_since = now
+        elif now - link.silent_since >= GONE_AFTER and not cluster.is_final:
+            lose(session, cluster, row, "it stopped answering", now=now)
 
 
 def heard(session: Session, instance: ComputeInstance, *, now: datetime) -> bool:
@@ -1012,7 +1039,8 @@ def waits_for_machines(session: Session) -> bool:
 
 def in_motion(session: Session) -> bool:
     """Whether a cluster waits for something the scheduler does, so that its next pass should come soon."""
-    waiting = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.REPLACING)
+    again = sa.and_(ComputeCluster.state == ComputeClusterState.STARTING, ComputeCluster.started_at.is_not(None))
+    waiting = sa.select(ComputeCluster.id).where(sa.or_(ComputeCluster.state == ComputeClusterState.REPLACING, again))
     exists = ComputeInstance.state.not_in([ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED])
     leaving = sa.select(ComputeInstance.id).where(ComputeInstance.make_room_at.is_not(None), exists)
     lost = sa.select(ComputeInstance.id).where(ComputeInstance.destroy_reason == MACHINE_LOST, exists)

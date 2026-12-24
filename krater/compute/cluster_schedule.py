@@ -49,6 +49,8 @@ ASKED = "asked_to_make_room"
 def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     """Try to give the cluster the machines it is short of. Returns what `Scheduler._start_one` does."""
     session, now = sched.session, sched.now
+    # Weave may take long to answer, and its machines can't join while the cluster is locked: `may_start` finds this.
+    sched.ask_weave(session.get(ComputeCluster, cluster_id).project)
     cluster = clusters.lock(session, cluster_id)
     members = clusters.members_of(session, cluster)
     missing = [job for job in members if job.state is ComputeJobState.QUEUED]

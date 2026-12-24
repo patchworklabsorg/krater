@@ -232,6 +232,64 @@ def test_a_lost_machine_is_replaced_and_the_others_keep_theirs(db_session, membe
     assert _notices(db_session) == [clusters.AUDIT_LOST, clusters.AUDIT_BACK]
 
 
+def test_a_machine_that_dies_while_all_start_again_is_replaced_soon(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 4, 0)
+    off = [site.where(cluster.members[n]) for n in (1, 2)]
+    _switch_off(site, cluster, 2)
+    while cluster.state is RUNNING:
+        site.run(1 / 6)
+    site.run(1)
+    _switch_off(site, cluster, 3)  # they wait for a machine 2, and no links are up that could tell
+    second = site.now
+    while _kinds(db_session, cluster).count(clusters.LOST_EVENT) < 2 and site.now - second < timedelta(minutes=10):
+        site.run(1 / 6)
+    assert timedelta(seconds=90) <= site.now - second <= timedelta(minutes=3)
+    for name in off:
+        site.machines[name].on = True
+    site.run(8)
+    assert cluster.state is RUNNING
+
+
+def test_no_machine_is_given_up_for_an_outage_while_all_start_again(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 4, 0)
+    _switch_off(site, cluster, 2)
+    while cluster.state is RUNNING:
+        site.run(1 / 6)
+    runners = [site.runner(n) for n in (1, 3, 4)]
+    steps = [runner._step for runner in runners]
+    for runner in runners:
+        runner._step = lambda: None  # nobody gets through to Krater
+    site.run(3)
+    for runner, step in zip(runners, steps, strict=True):  # they come back one after another
+        runner._step = step
+        site.run(1 / 3)
+    site.run(3)
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 1 and cluster.state is REPLACING
+
+
+def test_weave_is_asked_before_a_cluster_is_locked(db_session, member, project, fleet, monkeypatch) -> None:
+    from krater.compute.scheduler import Scheduler
+
+    order: list[str] = []
+    asked, locked = Scheduler._held_for_verification, clusters.lock
+
+    def _ask(self, project):
+        if project.id not in self._held:
+            order.append("asked")
+        return asked(self, project)
+
+    def _lock(session, cluster_id):
+        order.append("locked")
+        return locked(session, cluster_id)
+
+    site = fleet(3)
+    _cluster(db_session, member, project, 3)
+    monkeypatch.setattr(Scheduler, "_held_for_verification", _ask)
+    monkeypatch.setattr("krater.compute.cluster_schedule.clusters.lock", _lock)
+    site.run(1)
+    assert "asked" in order and order[order.index("asked") + 1] == "locked"
+
+
 def test_a_machine_that_only_lost_krater_runs_on(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 3, 1)
     quiet = site.runner(2)
