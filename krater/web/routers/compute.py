@@ -989,6 +989,9 @@ def job_page(
             "link_speeds": clusters.link_speeds(db_session, job.cluster, now=now)
             if job.cluster is not None and actor.is_admin
             else None,
+            "public_links": clusters.public_links(db_session, job.cluster)
+            if job.cluster is not None and actor.is_admin
+            else None,
             "kept_from_clusters": partner_usage.kept_from_clusters(db_session, job, now=now)
             if actor.is_admin
             and job.cluster is not None

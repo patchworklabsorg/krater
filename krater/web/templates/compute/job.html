@@ -42,6 +42,9 @@
     {% endif %}
   {% endif %}
   {% if cluster.saving %}<p class="muted">It is over. Some of its machines still store their results.</p>{% endif %}
+  {% if public_links %}
+    <p class="muted" id="link-addresses">{% if public_links[0] %}<span class="badge badge--warn">Public addresses</span> {{ public_links[0] }} of {{ public_links[1] }} link{{ "" if public_links[1] == 1 else "s" }} between the machines {{ "uses" if public_links[0] == 1 else "use" }} public addresses, because those machines share no private network. They are in one network, so nothing goes over the internet{% else %}<span class="badge badge--good">Private addresses</span> The machines reach each other over private addresses{% endif %} (admins only).</p>
+  {% endif %}
   {% if link_speeds %}
     {% set slow = link_speeds.slowest %}
     <p class="muted">What went over the links between the machines just before their last heartbeats (admins only). This is the job's traffic, not the most a link can do. In and out are each machine's links added up. Slowest link: machines {{ slow[0] }} and {{ slow[1] }}, {{ "%.1f" | format(slow[2] / 1048576) }} MB/s in and out together.</p>

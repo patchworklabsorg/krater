@@ -29,6 +29,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import combinations
 from typing import Any
 
 import sqlalchemy as sa
@@ -99,7 +100,7 @@ COPY_LIMIT = timedelta(hours=3)
 MAX_ADDRESSES = 8
 MAX_STEPS = 1000
 MAX_STEP = 2**62
-#: The machines link up over a local network only, never over the internet.
+#: Private addresses. Two machines link up over these if they can, else over public ones of one network (`pair`).
 _LOCAL = [ipaddress.ip_network(text) for text in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 
 
@@ -203,8 +204,14 @@ def _key(value: Any) -> str:
     raise ValidationFailed({"public_key": "Send a WireGuard public key."})
 
 
+def _private(address: str | ipaddress.IPv4Address) -> bool:
+    return any(ipaddress.IPv4Address(address) in net for net in _LOCAL)
+
+
 def _addresses(value: Any) -> list[dict[str, Any]]:
-    wrong = ValidationFailed({"addresses": f"Send 1 to {MAX_ADDRESSES} local IPv4 addresses with prefix and mbps."})
+    wrong = ValidationFailed(
+        {"addresses": f"Send 1 to {MAX_ADDRESSES} IPv4 addresses of its networks with prefix and mbps."}
+    )
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_ADDRESSES:
         raise wrong
     found = []
@@ -216,7 +223,7 @@ def _addresses(value: Any) -> list[dict[str, Any]]:
             raise wrong from None
         if not 1 <= prefix <= 32 or not 0 <= mbps <= 10_000_000:
             raise wrong
-        if any(address in net for net in _LOCAL):  # a runner from before this rule sends others too
+        if _private(address) or address.is_global:  # not a link's own, a carrier's or an example
             found.append({"address": str(address), "prefix": prefix, "mbps": mbps})
     if not found:
         raise wrong
@@ -298,10 +305,12 @@ def _numbers(value: Any, highest: int, limit: int) -> list[int]:
     return sorted({n for n in value if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= highest})
 
 
-def pair(ours: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[str, str]:
-    """The addresses that two machines use for each other, ours first: the fastest network that both are on, or else
-    the first address of each. Both sides get the same pair whichever is asked for first."""
-    best: tuple[int, str, str] | None = None
+def pair(ours: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """The addresses that two machines use for each other, ours first: the fastest private network that both are on, or
+    else the fastest public one, or else the first private address of each. Both sides get the same pair whichever is
+    asked for first. `None` when only public addresses of different networks are left: the way between those may be the
+    internet, which the machines never use for this."""
+    best: tuple[bool, int, str, str] | None = None
     for a in ours:
         network = ipaddress.ip_network(f"{a['address']}/{a['prefix']}", strict=False)
         for b in theirs:
@@ -309,11 +318,41 @@ def pair(ours: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> tuple[str,
                 continue  # the same address on two machines is one of the machine's own networks, not a shared one
             if ipaddress.IPv4Address(b["address"]) not in network:
                 continue
-            found = (min(a["mbps"], b["mbps"]), a["address"], b["address"])
+            found = (_private(a["address"]), min(a["mbps"], b["mbps"]), a["address"], b["address"])
             # By speed; then by the two addresses in one order, which is the same from both sides.
-            if best is None or (found[0], sorted(found[1:])) > (best[0], sorted(best[1:])):
+            if best is None or (found[:2], sorted(found[2:])) > (best[:2], sorted(best[2:])):
                 best = found
-    return (best[1], best[2]) if best is not None else (ours[0]["address"], theirs[0]["address"])
+    if best is not None:
+        return best[2], best[3]
+    first = next((a["address"] for a in ours if _private(a["address"])), None)
+    other = next((b["address"] for b in theirs if _private(b["address"])), None)
+    return (first, other) if first is not None and other is not None and first != other else None
+
+
+def _apart(links: dict[int, ComputeClusterLink]) -> list[tuple[int, int]]:
+    """The machines that have no way to each other, two by two."""
+    return [(a, b) for a, b in combinations(links, 2) if pair(links[a].addresses, links[b].addresses) is None]
+
+
+def _part(
+    session: Session,
+    cluster: ComputeCluster,
+    links: dict[int, ComputeClusterLink],
+    apart: list[tuple[int, int]],
+    *,
+    now: datetime,
+) -> None:
+    """Machines that can't reach each other don't start. A cluster that ran before gets another machine instead of the
+    one that came last."""
+    one, other = apart[0]
+    if cluster.started_at is None:
+        words = f"Machines {one} and {other} have no network in common, so they can't work together."
+        end(session, cluster, ComputeClusterState.FAILED, words, now=now)
+        return
+    numbers = {number for two in apart for number in two}
+    came = {number: session.get_one(ComputeInstance, links[number].instance_id) for number in numbers}
+    number = max(came, key=lambda n: (sum(n in two for two in apart), came[n].created_at, n))
+    lose(session, cluster, came[number], "it has no network in common with the others", now=now)
 
 
 def resume_step(steps: Iterable[list[int]]) -> int | None:
@@ -367,6 +406,9 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     mixed = not _running(cluster) and len({other.fetches for other in links.values()}) > 1
     if len(links) < cluster.machines or mixed:
         return {"state": "wait", "round": cluster.round, "ready": len(links), "again_seconds": WAIT_SECONDS}
+    if not _running(cluster) and (apart := _apart(links)):
+        _part(session, cluster, links, apart, now=now)
+        return _over(cluster) if cluster.is_final else {"state": "wait", "round": cluster.round, "ready": 0}
     if not _running(cluster):
         _start_round(session, cluster, links, now=now)
         if cluster.is_final:
@@ -374,7 +416,11 @@ def join(session: Session, instance: ComputeInstance, payload: dict[str, Any], *
     peers = []
     for number, other in links.items():
         if other is not link:
-            local, remote = pair(link.addresses, other.addresses)
+            # One whose network went away since the round began still gets an answer: its link then stays silent.
+            local, remote = pair(link.addresses, other.addresses) or (
+                link.addresses[0]["address"],
+                other.addresses[0]["address"],
+            )
             peers.append({"number": number, "public_key": other.public_key, "local": local, "remote": remote})
     return {
         "state": "ready",
@@ -583,6 +629,16 @@ def protection(session: Session, cluster: ComputeCluster) -> dict[str, Any] | No
     held = _held(links)
     newest = max(frozenset.intersection(*(has.steps for has in held.values())), default=None)
     return {"step": next(iter(cluster_copies.safe_steps(held, cluster.resumes)), None), "newest": newest}
+
+
+def public_links(session: Session, cluster: ComputeCluster) -> tuple[int, int] | None:
+    """How many of a running cluster's links use public addresses, and how many links it has. For admins."""
+    if not _running(cluster):
+        return None
+    links = _links(session, cluster)
+    pairs = [pair(a.addresses, b.addresses) for a, b in combinations(links.values(), 2)]
+    known = [found for found in pairs if found is not None]
+    return (sum(not _private(found[0]) for found in known), len(known)) if known else None
 
 
 @dataclass(frozen=True)
