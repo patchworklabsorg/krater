@@ -31,13 +31,22 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute import clusters, machine_use, sif
-from krater.models import ComputeCluster, ComputeInstance, PartnerAssignment, PartnerMachine
+from krater.models import (
+    ComputeCluster,
+    ComputeInstance,
+    ComputeJob,
+    ComputeJobState,
+    PartnerAssignment,
+    PartnerMachine,
+)
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.partner import machine_tokens
-from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
+from krater.services import provider_settings, queue_priority
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
 
@@ -51,6 +60,9 @@ HURRY_SECONDS = 5
 LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
 #: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
 SIF_URL_SECONDS = 300
+#: Of the queue, a machine gets the images of this many jobs in advance, and looks at this many.
+AHEAD_IMAGES = 2
+AHEAD_JOBS = 50
 #: The furthest `stop_by` while Krater doesn't know when the partner is busy (its portal just started, say). Each poll
 #: moves it on, so running jobs carry on; if Krater goes away too, they stop soon and not at the window's end.
 UNKNOWN_STOP = timedelta(minutes=30)
@@ -388,20 +400,59 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
     }
 
 
-def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
-    """The images that the machine should have before it gets a job with them: those of the running clusters that would
-    turn to it if they lost a machine (`cluster_schedule.name_spares`). Until it has one, each answer has a new link."""
-    ahead = []
-    for cluster in session.scalars(
-        sa.select(ComputeCluster)
+def _clusters_off(session: Session, job: ComputeJob) -> bool:
+    if job.cluster is None:
+        return False
+    most = provider_settings.max_cluster_machines(session, job.provider)
+    return most is None or job.cluster.machines > most
+
+
+def _next_jobs(session: Session, machine: PartnerMachine) -> list[ComputeJob]:
+    """The queued jobs that `machine` may get next, first in line first: one for each image, `AHEAD_IMAGES` at most. A
+    job that waits for something else than a machine, such as budget, counts too: that may end sooner than a download.
+    """
+    info = providers.registered()["partner"]
+    stmt = (
+        sa.select(ComputeJob)
         .where(
-            ComputeCluster.provider == "partner",
-            ComputeCluster.state.in_(ACTIVE_CLUSTER_STATES),
-            ComputeCluster.spares.contains([machine.name]),
+            ComputeJob.state == ComputeJobState.QUEUED,
+            ComputeJob.provider == "partner",
+            ComputeJob.num_gpus <= machine.num_gpus,
         )
-        .order_by(ComputeCluster.created_at)
-    ):
-        image = sif.for_job(cluster.members[0])
+        .order_by(*queue_priority.order())
+        .limit(AHEAD_JOBS)
+    )
+    found: dict[str, ComputeJob] = {}
+    for job in session.scalars(stmt):
+        if len(found) == AHEAD_IMAGES:
+            break
+        image = sif.for_job(job)
+        if image is None or image.sha256 in found or not could_run(machine, job):
+            continue
+        if provider_settings.allows(session, job.project, info) and not _clusters_off(session, job):
+            found[image.sha256] = job
+    return list(found.values())
+
+
+def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
+    """The images that the machine should have before it gets a job with them. First those of the running clusters that
+    would turn to it if they lost a machine (`cluster_schedule.name_spares`), then those of the next queued jobs that it
+    could run. Until it has one, each answer has a new link."""
+    ahead = []
+    clusters_jobs = [
+        cluster.members[0]
+        for cluster in session.scalars(
+            sa.select(ComputeCluster)
+            .where(
+                ComputeCluster.provider == "partner",
+                ComputeCluster.state.in_(ACTIVE_CLUSTER_STATES),
+                ComputeCluster.spares.contains([machine.name]),
+            )
+            .order_by(ComputeCluster.created_at)
+        )
+    ]
+    for job in [*clusters_jobs, *_next_jobs(session, machine)]:
+        image = sif.for_job(job)
         if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in ahead):
             continue
         try:

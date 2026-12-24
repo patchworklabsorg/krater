@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -37,7 +37,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import PartnerAssignment, PartnerMachine
+from krater.models import ComputeJob, PartnerAssignment, PartnerMachine
 from krater.partner import notional
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
@@ -204,11 +204,7 @@ class PartnerClient:
         ):
             if query.machine_id is not None and machine.name != query.machine_id:
                 continue
-            if query.gpu_names and machine.gpu_name not in query.gpu_names:
-                continue
-            if query.min_gpu_ram_gb is not None and (machine.gpu_ram_mb or 0) < query.min_gpu_ram_gb * 1000:
-                continue
-            if query.min_cuda is not None and not _cuda_at_least(machine.cuda, query.min_cuda):
+            if not _fits(machine, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
                 continue
             closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
             if closes is None or closes - now < MIN_WINDOW_LEFT:
@@ -463,6 +459,22 @@ def _disk_staging(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.U
             .group_by(PartnerAssignment.machine_id)
         ).all()
     )
+
+
+def _fits(
+    machine: PartnerMachine, gpu_names: Sequence[str], min_gpu_ram_gb: int | None, min_cuda: float | None
+) -> bool:
+    if gpu_names and machine.gpu_name not in gpu_names:
+        return False
+    if min_gpu_ram_gb is not None and (machine.gpu_ram_mb or 0) < min_gpu_ram_gb * 1000:
+        return False
+    return min_cuda is None or _cuda_at_least(machine.cuda, min_cuda)
+
+
+def could_run(machine: PartnerMachine, job: ComputeJob) -> bool:
+    """Whether `machine` is one that `job` asks for, whatever is on it now."""
+    cuda = float(job.min_cuda_major) if job.min_cuda_major and job.num_gpus > 0 else None
+    return machine.num_gpus >= job.num_gpus and _fits(machine, job.gpu_names, job.min_gpu_ram_gb, cuda)
 
 
 def _cuda_at_least(reported: str | None, wanted: float) -> bool:
