@@ -112,14 +112,10 @@ def _at_site(machines: list[Machine], need: Need, now: datetime) -> Placement:
     held = by_end[: need.machines]
     stop: list[uuid.UUID] = []
     if need.stop_jobs:
-        leaving = [machine for machine in machines if machine.free or machine.clearing]
+        leaving = [machine for machine in machines if not machine.work]  # free, or soon
         short = need.machines - len(leaving)
         could = sorted(
-            (
-                machine
-                for machine in machines
-                if not (machine.free or machine.clearing) and _may_clear(machine, need, now)
-            ),
+            (machine for machine in machines if machine.work and _may_clear(machine, need, now)),
             key=lambda machine: (
                 max(work.priority for work in machine.work),
                 sum((now - work.running_since for work in machine.work), timedelta()),

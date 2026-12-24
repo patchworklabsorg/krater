@@ -184,7 +184,12 @@ An admin decides what Krater may do for a cluster, in the provider's settings:
 
 Krater never stops a job with a higher priority than the cluster's, nor a machine of another cluster, and stops none
 unless that gives the cluster all it needs. A job that is stopped stores its files first and goes back in the queue. Its
-history says why.
+history says why. Its max wait doesn't end it then, since it already had a machine. The same goes for a cluster that gave
+its machines back.
+
+Nothing is kept free or stopped for a cluster whose project can't pay an hour of the machines that it is short of. A
+machine that still has an ended job after half an hour isn't waited for: something on it doesn't stop. While a cluster
+gives its machines back, those that are free already are kept for it, as for the first in line.
 
 `/admin/compute/queue` shows how many machines are kept free, for which cluster, and when it starts at the latest.
 

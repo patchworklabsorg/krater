@@ -54,6 +54,10 @@ AGENT_SILENT = timedelta(minutes=5)
 #: A site's window must stay open at least this much longer for a new job to start there.
 MIN_WINDOW_LEFT = timedelta(minutes=60)
 
+#: How long the agent may take to stop a job that ended. A machine that still reports it after this isn't about to be
+#: free: something on it doesn't end, and no cluster waits for it.
+STOPS_WITHIN = timedelta(minutes=30)
+
 #: After an admin cleared a machine for clusters, its earlier losses don't count against it for this long, which is
 #: past the time they are counted in (`krater.compute.clusters.BENCH_WINDOW`).
 BENCH_AGAIN = timedelta(hours=6)
@@ -214,6 +218,7 @@ class PartnerClient:
 
     def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
         """The machines that could each take one place of a cluster, whole, with what runs on them now."""
+        late = self._clock() - STOPS_WITHIN
         with self._db() as session:
             machines = [
                 m for m in self._usable(session, query) if m.num_gpus >= query.num_gpus and m.cluster_benched_at is None
@@ -230,6 +235,9 @@ class PartnerClient:
             found = []
             for machine in machines:
                 rows = on_it.get(machine.id, [])
+                if any(row.ended_at is not None and row.ended_at <= late for row in rows):
+                    continue
+
                 # A busy machine's free disk says little: the jobs on it give theirs back when they end.
                 if not rows and machine.disk_free_gb is not None and machine.disk_free_gb < query.disk_gb:
                     continue
