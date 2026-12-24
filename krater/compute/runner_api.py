@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from krater import providers
 from krater.compute import clusters, sif
-from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, list_sizes
+from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
     ComputeEvent,
@@ -561,7 +561,7 @@ def begin_upload(
     Storage lists a file only once its upload finishes, so the size is reserved (`StorageReservation`) until the URLs
     expire, and the quota counts each file at the larger of what's stored and what's reserved for it. What's stored
     comes from a listing up to USAGE_CACHE_SECONDS old (`stored_usage.cached_usage`). The project's row lock makes two
-    uploads check the quota one after the other. The caller commits."""
+    uploads check the quota one after the other. Commits (`reserve_upload`)."""
     _writable(instance, area)
     return reserve_upload(
         session,
@@ -587,11 +587,17 @@ def reserve_upload(
     now: datetime,
     with_built: bool = False,
 ) -> dict[str, Any]:
-    """`begin_upload` for any key under the project: a machine's files, or, `with_built`, a member's inputs."""
+    """`begin_upload` for any key under the project: a machine's files, or, `with_built`, a member's inputs.
+
+    Commits: before it asks storage for anything, it lets go of the project's row lock and of its database connection.
+    With storage slow, the uploads of one project's machines otherwise wait for each other, each with a connection,
+    until no request of anybody gets one (staging, 2026-12-24: 14 machines that saved large checkpoints at once)."""
+    session.commit()
+    keep_listed(store, project_id, now=now)
     usage = _QuotaUsage.take(session, store, project_id, now=now, with_built=with_built)
-    upload = usage.reserve(key, name, size, quota_bytes=quota_bytes)
-    session.flush()
-    return upload
+    usage.reserve(key, size, quota_bytes=quota_bytes)
+    session.commit()
+    return _upload_urls(store, key, name, size)
 
 
 class _QuotaUsage:
@@ -645,7 +651,7 @@ class _QuotaUsage:
         built = sum(sif.built(session, project_id)) if with_built else 0
         return cls(session, store, project_id, usage, reservations, now, built)
 
-    def reserve(self, key: str, name: str, size: int, *, quota_bytes: int) -> dict[str, Any]:
+    def reserve(self, key: str, size: int, *, quota_bytes: int) -> None:
         if not 0 <= size <= MAX_UPLOAD_BYTES:
             raise ValidationFailed({"size": f"Files can be up to {MAX_UPLOAD_BYTES // 1024**3} GB."})
         current = self.usage.get(key, 0)
@@ -668,7 +674,6 @@ class _QuotaUsage:
         counted = max(current, size)
         self.usage[key] = counted
         self.total += counted - current
-        return _upload_urls(self.store, key, name, size)
 
 
 def stored_total(session: Session, store: ObjectStore, project_id: uuid.UUID, *, now: datetime) -> int:
@@ -726,7 +731,7 @@ def begin_uploads(
     to save a Python virtual environment before its box stopped (staging, 2026-11-12: 2,357 files, over 10 minutes).
 
     A file that can't be uploaded (a bad name, a repeated name, the quota) gets `{"name", "error"}` in its place,
-    and the others still get URLs. The caller commits."""
+    and the others still get URLs. Commits before it asks storage for anything, as `reserve_upload` does."""
     _writable(instance, area)
     _prefix(instance, area)
     if not isinstance(files, list) or not 0 < len(files) <= MAX_BATCH_UPLOADS:
@@ -738,7 +743,10 @@ def begin_uploads(
         if not isinstance(name, str) or not isinstance(size, int) or isinstance(size, bool):
             raise ValidationFailed({"files": "Each file needs a name (a string) and a size (an integer)."})
         wanted.append((name, size))
-    usage = _QuotaUsage.take(session, store, instance.job.project_id, now=now)
+    project_id = instance.job.project_id
+    session.commit()
+    keep_listed(store, project_id, now=now)
+    usage = _QuotaUsage.take(session, store, project_id, now=now)
     uploads: list[dict[str, Any]] = []
     seen: set[str] = set()
     for name, size in wanted:
@@ -746,11 +754,13 @@ def begin_uploads(
             if name in seen:
                 raise ValidationFailed({"name": "The same name is twice in this batch."})
             seen.add(name)
-            uploads.append(usage.reserve(_key(instance, area, name), name, size, quota_bytes=quota_bytes))
+            key = _key(instance, area, name)
+            usage.reserve(key, size, quota_bytes=quota_bytes)
+            uploads.append({"name": name, "key": key, "size": size})
         except ValidationFailed as exc:
             uploads.append({"name": name, "error": "; ".join(exc.errors.values())})
-    session.flush()
-    return uploads
+    session.commit()
+    return [_upload_urls(store, up["key"], up["name"], up["size"]) if "key" in up else up for up in uploads]
 
 
 def complete_upload(
