@@ -91,7 +91,20 @@
               <td><code>{{ machine.name }}</code>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}</td>
               <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
               <td class="num">{{ line.jobs }}</td>
-              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}</td>
+              <td>{% if not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at %}
+                  <div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again. Other jobs still run on it.</span></div>
+                  <details>
+                    <summary>Use it again</summary>
+                    <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/clear" class="form">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <div class="field">
+                        <label for="clear-{{ machine.id }}">Reason (required)</label>
+                        <input type="text" id="clear-{{ machine.id }}" name="reason" required>
+                      </div>
+                      <button type="submit" class="button">Use it for clusters again</button>
+                    </form>
+                  </details>
+                {% endif %}</td>
               <td>{{ machine.last_seen_at | when }}</td>
             </tr>
           {% endfor %}

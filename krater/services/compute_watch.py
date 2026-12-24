@@ -39,9 +39,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors
-from krater.compute import image_cleanup, image_import
+from krater.compute import clusters, image_cleanup, image_import
 from krater.config import get_settings
 from krater.models import (
+    ComputeClusterState,
     ComputeEvent,
     ComputeJob,
     ComputeJobState,
@@ -375,9 +376,29 @@ def _cancel_queued(session: Session, project_id: uuid.UUID, *, now: datetime) ->
     this has the lock, and then it keeps its image, or never starts. Commits, so that no job is locked when `release`
     asks for the images: an import that ends holds its image's lock when it asks for the jobs' (`image_import.run_one`).
     After a stop here the project is still due, and the next run does the rest."""
+    # A cluster ends as a whole, also when only the machine that replaces a lost one is queued.
+    for cluster_id in session.scalars(
+        sa.select(ComputeJob.cluster_id)
+        .where(
+            ComputeJob.project_id == project_id,
+            ComputeJob.state == ComputeJobState.QUEUED,
+            ComputeJob.cluster_id.is_not(None),
+        )
+        .distinct()
+    ).all():
+        cluster = clusters.lock(session, cluster_id)
+        project = _lock_due(session, project_id, now=now)
+        if project is not None and not cluster.is_final:
+            reason = f"The project is {project.status.value}."
+            clusters.end(session, cluster, ComputeClusterState.CANCELLED, reason, now=now)
+        session.commit()
     waiting = session.scalars(
         sa.select(ComputeJob)
-        .where(ComputeJob.project_id == project_id, ComputeJob.state == ComputeJobState.QUEUED)
+        .where(
+            ComputeJob.project_id == project_id,
+            ComputeJob.state == ComputeJobState.QUEUED,
+            ComputeJob.cluster_id.is_(None),
+        )
         .order_by(ComputeJob.id)
         .with_for_update()
         .execution_options(populate_existing=True)

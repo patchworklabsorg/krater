@@ -75,6 +75,32 @@
     update();
   }
 
+  // "Another command on some of them": a button adds a row, where without this the server adds one.
+  function ownCommands() {
+    var box = document.querySelector('[data-role="own-commands"]');
+    if (!box) return;
+    var note = box.querySelector('[data-role="own-command-note"]');
+    note.textContent = "Leave it blank to run the command above on every machine.";
+    var add = document.createElement("button");
+    add.type = "button";
+    add.className = "button button--small";
+    add.textContent = "Add a command for another machine";
+    add.addEventListener("click", function () {
+      var rows = box.querySelectorAll('[data-role="own-command"]');
+      var last = rows[rows.length - 1];
+      var row = last.cloneNode(true);
+      row.querySelectorAll("input, textarea").forEach(function (field) {
+        var id = field.name + "-" + (rows.length + 1);
+        row.querySelector('label[for="' + field.id + '"]').htmlFor = id;
+        field.id = id;
+        field.value = "";
+      });
+      last.parentNode.insertBefore(row, last.nextSibling);
+      row.querySelector("input").focus();
+    });
+    box.appendChild(add);
+  }
+
   // A server sentence with its time in the reader's zone (local-time.js).
   function localTimes(text, iso) {
     return window.kraterTime ? window.kraterTime.sentence(text, iso) : text;
@@ -140,6 +166,7 @@
   }
 
   function start() {
+    ownCommands();
     init();
     pollQuote();
     pollTable();

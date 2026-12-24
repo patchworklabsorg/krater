@@ -1,0 +1,199 @@
+"""A made-up site for the cluster tests: machines whose agents poll Krater, and runners that do what the Go runner does
+(`runner/cluster.go`), on a clock that the test moves."""
+
+from __future__ import annotations
+
+import base64
+import itertools
+import uuid
+from datetime import datetime, timedelta
+
+from krater.compute import clusters, runner_api, scheduler
+from krater.config import get_settings
+from krater.models import ComputeInstance, PartnerAssignment
+from krater.services.errors import NotAllowed
+from tests.compute.conftest import current_weave
+from tests.compute.test_partner_provider import RUN_SETTINGS
+from tests.compute.test_scheduler import RUNNER_SHA
+from tests.partner.support import poll
+
+STEP = timedelta(seconds=10)
+_keys = itertools.count(1)
+
+
+def new_key() -> str:
+    return base64.b64encode(next(_keys).to_bytes(32, "big")).decode()
+
+
+class Runner:
+    """One runner, from its start to its exit."""
+
+    def __init__(self, fleet: Fleet, machine: Machine, token: str) -> None:
+        self.fleet, self.machine, self.token = fleet, machine, token
+        self.round = 0
+        self.key = ""
+        self.running = False  # its command
+        self.ended: int | None = None  # the command's exit code, until Krater says what it means
+        self.exited = False
+        self.last_code = 0
+        self.ready: dict | None = None
+        self.info = runner_api.start(fleet.session, self._instance(), now=fleet.now, settings=get_settings())
+        self.number = self.info.cluster["number"] if self.info.cluster else None
+        self.saved = False
+
+    def _instance(self) -> ComputeInstance:
+        return runner_api.authenticate(self.fleet.session, self.token)
+
+    def step(self) -> None:
+        if self.exited:
+            return
+        try:
+            self._step()
+        except NotAllowed:  # the machine isn't Krater's any more
+            self.running, self.exited = False, True
+
+    def _step(self) -> None:
+        session, now = self.fleet.session, self.fleet.now
+        beat: dict = {"gpu_util": 90.0}
+        if self.running:
+            silent = [peer["number"] for peer in self.ready["peers"] if not self.hears(peer["number"])]
+            beat["cluster"] = {"round": self.round, "silent": sorted(silent)}
+        reply = runner_api.heartbeat(session, self._instance(), beat, now=now)
+        if reply.sync:
+            runner_api.synced(session, self._instance(), now=now)
+            self.saved = True
+        if reply.stop:
+            self.running, self.exited = False, True
+            return
+        if self.number is None:
+            return
+        if reply.cluster["state"] == "over":
+            return self._leave(self.last_code if self.ended is not None else 143 if self.running else 0)
+        if self.ended is not None:
+            verdict = clusters.command_ended(
+                session, self._instance(), {"round": self.round, "exit_code": self.ended}, now=now
+            )
+            if verdict["state"] == "over":
+                return self._leave(self.ended)
+            if verdict["state"] == "again":
+                self.ended = None
+            return
+        if self.running and reply.cluster["round"] != self.round:
+            self.running = False
+        if not self.running:
+            if self.round != reply.cluster["round"]:
+                self.round, self.key = reply.cluster["round"], new_key()
+            answer = clusters.join(
+                session,
+                self._instance(),
+                {"public_key": self.key, "addresses": self.machine.addresses, "steps": self.machine.steps},
+                now=now,
+            )
+            if answer["state"] == "over":
+                return self._leave(0)
+            self.round = answer["round"]
+            if answer["state"] == "ready":
+                self.ready, self.running = answer, True
+
+    def hears(self, number: int) -> bool:
+        return any(
+            other.number == number
+            and other.machine.name != self.fleet.unheard
+            and other.round == self.round
+            and (other.running or other.ended is not None)
+            for other in self.fleet.runners()
+        )
+
+    def end(self, code: int) -> None:
+        """Its command ends."""
+        self.running, self.ended, self.last_code = False, code, code
+
+    def _leave(self, code: int) -> None:
+        self.running, self.exited = False, True
+        runner_api.report_exit(self.fleet.session, self._instance(), code, now=self.fleet.now)
+
+
+class Machine:
+    def __init__(self, name: str, number: int) -> None:
+        self.name = name
+        self.on = True
+        self.available = True
+        self.jobs: dict[str, str] = {}  # assignment id -> phase
+        self.runners: dict[str, Runner] = {}
+        self.steps: list[int] = []
+        self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
+
+
+class Fleet:
+    def __init__(self, session, sites, client, now: datetime, count: int) -> None:
+        self.session, self.sites, self.client, self.now = session, sites, client, now
+        self.machines = {f"m-{n:02}": Machine(f"m-{n:02}", n) for n in range(1, count + 1)}
+        self.unheard: str | None = None  # the machine that no other machine hears, though Krater does
+        self.passes = 0
+        for machine in self.machines.values():
+            self._poll(machine)
+
+    def runners(self) -> list[Runner]:
+        return [r for m in self.machines.values() if m.on for r in m.runners.values() if not r.exited]
+
+    def runner(self, number: int) -> Runner:
+        return next(r for r in self.runners() if r.number == number)
+
+    def _poll(self, machine: Machine) -> None:
+        reports = [{"id": key, "phase": phase, "detail": None} for key, phase in machine.jobs.items()]
+        answer = poll(
+            self.session, self.sites, self.now, machine=machine.name, available=machine.available, jobs=reports
+        )
+        for key, phase in list(machine.jobs.items()):
+            if phase == "exited" or key in answer["stop"]:
+                machine.jobs.pop(key)
+                machine.runners.pop(key, None)
+        for job in answer["jobs"]:
+            if job["id"] in machine.jobs or "env" not in job:
+                continue
+            machine.jobs[job["id"]] = "running"
+            machine.runners[job["id"]] = Runner(self, machine, job["env"]["KRATER_JOB_TOKEN"])
+
+    def schedule(self, *, only_clusters: bool = False) -> scheduler.PassResult:
+        self.client._clock.now = self.now
+        self.passes += 1
+        result = scheduler.run_all(
+            self.session,
+            RUN_SETTINGS,
+            now=self.now,
+            runner_sha256=RUNNER_SHA,
+            weave_client=current_weave[0],
+            clients={"partner": self.client},
+            only_clusters=only_clusters,
+        )
+        assert result.problems == []
+        return result
+
+    def run(self, minutes: float) -> None:
+        """Let time pass: runners every 10 seconds, agents every 30, a pass every minute, and between them the quick
+        ones while a cluster waits."""
+        for _ in range(int(minutes * 6)):
+            self.now += STEP
+            second = self.now.second
+            hurry = clusters.waits_for_machines(self.session)
+            for machine in self.machines.values():
+                if not machine.on:
+                    continue
+                for key, runner in list(machine.runners.items()):
+                    runner.step()
+                    if runner.exited:
+                        machine.jobs[key] = "exited"
+                if second % 30 == 0 or hurry:
+                    self._poll(machine)
+            if second == 0:
+                self.schedule()
+            elif second % 20 == 0 and clusters.in_motion(self.session):
+                self.schedule(only_clusters=True)
+
+    def where(self, job) -> str | None:
+        """The machine that has `job` now."""
+        self.session.refresh(job)
+        row = clusters.current(job)
+        if row is None or row.provider_instance_id is None:
+            return None
+        return self.session.get(PartnerAssignment, uuid.UUID(row.provider_instance_id)).machine.machine_key

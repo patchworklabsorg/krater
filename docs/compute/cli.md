@@ -130,6 +130,11 @@ submit.
 - `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
   provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
   providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
+- `--machines N` and `--command-for NUMBER COMMAND` (`machines` and a table `[command-for]` in a job file) queue one job
+  on several machines ([clusters.md](clusters.md)). A sweep's variables go in front of every machine's command. A Krater
+  from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
+  `krater logs` and `krater download` take `--machine N`; `krater show` lists the machines. The API reports such a job as
+  finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.

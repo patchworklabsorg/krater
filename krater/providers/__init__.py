@@ -40,7 +40,7 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "FUNDING_CASH",
@@ -48,6 +48,7 @@ __all__ = [
     "FUNDING_FREE",
     "FUNDING_KINDS",
     "Capabilities",
+    "ClusterProvider",
     "ComputeProvider",
     "Launch",
     "Phase",
@@ -140,6 +141,22 @@ class ComputeProvider(Protocol):
         ...
 
 
+class ClusterProvider(ComputeProvider, Protocol):
+    """A provider whose machines can run a cluster job together (`ProviderInfo.clusters`)."""
+
+    def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
+        """Every machine that could take one of a cluster's places, also those that are busy now."""
+        ...
+
+    def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:
+        """Rent all of these offers (`offer_id`, create request) or none, and answer their instance ids in order."""
+        ...
+
+    def bench(self, machine_ids: set[str]) -> None:
+        """Keep these machines from clusters until an admin looks at them."""
+        ...
+
+
 #: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
 DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60
 
@@ -205,6 +222,9 @@ class ProviderInfo:
     machine_hour_microusd: int | None = None
     #: The longest max runtime a job may ask for: the default, which admins set (`provider_settings.max_runtime`).
     max_runtime_minutes: int = DEFAULT_MAX_RUNTIME_MINUTES
+    #: Its machines can run a cluster job together (docs/compute/clusters.md): its client is a `ClusterProvider`. Off
+    #: until an admin sets how many machines a cluster may have (`provider_settings.max_cluster_machines`).
+    clusters: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -408,5 +428,6 @@ register(
         fetch_limit=timedelta(hours=3),
         machine_hour_microusd=150_000,
         max_runtime_minutes=30 * 24 * 60,
+        clusters=True,
     )
 )

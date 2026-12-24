@@ -1341,3 +1341,29 @@ def test_what_is_worse_twice_than_missing_is_sent_once(
 
     assert sent_once == [revision.project.slack_channel_id, "C_FEED"]
     assert len(slack_client.messages) == 3
+
+
+def test_the_channel_hears_of_a_clusters_lost_machine(
+    db_session: Session, member: Actor, make_actor, weave: StubWeaveClient
+) -> None:
+    from krater.services.compute_jobs import AUDIT_JOB_ENDED
+
+    slack_client = FakeSlackClient()
+    owner = make_actor(slack_user_id="U_owner")
+    project = new_project(db_session, member, title="t", write_up="w", budget_requested_cents=5000)
+    project.slack_channel_id = slack_client.create_channel("t")
+    base = {"job_id": "j", "job_name": "train", "owner_id": str(owner.user.id), "machines": 12}
+    notices = (
+        ("compute_cluster_machine_lost", {"number": 3}, "*train* lost machine 3 of 12"),
+        ("compute_cluster_running_again", {"minutes": 4}, "runs again on all 12 machines, after 4 minutes"),
+        (AUDIT_JOB_ENDED, {"state": "succeeded", "spend_cents": 4000}, "*train* on 12 machines."),
+    )
+    for back, (action, details, _) in enumerate(notices):
+        at = datetime.now(UTC) - timedelta(minutes=5 - back)
+        db_session.add(AuditEvent(action=action, project_id=project.id, payload=base | details, created_at=at))
+    db_session.commit()
+    slack_notify.sync_box_notifications(db_session, slack_client)
+    texts = [str(message) for message in slack_client.messages.values()]
+    assert len(texts) == 3
+    for text, (_, _, says) in zip(texts, notices, strict=True):
+        assert says in text and "<@U_owner>" in text

@@ -218,6 +218,7 @@ def test_the_api_lists_the_projects_providers_and_needs_no_price_for_a_fixed_one
                 "title": "Partner compute",
                 "machine_usd_per_hour": "0.1500",
                 "max_runtime_minutes": 43_200,
+                "max_machines": 1,
             }
         ]
     }

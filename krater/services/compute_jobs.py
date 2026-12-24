@@ -13,7 +13,9 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from dataclasses import dataclass, replace
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
@@ -23,6 +25,8 @@ from krater import providers
 from krater.compute import image_copy, image_import, image_scan, sif, sif_upload
 from krater.config import get_settings
 from krater.models import (
+    ComputeCluster,
+    ComputeClusterState,
     ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
@@ -257,6 +261,10 @@ class JobSpec:
     definition_id: uuid.UUID | None = None
     # Run a SIF that the project's team uploaded (`krater.compute.sif_upload`), in the same way.
     sif_id: uuid.UUID | None = None
+    # A cluster job (docs/compute/clusters.md): it runs on this many machines together, each of them whole.
+    machines: int = 1
+    # The commands of the machines, by number from 1, that run another one than `command`.
+    machine_commands: Mapping[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -460,8 +468,38 @@ def _validate(spec: JobSpec, *, cap_microusd: int, session: Session | None = Non
             f"Choose a spend cap of $0.01 to ${MAX_SPEND_CAP_CENTS // 100:,}, or leave it blank for none."
         )
     _check_provider(spec, errors)
+    _check_machines(session, spec, errors)
     if errors:
         raise ValidationFailed(errors)
+
+
+def _check_machines(session: Session | None, spec: JobSpec, errors: dict[str, str]) -> None:
+    """What only a cluster job has."""
+    if spec.machines == 1:
+        if spec.machine_commands:
+            errors["machine_commands"] = "A command for one machine is for a job on several machines."
+        return
+    provider = spec_provider(spec)
+    most = provider_settings.max_cluster_machines(session, provider.name) if provider is not None else None
+    title = provider.title if provider is not None else "Krater"
+    if most is None:
+        errors["machines"] = f"{title} runs each job on one machine."
+    elif not 2 <= spec.machines <= most:
+        errors["machines"] = f"Choose 1 to {most} machines."
+    elif spec.kind is ComputeJobKind.BOX:
+        errors["machines"] = "A box is one machine."
+    elif spec.num_gpus == 0:
+        errors["num_gpus"] = "The machines of a cluster job have GPUs."
+    wrong = [number for number in spec.machine_commands if not 1 <= number <= spec.machines]
+    if wrong:
+        errors["machine_commands"] = f"The machines are numbered from 1 to {spec.machines}: there is no {wrong[0]}."
+    for number, command in spec.machine_commands.items():
+        if not command.strip():
+            errors["machine_commands"] = f"Enter the command of machine {number}."
+        elif len(command) > 2000:
+            errors["machine_commands"] = "Each command can be up to 2,000 characters; put longer scripts in the image."
+        elif private_keys.errors({"command": command}, message=private_keys.FOUND_IN_JOB):
+            errors["machine_commands"] = private_keys.FOUND_IN_JOB
 
 
 def spec_provider(spec: JobSpec) -> providers.ProviderInfo | None:
@@ -560,14 +598,12 @@ def submit_job(
     imported, copied = _own_image(session, project, spec, report, now=now)
     if get_settings().compute_image_scans and (runs := own or imported or copied) is not None:
         image_scan.try_again(session, runs)
-    job = ComputeJob(
+    shape = dict(
         project_id=project.id,
         submitter_id=actor.user.id,
         kind=spec.kind,
-        name=spec.name.strip(),
         provider=spec.provider or "vast",
         image=spec.image,
-        command=spec.command,
         gpu_names=list(spec.gpu_names),
         min_gpu_ram_gb=spec.min_gpu_ram_gb,
         num_gpus=spec.num_gpus,
@@ -609,7 +645,11 @@ def submit_job(
         queued_at=now,
         wait_started_at=now,
     )
-    session.add(job)
+    if spec.machines > 1:
+        job = _add_cluster(session, shape, spec)
+    else:
+        job = ComputeJob(name=spec.name.strip(), command=spec.command, **shape)
+        session.add(job)
     session.flush()
     session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload={}, at=now))
     for warning in report.warnings:
@@ -625,6 +665,45 @@ def submit_job(
             workspaces.start_new(session, job, name=spec.workspace_name)
     session.flush()
     return job
+
+
+def _add_cluster(session: Session, shape: dict, spec: JobSpec) -> ComputeJob:
+    """A cluster and the row of each of its machines. Returns machine 1's, whose page is the cluster's."""
+    cluster = ComputeCluster(
+        project_id=shape["project_id"],
+        submitter_id=shape["submitter_id"],
+        provider=shape["provider"],
+        name=spec.name.strip(),
+        machines=spec.machines,
+        # For all machines together; one of them alone has none.
+        max_spend_cents=shape.pop("max_spend_cents"),
+        state=ComputeClusterState.QUEUED,
+        state_reason=shape["state_reason"],
+    )
+    session.add(cluster)
+    session.flush()
+    jobs = [
+        ComputeJob(
+            name=f"{spec.name.strip()[:180]} (machine {number})",
+            command=spec.machine_commands.get(number, spec.command),
+            cluster_id=cluster.id,
+            cluster_number=number,
+            **shape,
+        )
+        for number in range(1, spec.machines + 1)
+    ]
+    session.add_all(jobs)
+    session.flush()
+    return jobs[0]
+
+
+def cluster_commands(job: ComputeJob) -> tuple[str | None, dict[int, str]]:
+    """The command of a job's machines, and by number the ones of the machines with another, as they were submitted."""
+    if job.cluster is None:
+        return job.command, {}
+    commands = [row.command for row in job.cluster.members]
+    usual = Counter(commands).most_common(1)[0][0]
+    return usual, {number: command for number, command in enumerate(commands, start=1) if command != usual}
 
 
 def _own_sif(session: Session | None, project: Project | None, spec: JobSpec) -> sif.OwnSif | None:
@@ -683,6 +762,9 @@ def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     """Cancel `job`, by its team or an admin. Its machine, if any, is destroyed on the scheduler's next pass."""
     if not (actor.is_admin or _can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can cancel this job.")
+    if job.cluster_id is not None:
+        _cancel_cluster(session, actor, job=job, now=now)
+        return job
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     job.state = ComputeJobState.CANCELLED
@@ -698,16 +780,32 @@ def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     return job
 
 
+def _cancel_cluster(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+    """Cancel the whole cluster of `job`: one machine alone can't leave it."""
+    from krater.compute import clusters
+
+    cluster = clusters.lock(session, job.cluster_id)
+    if cluster.is_final:
+        raise InvalidState(f"The job is already {cluster.state.value}.")
+    clusters.event(session, job, "cancelled", f"Cancelled by {_who(actor, job)}.", now=now, by=str(actor.user.id))
+    clusters.end(session, cluster, ComputeClusterState.CANCELLED, f"Cancelled by {_who(actor, job)}.", now=now)
+
+
 # -- Boxes ---------------------------------------------------------------------------------------------------
 
 
 def machines_in_use(session: Session, project: Project) -> int:
-    """How many of `project`'s machines count against its "machines at once" limit."""
+    """How many of `project`'s machines count against its "machines at once" limit. A cluster's don't: how many it may
+    have is a setting of its provider (`provider_settings`)."""
     return session.scalar(
         sa.select(sa.func.count())
         .select_from(ComputeInstance)
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeJob.project_id == project.id, ComputeInstance.state.in_(LIMITED_STATES))
+        .where(
+            ComputeJob.project_id == project.id,
+            ComputeJob.cluster_id.is_(None),
+            ComputeInstance.state.in_(LIMITED_STATES),
+        )
     )
 
 
@@ -898,6 +996,9 @@ def change_limits(
         raise NotAllowed("Only the project's team or an admin can change this job.")
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
+    # A cluster has one cap for all its machines, and each of them the same max runtime.
+    cluster = job.cluster
+    capped = cluster if cluster is not None else job
     errors: dict[str, str] = {}
     changed: list[str] = []
     if max_runtime_minutes is not None and max_runtime_minutes != job.max_runtime_minutes:
@@ -907,14 +1008,14 @@ def change_limits(
             errors["max_runtime_minutes"] = too_long
         else:
             changed.append(f"max runtime {job.max_runtime_minutes} → {max_runtime_minutes} minutes")
-    if max_spend_cents is not UNCHANGED and max_spend_cents != job.max_spend_cents:
-        spent = job.spend_cents or 0
+    if max_spend_cents is not UNCHANGED and max_spend_cents != capped.max_spend_cents:
+        spent = sum(one.spend_cents or 0 for one in (cluster.members if cluster is not None else [job]))
         if max_spend_cents is not None and not 1 <= max_spend_cents <= MAX_SPEND_CAP_CENTS:
             errors["max_spend"] = "Give a spend cap of $0.01 to $100,000, or none."
         elif max_spend_cents is not None and max_spend_cents <= spent:
             errors["max_spend"] = f"It has already cost ${spent / 100:,.2f}: give a cap above that, or cancel it."
         else:
-            before = "none" if job.max_spend_cents is None else f"${job.max_spend_cents / 100:,.2f}"
+            before = "none" if capped.max_spend_cents is None else f"${capped.max_spend_cents / 100:,.2f}"
             after = "none" if max_spend_cents is None else f"${max_spend_cents / 100:,.2f}"
             changed.append(f"spend cap {before} → {after}")
     if errors:
@@ -922,12 +1023,13 @@ def change_limits(
     if not changed:
         return []
     if max_runtime_minutes is not None:
-        job.max_runtime_minutes = max_runtime_minutes
+        for one in cluster.members if cluster is not None else [job]:
+            one.max_runtime_minutes = max_runtime_minutes
     if max_spend_cents is not UNCHANGED:
-        job.max_spend_cents = max_spend_cents
+        capped.max_spend_cents = max_spend_cents
     note = ""
     rate = _rate_microusd(job)
-    if rate is not None and max_runtime_minutes is not None:
+    if rate is not None and max_runtime_minutes is not None and cluster is None:
         wanted = math.ceil(rate * max_runtime_minutes / 60 / MICROUSD_PER_CENT)
         free = budget.remaining_cents(session, job.project) - _others_held(session, job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))

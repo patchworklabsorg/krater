@@ -154,6 +154,21 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         f"defaults to {code_mod.DEFAULT_IMAGE}; a requirements.txt is installed first",
     )
     parser.add_argument("--command", dest="job_command", help="what the job runs (not for a box)")
+    parser.add_argument(
+        "--machines",
+        type=int,
+        metavar="N",
+        help="run the command on this many machines at the same time, connected to each other, on a provider that has "
+        "this (default 1)",
+    )
+    parser.add_argument(
+        "--command-for",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("NUMBER", "COMMAND"),
+        help="with --machines: what one of them runs instead of --command, by its number from 1 (repeatable)",
+    )
     parser.add_argument("--box", action="store_true", help="an interactive SSH box instead of a job")
     parser.add_argument("--gpu", action="append", default=[], help="a GPU model you accept (repeatable)")
     parser.add_argument("--min-vram", type=int, help="or: any GPU with at least this many GB")
@@ -360,8 +375,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     show = commands.add_parser("show", help="a job's state, machine and recent events")
     show.add_argument("job", help=job_help)
+    machine_help = "of a job on several machines, the one with this number (default 1)"
     logs = commands.add_parser("logs", help="what a job's command printed (the end of it)")
     logs.add_argument("job", help=job_help)
+    logs.add_argument("--machine", type=int, metavar="N", help=machine_help)
     logs.add_argument("--attempt", type=int, help="an earlier attempt's output (default: the latest)")
     logs.add_argument("--bytes", type=int, default=65536, help="how much of the end to show (at most 1 MB)")
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new output until the job is finished")
@@ -390,6 +407,7 @@ def _parser() -> argparse.ArgumentParser:
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
+    download.add_argument("--machine", type=int, metavar="N", help=machine_help)
     download.add_argument("--to", help=argparse.SUPPRESS)  # the folder, as earlier versions took it
     download.add_argument("--only", choices=("outputs", "checkpoints", "logs"), help="just one kind")
     download.add_argument(
@@ -668,6 +686,20 @@ def _connect(command: list[str]) -> int:
     return 0  # not reached: execvp replaced this process
 
 
+def _of_machine(krater: Krater, job_id: str, number: int | None) -> str:
+    """The id that has the log and files of one machine of a job on several."""
+    if number is None:
+        return job_id
+    members = (krater.get(f"/jobs/{job_id}").get("cluster") or {}).get("members", [])
+    if not members and number == 1:
+        return job_id
+    found = next((row["id"] for row in members if row["number"] == number), None)
+    if found is None:
+        has = f"machines 1 to {len(members)}" if members else "one machine"
+        raise KraterError(f"The job has {has}: there is no machine {number}.", status=2)
+    return found
+
+
 def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str], None]) -> None:
     """`submit` without --target and --max: what an hour costs now, and what the two options mean. Krater's price
     table is GPUs only, so a CPU-only job gets just the explanation."""
@@ -842,6 +874,14 @@ def _queue(
                 f"cancelled before it started. Leave out --provider {body['provider']}.",
                 status=1,
             )
+        if (body.get("machines", 1) != 1 or body.get("machine_commands")) and "machines" not in job:
+            # A Krater from before cluster jobs ignores the fields and runs it on one machine.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --machines yet, so it queued the job for one machine; it was cancelled "
+                "before it started.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -852,7 +892,8 @@ def _queue(
         job = queued[0][0]
 
         def one() -> None:
-            say(f"Queued {job['kind']} {job['id']}: {job['state_reason'] or job['state']}")
+            on = f" on {job['machines']} machines" if job.get("machines", 1) > 1 else ""
+            say(f"Queued {job['kind']} {job['id']}{on}: {job['state_reason'] or job['state']}")
             if job.get("estimate"):
                 say(job["estimate"]["summary"])
             if job.get("smoke_minutes"):
@@ -973,6 +1014,10 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
+    if (getattr(args, "machines", None) or 1) != 1:
+        body["machines"] = args.machines
+    if getattr(args, "command_for", None):
+        body["machine_commands"] = {number.strip(): command for number, command in args.command_for}
     return body
 
 
@@ -1160,6 +1205,8 @@ def _run_here(
             f"{checkpoints} has files from an earlier run, which a first attempt on Krater wouldn't have. "
             "--resumed tries the resume path with them; delete them for a fresh start."
         )
+    if "machines" in body:
+        say(f"Running it here as one machine, not {body['machines']}: the variables that connect machines aren't set.")
     if args.gpus and not args.local_gpu and not args.cpu_only:
         say("Running without a GPU (--local-gpu gives it this computer's NVIDIA GPUs).")
     run_spec = local.LocalRun(
@@ -1447,6 +1494,12 @@ def run(
                         f"  ssh: krater ssh {resolve.short(job['id'])}  "
                         f"(ssh -p {machine['ssh_port']} root@{machine['ssh_host']})"
                     )
+            for row in (job.get("cluster") or {}).get("members", []):
+                here = " (above)" if row["id"] == job["id"] else ""
+                ended = f", exit code {row['exit_code']}" if row["exit_code"] is not None else ""
+                say(f"  machine {row['number']}{here}: {row['state']}{ended}")
+            if job.get("cluster"):
+                say(f"  one machine's output: krater logs {resolve.short(job['id'])} --machine 2")
             box = job.get("box")
             if box:
                 lines = _box_lines(
@@ -1459,7 +1512,7 @@ def run(
 
         out(job, render)
     elif args.command == "logs":
-        job_id = resolve.resolve_job(krater, args.job)
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
         if args.follow:
             if args.attempt is not None or args.json:
                 say("--follow shows the latest attempt as text; leave out --attempt and --json.")
@@ -1508,7 +1561,8 @@ def run(
         out(job, lambda: None)
         return follow.exit_code_for(job)
     elif args.command == "download":
-        return _download(krater, http, resolve.resolve_job(krater, args.job), args, say)
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
+        return _download(krater, http, job_id, args, say)
     elif args.command == "compare":
         refs = list(args.jobs)
         if args.sweep:

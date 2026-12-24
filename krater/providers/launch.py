@@ -55,6 +55,8 @@ class Launch:
     #: The GPUs the job asked for. A provider that rents whole machines of the offer's size ignores it; one that
     #: shares a machine between jobs (partner compute) gives the job this many.
     num_gpus: int = 1
+    #: The job is a cluster's: it gets the whole machine, and nothing else runs there.
+    whole_machine: bool = False
     #: The job's project, by id, for a provider whose machines keep a folder per project (partner compute).
     project_id: str | None = None
     #: How the machine signs in to pull `image`, when it is Patchwork's private copy. `None`: without a login.

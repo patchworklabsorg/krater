@@ -47,6 +47,9 @@ TRANSFER_CAP_MAX = 1_000_000
 #: The highest limit on one project's jobs at once on a provider.
 MAX_CONCURRENT = 1000
 
+#: The most machines of one cluster job anywhere (`clusterMost` in runner/cluster.go).
+CLUSTER_MOST = 64
+
 #: The highest fixed price of a machine, micro-dollars per hour ($100), and the longest max runtime (a year).
 MACHINE_HOUR_MAX = 100_000_000
 RUNTIME_MAX_MINUTES = 365 * 24 * 60
@@ -65,6 +68,10 @@ class ProviderSettings:
     max_concurrent_per_project: int | None = None
     machine_hour_microusd: int | None = None
     max_runtime_minutes: int | None = None
+    max_cluster_machines: int | None = None
+    cluster_holds_machines: bool = True
+    cluster_stops_to_replace: bool = True
+    cluster_stops_to_start: bool = False
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -93,6 +100,10 @@ def get(session: Session, provider: str) -> ProviderSettings:
         max_concurrent_per_project=row.max_concurrent_per_project,
         machine_hour_microusd=row.machine_hour_microusd,
         max_runtime_minutes=row.max_runtime_minutes,
+        max_cluster_machines=row.max_cluster_machines,
+        cluster_holds_machines=row.cluster_holds_machines,
+        cluster_stops_to_replace=row.cluster_stops_to_replace,
+        cluster_stops_to_start=row.cluster_stops_to_start,
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -127,6 +138,14 @@ def max_runtime(session: Session | None, provider: str) -> int:
         return own
     info = providers.info(provider)
     return info.max_runtime_minutes if info is not None else providers.DEFAULT_MAX_RUNTIME_MINUTES
+
+
+def max_cluster_machines(session: Session | None, provider: str) -> int | None:
+    """The most machines one job on `provider` may have at once, or `None` when it runs no cluster jobs."""
+    info = providers.info(provider)
+    if info is None or not info.clusters or session is None:
+        return None
+    return get(session, provider).max_cluster_machines
 
 
 def runtime_text(minutes: int) -> str:
@@ -193,10 +212,15 @@ def update(
     max_concurrent_per_project=UNCHANGED,
     machine_hour_microusd=UNCHANGED,
     max_runtime_minutes=UNCHANGED,
+    max_cluster_machines=UNCHANGED,
+    cluster_holds_machines=UNCHANGED,
+    cluster_stops_to_replace=UNCHANGED,
+    cluster_stops_to_start=UNCHANGED,
 ) -> None:
     """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
-    project's jobs at once (`None`: none), its fixed price and its longest max runtime (`None`: the defaults). New
-    rentals use them; machines already rented keep the price and the multiplier they were rented at."""
+    project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
+    machines of one job (`None`: no cluster jobs) and what Krater may do for a cluster (docs/compute/clusters.md "The
+    queue"). New rentals use them; machines already rented keep the price and the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
     if not (MULTIPLIER_MIN_BP <= price_multiplier_bp <= MULTIPLIER_MAX_BP):
@@ -218,6 +242,11 @@ def update(
     runtime_set = max_runtime_minutes is not UNCHANGED and max_runtime_minutes is not None
     if runtime_set and not 1 <= max_runtime_minutes <= RUNTIME_MAX_MINUTES:
         errors["max_runtime"] = "Enter a longest runtime of up to 365 days, or leave it blank."
+    clusters_set = max_cluster_machines is not UNCHANGED and max_cluster_machines is not None
+    if clusters_set and not info.clusters:
+        errors["max_cluster_machines"] = f"{info.title} runs each job on one machine."
+    elif clusters_set and not 2 <= max_cluster_machines <= CLUSTER_MOST:
+        errors["max_cluster_machines"] = f"Enter a whole number from 2 to {CLUSTER_MOST}, or leave it blank for none."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
@@ -226,7 +255,15 @@ def update(
     if max_concurrent_per_project is not UNCHANGED:
         before["max_concurrent_per_project"] = row.max_concurrent_per_project
         after["max_concurrent_per_project"] = max_concurrent_per_project
-    for name, value in (("machine_hour_microusd", machine_hour_microusd), ("max_runtime_minutes", max_runtime_minutes)):
+    own = {
+        "machine_hour_microusd": machine_hour_microusd,
+        "max_runtime_minutes": max_runtime_minutes,
+        "max_cluster_machines": max_cluster_machines,
+        "cluster_holds_machines": cluster_holds_machines,
+        "cluster_stops_to_replace": cluster_stops_to_replace,
+        "cluster_stops_to_start": cluster_stops_to_start,
+    }
+    for name, value in own.items():
         if value is not UNCHANGED:
             before[name], after[name] = getattr(row, name), value
     if before == after:
@@ -235,10 +272,9 @@ def update(
     row.transfer_cap_microusd_per_gb = transfer_cap_microusd_per_gb
     if max_concurrent_per_project is not UNCHANGED:
         row.max_concurrent_per_project = max_concurrent_per_project
-    if machine_hour_microusd is not UNCHANGED:
-        row.machine_hour_microusd = machine_hour_microusd
-    if max_runtime_minutes is not UNCHANGED:
-        row.max_runtime_minutes = max_runtime_minutes
+    for name, value in own.items():
+        if value is not UNCHANGED:
+            setattr(row, name, value)
     row.updated_by_id = actor.user.id
     audit.record(
         session, actor, AUDIT_UPDATE, payload={"provider": provider, "before": before, "after": after}, reason=reason
@@ -428,6 +464,7 @@ __all__ = [
     "update",
     "machine_price",
     "machine_rate",
+    "max_cluster_machines",
     "max_runtime",
     "runtime_text",
     "usable",

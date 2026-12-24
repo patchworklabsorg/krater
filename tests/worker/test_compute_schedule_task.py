@@ -10,7 +10,7 @@ from krater.config import get_settings
 from krater.registry import scheduler_registry
 from krater.slack import SlackError
 from krater.storage import get_job_image_store
-from krater.worker.app import COMPUTE_SCHEDULER_LOCK, app, compute_schedule
+from krater.worker.app import COMPUTE_SCHEDULER_LOCK, app, compute_schedule, compute_schedule_clusters
 
 
 def test_compute_schedule_runs_every_minute_under_a_lock() -> None:
@@ -246,3 +246,23 @@ def test_compute_metrics_cleanup_is_daily_and_keeps_the_retention_setting(monkey
         mock_metrics.delete_old.return_value = 0
         compute_metrics_cleanup.func(timestamp=1_791_700_000)
         assert mock_metrics.delete_old.call_args.kwargs["days"] == 9
+
+
+def test_between_the_passes_only_clusters_that_wait_are_looked_at(monkeypatch) -> None:
+    assert app.periodic_registry.periodic_tasks[("compute_schedule_clusters", "")].cron == "* * * * * 20,40"
+    assert compute_schedule_clusters.lock == COMPUTE_SCHEDULER_LOCK
+    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
+    with (
+        patch("krater.providers.get_provider"),
+        patch("krater.worker.app.compute_scheduler") as mock_scheduler,
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app.slack_notify"),
+        patch("krater.worker.app.clusters.in_motion", return_value=False) as in_motion,
+    ):
+        mock_scheduler.run_pass.return_value = PassResult()
+        compute_schedule_clusters.func(timestamp=1_791_700_000)
+        mock_scheduler.run_pass.assert_not_called()
+
+        in_motion.return_value = True
+        compute_schedule_clusters.func(timestamp=1_791_700_000)
+        assert mock_scheduler.run_pass.call_args.kwargs["only_clusters"] is True

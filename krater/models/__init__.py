@@ -5,6 +5,7 @@ from krater.models.approval_policy import ApprovalPolicy
 from krater.models.audit_event import AuditEvent
 from krater.models.box_admin import BoxAdmin
 from krater.models.budget_entry import BudgetEntry
+from krater.models.compute_cluster import ComputeCluster, ComputeClusterLink
 from krater.models.compute_job import ComputeEvent, ComputeInstance, ComputeJob, SpendReconciliation
 from krater.models.compute_market import ComputeWaitSample, GpuOfferObservation, ImageSize
 from krater.models.compute_metric import ComputeMetric
@@ -16,6 +17,7 @@ from krater.models.draft_reminder import DraftReminder
 from krater.models.enums import (
     ApprovalStage,
     BudgetEntryKind,
+    ComputeClusterState,
     ComputeEscalation,
     ComputeInstanceState,
     ComputeJobKind,
@@ -75,6 +77,9 @@ __all__ = [
     "AuditEvent",
     "BudgetEntry",
     "BudgetEntryKind",
+    "ComputeCluster",
+    "ComputeClusterLink",
+    "ComputeClusterState",
     "ComputeEscalation",
     "ComputeOutbid",
     "ComputeEvent",

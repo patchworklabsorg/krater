@@ -658,6 +658,7 @@ page instead.
 | `KRATER_INPUT_DIR` | The project inputs the job asked for, copied in before the command |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | For logs |
 | `KRATER_SMOKE` | `1` in a smoke test (`krater submit --smoke`): the command is stopped after its minutes, so take few steps |
+| `KRATER_MACHINE`, `KRATER_NODE_COUNT`, `KRATER_MASTER_ADDR` and others | Only on several machines: [clusters.md](clusters.md#what-a-member-sees) |
 | the project's secrets | Such as `HF_TOKEN`, set on the project's Compute page |
 
 The runner also sets `PYTHONUNBUFFERED=1` unless the image's environment or a project secret sets it, so a
@@ -699,8 +700,9 @@ project's files for up to 10 minutes (`krater/compute/stored_usage.py`): uploads
 reservations, so a project can't go over, and files deleted elsewhere stay counted until the next listing. Checked against SeaweedFS 4.47 on
 2026-10-11: a body of the signed size gets 200, a bigger or smaller one 403, for single PUTs and parts alike.
 Unfinished multipart uploads are aborted hourly once their job has ended (SeaweedFS lists no start time, so age
-alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, never
-checkpoints, outputs, logs or the project's inputs. The organization's Vast key never reaches a machine.
+alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, and a
+cluster's machine its own `step-<number>/` checkpoints ([clusters.md](clusters.md)); never other checkpoints, outputs,
+logs or the project's inputs. The organization's Vast key never reaches a machine.
 
 ## Tests
 

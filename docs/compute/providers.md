@@ -245,6 +245,9 @@ It added these to the seam:
   and queues the job again.
 - `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
+- `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a
+  whole job could have, with what runs on them, and `create_group` rents several at once or none
+  ([clusters.md](clusters.md)).
 - The bid margin applies only to a provider with `bids`. Before, an interruptible rental from a provider that sets its
   own price was counted at that price plus the margin.
 

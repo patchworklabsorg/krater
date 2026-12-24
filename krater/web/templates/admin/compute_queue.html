@@ -9,8 +9,9 @@
     <h1>Queue and priorities</h1>
     <p class="page-subtitle">
       Queued jobs in the order Krater starts them: the highest priority first, then the longest wait. A job that can't
-      start yet (no budget left, no machine that fits) doesn't hold up the ones behind it. A priority never stops a
-      running job. A job follows its project's priority unless you give it one of its own here.
+      start yet (no budget left, no machine that fits) doesn't hold up the ones behind it, except that Krater can keep
+      machines free for a job on several machines. A priority never stops a running job by itself: the
+      <a href="/admin/compute">provider's settings</a> say when Krater may stop one for a job on several machines. A job follows its project's priority unless you give it one of its own here.
     </p>
   </div>
 </div>
@@ -32,12 +33,15 @@
       <tbody>
         {% for line in lines %}
           {% set job = line.job %}
+          {% set whole = job.whole %}
           <tr>
             <td class="num">{{ loop.index }}</td>
             <td class="cell-title">
-              <a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a>
+              <a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ whole.name }}</a>
               <span class="cell-sub"><a href="/admin/compute/projects/{{ job.project_id }}#priority">{{ job.project.title or "Untitled proposal" }}</a></span>
+              {% if job.machines > 1 %}<span class="cell-sub">{% if whole.state.value == "replacing" %}Runs on {{ job.machines }} machines and lost at least one{% else %}Needs {{ job.machines }} machines at once{% endif %}</span>{% endif %}
               {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
+              {% if whole.held_machines %}<span class="cell-sub">{{ whole.held_machines }} machine{{ "" if whole.held_machines == 1 else "s" }} set aside for it{% if whole.starts_by %}, the last one free at {{ whole.starts_by | when }} at the latest{% endif %}</span>{% endif %}
             </td>
             <td>{{ job.queued_at | when }}</td>
             <td>{{ priorities[line.priority] }}<span class="cell-sub">{{ "its own" if job.queue_priority is not none else "from its project" }}</span></td>

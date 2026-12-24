@@ -190,7 +190,9 @@ needs a reason and writes an `AuditEvent`.
 
 A job that can't start (no budget, no machine that fits) doesn't hold up the ones behind it, whatever their priority,
 and a priority never stops a running job. So a job that needs a whole machine can wait behind smaller ones that keep
-taking single GPUs.
+taking single GPUs. A cluster job is the exception: Krater can keep machines free for it, and stop smaller jobs for it if
+an admin allows that ([clusters.md](clusters.md#the-queue)). While a cluster waits for machines, a pass for clusters
+alone also runs between the full ones, at 20 and 40 seconds past the minute.
 
 ### Per-provider settings
 
@@ -216,6 +218,9 @@ needs a reason and writes an `AuditEvent`.
   running one keeps its own.
 - **The longest max runtime** a job may ask for (`max_runtime_minutes`): 30 days on partner compute, 7 days elsewhere
   by default, up to 365. Jobs already queued or running keep theirs.
+
+- **Cluster jobs** (`max_cluster_machines`, null: none, and three switches), on a provider that can run them
+  ([clusters.md](clusters.md#the-queue)).
 
 The organization's daily and monthly spending caps and the credit reserve count the provider's own prices, since they
 protect real money: spend snapshots keep `list_spend_cents` where it differs from the budget estimate, and
