@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -54,7 +55,10 @@ logger = logging.getLogger(__name__)
 
 #: How often the agent polls.
 POLL_SECONDS = 30
-#: How often it polls while a cluster gets its machines, or another one for a machine it lost: all of them wait.
+#: How often it polls with a free GPU, when it may have work: a job that got this machine starts at its next poll.
+FREE_SECONDS = 10
+#: How often it polls while a cluster gets its machines, or another one for a machine it lost: all of them wait. Also
+#: while a job of the machine's ends: its GPUs are free once a poll leaves the job out.
 HURRY_SECONDS = 5
 #: How long after its last report a job that the agent leaves out of its polls counts as lost, at the earliest.
 LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
@@ -247,9 +251,11 @@ def poll(
     store: ObjectStore,
     now: datetime,
     runner_sha256: str | None = None,
+    freed: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Record what the agent says and answer with the machine's work. `store` holds the jobs' SIF files, and
-    `runner_sha256` is the checksum of the runner Krater serves now (`None`: keep the assignment's). Raises
+    `runner_sha256` is the checksum of the runner Krater serves now (`None`: keep the assignment's). `freed` is called
+    when a job ended here or its GPUs became free while others wait, so that the scheduler can look at once. Raises
     `NotAllowed` for a token that isn't this machine's, `ValidationFailed` for a body Krater can't read."""
     site, report, own = _sign_in(session, sites, token, body)
     # Before any lock: a busy source may be slow.
@@ -285,6 +291,7 @@ def poll(
     # An ended job's GPUs are free once the agent stops reporting it, and held again if it reports the job after all
     # (one it had lost track of): its processes still run on them.
     stopping: set[int] = set()
+    ended = False
     for row in session.scalars(
         sa.select(PartnerAssignment).where(
             PartnerAssignment.machine_id == machine.id,
@@ -293,6 +300,7 @@ def poll(
         )
     ):
         row.released_at = None if row.id in reported else now
+        ended = ended or row.id not in reported
         if row.id in reported:
             stopping.update(row.gpu_indexes)
     started = _started(session, live)
@@ -305,6 +313,7 @@ def poll(
         # An ending is final: a job told to stop still reports `running` until its process is down.
         if row.agent_phase not in ENDING_PHASES:
             row.agent_phase = item.phase
+            ended = ended or item.phase in ENDING_PHASES
         row.agent_detail, row.agent_seen_at = item.detail, now
         # The agent has the job: Krater no longer keeps its runner's token.
         row.launch_env = None
@@ -346,15 +355,28 @@ def poll(
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
     ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
+    leaving = bool(stop) or bool(stopping)
+    used = {index for row in live.values() for index in row.gpu_indexes}
+    free = takes_jobs and closes is not None and len(used) < machine.num_gpus
     session.commit()
+    if ended and freed is not None and _partner_job_waits(session):
+        freed()
+    hurry = leaving or clusters.waits_for_machines(session)
     return {
-        "poll_seconds": HURRY_SECONDS if clusters.waits_for_machines(session) else POLL_SECONDS,
+        "poll_seconds": HURRY_SECONDS if hurry else FREE_SECONDS if free else POLL_SECONDS,
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
         "prefetch": ahead,
         "forget_clusters": sorted(str(each) for each in over),
     }
+
+
+def _partner_job_waits(session: Session) -> bool:
+    waiting = sa.select(ComputeJob.id).where(
+        ComputeJob.provider == "partner", ComputeJob.state == ComputeJobState.QUEUED
+    )
+    return session.scalar(waiting.limit(1)) is not None
 
 
 def _lost(row: PartnerAssignment, previous_poll: datetime, now: datetime) -> bool:

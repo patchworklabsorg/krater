@@ -52,7 +52,8 @@ offers it first; target and max stay for members who want a move after an outbid
 a limit the portal and the API send `on_outbid = move`. See
 [scheduler.md](scheduler.md#limit-orders) and [cli.md](cli.md#prices).
 
-**Scheduler** (`krater/compute/scheduler.py`, every minute under a lock). Waits for an offer at or under a job's target,
+**Scheduler** (`krater/compute/scheduler.py`, every minute under a lock, and at once when a job for partner compute
+is queued or one ends while others wait). Waits for an offer at or under a job's target,
 bids min_bid plus the margin, holds budget under the project's row lock, survives a create whose response is lost (row
 and label committed first), destroys Krater-labelled machines it doesn't know, handles pauses (grace, raise the bid,
 move), runtime limits and finished projects, and confirms every destroy. Searches back off while they find nothing,

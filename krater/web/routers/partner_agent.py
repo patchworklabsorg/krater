@@ -22,6 +22,7 @@ from krater.partner.agent import poll as agent_poll
 from krater.partner.sites import SitesError, current
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import get_job_image_store
+from krater.worker.app import kick_compute
 
 router = APIRouter(prefix="/partner/v1", include_in_schema=False)
 
@@ -59,6 +60,7 @@ def poll(
             store=get_job_image_store(),
             now=datetime.now(UTC),
             runner_sha256=runner_sha256(settings.compute_runner_binary_path),
+            freed=kick_compute,
         )
     except NotAllowed as exc:
         return JSONResponse({"error": exc.message}, status_code=403)

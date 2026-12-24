@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
@@ -125,6 +125,7 @@ def poll(
     jobs: list[dict] | None = None,
     token: str = TOKEN,
     runner_sha256: str | None = None,
+    freed: Callable[[], None] | None = None,
     **more,
 ) -> dict:
     """One poll from the agent on `machine` of the site with this `token`, signed in with the machine's own. `more` goes
@@ -133,7 +134,14 @@ def poll(
     if sites.for_token(token) is not None:
         give_token(db_session, sites, body, now, token)
     return agent.poll(
-        db_session, sites, own_token(machine, token), body, store=STORE, now=now, runner_sha256=runner_sha256
+        db_session,
+        sites,
+        own_token(machine, token),
+        body,
+        store=STORE,
+        now=now,
+        runner_sha256=runner_sha256,
+        freed=freed,
     )
 
 
