@@ -365,7 +365,8 @@ def fetch_failed(
     session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime
 ) -> dict[str, Any]:
     """The machine couldn't get the round's step from the one that has the copy. All of them start again, after a few
-    times without that copy."""
+    times without that copy. When its own disk has no room for it (`full`), another machine takes its place instead: the
+    copy is good, and without it all would go on from an older step."""
     job = instance.job
     if job.cluster_id is None:
         raise InvalidState("This job runs on one machine.")
@@ -375,7 +376,9 @@ def fetch_failed(
         return _over(cluster)
     number = job.cluster_number
     said = {"machine": number, "step": payload.get("step"), "from": payload.get("from")}
-    if payload.get("round") == cluster.round and said in cluster.fetch:
+    if payload.get("round") == cluster.round and said in cluster.fetch and payload.get("full") is True:
+        lose(session, cluster, instance, "its disk can't take its checkpoint", now=now)
+    elif payload.get("round") == cluster.round and said in cluster.fetch:
         cluster.failed_copies = [*cluster.failed_copies, [number, said["from"]]][-200:]
         words = f"Machine {number} couldn't get its checkpoint of step {said['step']} from machine {said['from']}."
         event(session, job, "cluster_copy_failed", words, now=now, instance=instance)

@@ -263,6 +263,7 @@ type UploadAsk struct {
 type BatchUpload struct {
 	Upload
 	Error string `json:"error"`
+	Full  bool   `json:"full"` // the project's storage is full
 }
 
 // BeginUploads asks where to upload up to 500 files, with one quota check for all of them.

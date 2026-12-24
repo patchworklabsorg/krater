@@ -600,6 +600,10 @@ def reserve_upload(
     return _upload_urls(store, key, name, size)
 
 
+class StorageFull(ValidationFailed):
+    """The project's storage quota has no room for the file."""
+
+
 class _QuotaUsage:
     """What a project stores, counting each key at the larger of its stored and reserved size, under the project's
     row lock. `reserve` checks one more upload against the quota and counts it, so a batch checks file N with files
@@ -658,7 +662,7 @@ class _QuotaUsage:
         used = self.total - current
         if used + size > quota_bytes:
             images = f", {self.built} of them the project's own SIFs" if self.built else ""
-            raise ValidationFailed(
+            raise StorageFull(
                 {
                     "size": f"The project's storage quota of {quota_bytes // 1024**3} GB is full "
                     f"({used} bytes used{images})."
@@ -731,7 +735,8 @@ def begin_uploads(
     to save a Python virtual environment before its box stopped (staging, 2026-11-12: 2,357 files, over 10 minutes).
 
     A file that can't be uploaded (a bad name, a repeated name, the quota) gets `{"name", "error"}` in its place,
-    and the others still get URLs. Commits before it asks storage for anything, as `reserve_upload` does."""
+    and the others still get URLs. With the quota it has `"full": true` too: then a cluster's machine makes room
+    (docs/compute/clusters.md "Checkpoints"). Commits before it asks storage for anything, as `reserve_upload` does."""
     _writable(instance, area)
     _prefix(instance, area)
     if not isinstance(files, list) or not 0 < len(files) <= MAX_BATCH_UPLOADS:
@@ -758,7 +763,8 @@ def begin_uploads(
             usage.reserve(key, size, quota_bytes=quota_bytes)
             uploads.append({"name": name, "key": key, "size": size})
         except ValidationFailed as exc:
-            uploads.append({"name": name, "error": "; ".join(exc.errors.values())})
+            full = {"full": True} if isinstance(exc, StorageFull) else {}
+            uploads.append({"name": name, "error": "; ".join(exc.errors.values()), **full})
     session.commit()
     return [_upload_urls(store, up["key"], up["name"], up["size"]) if "key" in up else up for up in uploads]
 

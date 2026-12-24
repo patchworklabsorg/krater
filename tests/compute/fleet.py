@@ -66,7 +66,7 @@ class Runner:
 
     def _copy(self, said: dict) -> None:
         order, kept = said.get("copy"), said.get("keep") or []
-        if len(kept) == 2:
+        if len(kept) >= 2:
             for steps in self._copies().values():
                 for step in [step for step in steps if step < min(kept)]:
                     del steps[step]
@@ -87,6 +87,10 @@ class Runner:
             if each["machine"] != self.number:
                 continue
             step, source = each["step"], each["from"]
+            if self.machine.name in self.fleet.full and source != self.number:
+                said = {"round": self.round, "step": step, "from": source, "full": True}
+                clusters.fetch_failed(self.fleet.session, self._instance(), said, now=self.fleet.now)
+                return False
             if source == 0:
                 self.steps[step] = stored[step]
             elif source == self.number:
@@ -208,6 +212,7 @@ class Fleet:
         self.copying = False  # the runners copy checkpoints
         self.stored: dict[int, dict[int, int]] = {}  # in Krater's storage: number -> step -> the round of the save
         self.broken: set[int] = set()  # nobody gets a copy from these numbers' machines
+        self.full: set[str] = set()  # the machines whose disk takes no checkpoint
         for machine in self.machines.values():
             self._poll(machine)
 

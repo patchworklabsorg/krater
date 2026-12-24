@@ -52,9 +52,9 @@ type Syncer struct {
 	// Later: Restore only learns which step folders are stored. One of the cluster's machines may have a newer step, and
 	// what this machine needs it gets when all of them know that (RestoreSteps).
 	Later bool
-	// MayGo is a cluster's word on which stored steps may go: those before the one that it returns. `refused`: storage
-	// took no more. Nil: what is stored here decides alone.
-	MayGo func(refused bool) int64
+	// MayGo is a cluster's word on which stored steps may go: those before the one that it returns. `full`: the
+	// project's storage is. Nil: what is stored here decides alone.
+	MayGo func(full bool) int64
 	// The steps whose DONE is in storage.
 	whole   map[int64]bool
 	wholeMu sync.Mutex
@@ -269,8 +269,8 @@ var transferWorkers = 16
 // one per file was too slow; URLs last an hour, so a batch's are used well before they expire.
 var uploadBatch = 250
 
-// errStorageRefused: Krater gave no upload for a file, as when the project's storage is full. The words are Krater's.
-var errStorageRefused = errors.New("")
+// errStorageFull: Krater gave no upload for a file because the project's storage is full. The words are Krater's.
+var errStorageFull = errors.New("")
 
 type pendingUpload struct {
 	name  string // stored name
@@ -325,8 +325,10 @@ func (s *Syncer) uploadAll(ctx context.Context, files []pendingUpload, finished 
 		parallel(len(chunk), func(i int) {
 			up, f := ups[i], chunk[i]
 			switch {
+			case up.Error != "" && up.Full:
+				report(start+i, fmt.Errorf("%w%s", errStorageFull, up.Error))
 			case up.Error != "":
-				report(start+i, fmt.Errorf("%w%s", errStorageRefused, up.Error))
+				report(start+i, errors.New(up.Error))
 			case up.Name != f.name:
 				report(start+i, fmt.Errorf("krater answered for %q", up.Name))
 			default:
@@ -529,7 +531,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 		s.dones.Unlock()
 	}
 	names = names[:len(errs)]
-	refused := slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, errStorageRefused) })
+	full := slices.ContainsFunc(errs, func(err error) bool { return errors.Is(err, errStorageFull) })
 	pushed, failed := 0, 0
 	for i, name := range names {
 		if err := errs[i]; vanished(err) {
@@ -560,7 +562,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	// Also when something didn't go up: these make room for it.
 	if s.Steps && walkErr == nil && ctx.Err() == nil {
-		if given := s.stepsGiven(here, refused); len(given) > 0 {
+		if given := s.stepsGiven(here, full); len(given) > 0 {
 			if err := s.deleteStored(ctx, given); err == nil {
 				for _, name := range given {
 					delete(s.uploaded, name)
@@ -589,14 +591,16 @@ func goesLast(name string) bool {
 // errChanged: a step isn't in storage as it is here now. The next push sends the rest.
 var errChanged = errors.New("it changed while it was uploaded")
 
-// reopen is for stored steps with a file that was written again. Their DONE goes from storage before the first new file
-// comes, else new and old files would pass for one step. It returns the names that can go up now, and the DONEs that must
+// reopen is for stored steps that were written again: a stored file of theirs changed, or a file came with a new DONE.
+// Their DONE goes from storage before the first new file comes, else new and old files would pass for one step. A file
+// that is only added to a finished step harms nothing. It returns the names that can go up now, and the DONEs that must
 // go up again.
 func (s *Syncer) reopen(ctx context.Context, names []string) (can, again []string, err error) {
 	for _, name := range names {
 		_, file, ok := stepOf(name)
 		done := strings.TrimSuffix(name, file) + stepDone
-		if _, known := s.uploaded[name]; !ok || !known || file == stepDone || slices.Contains(again, done) {
+		_, known := s.uploaded[name]
+		if !ok || file == stepDone || (!known && !slices.Contains(names, done)) || slices.Contains(again, done) {
 			continue
 		}
 		if _, known := s.uploaded[done]; known {
@@ -661,7 +665,7 @@ func (s *Syncer) allStored(ctx context.Context, folder string, stored map[string
 // stepsGiven are the stored files of the steps whose folder isn't here, before the newest step that is here and stored
 // as it is. `here` has the steps with a folder, and says for each if all of it is stored. Of a cluster's steps only those
 // go that no machine can need any more: this one doesn't know what the others have.
-func (s *Syncer) stepsGiven(here map[int64]bool, refused bool) []string {
+func (s *Syncer) stepsGiven(here map[int64]bool, full bool) []string {
 	newest := int64(-1)
 	for n, stored := range here {
 		if stored {
@@ -669,7 +673,7 @@ func (s *Syncer) stepsGiven(here map[int64]bool, refused bool) []string {
 		}
 	}
 	if s.MayGo != nil {
-		newest = min(newest, s.MayGo(refused))
+		newest = min(newest, s.MayGo(full))
 	}
 	var given []string
 	for name := range s.uploaded {

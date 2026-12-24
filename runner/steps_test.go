@@ -154,7 +154,62 @@ func TestAStoredStepThatIsWrittenAgainIsntWholeUntilAllOfItIsStored(t *testing.T
 	}
 	refuseUpload(f, "")
 	pushed(t, s) // though its DONE is the one from before
+
+	put(t, s.Dir, "step-8/note", "added") // changes nothing of what is there
+	refuseUpload(f, "step-8/note")
+	if _, err := s.Push(context.Background()); err == nil || f.object("checkpoints/step-8/DONE") == nil {
+		t.Errorf("a file beside a whole step was refused: %v", err)
+	}
+	must(t, os.Remove(filepath.Join(s.Dir, "step-8", "note")))
 	wantStored(t, f, "step-8/model", "step-8/more", "step-8/DONE")
+	// Written again in other files.
+	dropStep(t, s.Dir, 8)
+	put(t, s.Dir, "step-8/part-1", "new")
+	put(t, s.Dir, "step-8/part-2", "new")
+	put(t, s.Dir, "step-8/DONE", "again")
+	refuseUpload(f, "step-8/part-2")
+	if _, err := s.Push(context.Background()); err == nil || f.object("checkpoints/step-8/DONE") != nil {
+		t.Errorf("files of two saves stand under the old DONE: %v", err)
+	}
+	refuseUpload(f, "")
+	pushed(t, s)
+	wantStored(t, f, "step-8/part-1", "step-8/part-2", "step-8/DONE")
+}
+
+// When only machine 1 saves, the machines never have a step in common, and there is none to keep for the others.
+func TestAFullStoreOfOneMachineThatSavesAloneMakesRoom(t *testing.T) {
+	f := newFakeKrater(t)
+	s := stepSyncer(f, t.TempDir())
+	team := &clusterTeam{round: 1, checkpoints: s}
+	s.MayGo = team.mayGo
+	writeSteps(t, s.Dir, 1, 2)
+	pushed(t, s)
+	dropStep(t, s.Dir, 1)
+	writeSteps(t, s.Dir, 3)
+	refuseUpload(f, "step-3/model")
+	_, _ = s.Push(context.Background())
+	wantStored(t, f, "step-1/model", "step-1/DONE", "step-2/model", "step-2/DONE") // Krater hasn't said that there is none
+	team.heard(&Reply{Cluster: &ClusterReply{Round: 1, State: "going", Keep: []int64{}}})
+	_, _ = s.Push(context.Background())
+	wantStored(t, f, "step-2/model", "step-2/DONE")
+}
+
+// A name that Krater never takes comes back with each push, and has nothing to do with room.
+func TestABadNameMakesNoRoom(t *testing.T) {
+	f := newFakeKrater(t)
+	s := stepSyncer(f, t.TempDir())
+	one, two := int64(1), int64(2)
+	team := &clusterTeam{stored: &one, safe: &two, closed: true}
+	s.MayGo = team.mayGo
+	writeSteps(t, s.Dir, 1)
+	pushed(t, s)
+	dropStep(t, s.Dir, 1)
+	writeSteps(t, s.Dir, 2)
+	put(t, s.Dir, "best (1).pt", "x")
+	if _, err := s.Push(context.Background()); err == nil {
+		t.Error("the refused upload isn't reported")
+	}
+	wantStored(t, f, "step-1/model", "step-1/DONE", "step-2/model", "step-2/DONE")
 }
 
 // A fetch that broke, or `rm -r step-8` halfway, leaves files without a DONE.
@@ -201,17 +256,17 @@ func TestAGivenUpStepLeavesNoFilesForTheNextRun(t *testing.T) {
 	}
 }
 
-// Without a step to go on from, a job may have a way of its own to mark what is whole: only what has a DONE goes.
-func TestAJobWithoutDoneKeepsItsFiles(t *testing.T) {
+// Without a step to go on from, a job may have a way of its own to mark what is whole: only the DONEs go.
+func TestAJobWithoutACommonStepKeepsItsFiles(t *testing.T) {
 	quickRounds(t)
 	c := newFakeCluster(1)
-	one := c.start(t, 1, `ls $DIR > $DIR/../outputs/seen`, func(m *memberRun) {
+	one := c.start(t, 1, `cd $DIR; ls -d */* > ../outputs/seen`, func(m *memberRun) {
 		put(t, m.cfg.CheckpointDir, "step-1/model", "x")
 		put(t, m.cfg.CheckpointDir, "step-2/model", "x")
 		put(t, m.cfg.CheckpointDir, "step-2/DONE", "")
 	})
 	one.wait(t)
-	if got := string(one.f.object("outputs/seen")); got != "step-1\n" {
+	if got := string(one.f.object("outputs/seen")); got != "step-1/model\nstep-2/model\n" {
 		t.Errorf("the command saw %q", got)
 	}
 }
@@ -431,8 +486,8 @@ func TestAMachineWithAFullDiskGivesTheJobBack(t *testing.T) {
 			t.Errorf("from %d: it ended with %v, and told Krater %v", from, two.err, two.f.exitCodes)
 		}
 		c.mu.Lock()
-		if len(c.failed) != 0 {
-			t.Errorf("from %d: the copy is blamed: %v", from, c.failed)
+		if len(c.failed) != 1 || c.failed[0]["full"] != true {
+			t.Errorf("from %d: Krater heard %v", from, c.failed)
 		}
 		c.mu.Unlock()
 		one.stop <- StopRequest{Why: "enough", Interrupted: true}

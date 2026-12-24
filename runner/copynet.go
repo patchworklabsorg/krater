@@ -452,7 +452,7 @@ func (t *clusterTeam) meet(outer context.Context, network peerNetwork) error {
 		}
 	}
 	if err != nil {
-		if outer.Err() == nil && t.past() {
+		if outer.Err() == nil && t.past() && !errors.Is(err, errInterrupted) {
 			return errPast
 		}
 		return err
@@ -486,7 +486,7 @@ func (t *clusterTeam) getStep(ctx context.Context, port *runnersPort, joined *jo
 			return err
 		})
 		if full != nil {
-			return cantTake(f.Step, full)
+			return t.cantTake(ctx, f, full)
 		}
 		if err != nil && ctx.Err() == nil {
 			return fmt.Errorf("%w: its checkpoint of step %d can't be downloaded: %w", errNoCluster, f.Step, oneLine(err))
@@ -519,10 +519,10 @@ func (t *clusterTeam) getStep(ctx context.Context, port *runnersPort, joined *jo
 		return ctx.Err()
 	}
 	if f.From != t.info.Number && ofThisDisk(err) {
-		return cantTake(f.Step, err)
+		return t.cantTake(ctx, f, err)
 	}
 	logf("step %d can't be had from machine %d: %v", f.Step, f.From, oneLine(err))
-	return t.fetchFailed(ctx, f)
+	return t.fetchFailed(ctx, f, false)
 }
 
 // ofThisDisk says if a step didn't come because this machine can't write it: its disk is full, say.
@@ -531,10 +531,14 @@ func ofThisDisk(err error) bool {
 	return errors.As(err, &local)
 }
 
-// cantTake gives the job back. The copy is good, so without another machine in this one's place, all would go on from an
-// older step, and lose the work since.
-func cantTake(step int64, err error) error {
-	return fmt.Errorf("%w: this machine can't store its checkpoint of step %d: %w", errInterrupted, step, oneLine(err))
+// cantTake tells Krater that this machine has no room for its step, and gives the job back. The copy is good, so without
+// another machine in this one's place, all would go on from an older step, and lose the work since.
+func (t *clusterTeam) cantTake(ctx context.Context, f stepFetch, why error) error {
+	logf("this machine can't store its checkpoint of step %d: %v", f.Step, oneLine(why))
+	if err := t.fetchFailed(ctx, f, true); ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: this machine can't store its checkpoint of step %d", errInterrupted, f.Step)
 }
 
 // clearStep empties the folder of a step that comes from elsewhere, once in a round: files that an earlier start or a
@@ -560,14 +564,15 @@ func (t *clusterTeam) clearStep(step int64) error {
 	return nil
 }
 
-// fetchFailed tells Krater, which then has the machines start again without that copy.
-func (t *clusterTeam) fetchFailed(ctx context.Context, f stepFetch) error {
+// fetchFailed tells Krater, which then has the machines start again without that copy, or with another machine in place of
+// this one when its disk is full.
+func (t *clusterTeam) fetchFailed(ctx context.Context, f stepFetch, full bool) error {
 	t.mu.Lock()
 	round := t.round
 	t.mu.Unlock()
 	for {
 		var answer joinAnswer
-		err := t.api.post(ctx, "/cluster/fetch-failed", map[string]any{"round": round, "step": f.Step, "from": f.From}, &answer)
+		err := t.api.post(ctx, "/cluster/fetch-failed", map[string]any{"round": round, "step": f.Step, "from": f.From, "full": full}, &answer)
 		var denied *ErrDenied
 		switch {
 		case ctx.Err() != nil:

@@ -166,7 +166,7 @@ class Model:
             if self.target is not None and self.rng.random() < 0.6:
                 to = holder_for(held_, n)
                 self.disks[self.at[to]][(n, self.target)] = (self.round, self.steps[n][self.target])
-            if len(kept) == 2:
+            if len(kept) >= 2:
                 disk = self.disks[self.at[n]]
                 for key in [key for key in disk if key[1] < min(kept)]:
                     del disk[key]

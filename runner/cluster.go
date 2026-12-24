@@ -244,7 +244,8 @@ type clusterTeam struct {
 	keep    []int64
 	stored  *int64 // as ClusterReply has them, of this round
 	safe    *int64
-	cleared int // the round in which the folder for a step from elsewhere was emptied
+	told    bool // Krater said it in this round, also that there is none
+	cleared int  // the round in which the folder for a step from elsewhere was emptied
 
 	carried   map[int]linkTotals // at the last heartbeat, for the links' speeds
 	carriedAt time.Time
@@ -318,7 +319,7 @@ func (t *clusterTeam) heard(reply *Reply) {
 	if reply.Cluster.Round == t.round {
 		t.copy, t.keep = reply.Cluster.Copy, reply.Cluster.Keep
 		if t.keep != nil { // it is about the steps: after the command ended the last word stands
-			t.stored, t.safe = reply.Cluster.Stored, reply.Cluster.Safe
+			t.stored, t.safe, t.told = reply.Cluster.Stored, reply.Cluster.Safe, true
 		}
 	}
 	stop, why := t.stop, ""
@@ -349,19 +350,19 @@ func (t *clusterTeam) running(stop func(why string)) {
 }
 
 // mayGo is the checkpoints' Syncer.MayGo. What all have in storage stays until all have a newer step there. When storage
-// takes no more, a step that is on two machines does too, or the newest ones would never have room. Once the cluster is
-// over, each machine's last step is worth most.
-func (t *clusterTeam) mayGo(refused bool) int64 {
+// is full, a step that is on two machines does too, or the newest ones would never have room. Once the cluster is
+// over, each machine's last step is worth most. So it is without any step that all have, as when only one machine saves.
+func (t *clusterTeam) mayGo(full bool) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	before := int64(-1)
 	if t.stored != nil {
 		before = *t.stored
 	}
-	if refused && t.safe != nil {
+	if full && t.safe != nil {
 		before = max(before, *t.safe)
 	}
-	if refused && t.closed {
+	if full && (t.closed || (t.told && t.stored == nil && t.safe == nil)) {
 		before = math.MaxInt64
 	}
 	return before
@@ -452,7 +453,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			}
 			t.mu.Lock()
 			t.round, t.named = answer.Round, max(t.named, answer.Round)
-			t.joined, t.copy, t.keep, t.stored, t.safe = &answer, nil, nil, nil, nil
+			t.joined, t.copy, t.keep, t.stored, t.safe, t.told = &answer, nil, nil, nil, nil, false
 			t.mbps = slowest(addresses)
 			t.mu.Unlock()
 			t.box.Join(plan)
@@ -680,8 +681,8 @@ func stepFolders(files tree, dir string) map[string]int64 {
 // rewind removes every step after the one that the machines go on from, before the command starts: their folders here,
 // and their DONE in storage. Such a step is of a run that was given up. The command writes it again, and until all
 // machines have, the old one of one machine and the new one of another would pass for the same checkpoint. Its other files
-// would pass for part of the new one. Without a step to go on from, only folders with a DONE go: the job may have a way of
-// its own to say what is whole.
+// would pass for part of the new one. Without a step to go on from, only the DONEs go: a job of which not every machine
+// writes one never has a common step, and what its folders hold may be all of its work.
 func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
 	given := func(n int64) bool { return joined.ResumeStep == nil || n > *joined.ResumeStep }
 	s := t.checkpoints
@@ -689,11 +690,15 @@ func (t *clusterTeam) rewind(ctx context.Context, joined *joinAnswer) error {
 		t.copies.Rewind(joined.ResumeStep)
 	}
 	done := doneFiles(s.files(), s.Dir)
-	for folder, n := range stepFolders(s.files(), s.Dir) {
-		if _, whole := done[folder+"/"+stepDone]; !given(n) || (joined.ResumeStep == nil && !whole) {
+	goes := done
+	if joined.ResumeStep != nil {
+		goes = stepFolders(s.files(), s.Dir)
+	}
+	for name, n := range goes {
+		if !given(n) {
 			continue
 		}
-		if err := s.files().RemoveAll(filepath.Join(s.Dir, folder)); err != nil {
+		if err := s.files().RemoveAll(filepath.Join(s.Dir, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("setting an old checkpoint aside: %w", err)
 		}
 	}

@@ -42,8 +42,9 @@ zeros in front: `step-007` is stored, but not copied to another machine. Each ma
 - **A run that was given up leaves no step behind.** Before the command starts in a round, the runner removes the folder
   of every step after `KRATER_RESUME_STEP` on the machine, takes `DONE` from those steps in storage, and removes the
   copies of them that it keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would
-  count as the same checkpoint, or files of the old one as part of the new one. Without a step to go on from, a folder
-  without `DONE` stays: such a job may mark in its own way what is whole. A copy also names the round in which it was
+  count as the same checkpoint, or files of the old one as part of the new one. Without a step to go on from, only `DONE`
+  goes from the folders on the machine too: when not every machine writes one, there is never a common step, and the
+  files may be all that the job has. A copy also names the round in which it was
   taken, so an old one on a machine that was away doesn't count.
 - **`DONE` in storage speaks for one save.** Just before it goes up, the runner looks at the folder again
   (`Syncer.allStored`): each file must be stored as it is here, and stored files that aren't here any more go. Else the
@@ -53,9 +54,9 @@ zeros in front: `step-007` is stored, but not copied to another machine. Each ma
   can write over `latest.pt`. A cluster's job makes a folder for each step. So when it deletes the folder of a step and a
   later one is stored, the runner deletes it from storage too, but only a step before the newest one that **every**
   machine has in storage (`stored` in the answer to a heartbeat): another machine may have no later one there. So a whole
-  step stays in storage, whatever machines are lost. When storage refuses an upload, as when it is full, steps before the
-  newest one that is safe without any one machine (`safe`) go too, and once the cluster is over, all before the
-  machine's own newest. Without room for two steps of all machines and without copies, storage stays on an older step
+  step stays in storage, whatever machines are lost. When the project's storage is full, steps before the
+  newest one that is safe without any one machine (`safe`) go too. Once the cluster is over, or when there is no
+  such step because only one machine saves, all before the machine's own newest go then. Without room for two steps of all machines and without copies, storage stays on an older step
   until then. This is why a cluster's machine may delete files,
   but only `step-<number>/` in its own checkpoints (`runner_api.delete_files`).
 
@@ -138,8 +139,9 @@ from the job's folder to the cluster's folder, on the same disk, so this takes n
 from one of them, that step moves back. A machine that lost its power or its runner does not get to do this; the
 copy on another machine is what is left.
 
-**A full disk.** A machine that can't write the step that it must get gives the job back, and Krater looks for another
-machine. The copy isn't blamed, and the cluster doesn't go back to an older step for it.
+**A full disk.** A machine that can't write the step that it must get says so (`full` in the same call as below), and
+Krater counts it as lost and looks for another one. The copy isn't blamed, and the cluster doesn't go back to an older
+step for it.
 
 **When a copy can't be had.** That is also when files of a step that a machine kept itself are gone or shorter than they
 were, as after a power failure. The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start

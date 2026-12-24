@@ -492,6 +492,35 @@ def test_a_cluster_ends_rather_than_begin_from_nothing(db_session, copying) -> N
     assert cluster.state is ComputeClusterState.FAILED and "checkpoint of step 100" in cluster.state_reason
 
 
+def test_a_machine_with_a_full_disk_makes_way_for_another_one(db_session, copying) -> None:
+    """The copy is good: going on without it would take all of them back to an older step."""
+    site, cluster = copying(3, 2)
+    site.stored = {n: {50: 1} for n in (1, 2, 3)}
+    _save(site, 100)
+    site.run(1)
+    free = set(site.machines) - {site.where(job) for job in cluster.members}
+    site.full = {min(free)}  # Krater takes this one first
+    site.runner(2).machine.on = False
+    site.run(8)
+    assert cluster.state is RUNNING and cluster.resume_step == 100 and _same_run(site, 100)
+    assert site.where(cluster.members[1]) == max(free)
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == 2 and cluster.failed_copies == []
+
+
+def test_without_another_machine_a_full_one_doesnt_end_the_cluster(db_session, copying) -> None:
+    site, cluster = copying(3, 1)
+    site.stored = {n: {50: 1} for n in (1, 2, 3)}
+    _save(site, 100)
+    site.run(1)
+    [spare] = set(site.machines) - {site.where(job) for job in cluster.members}
+    site.full = {spare}
+    site.runner(2).machine.on = False
+    site.run(30)
+    assert cluster.state is clusters.ComputeClusterState.REPLACING
+    assert all(100 in site.runner(number).steps for number in (1, 3))
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) <= 3
+
+
 def test_the_copies_go_when_the_cluster_is_over(db_session, copying) -> None:
     site, cluster = copying(2, 0)
     _save(site, 100)

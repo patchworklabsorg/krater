@@ -412,6 +412,7 @@ def test_a_batch_refuses_files_one_by_one(http, machine, store, db_session, admi
     assert "relative path" in uploads[1]["error"]
     assert "twice" in uploads[2]["error"]
     assert "quota" in uploads[3]["error"]
+    assert [upload.get("full", False) for upload in uploads[1:4]] == [False, False, True]
 
 
 @pytest.mark.parametrize(

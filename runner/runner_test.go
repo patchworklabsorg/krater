@@ -297,7 +297,10 @@ func (f *fakeKrater) slowPut(w http.ResponseWriter, r *http.Request) bool {
 // beginUpload is Krater's answer for one file: a URL, a multipart upload, or a refusal (f.refuse).
 func (f *fakeKrater) beginUpload(area, name string, size int64) map[string]any {
 	if name == f.refuse {
-		return map[string]any{"name": name, "error": "quota"}
+		return map[string]any{"name": name, "error": "quota", "full": true}
+	}
+	if strings.Contains(name, "(") {
+		return map[string]any{"name": name, "error": "a bad name"}
 	}
 	key := area + "/" + name
 	if size <= f.partBytes {
