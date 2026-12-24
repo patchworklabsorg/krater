@@ -3306,11 +3306,11 @@ class Scheduler:
             login = pull_login.issue(row, image_copy.registry_host(self.settings), now=self.now)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
-        job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
-        job.hold_cents = hold_cents
-
         if job.cluster_id is not None:
             job.num_gpus = choice.offer.num_gpus  # it has the whole machine
+        job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
+        # With what earlier machines cost: `_held_cents` takes all that the job spent off its hold.
+        job.hold_cents = hold_cents + (job.spend_cents or 0) if hold_cents else 0
         _event(
             self.session,
             job,

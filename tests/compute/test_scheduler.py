@@ -1203,6 +1203,20 @@ def test_a_machine_whose_runner_reported_is_not_taken_for_a_broken_host(
     assert "host_failed" not in _events(db_session, job)
 
 
+def test_a_job_that_starts_again_holds_all_of_its_next_run(db_session, member, project, client, fake) -> None:  # noqa: F811
+    """What it spent before counts against its hold, so without that a second job could count on the same money."""
+    job, row = _running_job(db_session, member, project, client, fake)
+    first_hold = job.hold_cents
+    _pass(db_session, client, NOW + timedelta(hours=3))
+    fake.instances.pop(row.provider_instance_id)
+    for minute in range(181, 200):
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+        if _instance(db_session, job).id != row.id:
+            break
+    assert _instance(db_session, job).id != row.id and job.spend_cents > 0
+    assert job.hold_cents - job.spend_cents >= first_hold  # the next machine costs a little more
+
+
 def test_a_vanished_machine_requeues_the_job(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake)
     fake.instances.pop(row.provider_instance_id)

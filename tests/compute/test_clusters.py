@@ -107,6 +107,16 @@ def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_sessio
     assert all(job.num_gpus == 2 for job in cluster.members)
 
 
+def test_renting_names_all_the_gpus_a_machine_gives_and_not_those_asked_for(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    cluster = _job(db_session, member, project, machines=2, num_gpus=1).cluster
+    site.run(3)
+
+    stmt = sa.select(ComputeEvent.message).join(ComputeJob, ComputeJob.id == ComputeEvent.job_id)
+    said = db_session.scalars(stmt.where(ComputeJob.cluster_id == cluster.id, ComputeEvent.kind == "renting")).all()
+    assert len(said) == 2 and all(each.startswith("Renting 2 × RTX 3090") for each in said)
+
+
 def test_the_sites_monthly_report_has_one_job_and_every_machines_hours(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 3, 0)
     site.run(12)
