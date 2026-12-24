@@ -177,6 +177,25 @@ def test_searches_are_paced(db_session: Session) -> None:
     assert pauses == [1.0, 1.0, 1.0]  # between searches, not before the first
 
 
+def test_a_run_that_was_cut_off_is_finished_by_one_for_the_same_time(db_session: Session) -> None:
+    fake = FakeVast()
+    gpus = ["RTX 3060", "RTX 4090"]
+    first = price_history.record(
+        db_session,
+        fake.client(),
+        gpu_names=gpus,
+        disk_gb=32,
+        now=NOW,
+        should_stop=lambda: len(fake.search_bodies) == 3,
+    )
+    assert (first.written, first.stopped_early, first.cut_off) == (3, True, True)
+
+    second = price_history.record(db_session, fake.client(), gpu_names=gpus, disk_gb=32, now=NOW)
+
+    assert (second.written, second.stopped_early, second.cut_off) == (1, False, False)
+    assert len(fake.search_bodies) == 4
+
+
 def test_a_run_leaves_half_the_search_quota_to_the_scheduler(db_session: Session) -> None:
     # Price history used up Vast's daily quota of search rows on staging (2026-10-11), and then the scheduler
     # couldn't find an offer for anything.

@@ -79,6 +79,8 @@ class RecordResult:
     written: int
     failed: int
     stopped_early: bool
+    #: `should_stop` said so: the samples that are missing can still be taken, by a run with the same `now`.
+    cut_off: bool = False
 
 
 def record(
@@ -91,14 +93,28 @@ def record(
     pause_seconds: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
     provider: str = "vast",
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> RecordResult:
     """Search and write one sample per (GPU model, rental type), `pause_seconds` apart. One model failing is logged
     and skipped; a rate limit, or Vast's search quota falling under `QUOTA_RESERVE`, stops the run (the next run
-    starts over). Flushes; the caller commits."""
+    starts over). `should_stop` stops it too, and a run with the same `now` then takes only the samples that are
+    missing. Flushes; the caller commits."""
     policy = compute_settings.global_policy(session)
     reliability = policy.reliability_floor
     written = failed = 0
-    for i, (gpu_name, rental_type) in enumerate((g, r) for g in gpu_names for r in RENTAL_TYPES):
+    done = {
+        tuple(row)
+        for row in session.execute(
+            sa.select(GpuPriceSample.gpu_name, GpuPriceSample.rental_type).where(
+                GpuPriceSample.sampled_at == now, GpuPriceSample.provider == provider
+            )
+        )
+    }
+    wanted = [(g, r) for g in gpu_names for r in RENTAL_TYPES if (g, r) not in done]
+    for i, (gpu_name, rental_type) in enumerate(wanted):
+        if should_stop():
+            session.flush()
+            return RecordResult(written, failed, stopped_early=True, cut_off=True)
         quota = client.search_quota
         if quota is not None and quota.fraction_left(now) < QUOTA_RESERVE:
             logger.warning(
