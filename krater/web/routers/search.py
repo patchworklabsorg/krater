@@ -13,7 +13,10 @@ Two rules, and both are easy to break by accident:
      answers 303 to `/login`, which is right for a page and wrong here, so this route depends on
      `current_user` and answers 401 itself.
   2. **The CORS headers must be on the refusal too**, or a 401 arrives unreadable and reads as "did not
-     answer". They are set before anything can fail, on the response object itself.
+     answer". Every answer this route returns carries them, the 401, the empty list and the 503
+     included. A failure raised before the route cannot: a 400 from the app's validation handler and a
+     500 reach the bar with no headers, and it reads both as "Krater did not answer", which is the
+     right reading of either.
 
 See patchworklabsorg/needle, docs/PROTOCOL.md.
 """
@@ -30,6 +33,7 @@ from sqlalchemy.orm import Session
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import Project, User
+from krater.models.enums import ProjectStatus
 from krater.services import teams
 from krater.services import users as user_service
 from krater.services.actor import Actor
@@ -52,6 +56,9 @@ def _cors(response: Response, request: Request, settings: Settings) -> None:
     the headers too."""
     # Vary on Origin whatever the answer, or a cache may serve one app's headers to another.
     response.headers["Vary"] = "Origin"
+    # Every row here is this person's. `Vary: Origin` says nothing about who is signed in, so a cache
+    # in front of Krater that keys on the URL would serve one person's rows to the next.
+    response.headers["Cache-Control"] = "no-store"
     origin = request.headers.get("origin")
     if command_bar.allowed_origin(settings, origin):
         response.headers["Access-Control-Allow-Origin"] = origin
@@ -114,16 +121,27 @@ def _answer(response: Response, request: Request, settings: Settings) -> Respons
 def _projects(db_session: Session, actor: Actor, query: str) -> list[dict]:
     """The projects `actor` may open whose title matches `query`.
 
-    The rule is the one `/projects/{id}` uses (`krater.web.routers.projects._can_view`): a reviewer or an
-    admin may open any project; anyone else may open the ones they lead or are invited to
+    The rule starts from the one `/projects/{id}` uses (`krater.web.routers.projects._can_view`): a
+    reviewer or an admin may open any project; anyone else may open the ones they lead or are invited to
     (`teams.conflict_clause`, the SQL form of `teams.has_conflict`). The narrowing is in the query, so a
     row can never be wider than the page it links to, and the limit applies after it: a member whose
     match is their tenth project still sees it.
+
+    A list is narrower than a page, though, and this is a list. A reviewer may open any project by its
+    id, but the one page that lists what a team has not submitted, `/admin/drafts`, is admins only, and
+    `/reviews` holds submitted revisions alone. So a reviewer who is not an admin finds a draft only
+    when it is their own team's: without that, two characters here would list the titles of every
+    team's unfinished proposal, which no page of theirs does.
     """
     pattern = f"%{_escape_like(query)}%"
     stmt = sa.select(Project).where(Project.title.ilike(pattern, escape="\\"))
-    if not (actor.is_reviewer or actor.is_admin):
-        stmt = stmt.where(teams.conflict_clause(actor.user.id))
+    mine = teams.conflict_clause(actor.user.id)
+    if actor.is_admin:
+        pass
+    elif actor.is_reviewer:
+        stmt = stmt.where(sa.or_(mine, Project.status != ProjectStatus.DRAFT))
+    else:
+        stmt = stmt.where(mine)
     stmt = stmt.order_by(Project.created_at.desc()).limit(LIMIT)
 
     return [

@@ -14,12 +14,26 @@ from sqlalchemy.orm import Session
 
 from krater.config import get_settings
 from krater.services import teams
+from krater.weave.errors import WeaveUnavailableError
 from krater.web import command_bar
+from tests.conftest import get_csrf_token
 from tests.web.conftest import actor_for
 
 
 def _peer() -> str:
     return command_bar.peer_origins(get_settings())[0]
+
+
+def _sign_out(client: TestClient) -> None:
+    """Sign `client` out for real.
+
+    `GET /logout` answers 405, because the route is POST only, and leaves the person signed in: a test
+    that signed out that way proved nothing about the next person's rows. The 401 at the end is the
+    proof that this one did.
+    """
+    response = client.post("/logout", data={"csrf_token": get_csrf_token(client.get("/").text)}, follow_redirects=False)
+    assert response.status_code == 302
+    assert client.get("/search.json", params={"q": "lensing"}).status_code == 401
 
 
 class TestResults:
@@ -40,29 +54,54 @@ class TestResults:
     ) -> None:
         other = login_as("PWLMEMBERTWO")
         create_project(other, title="Gravitational lensing survey")
-        client.get("/logout")
+        _sign_out(client)
         login_as("PWLMEMBERONE")
 
         assert client.get("/search.json", params={"q": "lensing"}).json() == []
 
-    def test_a_reviewer_finds_any_project(
-        self, client: TestClient, login_as, create_project: Callable[..., object]
+    def test_a_reviewer_finds_a_submitted_project(
+        self, client: TestClient, login_as, submitted_project: Callable[..., object]
     ) -> None:
         member = login_as("PWLMEMBERTWO")
-        create_project(member, title="Gravitational lensing survey")
-        client.get("/logout")
+        submitted_project(member, title="Gravitational lensing survey")
+        _sign_out(client)
         login_as("PWLREVIEWERONE")
 
         rows = client.get("/search.json", params={"q": "lensing"}).json()
 
         assert [row["label"] for row in rows] == ["Gravitational lensing survey"]
 
-    def test_an_admin_finds_any_project(
+    def test_a_reviewer_does_not_find_another_team_s_draft(
         self, client: TestClient, login_as, create_project: Callable[..., object]
     ) -> None:
+        """A reviewer may open any project by its id, but no page of theirs *lists* what a team has not
+        submitted: `/admin/drafts` is admins only and `/reviews` holds submitted revisions. Two
+        characters here must not list every team's unfinished proposal either."""
         member = login_as("PWLMEMBERTWO")
         create_project(member, title="Gravitational lensing survey")
-        client.get("/logout")
+        _sign_out(client)
+        login_as("PWLREVIEWERONE")
+
+        assert client.get("/search.json", params={"q": "lensing"}).json() == []
+
+    def test_a_reviewer_finds_their_own_team_s_draft(
+        self, client: TestClient, login_as, create_project: Callable[..., object]
+    ) -> None:
+        """Their own draft is theirs to find: the narrowing is about other teams, not about drafts."""
+        reviewer = login_as("PWLREVIEWERONE")
+        create_project(reviewer, title="Gravitational lensing survey")
+
+        rows = client.get("/search.json", params={"q": "lensing"}).json()
+
+        assert [row["label"] for row in rows] == ["Gravitational lensing survey"]
+
+    def test_an_admin_finds_any_project_a_draft_included(
+        self, client: TestClient, login_as, create_project: Callable[..., object]
+    ) -> None:
+        """`/admin/drafts` lists every team's unsubmitted work to an admin, so the bar may too."""
+        member = login_as("PWLMEMBERTWO")
+        create_project(member, title="Gravitational lensing survey")
+        _sign_out(client)
         login_as("PWLADMINONE")
 
         rows = client.get("/search.json", params={"q": "lensing"}).json()
@@ -83,7 +122,7 @@ class TestResults:
         project = create_project(lead, title="Gravitational lensing survey")
         teams.invite(db_session, actor_for(lead), weave_stub, project=project, query="PWLMEMBERONE")
         db_session.flush()
-        client.get("/logout")
+        _sign_out(client)
         login_as("PWLMEMBERONE")
 
         rows = client.get("/search.json", params={"q": "lensing"}).json()
@@ -142,6 +181,26 @@ class TestRefusals:
         assert response.json() == []
         assert "lensing" not in response.text
 
+    def test_weave_being_down_is_503_with_the_headers(
+        self, client: TestClient, login_as, weave_stub, monkeypatch
+    ) -> None:
+        """Fail closed, and say so: the bar shows one "Krater did not answer" line and the rest of it keeps
+        working. Unreadable without the CORS headers, which is the same line for the wrong reason."""
+        login_as("PWLMEMBERONE")
+        peer = _peer()
+
+        def _down(*args, **kwargs):
+            raise WeaveUnavailableError("Weave is down")
+
+        monkeypatch.setattr(weave_stub, "get_user", _down)
+
+        response = client.get("/search.json", params={"q": "lensing"}, headers={"Origin": peer}, follow_redirects=False)
+
+        assert response.status_code == 503
+        assert "Location" not in response.headers
+        assert response.headers["Access-Control-Allow-Origin"] == peer
+        assert response.headers["Access-Control-Allow-Credentials"] == "true"
+
 
 class TestCrossOrigin:
     def test_a_registered_app_may_read_the_results(self, client: TestClient, login_as) -> None:
@@ -177,6 +236,23 @@ class TestCrossOrigin:
 
         assert response.status_code == 401
         assert response.headers["Access-Control-Allow-Origin"] == peer
+
+    def test_no_cache_may_keep_a_person_s_rows(self, client: TestClient, login_as) -> None:
+        """Every row is this person's. `Vary: Origin` says nothing about who is signed in, so a cache in
+        front of Krater that keys on the URL would serve one person's titles to the next."""
+        login_as("PWLMEMBERONE")
+
+        for response in (
+            client.get("/search.json", params={"q": "lensing"}),
+            client.get("/search.json", params={"q": "lensing"}, headers={"Origin": _peer()}),
+        ):
+            assert response.headers["Cache-Control"] == "no-store"
+
+    def test_a_refusal_may_not_be_cached_either(self, client: TestClient) -> None:
+        response = client.get("/search.json", params={"q": "lensing"})
+
+        assert response.status_code == 401
+        assert response.headers["Cache-Control"] == "no-store"
 
     def test_the_preflight_is_answered(self, client: TestClient) -> None:
         peer = _peer()
