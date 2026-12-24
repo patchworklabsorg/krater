@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,24 @@ func TestNamesAreFound(t *testing.T) {
 		"BIG-BOX": true, "/also/alfred": false, "local": false, "/var/lib/krater-agent": false} {
 		if hasName(text, names) != want {
 			t.Errorf("%q: not %v", text, want)
+		}
+	}
+}
+
+func TestAGPUJobGetsTheDriverAndASettingForNCCLUnlessItHasItsOwn(t *testing.T) {
+	job := []string{"KRATER_JOB_ID=1"}
+	env := withDriver(jobEnvironment([]string{"PATH=/bin", "LD_LIBRARY_PATH=/opt/lib:" + imageMeta + "/libs"}, job))
+	for _, want := range []string{"LD_LIBRARY_PATH=/opt/lib:" + driverLibs, ncclHostMemory + "=0", "KRATER_JOB_ID=1"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%q isn't in %q", want, env)
+		}
+	}
+	for from, env := range map[string][]string{
+		"the image": jobEnvironment([]string{ncclHostMemory + "=1"}, job),
+		"the job":   jobEnvironment(nil, append(job, ncclHostMemory+"=1")),
+	} {
+		if env = withDriver(env); !slices.Contains(env, ncclHostMemory+"=1") || slices.Contains(env, ncclHostMemory+"=0") {
+			t.Errorf("%s set it, and the job has %q", from, env)
 		}
 	}
 }

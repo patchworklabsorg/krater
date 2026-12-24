@@ -216,6 +216,13 @@ Things to know:
   job left open, and answers. Without an answer the job does not start.
 - A job may send 40,000 packets a second. The relay has the limits for bandwidth and connections.
 
+### Several GPUs
+
+The GPUs of one machine work together as usual (`torchrun --nproc-per-node 2`, NCCL). A job doesn't see the machine's
+`/sys`, so CUDA can't place memory on a NUMA node, which is what NCCL does by default since version 2.24. The runner
+therefore sets `NCCL_CUMEM_HOST_ENABLE=0`, unless the image or the job sets it: NCCL then shares memory through
+`/dev/shm`, as older versions do. Without it, NCCL ends with `Cuda failure 801 'operation not supported'`.
+
 ### Shared files
 
 Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and

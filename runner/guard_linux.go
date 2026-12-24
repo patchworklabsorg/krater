@@ -186,10 +186,18 @@ func commandMain() int {
 	return 127
 }
 
-// withDriver adds the GPU driver's libraries at the end, so that the image's own win. Apptainer's folder for them is
-// one of those that are hidden.
+// ncclHostMemory chooses how NCCL (2.24 and newer) shares memory between the GPUs of one machine. Its default allocates
+// it on a NUMA node, for which CUDA reads the machine's /sys; a job has none, and every program on two GPUs would end
+// with "Cuda failure 801 'operation not supported'". 0 is the way of older versions, through /dev/shm.
+const ncclHostMemory = "NCCL_CUMEM_HOST_ENABLE"
+
+// withDriver adds what the GPUs need: the driver's libraries at the end, so that the image's own win (Apptainer's
+// folder for them is one of those that are hidden), and a setting for NCCL, unless the image or the job has its own.
 func withDriver(env []string) []string {
 	const key = "LD_LIBRARY_PATH="
+	if !hasEnv(env, ncclHostMemory) {
+		env = append(env, ncclHostMemory+"=0")
+	}
 	for i, entry := range env {
 		if old, ok := strings.CutPrefix(entry, key); ok {
 			dirs := slices.DeleteFunc(strings.Split(old, ":"), func(dir string) bool { return dir == "" || dir == imageMeta+"/libs" })
