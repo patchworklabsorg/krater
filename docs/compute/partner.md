@@ -114,7 +114,7 @@ live site.
 | `self_stop`     | no    | the agent stops its jobs at the window's end |
 | `charges`       | no    | Krater's notional record is the spend        |
 
-`ProviderInfo` also sets `funding="credits"`, `ends_on_exit`, `runs_sif` and `opt_in`.
+`ProviderInfo` also sets `funding="credits"`, `billed=False`, `ends_on_exit`, `runs_sif` and `opt_in`.
 
 - **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
   `partner` among its providers (`opt_in`). A project with no list of its own may not use it.

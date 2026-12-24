@@ -246,7 +246,7 @@ def project_cash_spend_cents(session: Session, project: Project) -> int:
 
 def project_list_spend_cents(session: Session, project: Project) -> int:
     """What the organization's caps count of the project's compute spend, rounded up once: the providers' own prices
-    (`list_microusd`), and nothing for a provider that bills nothing (`providers.free`)."""
+    (`list_microusd`), and nothing for a provider that nobody bills (`providers.unbilled`)."""
     stmt = (
         sa.select(
             sa.func.coalesce(
@@ -259,7 +259,7 @@ def project_list_spend_cents(session: Session, project: Project) -> int:
             )
         )
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeJob.project_id == project.id, ComputeInstance.provider.not_in(providers.free()))
+        .where(ComputeJob.project_id == project.id, ComputeInstance.provider.not_in(providers.unbilled()))
     )
     return ceil_div(int(session.scalar(stmt) or 0), MICROUSD_PER_CENT)
 

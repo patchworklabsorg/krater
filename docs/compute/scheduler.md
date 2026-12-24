@@ -223,7 +223,8 @@ needs a reason and writes an `AuditEvent`.
   ([clusters.md](clusters.md#the-queue)).
 
 The organization's daily and monthly spending caps and the credit reserve count the provider's own prices, since they
-protect real money. A provider that bills nothing (`funding == "free"`, partner compute) doesn't count in them at all.
+protect real money. A provider whose machines nobody bills (`providers.unbilled`: `billed` off, as partner compute, or `funding` `free`)
+doesn't count in them at all.
 Spend snapshots keep `list_spend_cents` where it differs from the budget estimate, and `compute_halt` reads that.
 Project budgets and a job's spend cap count the multiplied price, on every provider.
 

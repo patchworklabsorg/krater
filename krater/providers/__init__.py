@@ -69,6 +69,7 @@ __all__ = [
     "info",
     "free",
     "not_cash",
+    "unbilled",
     "register",
     "registered",
 ]
@@ -207,6 +208,9 @@ class ProviderInfo:
     #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
     #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
     funding: str = "cash"
+    #: Somebody bills Patchwork for its machines, in money or in credits. A partner's machines bill nobody: their
+    #: price is Krater's own, for the projects' budgets, so the organization's spending caps leave them out.
+    billed: bool = True
     #: Once a machine is up, the provider bills its full price in every state until Krater's terminate call, and not
     #: after it (Lambda: an unhealthy machine, or one shut down from inside, still bills; one listed as `terminating`
     #: doesn't). Without it the GPU bills only while running and billing ends when the machine is gone (Vast).
@@ -303,9 +307,14 @@ def not_cash() -> list[str]:
 
 
 def free() -> list[str]:
-    """Registered providers that bill nothing (`funding == "free"`): what a project pays for them is a figure of
-    Krater's own, never money."""
+    """Registered providers that bill nothing (`ProviderInfo.funding == "free"`)."""
     return sorted(name for name, found in _REGISTRY.items() if found.funding == FUNDING_FREE)
+
+
+def unbilled() -> list[str]:
+    """Registered providers whose machines nobody bills Patchwork for, in money or in credits, whatever a project's
+    budget pays for them."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding == FUNDING_FREE or not found.billed)
 
 
 def client_for(name: str, settings: Settings) -> ComputeProvider | None:
@@ -491,6 +500,7 @@ register(
         create_request=lambda launch: launch,
         ends_on_exit=True,
         funding="credits",
+        billed=False,
         runs_sif=True,
         opt_in=True,
         # A SIF is 5 to 10 GB, and many machines may download at once over one link.

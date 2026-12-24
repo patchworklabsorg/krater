@@ -275,7 +275,7 @@ def test_the_org_caps_dont_count_a_provider_that_bills_nothing(
     _instance(db_session, job).accrued_microusd = 6_000_000
     db_session.flush()
     free = ["vast"]
-    monkeypatch.setattr(providers, "free", lambda: free)
+    monkeypatch.setattr(providers, "unbilled", lambda: free)
     spend.record_snapshots(db_session, {project.id}, now=NOW + timedelta(minutes=1))
 
     assert compute_halt.halt_reason(db_session, NOW + timedelta(minutes=2)) is None

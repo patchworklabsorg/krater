@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from krater import providers
 from krater.compute import clusters, runner_api
 from krater.compute.sif import Sif
 from krater.db import get_session
@@ -335,6 +336,21 @@ def test_five_losses_in_an_hour_end_it(db_session, member, project, fleet) -> No
 def _switch_off(site, cluster, *numbers: int) -> None:
     for number in numbers:
         site.machines[site.where(cluster.members[number - 1])].on = False
+
+
+def test_partner_machines_cost_the_project_and_not_the_organizations_caps(db_session, member, project, fleet) -> None:
+    from krater.models import ComputeSettings
+    from krater.services import budget, compute_halt
+
+    assert providers.unbilled() == ["partner"]
+    site, _ = _running(db_session, member, project, fleet, 3, 0)
+    site.run(20)
+    db_session.get(ComputeSettings, 1).org_daily_cap_cents = 1
+    db_session.flush()
+    snapshot = budget.latest_snapshot(db_session, project)
+    assert snapshot.estimated_spend_cents >= 10 and snapshot.list_spend_cents == 0
+    assert compute_halt.spend_since(db_session, None) == {project.id: snapshot.estimated_spend_cents}
+    assert compute_halt.halt_reason(db_session, site.now) is None
 
 
 def test_a_power_cut_is_one_loss(db_session, member, project, fleet) -> None:
