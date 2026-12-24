@@ -616,6 +616,12 @@ def _posted_from(job: ComputeJob) -> dict:
     return posted
 
 
+def _one_price(posted: dict) -> bool:
+    """Whether the form's price is its limit. Where the provider takes no bids, the form's script sends no order, and
+    shows only the limit."""
+    return posted.get("order", "limit" if "limit" in posted else "range") == "limit"
+
+
 def _machine_commands(rows: list[dict[str, str]]) -> dict[int, str]:
     found: dict[int, str] = {}
     for row in rows:
@@ -660,7 +666,7 @@ def submit_job(
             target = high = 0  # `compute_jobs.prepare` fills it in
             on_outbid = ComputeOutbid.MOVE
             data_in = data_out = ""
-        elif posted.get("order") == "limit" or ("order" not in posted and posted.get("limit", "").strip()):
+        elif _one_price(posted):
             target = high = _rate(posted.get("limit", ""), "limit")
             # On demand, or where the provider sets the price, a job is never outbid, so there's nothing to hold: the
             # limit is just the most it pays.
@@ -755,7 +761,7 @@ def submit_job(
         errors = (
             exc.errors if isinstance(exc, ValidationFailed) else {"on_max_wait": "Choose what happens after the wait."}
         )
-        if posted.get("order") == "limit":
+        if _one_price(posted):
             # A limit order's one price is both the target and the max: show their errors on it.
             for field in ("target", "max"):
                 if field in errors:

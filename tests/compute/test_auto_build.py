@@ -666,6 +666,25 @@ def test_the_monthly_limit_holds_new_builds_and_new_machines(db_session, admin, 
     assert world.run(6).started == 1
 
 
+def test_an_open_build_of_last_month_still_counts_towards_the_limit(db_session, world, approved) -> None:
+    world.run(compute_build_monthly_limit_cents=0)
+    assert approved.build_wanted_at is not None  # nothing starts at a limit of zero
+    world.run(6)
+    build = _build(db_session, approved)
+    world.azure.settle()
+    world.azure.evict(build.builder_ref)
+    world.run(compute_build_monthly_limit_cents=240)
+    assert build.builder_ref is None and build.finished_at is None  # it waits for the limit
+    build.cost_microusd = 1_000_000
+    db_session.commit()
+
+    world.now = datetime(2026, 11, 2, tzinfo=NOW.tzinfo)
+    world.run(compute_build_monthly_limit_cents=440)
+    assert build.builder_ref is None and "limit" in auto_build.describe(build)
+    world.run(compute_build_monthly_limit_cents=520)
+    assert build.builder_ref is not None
+
+
 # -- What a machine may say ------------------------------------------------------------------------------------------
 
 

@@ -332,7 +332,12 @@ class _Pass:
         spent = self.session.scalar(
             sa.select(sa.func.coalesce(sa.func.sum(DefinitionBuild.cost_microusd), 0)).where(
                 DefinitionBuild.auto,
-                sa.or_(DefinitionBuild.created_at >= month, DefinitionBuild.finished_at >= month),
+                # One that is still open counts too, whenever it was opened.
+                sa.or_(
+                    DefinitionBuild.created_at >= month,
+                    DefinitionBuild.finished_at >= month,
+                    DefinitionBuild.finished_at.is_(None),
+                ),
             )
         )
         running = self.session.scalars(

@@ -241,6 +241,20 @@ def test_the_form_for_azure_is_cpu_only_and_takes_one_price(
     assert 'value="0.12"' in again.split('id="job-limit"')[1].split(">")[0]
 
 
+@pytest.mark.parametrize(("limit", "said"), [("900", "hourly cap"), ("", "price")])
+def test_a_refused_price_for_azure_shows_on_the_one_price_field(
+    client: TestClient, login_as, project, db_session, azure, limit, said
+) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    data = {k: v for k, v in FORM.items() if k != "gpu"}  # the hidden target and max are sent as well
+    data |= {"machine": "cpu", "cpu_cores": "8", "limit": limit, "csrf_token": get_csrf_token(page)}
+    refused = client.post(f"/projects/{project.id}/compute", data=data)
+    assert refused.status_code == 422 and _jobs(db_session, project) == []
+    shown = refused.text.split('id="job-limit"')[1].split("</div>")[0]
+    assert "field-error" in shown and said in shown
+
+
 def test_the_api_takes_a_limit_for_azure_and_needs_no_gpu(client: TestClient, project, db_session, azure) -> None:
     body = {k: v for k, v in JOB.items() if k not in ("gpu_names", "target_usd_per_hour", "max_usd_per_hour")}
     body |= {"limit_usd_per_hour": "0.12", "num_gpus": 0, "cpu_cores": 8}
