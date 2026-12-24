@@ -16,7 +16,9 @@ answer 404, and a queued job that names a definition file fails. It doesn't depe
    (`krater/compute/definition_text.py`).
 3. A reviewer or admin approves or refuses the version, with a reason. Not somebody on the team. Each decision is an
    `AuditEvent`.
-4. An admin who isn't on the team starts a build: whoever holds the ticket decides what is uploaded. The project must be approved and its team cleared (`require_team_cleared`).
+4. An admin who isn't on the team starts a build: whoever holds the ticket decides what is uploaded. The project must be
+   approved and its team cleared (`require_team_cleared`). With [automatic builds](#automatic-builds), that admin's own
+   approval of the file already starts it, and Krater does step 5 by itself.
 5. A throwaway machine builds the SIF and uploads it. The worker reads the stored object, checks that it is an amd64
    SIF, and computes its sha256 and size (`krater/compute/definition_build.py`).
 6. A job names the version. It must be the job's own project's, approved and built. `krater.compute.sif.for_job` gives
@@ -60,13 +62,14 @@ lists those jobs, each with the usual **Cancel job** button.
 ## The build ticket
 
 A build has one ticket: 256 random bits, stored only as a sha256 and shown once. It works for 6 hours, as a Bearer
-header on three routes under `/build/v1/`, and opens nothing else in Krater:
+header on four routes under `/build/v1/`, and opens nothing else in Krater:
 
 | Route | What it does |
 | --- | --- |
 | `GET definition` | The approved text and its sha256 |
 | `POST upload` | With the size: URLs for one multipart upload to `images/<hash of the project id>/definitions/<build id>.sif` in the store for job images |
 | `POST complete` | With the ETags. The ticket ends here |
+| `POST progress` | Only for a machine that Krater rented: which step it is at, or which one failed, as one of a few fixed words |
 
 An unknown, ended or expired ticket always gets the same 403. A size over 20 GB or over the project's quota gets 422 and
 stores nothing. A `complete` that is sent again for the same build, because its answer got lost, gets the same answer.
@@ -124,16 +127,60 @@ runs on it. As root it:
    first: Krater may have the file already.
 
 The ticket isn't on the machine during the build. It isn't in the command, the shell history or a process's arguments.
+On a machine that Krater rented, it stays in the memory of the script, which runs as root. The script deletes every copy
+on the disk before it does anything else.
 
 **What stays possible.** The check in step 5 catches careless cases only. A `%post` that breaks out of Apptainer and
 becomes root can put the rules back, or lie to the script. It could also read the ticket at the second prompt. With it,
 it can only upload another SIF for the same build, and it already decides what is in that SIF. So the VM must have
 nothing to take: no cloud role, no private network, no other key, no other use.
 
-The builder is one interface (`DefinitionBuilder`: `start` and `stop`). The only one so far is `ByHand`, below.
-A disposable cloud VM in an empty provider account of its own is the recommended automatic one. A VM on Krater's own
-host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
+Krater makes the machine itself ("Automatic builds"), or an admin does ("Building by hand"). Either way it is a disposable
+cloud VM in an account that holds nothing else. A VM on Krater's own host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
 repository. Partner compute is never a build machine: the file's author must not run code there outside the job sandbox.
+
+## Automatic builds
+
+`KRATER_COMPUTE_DEFINITION_BUILDER=azure`, on the portal and the worker ([azure.md](azure.md#definition-builds) has the
+setup). It is `by_hand` by default. The code is `krater/compute/auto_build.py`.
+
+**What starts one.** The approval of an admin who may start a build of that version. After any other reviewer's approval,
+an admin presses **Start a build**. Either only writes down that a build is wanted, and by whom: the portal holds no key.
+The worker's task `definition_build_machines` runs each minute and does the rest.
+
+**When it can't start yet**, the page says why, and Krater asks again every 5 minutes: the proposal isn't approved, a
+funding hold, a team member who isn't verified, no room in the storage, the project's quota, other builds
+(`KRATER_COMPUTE_BUILD_MAX_OPEN`, 2) or the month's limit (`KRATER_COMPUTE_BUILD_MONTHLY_LIMIT_CENTS`, $20). It checks
+with Weave each time that the admin who wanted it still may. If not, or if the project ended, it stops asking and says so.
+**Don't build it** takes a waiting build back.
+
+**The machine** has 8 cores, 16 GB of memory and 128 GB of disk. It runs the script above without a person. The first one
+is one that the provider may take back, since it costs a fifth. An offer without a machine is left out for an hour, and
+the next is tried. With none, the build waits, and the page says so.
+
+**A lost machine** is one that was taken back, went silent (each step has a time limit), shut itself down, or couldn't
+install Apptainer, reach Krater or upload. Krater deletes it, and the build starts again on one that stays, with a new
+ticket. After three lost machines the build fails. A failure of the file itself ends the build at once.
+
+**No machine stays behind.** Krater stores a machine's name before it asks for the machine. Each pass starts from the list
+of machines at the provider, and deletes each one that isn't the current machine of an open build: after a success, a
+failure, a timeout, a cancel, a revoked approval, an interruption, or a worker that stopped in the middle. While it can't
+read that list, it rents nothing. While the worker is down, nothing deletes them: see the bill in
+[azure.md](azure.md#what-azure-doesnt-tell-krater).
+
+**What the page shows.** The step, since when, and which machine it is. A failure is one of Krater's own sentences: the
+text of a build could say anything, so Krater keeps none of it. **So nobody sees Apptainer's output.** To find out why a
+file doesn't build, build it on another computer.
+
+**Money.** Krater counts each machine's price by the minute, and the provider's price for the bytes of each upload, on the
+build's row (`cost_microusd`). A machine is rented only if the month's total, and what every running machine could still
+cost, stay under the limit: the rest of its 6 hours and an upload of the biggest SIF. It is an estimate, and no project
+pays for it. **It doesn't count what `%post` itself sends to the internet**, which Krater can't see. A budget alert at the
+provider is what catches that.
+
+**Alerts.** Admins hear when Krater can't list, rent or delete machines three times in 30 minutes (also because its
+credentials are gone while one may still run), and at once when a build
+changed its machine's firewall: that `%post` got root there. Revoke that file's approval.
 
 ## Building by hand
 

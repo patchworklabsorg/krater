@@ -1,8 +1,8 @@
 """Choosing an offer for a job: full hourly cost, the bid, and the ranking.
 
 Full hourly cost is the GPU price (the bid for an interruptible rental, the on-demand price otherwise) plus the job's
-disk at the host's storage price. It is what the target, the max price and the project's hourly cap are all compared
-with.
+disk at the host's storage price and what else bills whatever the machine does (`Offer.fixed_hourly`). It is what the
+target, the max price and the project's hourly cap are all compared with.
 
 Data transfer is billed per GB on top of it, at the host's own prices. No host above the transfer price cap is ever
 chosen. The ranking adds, at each host, what the job's data would cost (the member's estimate, plus the image pull
@@ -30,6 +30,7 @@ class Choice:
     rental_type: RentalType
     bid: Decimal | None  # dollars per hour, for an interruptible rental
     gpu_microusd: int
+    #: The disk, and a fixed charge like a public IP's: what bills from the create to the end.
     disk_microusd: int
 
     @property
@@ -152,11 +153,13 @@ def shape_query(
     )
 
 
-def bid_for(offer: Offer, *, margin_percent: int, max_gpu: Decimal) -> Decimal | None:
+def bid_for(offer: Offer, *, margin_percent: int | None, max_gpu: Decimal) -> Decimal | None:
     """The offer's minimum bid plus the margin, rounded up to `BID_QUANTUM`, and never above `max_gpu`. `None` when
-    even the minimum bid is over `max_gpu`."""
+    even the minimum bid is over `max_gpu`. `margin_percent=None` where the provider sets the price: exactly that."""
     if offer.interruptible_price is None:
         return None
+    if margin_percent is None:
+        return offer.interruptible_price if offer.interruptible_price <= max_gpu else None
     bid = (offer.interruptible_price * (100 + margin_percent) / 100).quantize(BID_QUANTUM, rounding=ROUND_CEILING)
     if bid > max_gpu:
         bid = max_gpu.quantize(BID_QUANTUM, rounding=ROUND_FLOOR)
@@ -170,7 +173,7 @@ def price(
     *,
     rental_type: RentalType,
     disk_gb: int,
-    margin_percent: int,
+    margin_percent: int | None,
     max_microusd: int,
     transfer_cap_microusd_per_gb: int | None = None,
 ) -> Choice | None:
@@ -179,7 +182,7 @@ def price(
     let through is never rented."""
     if not within_transfer_cap(offer, transfer_cap_microusd_per_gb):
         return None
-    disk_microusd = usd_to_microusd(offer.disk_hourly(disk_gb))
+    disk_microusd = usd_to_microusd(offer.disk_hourly(disk_gb) + offer.fixed_hourly)
     if rental_type == "bid":
         max_gpu = microusd_to_usd(max_microusd - disk_microusd)
         bid = bid_for(offer, margin_percent=margin_percent, max_gpu=max_gpu)
@@ -202,6 +205,19 @@ def _perf_per_dollar(choice: Choice, transfer: Transfer) -> float:
     return offer.perf / paid
 
 
+#: What an interruption costs a job, in hours of its machine: the work since its last checkpoint, and the next machine's
+#: start. A rough figure, to weigh a cheaper machine against one that lasts.
+INTERRUPTION_HOURS = Decimal("0.5")
+
+
+def _interruptions_microusd(choice: Choice) -> int:
+    """What this machine's interruptions cost an hour of the job, on average."""
+    rate = choice.offer.interruption_rate
+    if choice.rental_type != "bid" or not rate:
+        return 0
+    return int(choice.full_microusd * Decimal(str(rate)) * INTERRUPTION_HOURS)
+
+
 def _transfer_tiebreak(offer: Offer) -> int:
     return offer.transfer_in_microusd_per_gb + offer.transfer_out_microusd_per_gb
 
@@ -211,7 +227,7 @@ def choose(
     *,
     rental_type: RentalType,
     disk_gb: int,
-    margin_percent: int,
+    margin_percent: int | None,
     limit_microusd: int,
     max_microusd: int,
     several_models: bool,
@@ -220,8 +236,8 @@ def choose(
     transfer: Transfer = NO_TRANSFER,
 ) -> Choice | None:
     """The offer to rent: every offer whose full hourly cost is at or under `limit_microusd` (and so under the max)
-    and whose transfer prices are under the cap, then the cheapest with the expected transfer counted, or, when the
-    job allows several GPU models, the best performance per dollar."""
+    and whose transfer prices are under the cap, then the cheapest with the expected transfer and
+    interruptions counted, or, when the job allows several GPU models, the best performance per dollar."""
     candidates = []
     for offer in offers:
         if offer.id in exclude:
@@ -246,7 +262,7 @@ def choose(
     return min(
         candidates,
         key=lambda c: (
-            c.full_microusd + transfer.hourly_microusd(c),
+            c.full_microusd + transfer.hourly_microusd(c) + _interruptions_microusd(c),
             transfer.pull_hours(c.offer),
             _transfer_tiebreak(c.offer),
             c.offer.id,
@@ -259,7 +275,7 @@ def cheapest(
     *,
     rental_type: RentalType,
     disk_gb: int,
-    margin_percent: int,
+    margin_percent: int | None,
     transfer_cap_microusd_per_gb: int | None = None,
 ) -> int | None:
     """The lowest full hourly cost Krater would pay among `offers` (bid margin included, hosts over the transfer

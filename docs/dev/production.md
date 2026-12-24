@@ -153,7 +153,8 @@ order, before going back to a release without the import worker:
 them. Such a release doesn't know that a job runs a definition file. It reads the file's label as an image name.
 
 1. Set `KRATER_COMPUTE_DEFINITION_FILES=false` for the portal and every worker, and restart them. The build tickets stop
-   working.
+   working. With automatic builds, the worker then deletes their machines within a few minutes. Check in Azure that no
+   resource group that starts with `build-` is left: the older release doesn't know them.
 2. Leave every compute provider on, and wait for one pass of the scheduler (it runs each minute). It fails each queued
    job on a definition file, and the team sees why. It doesn't reach a job that waits for a funding hold or for its
    team's verification: cancel each queued job on a definition file that is left.

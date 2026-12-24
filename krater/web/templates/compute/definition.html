@@ -88,6 +88,7 @@
       {% if errors.reason %}<p class="field-error" role="alert">{{ errors.reason }}</p>{% endif %}
     </div>
     {% if can_decide %}
+      {% if auto and can_start %}<p class="field-hint">When you approve it, Krater also builds it.</p>{% endif %}
       <div class="action-row">
         <button type="submit" class="button button--primary">Approve</button>
         <button type="submit" class="button" formaction="{{ here }}/refuse">Refuse</button>
@@ -103,6 +104,10 @@
 {% if definition.builds or definition.approved %}
 <section class="card" id="builds">
   <h2>Builds</h2>
+  {% if open_build and describe_build(open_build) %}
+    <p class="notice" role="status"><strong>{{ describe_build(open_build) }}</strong>{% if open_build.stage_at %}
+      Since {{ open_build.stage_at | clock }}.{% endif %}</p>
+  {% endif %}
   {% if definition.builds %}
     <div class="table-scroll">
       <table class="table">
@@ -112,7 +117,7 @@
             <tr>
               <td class="nowrap">{{ build.created_at | when }}</td>
               <td><span class="badge badge--definition-{{ build.state }}">{{ build.state | capitalize }}</span>{% if build.error %}<span class="cell-sub">{{ build.error }}</span>{% endif %}</td>
-              <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open %}ticket ends {{ build.expires_at | clock }}{% endif %}</td>
+              <td>{% if build.ready %}{{ build.sif_bytes | filesize }}<span class="cell-sub">sha256 <code class="break">{{ build.sif_sha256 }}</code></span>{% elif build.state == "uploaded" %}Krater is checking it{% elif build.open and not build.auto %}ticket ends {{ build.expires_at | clock }}{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
@@ -120,10 +125,23 @@
     </div>
     <p class="muted">A new job runs the newest ready build, and keeps it on every machine it moves to. Krater deletes an older
       build's file when no job runs it any more.</p>
-  {% else %}
-    <p class="muted">Not built yet. An admin starts the build.</p>
+  {% elif not (auto and definition.build_wanted_at) %}
+    <p class="muted">Not built yet. An admin starts the build{% if auto %}, and Krater does the rest{% endif %}.</p>
   {% endif %}
-  {% if is_admin and open_build %}
+  {% if auto and definition.build_wanted_at %}
+    <p class="notice" role="status"><strong>A build is waiting to start.</strong>
+      {{ definition.build_wait or "Krater starts it within a few minutes." }}</p>
+  {% elif definition.build_wait and not definition.build_wanted_at and definition.approved and not open_build %}
+    <p class="notice notice--warn" role="status">{{ definition.build_wait }}</p>
+  {% endif %}
+  {% if auto and definition.build_wanted_at %}
+    {% if is_admin %}
+      <form method="post" action="{{ here }}/builds/stop-waiting">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="button">Don't build it</button>
+      </form>
+    {% endif %}
+  {% elif is_admin and open_build %}
     <form method="post" action="{{ here }}/builds/{{ open_build.id }}/cancel">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="button">Cancel the open build</button>

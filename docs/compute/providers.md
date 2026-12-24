@@ -1,6 +1,7 @@
 # Compute providers
 
-Krater Compute rents from Vast.ai, Lambda and partner compute ([partner.md](partner.md)). This page covers three
+Krater Compute rents from Vast.ai, Lambda, Azure ([azure.md](azure.md), jobs with no GPU only) and partner compute
+([partner.md](partner.md)). This page covers three
 things:
 
 - The seam another provider plugs into (`krater/providers/`), and what is still shaped like Vast.
@@ -57,8 +58,8 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 
 The contract kit (`tests/providers/contract.py`) is the definition of done for a provider's code: one suite its fake
 and client must pass, which reads its capabilities and skips what they turn off. `tests/providers/test_contract.py`
-runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`) and
-`FakeCloud`.
+runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`),
+Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 
 1. **A package of its own** (`krater/<provider>/`), the only code that knows its URLs and wire shapes. Its errors
    subclass `krater.providers.errors`. Its credentials are read only by the worker, from a file setting like
@@ -250,6 +251,25 @@ It added these to the seam:
   ([clusters.md](clusters.md)).
 - The bid margin applies only to a provider with `bids`. Before, an interruptible rental from a provider that sets its
   own price was counted at that price plus the margin.
+
+### Azure (2026-12-23)
+
+The provider `azure` ([azure.md](azure.md)): plain VMs with no GPU, on demand or Spot. It added these to the seam:
+
+- `ProviderInfo.gpu_names` may be empty: the provider has no GPUs, and a GPU job for it is refused at submit.
+- `ProviderInfo.setup_time`: how much longer a new machine's runner may take to start, on a VM that says it runs before
+  it has installed Docker and pulled the image.
+- `Instance.no_capacity`: the provider accepted a create and then had no machine. The job keeps its place in the queue,
+  and the offer is left out for an hour, as after a refusal.
+- `Offer.interruption_rate`: the share of such machines that the provider takes back in an hour. For a provider whose
+  offers aren't single hosts, Krater mixes in what its own rentals of the last 30 days showed
+  (`krater/compute/interruptions.py`), and the ranking adds what the interruptions would cost.
+- `Offer.fixed_hourly` (a public IP's price) is now in a rental's price and bill, with the disk. It was only used to sort
+  a search before.
+- `krater.providers.build_machines(settings)` gives the machines that build definition files (`BuildMachines` in
+  `krater/providers/builds.py`: offers, create, list, delete), apart from those for jobs. Azure's is the only one.
+- Where the provider sets an interruptible machine's price, a rental is counted at exactly that price, not rounded up to
+  a bid.
 
 ## Generic clouds: AWS and GCP
 

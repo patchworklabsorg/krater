@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import definition_build, definition_text
+from krater.compute import auto_build, definition_build, definition_text
 from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
@@ -57,6 +57,7 @@ def _list_page(request: Request, session: Session, actor: Actor, project: Projec
         {
             "project": project,
             "definitions": definition_files.for_project(session, project),
+            "auto": auto_build.on(),
             "can_submit": teams.on_team(project, actor.user.id) and project.status in definition_files.SUBMIT_STATUSES,
             "max_kb": definition_text.MAX_BYTES // 1024,
             "errors": errors or {},
@@ -116,6 +117,8 @@ def _page(
             "is_admin": actor.is_admin,
             "can_start": definition_build.can_start(actor, definition),
             "open_build": next((build for build in definition.builds if build.open), None),
+            "auto": auto_build.on(),
+            "describe_build": auto_build.describe,
             "jobs": jobs,
             "can_cancel_jobs": actor.is_admin or teams.on_team(project, actor.user.id),
             "errors": errors or {},
@@ -178,9 +181,20 @@ def start_build(
     actor: Fresh,
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
 ):
-    """Open a build, and show its ticket in this one answer: Krater keeps only the hash."""
+    """Have Krater build it, where it does that itself (`auto_build`). Otherwise open a build, and show its ticket in
+    this one answer: Krater keeps only the hash."""
     project = _project(db_session, actor, project_id)
     definition = definition_files.get(db_session, project, definition_id)
+    if auto_build.on():
+        try:
+            auto_build.want(db_session, actor, definition=definition, now=datetime.now(UTC))
+            db_session.commit()
+        except InvalidState as exc:
+            db_session.rollback()
+            flash(request, exc.message, "error")
+        else:
+            flash(request, "Krater starts the build within a few minutes. This page shows how far it is.", "success")
+        return RedirectResponse(f"/projects/{project.id}/definitions/{definition.id}", status_code=303)
     try:
         _, ticket = definition_build.start(
             db_session,
@@ -193,6 +207,8 @@ def start_build(
             builder=definition_build.get_builder(),
             now=datetime.now(UTC),
         )
+        # One that Krater was to build, before it was set to builds by hand: this is that build.
+        auto_build.unwant(definition)
         db_session.commit()
     except (InvalidState, StorageError) as exc:
         db_session.rollback()
@@ -213,6 +229,22 @@ def start_build(
     )
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@router.post("/{definition_id}/builds/stop-waiting", dependencies=CSRF)
+def stop_waiting(request: Request, project_id: uuid.UUID, definition_id: uuid.UUID, db_session: Db, actor: Fresh):
+    """Take back a build that Krater hasn't started yet."""
+    project = _project(db_session, actor, project_id)
+    definition = definition_files.get(db_session, project, definition_id)
+    try:
+        auto_build.stop_waiting(db_session, actor, definition=definition)
+        db_session.commit()
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+    else:
+        flash(request, "Krater doesn't start that build any more.", "success")
+    return RedirectResponse(f"/projects/{project.id}/definitions/{definition.id}", status_code=303)
 
 
 @router.post("/{definition_id}/builds/{build_id}/cancel", dependencies=CSRF)
@@ -238,7 +270,8 @@ def cancel_build(
         flash(request, exc.message, "error")
     else:
         db_session.commit()
-        flash(request, "Cancelled the build. Delete its machine if you made one.", "success")
+        machine = "Krater deletes its machine." if build.auto else "Delete its machine if you made one."
+        flash(request, f"Cancelled the build. {machine}", "success")
     return RedirectResponse(f"/projects/{project.id}/definitions/{definition.id}", status_code=303)
 
 

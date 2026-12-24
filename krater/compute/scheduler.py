@@ -52,6 +52,7 @@ from krater.compute import (
     image_copy,
     image_import,
     image_scan,
+    interruptions,
     launch,
     market,
     offers,
@@ -223,7 +224,7 @@ MOVED_BY_MEMBER = "moved by member"
 #: `destroy_reason` of a machine Krater destroyed because compute was halted. Its job goes back in the queue.
 HALTED = "compute stopped"
 #: `destroy_reason` of a machine the provider ended for good (`Phase.GONE`). Its job goes back in the queue.
-ENDED_BY_PROVIDER = "ended by the provider"
+ENDED_BY_PROVIDER = interruptions.TAKEN_BACK
 #: How long before a provider takes a machine back (`Instance.ends_at`) a job saves and moves, at most.
 ENDING_LEAD_MAX = timedelta(minutes=30)
 #: `destroy_reason` of a machine whose price rose over its job's max (`Instance.current_hourly`). Its job goes back in
@@ -249,6 +250,7 @@ _REQUEUE_REASONS = (
     ENDED_BY_PROVIDER,
     PRICE_OVER_MAX,
     FETCH_TOO_SLOW,
+    UNAVAILABLE,
     MADE_ROOM,
     clusters.MACHINE_LOST,
 )
@@ -1212,6 +1214,16 @@ class Scheduler:
             now=self.now,
             instance=row,
         )
+        if seen.no_capacity and row.runner_starts == 0:
+            # It never had a machine: not the job's doing, and the same offer has none for the next job either.
+            if self._destroy(row, UNAVAILABLE) and self._still_active(job):
+                _requeue_in_place(
+                    self.session,
+                    job,
+                    f"{self.provider.title} had no machine to give. Waiting for another offer.",
+                    now=self.now,
+                )
+            return
         if self._never_starts(row, job, seen.status_msg or "the machine ended"):
             return
         # A cluster counts how often a machine drops out (`clusters.often_lost`).
@@ -1762,7 +1774,7 @@ class Scheduler:
         if row.pull_expires_at is not None and row.runner_starts == 0 and never_came:
             self._give_up_on_pull(row, job)  # it runs without its image: a provider of whole machines
             return
-        minutes = policy.runner_start_minutes
+        minutes = self._start_minutes(row, policy)
         failures = self._failures(job, row)
         _event(
             self.session,
@@ -1795,6 +1807,12 @@ class Scheduler:
                 now=self.now,
             )
 
+    def _start_minutes(self, row: ComputeInstance, policy: ComputePolicy) -> int:
+        """How long the runner may take to start on a machine that says it runs. Longer on a new machine of a provider
+        whose machines first set themselves up (`ProviderInfo.setup_time`)."""
+        setup = int(self.provider.setup_time.total_seconds() // 60) if row.runner_starts == 0 else 0
+        return policy.runner_start_minutes + setup
+
     def _check_runner(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """A running machine's runner must start within the start deadline of the container (re)starting, and keep
         sending heartbeats. Otherwise the machine is billing for nothing Krater can see or stop cleanly."""
@@ -1823,7 +1841,7 @@ class Scheduler:
             self._give_up_on_pull(row, job)
             return
         if row.runner_starts < row.runner_starts_needed:
-            if self.now - since >= timedelta(minutes=policy.runner_start_minutes):
+            if self.now - since >= timedelta(minutes=self._start_minutes(row, policy)):
                 if self._hold_for_network(row, job):
                     return
                 if job.kind is ComputeJobKind.BOX and row.runner_starts > 0:
@@ -2283,6 +2301,7 @@ class Scheduler:
             ENDED_BY_PROVIDER: f"{title} ended its machine",
             PRICE_OVER_MAX: "Its machine's price rose over the job's max",
             FETCH_TOO_SLOW: "The image download took too long",
+            UNAVAILABLE: f"{title} had no machine to give",
             MADE_ROOM: "Its machine was needed for a cluster",
             clusters.MACHINE_LOST: "Its machine was lost",
         }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
@@ -2697,6 +2716,8 @@ class Scheduler:
         if searched is None:
             return False  # paced, or out of quota: it keeps its reason
         pace_key, found = searched
+        if rental_type == "bid" and not self.provider.machine_is_host:
+            found = interruptions.rate(self.session, self.provider.name, found, now=self.now)
         never_started = (HOST_FAILED, RUNNER_NOT_STARTED, image_copy.COPY_REFUSED)
         failed = self._failed_machines(job, *never_started) | self._bad_machines()
         if failed:
@@ -2796,10 +2817,10 @@ class Scheduler:
             limit_microusd=limit,
         )
 
-    def _bid_margin(self, policy: ComputePolicy) -> int:
-        """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
-        own price (a cloud's spot price, partner compute's fixed one) is counted at that price."""
-        return policy.bid_margin_percent if self.provider.capabilities.bids else 0
+    def _bid_margin(self, policy: ComputePolicy) -> int | None:
+        """The margin over an interruptible offer's price: only where Krater bids (Vast). `None` where the provider sets
+        its own price (a cloud's spot price, partner compute's fixed one): it is counted at exactly that price."""
+        return policy.bid_margin_percent if self.provider.capabilities.bids else None
 
     def _own_sif_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
         """Fail a job on the team's own SIF that could run when it was queued (`definition_files.build_for_job`,

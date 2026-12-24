@@ -27,15 +27,10 @@ Boxes aren't offered on Lambda (no stop and start), so a box launch is refused h
 
 from __future__ import annotations
 
-import re
-import shlex
-
 from krater.lambda_cloud.types import MAX_NAME, LaunchRequest
+from krater.providers import vm_script
 from krater.providers.launch import Launch
-
-_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-#: The Docker container's name on the VM.
-CONTAINER = "krater-job"
+from krater.providers.vm_script import CONTAINER as CONTAINER
 
 _SCRIPT = """#!/bin/sh
 # Krater: start this job's container (krater/lambda_cloud/launch.py).
@@ -72,38 +67,10 @@ echo "krater: started the job's container ($?)"
 """
 
 
-def _quote(value: str) -> str:
-    """A single-quoted sh word: any value, newlines included, read back exactly."""
-    return "'" + value.replace("'", "'\\''") + "'"
-
-
 def user_data(launch: Launch) -> str:
     """The cloud-init script for `launch` (see the module docstring)."""
-    if launch.box:
-        raise ValueError("Lambda machines can't be boxes: they can't be stopped and resumed")
-    for name in launch.env:
-        if not _ENV_NAME.match(name):
-            raise ValueError(f"not an environment variable name: {name!r}")
-    if "KRATER_BOOTSTRAP_END" in launch.bootstrap or any("KRATER_ENV_END" in v for v in launch.env.values()):
-        raise ValueError("the bootstrap or environment contains the script's own end marker")
-    env = "\n".join(f"export {name}={_quote(value)}" for name, value in sorted(launch.env.items()))
-    flags = " ".join(f"-e {name}" for name in sorted(launch.env))
-    image = shlex.quote(launch.image)
-    login = ""
-    if launch.login is not None:
-        # `printf` is the shell's own, so the password is in no process's arguments.
-        login = (
-            f"printf %s {_quote(launch.login.token)} | docker login -u {shlex.quote(launch.login.user)} "
-            f"--password-stdin {shlex.quote(launch.login.host)} && "
-        )
-    return (
-        _SCRIPT.replace("__ENV_FLAGS__", flags)
-        .replace("__LOGIN__", login)
-        .replace("__CONTAINER__", CONTAINER)
-        .replace("__IMAGE__", image)
-        .replace("__BOOTSTRAP__", launch.bootstrap)
-        .replace("__ENV__", env)
-    )
+    vm_script.check(launch, "Lambda")
+    return vm_script.fill(_SCRIPT, launch)
 
 
 def create_request(launch: Launch) -> LaunchRequest:

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import build_machine, definition_build, runner_api
+from krater.compute import auto_build, build_machine, definition_build, runner_api
 from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
@@ -87,6 +87,17 @@ def definition(request: Request, db_session: Db):
         request,
         lambda build, now: {"content": build.definition.content, "sha256": build.definition.content_sha256},
     )
+
+
+@router.post("/progress")
+def progress(request: Request, db_session: Db, body: Body):
+    """What a machine that Krater rented says it's doing (`auto_build.progress`)."""
+
+    def act(build, now):
+        auto_build.progress(db_session, build, body, now=now)
+        return {"ok": True}
+
+    return _answer(db_session, request, act)
 
 
 @router.post("/upload")

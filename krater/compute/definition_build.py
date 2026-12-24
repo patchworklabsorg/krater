@@ -7,7 +7,8 @@ nothing else in Krater. The ticket ends at the upload, after `TICKET_LIFE`, or w
 approval is revoked. Then the worker reads the stored file (`check_next`): Krater's own sha256 and size are what a job
 runs, whatever the build machine said about it.
 
-A `DefinitionBuilder` makes the build machine. `ByHand` makes none: an admin does (the docs have the steps). Files that
+A `DefinitionBuilder` makes the build machine. `ByHand` makes none: an admin does (the docs have the steps), or the
+worker's own pass, which also deletes it (`krater.compute.auto_build`). Files that
 a failed build left in storage go in the worker's `clean_up`, so no request waits for storage to end a build.
 """
 
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 #: How long a ticket lives: the build script stops a build after 3 hours, and the machine is made before that.
 TICKET_LIFE = timedelta(hours=6)
 MAX_SIF_BYTES = sif.MAX_BYTES
+#: Why an automatic build ends with its ticket.
+EXPIRED = "The build took longer than its machine may run."
 AUDIT_STARTED = "definition_build_started"
 AUDIT_CANCELLED = "definition_build_cancelled"
 
@@ -174,7 +177,7 @@ def start(
     build = DefinitionBuild(
         definition=definition,
         state=BUILD_WAITING,
-        ticket_hash=_hash(ticket),
+        ticket_hash=hash_ticket(ticket),
         expires_at=now + TICKET_LIFE,
         started_by_id=actor.user.id,
         created_at=now,
@@ -221,7 +224,7 @@ def _payload(build: DefinitionBuild) -> dict:
     }
 
 
-def _hash(ticket: str) -> str:
+def hash_ticket(ticket: str) -> str:
     return hashlib.sha256(ticket.encode()).hexdigest()
 
 
@@ -234,7 +237,7 @@ def authenticate(session: Session, ticket: str, *, now: datetime) -> DefinitionB
     refused = NotAllowed("This build ticket doesn't work: it is unknown, used or ended.")
     if not ticket or len(ticket) > 200:
         raise refused
-    found = sa.select(DefinitionBuild).where(DefinitionBuild.ticket_hash == _hash(ticket))
+    found = sa.select(DefinitionBuild).where(DefinitionBuild.ticket_hash == hash_ticket(ticket))
     project_id = session.scalar(found.join(DefinitionFile).with_only_columns(DefinitionFile.project_id))
     if project_id is None:
         raise refused
@@ -245,6 +248,11 @@ def authenticate(session: Session, ticket: str, *, now: datetime) -> DefinitionB
     if build.definition.project.status not in LAUNCHABLE_STATUSES or build.definition.project.funding_hold is not None:
         raise refused
     return build
+
+
+def transfer_microusd(size: int, microusd_per_gb: int | None) -> int:
+    """What `size` bytes out of a rented machine cost, rounded up."""
+    return -(-size * (microusd_per_gb or 0) // 10**9)
 
 
 def begin_upload(
@@ -292,6 +300,8 @@ def begin_upload(
             raise
         raise ValidationFailed({"size": str(exc)}) from None
     build.upload_id, build.upload_bytes = upload_id, size
+    if build.auto:  # each try leaves the machine again, and Krater pays its provider for that
+        build.cost_microusd += transfer_microusd(size, build.transfer_microusd_per_gb)
     session.flush()
     return runner_api.part_urls(store, key, upload_id, size, expires=build.expires_at - now)
 
@@ -309,7 +319,7 @@ def complete(session: Session, store: ObjectStore, build: DefinitionBuild, etags
 def is_completed(session: Session, ticket: str) -> bool:
     """Whether `ticket` was for a build whose file Krater has: the build machine sends `complete` again when it didn't
     get the answer."""
-    state = session.scalar(sa.select(DefinitionBuild.state).where(DefinitionBuild.ticket_hash == _hash(ticket)))
+    state = session.scalar(sa.select(DefinitionBuild.state).where(DefinitionBuild.ticket_hash == hash_ticket(ticket)))
     return state in (BUILD_UPLOADED, BUILD_READY)
 
 
@@ -320,11 +330,17 @@ def end_expired(session: Session, builder: DefinitionBuilder, *, now: datetime) 
     """Fail the builds whose ticket ended before a file came. The caller commits."""
     builds = session.scalars(
         sa.select(DefinitionBuild)
-        .where(DefinitionBuild.state == BUILD_WAITING, DefinitionBuild.expires_at <= now)
+        .where(
+            DefinitionBuild.state == BUILD_WAITING,
+            DefinitionBuild.expires_at <= now,
+            # An automatic build without a machine has no ticket yet.
+            sa.or_(DefinitionBuild.auto.is_(False), DefinitionBuild.builder_ref.is_not(None)),
+        )
         .with_for_update(skip_locked=True)
     ).all()
     for build in builds:
-        fail(build, "The ticket ended before the SIF was uploaded.", builder=builder, now=now)
+        reason = EXPIRED if build.auto else "The ticket ended before the SIF was uploaded."
+        fail(build, reason, builder=builder, now=now)
     return len(builds)
 
 
@@ -365,6 +381,7 @@ __all__ = [
     "end_expired",
     "fail",
     "get_builder",
+    "hash_ticket",
     "is_completed",
     "key_for",
     "lock_project",

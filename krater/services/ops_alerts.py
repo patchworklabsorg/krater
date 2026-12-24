@@ -156,6 +156,10 @@ FAILURE_RULES = {
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
+    # Azure doesn't answer, or refuses a machine for another reason than having none (`krater.compute.auto_build`).
+    "build_machines": FailureRule("Krater can't run machines that build definition files", 3, timedelta(minutes=30)),
+    # One is enough: somebody has to look at the file and revoke its approval.
+    "build_machine_unsafe": FailureRule("A definition file's build machine wasn't safe", 1, timedelta(hours=24)),
     # Never for a file that is no good: its team sees that. The task runs each minute.
     "sif_upload": FailureRule("Checking the SIFs that teams upload keeps failing", 5, timedelta(minutes=30)),
 }

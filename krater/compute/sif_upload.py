@@ -24,8 +24,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import image_room, runner_api, sif
-from krater.compute.definition_build import lock_project
+from krater.compute import definition_build, image_room, runner_api, sif
 from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
 from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.compute.image_scanner import ScanFailed, sif_config, sif_layout
@@ -98,7 +97,7 @@ def allow(session: Session, actor: Actor, project: Project, allow: bool, *, reas
     if not reason:
         raise ValidationFailed({"sif_reason": "A reason is required."})
     private_keys.refuse({"sif_reason": reason})
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     if allowed(session, project.id) == allow:
         return
     row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
@@ -204,7 +203,7 @@ def begin(
     private_keys.refuse({"name": name})
     if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
         raise InvalidState("The bucket for images answers without a login, so Krater won't put an image in it.")
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     _require_can_upload(session, project)
     # Not one whose time is over, although the worker hasn't ended it yet.
     waiting = sa.or_(SifUpload.state == SIF_UPLOADED, SifUpload.expires_at > now)
@@ -244,7 +243,7 @@ def begin(
         end(upload, SIF_FAILED, "Krater's storage didn't start the upload.", now=now)
         session.commit()
         raise
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     session.refresh(upload, with_for_update=True)
     ended = upload.state != SIF_UPLOADING
     # Also for one that the team deleted meanwhile: the worker's cleanup finds it by this if the abort fails.
@@ -288,7 +287,7 @@ def complete(
         isinstance(said_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", said_sha256.lower())
     ):
         raise ValidationFailed({"sha256": "Send the file's sha256 as 64 hexadecimal digits, or leave it out."})
-    lock_project(session, upload.project_id)
+    definition_build.lock_project(session, upload.project_id)
     session.refresh(upload, with_for_update=True)
     if upload.state in (SIF_UPLOADED, SIF_READY):
         return
@@ -312,7 +311,7 @@ def delete(session: Session, actor: Actor, *, upload: SifUpload, now: datetime, 
     its file, and only that frees the quota. With `unfinished` it ends only one that isn't complete, for a client that
     gave up and can't know whether its last call still runs. The caller commits."""
     _require_team(actor, upload.project)
-    lock_project(session, upload.project_id)
+    definition_build.lock_project(session, upload.project_id)
     # A job that is being submitted on it holds the row (`for_job`), and will want the project's: no waiting for it.
     row = sa.select(SifUpload).where(SifUpload.id == upload.id).with_for_update(skip_locked=True)
     if session.scalar(row.execution_options(populate_existing=True)) is None:
