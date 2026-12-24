@@ -1,5 +1,6 @@
 """What the worker watches outside the database for admins: the provider account's credit, how much of Krater's
-storage each project uses, and deleting a finished project's files on the date it was given.
+storage each project uses, whether that storage still takes writes, and deleting a finished project's files on the date
+it was given.
 
 **Credit.** Every hour the worker asks the provider for the account's credit (`record_credit`); admins see it on
 `/admin/compute/overview`, and `krater.services.ops_alerts` alerts when it falls under the low credit alert
@@ -10,6 +11,12 @@ the images its jobs run from, and the images (screenshots, gallery) that share t
 Members are charged for the first against their quota, not for the second, which they can't delete. The store's disk use
 is higher: SeaweedFS frees a deleted file's space only when it compacts a volume. `KRATER_COMPUTE_STORE_CAPACITY_GB` (0
 = unknown, the default) says how big the store is, for the overview and the "storage nearly full" alert.
+
+**Storage writes.** The count can't tell that the store is full. SeaweedFS gives each bucket volumes of its own out of
+one limit, so with none left a bucket refuses every upload while the stored bytes are far under that limit (krater#227:
+at 75%). So every five minutes the worker writes a small object to each bucket and deletes it again (`failed_writes`).
+This needs only the S3 address and login Krater has, also for a hosted bucket, and sees every cause: no free volume, a
+full disk, a refused login, a store that is down.
 
 **Finished projects' files.** When a project is completed or withdrawn it gets a date (`schedule_file_deletion`):
 `ComputeSettings.finished_files_days` after it finished, fixed then, and posted in its channel with the archive notice
@@ -24,12 +31,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater import net_errors
 from krater.compute import image_cleanup, image_import
 from krater.config import get_settings
 from krater.models import (
@@ -64,6 +73,9 @@ SCOPE_IMAGES = "images"
 SCOPE_COMPUTE_OTHER = "compute-other"
 #: The scope of the images one project's jobs run from is this and the project's id.
 SCOPE_JOB_IMAGES = "job-images:"
+#: What `failed_writes` writes. Not empty: SeaweedFS keeps an empty object without a volume, so a full store takes it.
+WRITE_CHECK_KEY = "write-check"
+WRITE_CHECK_CONTENT = b"Krater writes this to see that the storage takes uploads, and deletes it.\n"
 MICROUSD_PER_USD = 1_000_000
 _FINISHED = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
 
@@ -158,6 +170,21 @@ def record_storage(
         session.add(StorageUsage(scope=scope, project_id=project_id, bytes=size, objects=objects, observed_at=now))
     session.flush()
     return total
+
+
+def failed_writes(stores: Mapping[str, ObjectStore]) -> str | None:
+    """Write a small object to each of `stores` (what is kept there -> its bucket) and delete it. `None` when all of
+    them took it, else which didn't and why. Each bucket is tried: one can refuse while the others work."""
+    failed = []
+    for name, store in stores.items():
+        try:
+            quick = store.quick()
+            quick.put_bytes(WRITE_CHECK_KEY, WRITE_CHECK_CONTENT, content_type="text/plain")
+            quick.delete(WRITE_CHECK_KEY)
+        except Exception as exc:  # a check that breaks has not seen the storage work
+            logger.warning("krater.compute: the storage for %s failed its write check", name, exc_info=True)
+            failed.append(f"{name}: {net_errors.describe(exc, limit=500)}")
+    return "; ".join(failed) or None
 
 
 def storage_by_project(session: Session) -> dict[uuid.UUID, int]:

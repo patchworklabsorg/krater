@@ -458,6 +458,35 @@ def compute_storage_cleanup(timestamp: int) -> None:
         session.close()
 
 
+STORAGE_WRITES_LOCK = "storage_writes"
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name="storage_write_check", lock=STORAGE_WRITES_LOCK, queueing_lock=STORAGE_WRITES_LOCK)
+def storage_write_check(timestamp: int) -> None:
+    """Every five minutes: see that each bucket still takes a write (`compute_watch.failed_writes`), and count a
+    failure towards the "storage_writes" admin alert. With compute off too: screenshots need the storage as well. If
+    this can't run at all, the "jobs_waiting" alert or `/healthz/worker` says so, and an open alert stays open."""
+    try:
+        compute, images = get_compute_store(), get_job_image_store()
+        stores = {"screenshots": get_object_store(), "checkpoints and outputs": compute}
+        if images is not compute:
+            stores["job images"] = images
+        failed = compute_watch.failed_writes(stores)
+    except Exception as exc:
+        logger.exception("krater.storage_write_check failed")
+        failed = _failure(exc)
+    if failed is not None:
+        _report_failure("storage_writes", failed)
+        return
+    session = get_sessionmaker()()
+    try:
+        ops_alerts.record_success(session, "storage_writes", now=datetime.now(UTC))
+        session.commit()
+    finally:
+        session.close()
+
+
 RESULT_ARCHIVE_LOCK = "result_archive"
 #: A run starts no new file after this long, so it doesn't hold one of the worker's two slots all hour.
 RESULT_ARCHIVE_SECONDS = 10 * 60

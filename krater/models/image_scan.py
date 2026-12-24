@@ -42,6 +42,8 @@ class ImageScan(UUIDPrimaryKeyMixin, Base):
     secrets: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     vulnerabilities: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     left_out: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    # What the last scan, or an admin's override, came to with the settings of that time. It says what is news, and
+    # gives `/admin/images` its order. Whether jobs may run now is `image_scan.why_blocked`.
     blocked: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
     # When a scan blocked an image that jobs could run or had run, or found a key in a blocked one. The admin alert is
     # about these.

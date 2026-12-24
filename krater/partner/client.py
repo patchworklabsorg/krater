@@ -235,15 +235,19 @@ class PartnerClient:
                 else None
             )
             if machine is None:
-                raise PartnerRequestFailedError(f"partner compute: no machine {offer_id}", status_code=404)
+                logger.info("krater.partner: no machine %s for %s", offer_id, launch.label)
+                # Never the machine's id: members read this in the job's events.
+                raise PartnerRequestFailedError("partner compute: the machine is gone", status_code=404)
             if session.scalar(sa.select(PartnerAssignment.id).where(PartnerAssignment.label == launch.label)):
                 raise PartnerRequestFailedError(f"partner compute: {launch.label} is already assigned", status_code=409)
             taken = _gpus_in_use(session, [machine.id]).get(machine.id, set())
             free = [index for index in range(machine.num_gpus) if index not in taken]
             wanted = max(launch.num_gpus, 1)
             if not machine.available or len(free) < wanted:
+                logger.info("krater.partner: %s: no %s free GPUs for %s", machine.site_code, wanted, launch.label)
+                # Never the machine's name: members read this in the job's events.
                 raise PartnerRequestFailedError(
-                    f"partner compute: {machine.name} has no {wanted} free GPUs now", status_code=409, error="taken"
+                    f"partner compute: the machine has no {wanted} free GPUs now", status_code=409, error="taken"
                 )
             assignment = PartnerAssignment(
                 machine_id=machine.id,

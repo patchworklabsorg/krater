@@ -488,9 +488,9 @@ logged, and holds up nobody else and no review message. An account taken off the
 Krater no longer takes it out of a reviewer channel: an admin does that in Slack.
 
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
-Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed), again every 6 hours
-while it lasts, and when it clears (`krater.services.ops_alerts`). A dead worker can't post: `/healthz/worker`
-answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
+Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed, storage
+that takes no writes), again every 6 hours while it lasts, and when it clears (`krater.services.ops_alerts`). A dead
+worker can't post: `/healthz/worker` answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
 
 **Master feed channel:** one top-level post per new submission, for visibility across Ganymede. It carries no decisions.
 
@@ -824,9 +824,10 @@ That check is for display only: every `/admin` page still checks Weave fresh. Re
 - `/admin/live` lists the jobs and boxes queued or holding a machine on every project, each linked to its job page.
 
 **Container images.** `/admin/images` lists every image members have named, with the digest each machine got, and
-inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found,
-and an admin who isn't on the team can allow an image whose vulnerabilities block it, with a reason. A private key blocks
-an image for everyone (`docs/compute/images.md`).
+inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found.
+A private key blocks an image for everyone. A high or critical vulnerability only warns, with the fixed version if there
+is one. A setting makes those with a fix block too, and then an admin who isn't on the team can allow the image, with a
+reason (`docs/compute/images.md`).
 
 **Uploaded SIFs.** For compute that runs only SIF files, a team can upload a finished SIF of up to 20 GB and name it in
 a job in place of an image. An admin who isn't on the team allows this for each project, with a reason and an audit
