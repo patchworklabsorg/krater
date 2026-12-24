@@ -58,6 +58,9 @@ func journalf(format string, args ...any) {
 	log.New(&scrubWriter{w: os.Stderr}, "", log.LstdFlags|log.LUTC).Printf("krater-runner: "+format, args...)
 }
 
+// processStart is about when this program started.
+var processStart = time.Now()
+
 // Config is what the runner reads from its environment.
 type Config struct {
 	RunnerURL     string
@@ -203,7 +206,7 @@ func main() {
 	netSample = net.Sample
 	gpus := NewGPUs()
 	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
-	os.Exit(runAndFinish(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(),
+	os.Exit(runAndFinish(context.Background(), cfg, apiClient(), storageClient(),
 		nvidiaSMI, func() { select {} }))
 }
 
@@ -231,11 +234,11 @@ func runAndFinish(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Cl
 	return code
 }
 
-// storageClient is the HTTP client for presigned storage URLs: Go's default transport, keeping as many idle
+// storageClient is the HTTP client for presigned storage URLs: newTransport, keeping as many idle
 // connections to storage as files go up or down at once (the default keeps 2, so most transfers would open a new
 // TLS connection).
 func storageClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := newTransport()
 	transport.MaxIdleConnsPerHost = transferWorkers
 	return &http.Client{Transport: transport}
 }
@@ -366,9 +369,13 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		api.Contact = cfg.SelfStop.Contact
 	}
 	var info *StartInfo
-	err := retry(ctx, 10*time.Minute, func() error {
+	first := time.Now()
+	before := Preparing{SetupSeconds: int(first.Sub(processStart).Seconds())}
+	err := retryWithin(ctx, 10*time.Minute, startWait, func() error {
 		var err error
-		info, err = api.Start(ctx)
+		before.WaitedSeconds = int(time.Since(first).Seconds())
+		info, err = api.Start(ctx, before)
+		before.Tries, before.Failed = before.Tries+1, failedHow(err)
 		return err
 	})
 	if code, err := stopped(); err != nil {

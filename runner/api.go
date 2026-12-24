@@ -105,6 +105,14 @@ var errUnknownEndpoint = errors.New("krater doesn't know this endpoint")
 // again.
 var errRejected = errors.New("krater refused the request")
 
+// answerError is an answer that is neither a success nor one of the refusals above, from Krater or a proxy before it.
+type answerError struct {
+	status int
+	text   string
+}
+
+func (e *answerError) Error() string { return e.text }
+
 func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	var payload io.Reader = http.NoBody
 	if body != nil {
@@ -151,7 +159,7 @@ func (a *API) post(ctx context.Context, path string, body any, out any) error {
 		return fmt.Errorf("%w (%d to %s): %s", errRejected, resp.StatusCode, path, why)
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("krater answered %d to %s: %s", resp.StatusCode, path, truncate(string(data), 300))
+		return &answerError{resp.StatusCode, fmt.Sprintf("krater answered %d to %s: %s", resp.StatusCode, path, truncate(string(data), 300))}
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -159,10 +167,26 @@ func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	return nil
 }
 
+// Preparing is what came before the start that Krater hears of: a slow one is nobody's guess then.
+type Preparing struct {
+	SetupSeconds  int    `json:"setup_seconds"`  // from this program's start to its first try
+	WaitedSeconds int    `json:"waited_seconds"` // from its first try to this one
+	Tries         int    `json:"tries"`          // earlier ones, which got no answer that helped
+	Failed        string `json:"failed"`         // how the last of those failed (failedHow)
+}
+
+// startTry is how long one /start may take: the answer is small and quick, and the job waits for it.
+var startTry = 15 * time.Second
+
+// startWait is the longest pause between tries of /start.
+const startWait = 5 * time.Second
+
 // Start reports that the runner started and returns what to run.
-func (a *API) Start(ctx context.Context) (*StartInfo, error) {
+func (a *API) Start(ctx context.Context, before Preparing) (*StartInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTry)
+	defer cancel()
 	var info StartInfo
-	if err := a.post(ctx, "/start", nil, &info); err != nil {
+	if err := a.post(ctx, "/start", before, &info); err != nil {
 		return nil, err
 	}
 	return &info, nil
@@ -288,11 +312,16 @@ func (a *API) Delete(ctx context.Context, area string, names []string) error {
 	return a.post(ctx, "/files/"+area+"/delete", map[string]any{"names": names}, nil)
 }
 
-// retryFirstWait is the pause after the first failure; it doubles up to 30 s. A variable so tests needn't wait.
+// retryFirstWait is the pause after the first failure; it doubles up to 32 s. A variable so tests needn't wait.
 var retryFirstWait = 2 * time.Second
 
 // retry calls fn until it succeeds, Krater refuses the token, or the deadline passes.
 func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
+	return retryWithin(ctx, deadline, 32*time.Second, fn)
+}
+
+// retryWithin is retry with pauses of at most `most`.
+func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() error) error {
 	end := time.Now().Add(deadline)
 	wait := retryFirstWait
 	for {
@@ -310,9 +339,7 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		if wait < 30*time.Second {
-			wait *= 2
-		}
+		wait = min(wait*2, most)
 	}
 }
 

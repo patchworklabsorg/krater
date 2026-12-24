@@ -176,12 +176,51 @@ def _self_stop_descriptor(method: str | None, instance: ComputeInstance, setting
     return None
 
 
-def start(session: Session, instance: ComputeInstance, *, now: datetime, settings: Settings) -> StartInfo:
+#: What the runner says about the time before its start (`Preparing` in runner/api.go), and the most of each.
+_PREPARING = {"setup_seconds": 86_400, "waited_seconds": 3_600, "tries": 1_000}
+#: From this many seconds on, the start's event says where the time went.
+SLOW_SETUP_SECONDS, SLOW_CONTACT_SECONDS = 60, 20
+#: The ways a try fails, as the runner names them (`failedHow` in runner/dial.go). Nothing else it says is kept.
+_FAILED = re.compile(r"connect|name lookup|refused|no answer|other|answer [1-5][0-9]{2}")
+
+
+def _preparing(said: dict[str, Any]) -> dict[str, Any]:
+    """What an older runner, or one that says nonsense, leaves out is left out here."""
+    kept: dict[str, Any] = {
+        name: said[name] for name, most in _PREPARING.items() if type(said.get(name)) is int and 0 <= said[name] <= most
+    }
+    if isinstance(said.get("failed"), str) and _FAILED.fullmatch(said["failed"]):
+        kept["failed"] = said["failed"]
+    return kept
+
+
+def _slow_start(before: dict[str, Any]) -> str:
+    words = ""
+    if (setup := before.get("setup_seconds", 0)) >= SLOW_SETUP_SECONDS:
+        words += f" The machine took {setup} seconds to get ready."
+    if (waited := before.get("waited_seconds", 0)) >= SLOW_CONTACT_SECONDS:
+        words += f" It couldn't reach Krater for {waited} seconds before that."
+    return words
+
+
+def start(
+    session: Session,
+    instance: ComputeInstance,
+    said: dict[str, Any] | None = None,
+    *,
+    now: datetime,
+    settings: Settings,
+) -> StartInfo:
     """The runner started (again). A restart on the same machine (Vast restarts the container after a pause) or a
-    later attempt on another one is a resume: the member's code should restore its last checkpoint."""
+    later attempt on another one is a resume: the member's code should restore its last checkpoint. `said` is what the
+    runner says about the time before."""
     job = instance.job
     if job.state not in ACTIVE_JOB_STATES:
         raise NotAllowed("This job has ended.")
+    before = _preparing(said or {})
+    waited = timedelta(seconds=before.get("waited_seconds", 0) + 2)  # it sends whole seconds
+    if before.get("tries") and instance.runner_started_at and instance.runner_started_at >= now - waited:
+        instance.runner_starts -= 1  # the same start: Krater's answer to an earlier try got lost
     instance.runner_starts += 1
     instance.runner_started_at = now
     instance.pull_token_hash = None  # the image is on the machine (`krater.compute.pull_login`)
@@ -193,18 +232,19 @@ def start(session: Session, instance: ComputeInstance, *, now: datetime, setting
         other.runner_starts > 0 for other in job.instances if other.attempt < instance.attempt
     )
     if not resumed:
-        said = "The runner started."
+        words = "The runner started."
     elif ran_before:
-        said = "The runner started. Resuming."
+        words = "The runner started. Resuming."
     else:  # KRATER_RESUMED is still 1, as documented for any later attempt, but nothing ran before to resume from
-        said = f"The runner started (attempt {instance.attempt}; no earlier attempt got this far)."
+        words = f"The runner started (attempt {instance.attempt}; no earlier attempt got this far)."
     _event(
         session,
         instance,
         "runner_started",
-        said,
+        words + _slow_start(before),
         now=now,
         runner_starts=instance.runner_starts,
+        **before,
     )
     session.flush()
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else ()
