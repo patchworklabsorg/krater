@@ -403,6 +403,13 @@ func (p *runnersPort) tellAll(ctx context.Context, others int) error {
 
 var readyPause = time.Second // a variable for the tests
 
+// inUse are those of this machine's addresses that its links to the others go over.
+func inUse(addresses []localAddress, peers []clusterPeer) []localAddress {
+	return slices.DeleteFunc(slices.Clone(addresses), func(a localAddress) bool {
+		return !slices.ContainsFunc(peers, func(p clusterPeer) bool { return p.Local == a.Address })
+	})
+}
+
 func slowest(addresses []localAddress) int {
 	mbps := 0
 	for _, a := range addresses {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -702,5 +703,24 @@ ls -d /krater/* | tr '\n' ' '; sleep 100`
 	// the second machine, whose step was deleted, has the same bytes again.
 	if !strings.Contains(jobs[0].log()+jobs[1].log(), "got step 7: 200 MB") {
 		t.Error("the second machine didn't get its step from the first")
+	}
+}
+
+func TestWhichAddressesTheOtherMachinesMayUse(t *testing.T) {
+	for text, want := range map[string]bool{"10.1.2.3": true, "172.20.0.1": true, "192.168.1.1": true, "44.66.0.1": true,
+		"127.0.0.1": false, "169.254.1.1": false, "100.101.1.1": false, "198.18.0.2": false, "203.0.113.7": false, "0.0.0.0": false,
+		"224.0.0.1": false, "255.255.255.255": false, "2001:4860::1": false} {
+		if got := forPeers(netip.MustParseAddr(text)); got != want {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+	cards := []localAddress{{"44.66.0.1", 24, 100000}, {"10.0.0.1", 24, 1000}, {"10.5.0.1", 24, 10000}}
+	slices.SortStableFunc(cards, byUse)
+	if cards[0].Address != "10.5.0.1" || cards[1].Address != "10.0.0.1" || cards[2].Address != "44.66.0.1" {
+		t.Errorf("in the order %+v", cards)
+	}
+	peers := []clusterPeer{{Number: 2, Local: "10.5.0.1"}, {Number: 3, Local: "10.5.0.1"}}
+	if got := slowest(inUse(cards, peers)); got != 10000 {
+		t.Errorf("the network in use has %d Mb/s", got)
 	}
 }

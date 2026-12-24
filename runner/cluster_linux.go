@@ -100,8 +100,24 @@ func (b *apptainerBox) netTotals() (in, out uint64, ok bool) {
 	return all.In, all.Out, true
 }
 
-// localAddresses are the machine's own IPv4 addresses on its network cards, the fastest first. Not those of virtual
-// links such as a container bridge or a VPN: they have the same address on every machine, or lead elsewhere.
+// notAMachines are ranges that no machine has on a network card for others to reach: "this network", carriers' and VPNs'
+// addresses, those for protocols, examples and benchmarks, and reserved ones. Krater refuses them too.
+var notAMachines = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), jobRange,
+}
+
+// forPeers says if the cluster's other machines may be told of an address. Public ones too: at some sites the machines
+// have no others. Krater uses them only between two machines of one network that share no private one.
+func forPeers(addr netip.Addr) bool {
+	return addr.Is4() && addr.IsGlobalUnicast() &&
+		!slices.ContainsFunc(notAMachines, func(p netip.Prefix) bool { return p.Contains(addr) })
+}
+
+// localAddresses are the machine's own IPv4 addresses on its network cards: private ones before public ones, and then
+// the fastest first. Not those of virtual links such as a container bridge or a VPN: they have the same address on every
+// machine, or lead elsewhere.
 func localAddresses(sys string) ([]localAddress, error) {
 	links, err := net.Interfaces()
 	if err != nil {
@@ -122,8 +138,7 @@ func localAddresses(sys string) ([]localAddress, error) {
 				continue
 			}
 			addr, _ := netip.AddrFromSlice(n.IP)
-			// A local network only: the machines never link up over the internet.
-			if addr = addr.Unmap(); !addr.Is4() || !addr.IsPrivate() || jobRange.Contains(addr) {
+			if addr = addr.Unmap(); !forPeers(addr) {
 				continue
 			}
 			bits, _ := n.Mask.Size()
@@ -139,8 +154,19 @@ func localAddresses(sys string) ([]localAddress, error) {
 	if len(cards) == 0 {
 		cards = others // in a virtual machine or a container a card can look like none
 	}
-	slices.SortStableFunc(cards, func(a, b localAddress) int { return b.Mbps - a.Mbps })
+	slices.SortStableFunc(cards, byUse)
 	return cards[:min(len(cards), 8)], nil
+}
+
+func byUse(a, b localAddress) int {
+	one, two := netip.MustParseAddr(a.Address).IsPrivate(), netip.MustParseAddr(b.Address).IsPrivate()
+	switch {
+	case one && !two:
+		return -1
+	case two && !one:
+		return 1
+	}
+	return b.Mbps - a.Mbps
 }
 
 // cardSpeed says if a link is a network card, or a bridge, bond or VLAN over one, and how fast that is.

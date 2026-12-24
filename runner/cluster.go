@@ -479,7 +479,7 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 			t.mu.Lock()
 			t.round, t.named = answer.Round, max(t.named, answer.Round)
 			t.joined, t.copy, t.keep, t.stored, t.safe, t.told = &answer, nil, nil, nil, nil, false
-			t.mbps = slowest(addresses)
+			t.mbps = slowest(inUse(addresses, plan.Peers))
 			t.mu.Unlock()
 			t.box.Join(plan)
 			return &answer, nil
@@ -502,8 +502,8 @@ func (t *clusterTeam) join(ctx context.Context) (*joinAnswer, error) {
 	}
 }
 
-// errNoNetwork: this machine has no address in a local network, or none now.
-var errNoNetwork = errors.New("this machine has no address in a local network with others")
+// errNoNetwork: this machine has no address that the others could use, or none now.
+var errNoNetwork = errors.New("this machine has no address in a network with others")
 
 var networkPatience = 2 * time.Minute // a variable for the tests
 

@@ -435,11 +435,18 @@ def test_only_admins_see_how_fast_a_clusters_links_are(client, login_as, project
     seen = client.get(page).text
     assert "Links in" in seen and "110.0 MB/s" in seen and "220.0 MB/s" in seen
     assert "Slowest link: machines 1 and 3, 10.0 MB/s" in seen and "10.77." not in seen
+    assert "Private addresses" in seen and "Public addresses" not in seen
+    for link in db_session.scalars(sa.select(ComputeClusterLink)):
+        link.addresses = [{**link.addresses[0], "address": link.addresses[0]["address"].replace("10.77.1", "44.66.0")}]
+    db_session.flush()
+    seen = client.get(page).text
+    assert "1 of 1 link between the machines uses public addresses" in seen and "44.66." not in seen
     for sub in (MEMBER_SUB, REVIEWER_SUB):
         login_as(sub)
         answer = client.get(page)
         assert answer.status_code == 200
         assert "Links in" not in answer.text and "Slowest link" not in answer.text and "MB/s" not in answer.text
+        assert "link-addresses" not in answer.text and "ublic addresses" not in answer.text
     assert "speeds" not in client.get(f"/api/v1/jobs/{cluster.members[0].id}", headers=_as(MEMBER_SUB)).text
 
 

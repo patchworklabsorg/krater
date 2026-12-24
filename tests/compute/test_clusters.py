@@ -1032,6 +1032,82 @@ def test_two_machines_use_the_fastest_network_that_both_are_on() -> None:
     assert clusters.pair([_address("10.0.0.1")], [_address("10.8.0.1")]) == ("10.0.0.1", "10.8.0.1")
 
 
+def test_public_addresses_are_used_in_one_network_when_no_private_one_is_shared() -> None:
+    def both(a: list[dict], b: list[dict]):
+        there, back = clusters.pair(a, b), clusters.pair(b, a)
+        assert there == (back and back[::-1])
+        return there
+
+    fast_a, fast_b = _address("44.66.0.1", 100_000), _address("44.66.0.2", 100_000)
+    assert both([fast_a], [fast_b]) == ("44.66.0.1", "44.66.0.2")
+    # A private network that both are on comes first, however slow.
+    slow_a, slow_b = _address("192.168.7.1", 100), _address("192.168.7.2", 100)
+    assert both([fast_a, slow_a], [slow_b, fast_b]) == ("192.168.7.1", "192.168.7.2")
+    # Private addresses of two networks may lead nowhere, so a public network that both are on is better.
+    assert both([_address("10.0.0.1"), fast_a], [_address("10.8.0.1"), fast_b]) == ("44.66.0.1", "44.66.0.2")
+    assert both([_address("10.0.0.1"), fast_a], [_address("10.8.0.1")]) == ("10.0.0.1", "10.8.0.1")
+    # Never from one public network to another, nor to one address that both have.
+    assert both([fast_a], [_address("44.67.0.2")]) is None
+    assert both([fast_a], [_address("10.0.0.1")]) is None
+    assert both([_address("192.168.122.1")], [_address("192.168.122.1")]) is None
+
+
+def test_machines_with_public_addresses_only_work_together(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    for number, machine in enumerate(site.machines.values(), 1):
+        machine.addresses = [_address(f"44.66.0.{number}")]
+    cluster = _cluster(db_session, member, project, 3)
+    assert clusters.public_links(db_session, cluster) is None
+    site.run(3)
+    assert cluster.state is RUNNING
+    assert clusters.public_links(db_session, cluster) == (3, 3)
+    assert site.runner(2).ready["peers"][0]["remote"] == site.runner(1).machine.addresses[0]["address"]
+
+
+def test_only_the_links_without_a_private_network_are_public(db_session, member, project, fleet) -> None:
+    site = fleet(3)
+    for number, machine in enumerate(site.machines.values(), 1):
+        private = [] if number == 3 else [_address(f"10.9.0.{number}")]
+        machine.addresses = [*private, _address(f"44.66.0.{number}")]
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    assert cluster.state is RUNNING and clusters.public_links(db_session, cluster) == (2, 3)
+
+
+def test_machines_without_a_network_in_common_dont_start(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    for number, machine in enumerate(site.machines.values(), 1):
+        machine.addresses = [_address(f"44.{number}.0.1")]
+    cluster = _cluster(db_session, member, project, 2)
+    site.run(3)
+    assert cluster.state is ComputeClusterState.FAILED
+    assert cluster.state_reason == "Machines 1 and 2 have no network in common, so they can't work together."
+    assert "44." not in cluster.state_reason
+
+
+def test_a_new_machine_that_reaches_nobody_is_replaced(db_session, member, project, fleet) -> None:
+    site = fleet(5)
+    cluster = _cluster(db_session, member, project, 3)
+    site.run(3)
+    assert cluster.state is RUNNING
+    used = {site.where(job) for job in cluster.members}
+    spares = [machine for key, machine in site.machines.items() if not any(key in place for place in used)]
+    assert len(spares) == 2
+    for machine in spares:
+        machine.addresses = [_address("44.66.0.1")]
+    clusters.lose(db_session, cluster, site.runner(2)._instance(), "a test", now=site.now)
+    site.run(2)
+    said = db_session.scalars(sa.select(ComputeEvent.message).where(ComputeEvent.kind == "cluster_machine_lost")).all()
+    assert any("Machine 2 was lost: it has no network in common with the others" in words for words in said)
+    assert not any(f"Machine {n} was lost" in words for words in said for n in (1, 3))
+    assert not cluster.is_final
+    for machine in spares:
+        machine.addresses = [_address(f"10.9.0.{machine.addresses[0]['address'].split('.')[0]}")]
+    spares[0].addresses = [_address("10.9.0.45")]
+    site.run(6)
+    assert cluster.state is RUNNING and cluster.restarts == 1
+
+
 def test_the_step_that_every_machine_has() -> None:
     assert clusters.resume_step([[1, 2, 3], [2, 3, 4], [1, 2]]) == 2
     assert clusters.resume_step([[1], []]) is None and clusters.resume_step([]) is None
@@ -1044,7 +1120,8 @@ def test_the_step_that_every_machine_has() -> None:
         {"addresses": []},
         {"addresses": [_address("127.0.0.1")]},
         {"addresses": [_address("198.18.0.1")]},
-        {"addresses": [_address("203.0.113.7")]},  # never over the internet
+        {"addresses": [_address("203.0.113.7")]},  # an example's
+        {"addresses": [_address("100.64.0.9")]},  # a VPN's
         {"addresses": [{"address": "x"}]},
         {"addresses": [_address("10.0.0.1")] * 9},
     ],

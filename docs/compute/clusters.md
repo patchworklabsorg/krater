@@ -228,7 +228,7 @@ open such a socket or choose where it goes.
 | | |
 | --- | --- |
 | Ports on the machines' network | UDP `21000 + n` for machine `n`, up to 21064. Both ends are fixed |
-| Which addresses | Only those of a local network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16): the machines never link up over the internet. The runner leaves out virtual ones too, and says how fast each card is. Krater picks the fastest pair in one network |
+| Which addresses | Private ones (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) if two machines share such a network, else public ones if both are in the same public network, as at sites where every machine has one. Of several, the fastest. Never from one public network to another: that way may be the internet. The runner leaves out virtual ones, and says how fast each card is. A cluster whose machines have no network in common fails and says so; a new machine without one is replaced. While a cluster runs, its page tells admins whether its links use private or public addresses |
 | Speed | One link carries as much as one or two CPU cores can encrypt and copy. The runner copies packets in rows (`UDP_SEGMENT`, `UDP_GRO`) where the kernel has that |
 
 **For a site.** The machines must be able to send each other UDP on ports 21001 to 21064. With links faster than
