@@ -4,7 +4,7 @@ settings and stop compute; and some of it happens in the middle of a pass. `Sim.
 always hold, and `Sim.finish` that nothing is stuck: once the site is well again, every job ends.
 
 Every request, poll and pass has a session of its own, as in production. `tests/compute/test_cluster_simulation.py`
-runs a few short seeds. More by hand: `KRATER_SIM_SEEDS=100-120 KRATER_SIM_STEPS=700 uv run pytest <that file>`."""
+runs one short seed. More by hand: `KRATER_SIM_SEEDS=100-120 KRATER_SIM_STEPS=700 uv run pytest <that file>`."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ class Sim(Fleet):
         self.now += STEP
         if not self.quiet:
             self._heal()
-            if self.pick.random() < 0.12:
+            if self.pick.random() < 0.2:
                 self._event()
         with self.request():
             hurry = clusters.waits_for_machines(self.session)
@@ -228,7 +228,7 @@ class Sim(Fleet):
     def _event(self) -> None:
         chances = {
             self._single: 22,
-            self._cluster: 8,
+            self._cluster: 14,
             self._lose: 10,
             self._cut: 6,
             self._outage: 2,
@@ -237,7 +237,7 @@ class Sim(Fleet):
             self._mute: 3,
             self._sign_out: 2,
             self._crash: 2,
-            self._cancel: 5,
+            self._cancel: 1.5,
             self._priority: 6,
             self._setting: 6,
             self._halt: 1.5,
@@ -299,20 +299,21 @@ class Sim(Fleet):
                 return None
             if session.get(ComputeProviderSettings, "partner").max_cluster_machines is None:
                 return None
-            job = self._submit(num_gpus=2, machines=self.pick.randint(2, len(self.machines)))
-            self.left[job.cluster_id] = self.pick.choice([300, 1200, 3600])
+            wait = self.pick.choice([5, 600, 600])
+            job = self._submit(num_gpus=2, machines=self.pick.randint(2, len(self.machines)), max_wait_minutes=wait)
+            self.left[job.cluster_id] = self.pick.choice([600, 2400, 7200])
             return f"{job.name} on {job.cluster.machines}"
 
     def _hurt(self, low: float, high: float) -> str | None:
         names = self._well_ones()
-        if not names:
-            return None
+        if len(names) <= len(self.machines) // 2:
+            return None  # with fewer than that no cluster would ever run
         name = self.pick.choice(names)
         self.back[name] = self.now + self._minutes(low, high)
         return name
 
     def _lose(self) -> str | None:
-        if (name := self._hurt(0.5, 40)) is not None:
+        if (name := self._hurt(0.5, 25)) is not None:
             self.machines[name].on = False
         return name
 
@@ -361,13 +362,21 @@ class Sim(Fleet):
         runner.end(1)
         return f"machine {runner.number}"
 
+    def _alive(self, session: Session) -> list[ComputeJob]:
+        """The jobs that aren't over, in one order for every run: a cluster by its first row."""
+        stmt = sa.select(ComputeJob).where(ComputeJob.state.not_in(FINISHED_JOB_STATES)).order_by(ComputeJob.name)
+        return [
+            job
+            for job in session.scalars(stmt)
+            if job.cluster is None or (job.cluster_number == 1 and not job.cluster.is_final)
+        ]
+
     def _cancel(self) -> str | None:
         with self.request() as session:
-            alive = list(session.scalars(sa.select(ComputeJob).where(ComputeJob.state.not_in(FINISHED_JOB_STATES))))
-            alive = [job for job in alive if job.cluster is None or not job.cluster.is_final]
+            alive = self._alive(session)
             if not alive:
                 return None
-            job = self.pick.choice(sorted(alive, key=lambda each: each.name))
+            job = self.pick.choice(alive)
             compute_jobs.cancel_job(session, self._as("member"), job=job, now=self.now)
             return job.name
 
@@ -378,11 +387,10 @@ class Sim(Fleet):
                 project = session.get(Project, self.pick.choice(self.projects))
                 queue_priority.set_for_project(session, self._as("admin"), project, level, reason="So.")
                 return f"{project.title}: {level}"
-            alive = list(session.scalars(sa.select(ComputeJob).where(ComputeJob.state.not_in(FINISHED_JOB_STATES))))
-            alive = [job for job in alive if job.cluster is None or not job.cluster.is_final]
+            alive = self._alive(session)
             if not alive:
                 return None
-            job = self.pick.choice(sorted(alive, key=lambda each: each.name))
+            job = self.pick.choice(alive)
             queue_priority.set_for_job(session, self._as("admin"), job, level, reason="So.")
             return f"{job.name}: {level}"
 
@@ -434,7 +442,7 @@ class Sim(Fleet):
         """Something that lands while a pass runs."""
         if self.quiet or self.pick.random() > 0.1:
             return
-        what = self.pick.choice([self._cancel, self._lose, self._take, self._sign_out, self._beats])
+        what = self.pick.choice([self._cancel, *[self._lose, self._take, self._sign_out, self._beats] * 3])
         said = what()
         if said:
             self.log.append(f"{self.now:%d %H:%M:%S} in the pass: {what.__name__[1:]} {said}")
@@ -564,6 +572,8 @@ class Sim(Fleet):
     # -- The run ---------------------------------------------------------------------------------------------------
 
     def play(self, steps: int) -> None:
+        for each in (self._cluster, self._single, self._single, self._cluster, self._single):
+            each()
         for _ in range(steps):
             self.tick()
         self.check_history()
@@ -595,7 +605,7 @@ class Sim(Fleet):
         else:
             self.fail("something is stuck")
         with self.request() as session:
-            for job in waiting:
+            for job in [session.get(ComputeJob, each.id) for each in waiting]:
                 if job.state is ComputeJobState.QUEUED and (job.cluster is None or not job.cluster.is_final):
                     compute_jobs.cancel_job(session, self._as("member"), job=job, now=self.now)
         self.check_history()

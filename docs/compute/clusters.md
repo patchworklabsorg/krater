@@ -271,6 +271,8 @@ job runs it. If naming the machines fails, the rest of the pass goes on.
 
 - `tests/compute/test_clusters.py` runs whole clusters on a simulated site (`tests/compute/fleet.py`), with machines that
   lose power, lose Krater or don't hear each other. `test_cluster_plan.py` tries thousands of random sites.
+- `test_cluster_schedule.py` has what is held and stopped for clusters when things go wrong. `test_cluster_simulation.py`
+  plays a site where everything goes wrong by chance, from a seed; `cluster_sim.py` says how to run more seeds.
 - `runner/cluster_test.go` runs the rounds without a sandbox. `copies_test.go` and `agentcopies_test.go` cover the
   copies and the agent's folders for them, `ahead_test.go` the download in advance.
 - `tests/compute/test_cluster_copies.py` tries the choice of steps.

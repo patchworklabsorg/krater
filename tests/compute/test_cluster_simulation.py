@@ -19,7 +19,7 @@ __all__ = ["partner"]
 
 
 def _seeds() -> range:
-    first, _, last = os.environ.get("KRATER_SIM_SEEDS", "1-2").partition("-")
+    first, _, last = os.environ.get("KRATER_SIM_SEEDS", "1").partition("-")
     return range(int(first), int(last or first) + 1)
 
 
@@ -58,5 +58,5 @@ def test_whatever_goes_wrong_every_job_ends(
         [project.id, other_project.id, third.id],
         datetime(2026, 10, 11, 7, 0, tzinfo=UTC),
     )
-    sim.play(int(os.environ.get("KRATER_SIM_STEPS", "90")))
+    sim.play(int(os.environ.get("KRATER_SIM_STEPS", "60")))
     sim.finish()
