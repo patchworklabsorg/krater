@@ -102,10 +102,7 @@ func guardMain() int {
 	if order.Command == "" {
 		return 0
 	}
-	null, err := os.Open("/dev/null")
-	if err == nil {
-		err = syscall.Dup3(int(null.Fd()), 0, 0)
-	}
+	err := emptyInput()
 	if err == nil {
 		err = os.Chdir(jobFolder)
 	}
@@ -122,6 +119,17 @@ func guardMain() int {
 	return 127
 }
 
+// emptyInput puts /dev/null in the place of the order. It closes the file that it opened, and at once: Go would do that
+// when it likes, by a number that can be the command's by then (leaveCommand).
+func emptyInput() error {
+	null, err := os.Open("/dev/null")
+	if err != nil {
+		return err
+	}
+	defer null.Close()
+	return syscall.Dup3(int(null.Fd()), 0, 0)
+}
+
 // leaveCommand keeps the command in memory, as open file 3, for `guard command`. Not in an argument or in the shell's
 // environment: the image's scripts would have to carry it whole, whatever is in it.
 func leaveCommand(job jobCommand) error {
@@ -130,8 +138,7 @@ func leaveCommand(job jobCommand) error {
 	if e != 0 {
 		return e
 	}
-	// No os.File: Go closes one that is out of use when it likes, by number. That number may be 3, and by then another
-	// file's.
+	// No os.File: see emptyInput.
 	data, err := json.Marshal(job)
 	for err == nil && len(data) > 0 {
 		var n int

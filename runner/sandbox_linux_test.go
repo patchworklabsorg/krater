@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -58,7 +59,30 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "test-leave-command" { // the guard's last steps, and then what the shell finds
+		openFiles() // as the guard does: the numbers that Go keeps for itself are given out
+		if err := errors.Join(emptyInput(), leaveCommand(jobCommand{Command: "a command"})); err != nil {
+			panic(err)
+		}
+		for range 3 {
+			runtime.GC() // closes the files that this program has forgotten
+			time.Sleep(20 * time.Millisecond)
+		}
+		data := make([]byte, 1000)
+		n, err := syscall.Read(3, data)
+		fmt.Println(string(data[:max(n, 0)]), err)
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
+}
+
+func TestTheCommandIsStillThereWhenTheShellStarts(t *testing.T) {
+	cmd := exec.Command("/proc/self/exe", "test-leave-command")
+	cmd.Env = []string{"GODEBUG=containermaxprocs=0"} // a sandbox shows no cgroup, and here Go would keep one open as file 3
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), `"command":"a command"`) {
+		t.Errorf("file 3 has %s, %v", out, err)
+	}
 }
 
 type hostJob struct {
