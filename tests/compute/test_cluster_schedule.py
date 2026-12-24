@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 import sqlalchemy as sa
 
-from krater.compute import cluster_schedule, clusters
+from krater.compute import cluster_schedule, clusters, runner_api
 from krater.models import (
     ComputeClusterState,
     ComputeEscalation,
@@ -260,3 +260,31 @@ def test_a_machine_that_was_never_rented_isnt_waited_for(db_session, member, pro
     row.make_room_at, row.state = site.now, ComputeInstanceState.CREATE_FAILED
     db_session.flush()
     assert not clusters.in_motion(db_session)
+
+
+# -- Locks ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["silent", "crash"])
+def test_a_heartbeat_that_may_give_up_a_machine_locks_the_cluster_first(
+    db_session, member, project, fleet, why
+) -> None:
+    """Otherwise two machines that blame each other each hold their own row and wait for the other's."""
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    if why == "crash":
+        site.runner(2).end(1)
+        site.run(1 / 6)
+    said = {"round": cluster.round, "silent": [2] if why == "silent" else []}
+    runner = site.runner(1)._instance()
+    sent = []
+
+    def note(conn, cursor, statement, *rest) -> None:
+        sent.append(statement)
+
+    connection = db_session.connection()
+    sa.event.listen(connection, "before_cursor_execute", note)
+    runner_api.heartbeat(db_session, runner, {"cluster": said}, now=site.now + timedelta(seconds=5))
+    sa.event.remove(connection, "before_cursor_execute", note)
+    locks = next(n for n, text in enumerate(sent) if "FROM compute_clusters" in text and "FOR UPDATE" in text)
+    writes = next(n for n, text in enumerate(sent) if text.startswith("UPDATE compute_instances"))
+    assert locks < writes

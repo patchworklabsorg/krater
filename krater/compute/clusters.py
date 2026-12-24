@@ -461,6 +461,18 @@ def _next_round(session: Session, cluster: ComputeCluster, reason: str, *, now: 
     session.flush()
 
 
+def lock_to_judge(session: Session, instance: ComputeInstance, payload: Any) -> None:
+    """Lock the cluster before a heartbeat writes the machine's own row, when `beat` may give another machine up. In the
+    other order, two machines that blame each other in one moment would each wait for the other's row."""
+    cluster = instance.job.cluster
+    said = payload if isinstance(payload, dict) else {}
+    crashed = sa.select(ComputeClusterLink.instance_id).where(
+        ComputeClusterLink.cluster_id == cluster.id, ComputeClusterLink.exit_code != 0
+    )
+    if _numbers(said.get("silent"), cluster.machines, cluster.machines) or session.scalar(crashed.limit(1)):
+        lock(session, cluster.id)
+
+
 def beat(session: Session, instance: ComputeInstance, payload: Any, *, now: datetime) -> dict[str, Any]:
     """What the runner says about the links in its heartbeat, `{"round", "silent": [numbers], "links": [speeds]}`, and
     what it gets back: the round it should be in, and whether the cluster is over."""

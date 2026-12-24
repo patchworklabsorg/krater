@@ -301,6 +301,8 @@ class HeartbeatReply:
 
 def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> HeartbeatReply:
     """Record a heartbeat and say what Krater wants next."""
+    if instance.job.cluster_id is not None:
+        clusters.lock_to_judge(session, instance, payload.get("cluster"))
     kept = {k: v for k, v in payload.items() if k in _HEARTBEAT_FIELDS and isinstance(v, _HEARTBEAT_FIELDS[k])}
     if isinstance(kept.get("phase"), str):
         kept["phase"] = kept["phase"][:32]
