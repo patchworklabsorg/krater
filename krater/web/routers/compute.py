@@ -25,6 +25,7 @@ from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import (
+    ComputeClusterState,
     ComputeEscalation,
     ComputeEvent,
     ComputeJob,
@@ -988,6 +989,12 @@ def job_page(
             "link_speeds": clusters.link_speeds(db_session, job.cluster, now=now)
             if job.cluster is not None and actor.is_admin
             else None,
+            "kept_from_clusters": partner_usage.kept_from_clusters(db_session, job, now=now)
+            if actor.is_admin
+            and job.cluster is not None
+            and job.provider == partner_usage.PROVIDER
+            and job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
+            else 0,
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
             "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,

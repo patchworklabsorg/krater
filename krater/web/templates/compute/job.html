@@ -28,6 +28,9 @@
   {% if cluster.held_machines and cluster.state.value == "queued" %}
     <p class="muted">{{ cluster.held_machines }} machines are set aside for it: once their jobs are done, no long job starts on them{% if cluster.starts_by %}. It starts at {{ cluster.starts_by | when }} at the latest, if nothing else changes{% endif %}.</p>
   {% endif %}
+  {% if kept_from_clusters %}
+    <p class="muted" id="kept-from-clusters">{{ "One machine that fits is" if kept_from_clusters == 1 else kept_from_clusters ~ " machines that fit are" }} there but {{ "gets" if kept_from_clusters == 1 else "get" }} no such jobs, because they lost {{ "it" if kept_from_clusters == 1 else "them" }} again and again. An admin can <a href="/admin/compute/partner">let them use {{ "it" if kept_from_clusters == 1 else "them" }} again</a> (admins only see this).</p>
+  {% endif %}
   {% if cluster.restarts %}
     <p class="muted">Its commands started again {{ "once" if cluster.restarts == 1 else cluster.restarts ~ " times" }}{% if cluster.resume_step is not none %}, last from step {{ cluster.resume_step }}{% endif %}.</p>
   {% endif %}
