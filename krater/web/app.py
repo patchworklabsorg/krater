@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import sqlalchemy as sa
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -97,6 +98,10 @@ def _recover_session(request: Request) -> None:
             session.rollback()
         except SQLAlchemyError:
             request.state.nav_user = None  # the database is gone: a page without the admin links
+    elif user is not None and sa.inspect(user).expired_attributes:
+        # The request's session is closed by now (`get_session`), and closing it after a failed write made it forget
+        # what it had read. The header then goes by what the session cookie remembers (`nav_is_admin`).
+        request.state.nav_user = None
 
 
 _STORAGE_DOWN = "Krater's file storage didn't answer. Try again in a minute."
