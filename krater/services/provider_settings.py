@@ -371,6 +371,12 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
     session.flush()
 
 
+def allows(session: Session, project: Project, info: providers.ProviderInfo) -> bool:
+    """Whether `project`'s list lets it use `info`. An `opt_in` provider needs the list to name it."""
+    allowed = allowed_for(session, project)
+    return project.admin_test or (not info.opt_in if allowed is None else info.name in allowed)
+
+
 def lets_cluster(session: Session, project: Project, info: providers.ProviderInfo, machines: int) -> str | None:
     """Why a cluster of `project` may not start on `info` now, for its page, or None. An admin may have changed the
     settings since it was queued."""
@@ -379,8 +385,7 @@ def lets_cluster(session: Session, project: Project, info: providers.ProviderInf
         return "Waiting: an admin turned off jobs on several machines. It can start once they are on again."
     if machines > most:
         return f"Waiting: an admin now allows a job {most} machines at most, and this one needs {machines}."
-    allowed = allowed_for(session, project)
-    if not project.admin_test and (info.opt_in if allowed is None else info.name not in allowed):
+    if not allows(session, project, info):
         title = info.title_for(session, project)
         return f"Waiting: the project may not use {title} any more. It can start once an admin allows it again."
     return None

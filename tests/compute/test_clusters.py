@@ -3,6 +3,7 @@ machine is replaced while the others keep theirs, a crash ends them, and other j
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -884,6 +885,78 @@ def test_a_machine_that_would_have_to_make_room_gets_the_image_too(
     _job(db_session, member, project, now=site.now)
     site.run(3)
     assert site.machines["m-03"].jobs and cluster.spares == ["PTN-4821/m-03"] and site.machines["m-03"].ahead
+
+
+@pytest.fixture
+def images(monkeypatch) -> dict[str, Sif]:
+    """Each job has an image of its own, by the job's name."""
+    found: dict[str, Sif] = {}
+
+    def _of(job: ComputeJob) -> Sif:
+        name = job.name.split(" (")[0]  # a cluster's machines have one image
+        sha256 = hashlib.sha256(name.encode()).hexdigest()
+        return found.setdefault(name, Sif(key=f"images/{name}.sif", sha256=sha256, bytes=5 << 30))
+
+    monkeypatch.setattr("krater.compute.sif.for_job", _of)
+    return found
+
+
+def _full_site(db_session, member, project, fleet):
+    """Three machines, all with a job, whose agents have no image."""
+    site = fleet(3)
+    for machine in site.machines.values():
+        machine.images = []
+    running = [_job(db_session, member, project, num_gpus=2, name=f"now-{n}") for n in range(3)]
+    site.run(3)
+    assert all(job.state is ComputeJobState.RUNNING for job in running)
+    return site
+
+
+def _ahead(site, images) -> list[set[str]]:
+    names = {image.sha256: name for name, image in images.items()}
+    return [{names[each["sha256"]] for each in machine.ahead} for machine in site.machines.values()]
+
+
+def test_machines_get_the_images_of_the_next_queued_jobs(db_session, member, project, fleet, images) -> None:
+    site = _full_site(db_session, member, project, fleet)
+    assert _ahead(site, images) == [set(), set(), set()]
+    for name in ("first", "second", "third"):
+        _job(db_session, member, project, name=name, now=site.now)
+    site.run(1)
+    assert _ahead(site, images) == [{"first", "second"}] * 3
+    # One that has an image gets no more links to it, nor the third job's image instead.
+    site.machines["m-01"].images = [images["first"].sha256]
+    site.run(1)
+    assert _ahead(site, images) == [{"second"}, {"first", "second"}, {"first", "second"}]
+
+
+def test_a_queued_job_that_a_machine_cant_run_sends_no_image_there(db_session, member, project, fleet, images) -> None:
+    site = _full_site(db_session, member, project, fleet)
+    _job(db_session, member, project, name="other-gpu", gpu_names=("RTX 4090",), now=site.now)
+    _job(db_session, member, project, name="more-memory", min_gpu_ram_gb=80, now=site.now)
+    fits = _job(db_session, member, project, name="fits", now=site.now)
+    site.run(1)
+    assert _ahead(site, images) == [{"fits"}] * 3
+    fits.min_cuda_major = 99
+    db_session.flush()
+    site.run(1)
+    assert _ahead(site, images) == [set(), set(), set()]
+
+
+def test_no_image_comes_for_a_job_that_may_not_start(db_session, admin, member, project, fleet, images) -> None:
+    site = _full_site(db_session, member, project, fleet)
+    _cluster(db_session, member, project, 2, name="several", now=site.now)
+    site.run(1)
+    assert _ahead(site, images) == [{"several"}] * 3
+    row = db_session.get(ComputeProviderSettings, "partner")
+    was, row.max_cluster_machines = row.max_cluster_machines, None
+    db_session.flush()
+    site.run(1)
+    assert _ahead(site, images) == [set(), set(), set()]  # jobs on several machines are off
+    row.max_cluster_machines = was
+    provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="Test")
+    site.run(1)
+    assert _ahead(site, images) == [set(), set(), set()]
 
 
 @pytest.mark.parametrize(

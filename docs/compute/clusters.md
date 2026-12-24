@@ -271,7 +271,12 @@ ends.
 
 ## The image in advance
 
-A replacement must first download the job's image, which can take long. So after each full pass (not one for clusters
+*Queued jobs.* The machines that a queued partner job could run on download its image while it waits, also for a job on
+one machine. A machine gets the images of the first two such jobs in the queue that have different ones
+(`krater.partner.agent._next_jobs`), after those that a running cluster may need. What a job downloads itself, such as
+model weights, can't come in advance: Krater doesn't know of it before the job runs.
+
+*Replacements.* A replacement must first download the job's image, which can take long. So after each full pass (not one for clusters
 only) the scheduler names, for each cluster that is starting or running, up to two machines that it would choose if it
 lost a machine, by the same search as for a replacement (`cluster_schedule.name_spares`). Nothing is reserved or stopped
 for them, and any job may run there.
