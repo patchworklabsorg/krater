@@ -246,7 +246,8 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
             },
             "definitions_on": definition_files.enabled(),
             "sifs_shown": sifs.shown(db_session, project),
-            "active_states": ACTIVE_JOB_STATES,
+            # Not after a form with errors: its address is no page to load again.
+            "is_live": not errors and any(job.whole.state in ACTIVE_JOB_STATES for job in jobs),
             "can_launch": _is_team(actor, project)
             and project.status in LAUNCHABLE_STATUSES
             and project.funding_hold is None,  # held: launching is refused (`funding_holds`)
@@ -977,6 +978,7 @@ def job_page(
         {
             "project": project,
             "job": job,
+            "is_live": job.is_active or (job.cluster is not None and (not job.cluster.is_final or job.cluster.saving)),
             "protection": clusters.protection(db_session, job.cluster) if job.cluster is not None else None,
             # Admins only: not passed to anyone else's page at all.
             "link_speeds": clusters.link_speeds(db_session, job.cluster, now=now)

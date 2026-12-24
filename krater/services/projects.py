@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from krater.models import (
     ApprovalStage,
@@ -1564,6 +1564,37 @@ class ProjectSummary:
     remaining_cents: int
     #: `None` unless the current revision is submitted and still awaiting a review decision.
     policy_explanation: str | None
+
+
+def project_summaries(session: Session, projects: list[Project]) -> list[ProjectSummary]:
+    """`project_summary` for a list of projects, without `policy_explanation`: the same few queries for any number."""
+    ids = [project.id for project in projects]
+    if not ids:
+        return []
+    # Fills in what each project's title, status and lead would otherwise load one by one.
+    session.scalars(
+        sa.select(Project)
+        .where(Project.id.in_(ids))
+        .options(
+            selectinload(Project.submitter),
+            selectinload(Project.current_revision),
+            selectinload(Project.approved_revision),
+        )
+    ).all()
+    money = budget.ceilings_and_spends(session, ids)
+    return [
+        ProjectSummary(
+            project=project,
+            status=project.status,
+            current_revision=project.current_revision,
+            approved_revision=project.approved_revision,
+            ceiling_cents=money[project.id][0],
+            spend_cents=money[project.id][1],
+            remaining_cents=money[project.id][0] - money[project.id][1],
+            policy_explanation=None,
+        )
+        for project in projects
+    ]
 
 
 def project_summary(session: Session, *, project: Project) -> ProjectSummary:

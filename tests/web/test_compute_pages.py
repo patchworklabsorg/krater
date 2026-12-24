@@ -1070,3 +1070,31 @@ def test_the_form_opens_at_its_summary_once_its_filled_in(client: TestClient, lo
         assert f'data-step="{step}"' in page
     assert 'data-start="last"' not in page
     assert 'data-start="last"' in client.get(f"/projects/{project.id}/compute/new?starter=1").text
+
+
+def test_a_page_updates_by_itself_only_while_something_can_change(
+    client: TestClient, login_as, project, db_session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    jobs = f"/projects/{project.id}/compute"
+    script = "/static/js/live.js"
+    assert script not in client.get(jobs).text  # no job yet
+    job = _job(db_session, project, member)
+    for path in (jobs, f"{jobs}/{job.id}"):
+        html = client.get(path).text
+        assert 'data-live="20"' in html and script in html
+    assert "<title>train (queued) &middot; Krater</title>" in html
+
+    token = get_csrf_token(client, jobs)
+    wrong = client.post(f"{jobs}/secrets", data={"csrf_token": token, "name": "a b", "value": "x"})
+    assert wrong.status_code == 422 and script not in wrong.text  # what was typed stays, and it has no page to get
+
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.flush()
+    for path in (jobs, f"{jobs}/{job.id}"):
+        html = client.get(path).text
+        assert "data-live-over" in html and script not in html and 'data-live="' not in html
+    assert client.get(script).status_code == 200
+
+    login_as(ADMIN_SUB)
+    assert 'data-live="20"' in client.get("/admin/live").text

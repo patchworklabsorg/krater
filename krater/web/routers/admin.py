@@ -51,7 +51,7 @@ def admin_overview(
     all_projects = list(
         db_session.scalars(sa.select(Project).where(Project.admin_test.is_(False)).order_by(Project.created_at.desc()))
     )
-    summaries = [project_service.project_summary(db_session, project=project) for project in all_projects]
+    summaries = project_service.project_summaries(db_session, all_projects)
     held_ids = grants.held_project_ids(db_session, [project.id for project in all_projects])
     ospool_ids = ospool_grants.project_ids_with_grants(db_session, [project.id for project in all_projects])
     holds = {

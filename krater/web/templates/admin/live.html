@@ -68,6 +68,7 @@
   <p class="budget-banner" role="status">Compute is off here, so nothing can start or run, and the job pages aren't open.</p>
 {% endif %}
 
+<div data-live="20"><div class="stack">
 <dl class="stats stats--compact">
   <div class="stat"><dt>Running or holding a machine</dt><dd>{{ running | length }}</dd></div>
   <div class="stat"><dt>Queued</dt><dd>{{ queued | length }}</dd></div>
@@ -85,4 +86,7 @@
   <h2 id="queued">Queued</h2>
   {% if queued %}{{ job_table(queued, false) }}{% else %}<div class="empty-state"><p>Nothing is queued.</p></div>{% endif %}
 </section>
+</div></div>
 {% endblock %}
+
+{% block scripts %}<script src="/static/js/live.js" defer></script>{% endblock %}
