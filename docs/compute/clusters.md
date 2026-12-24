@@ -1,0 +1,253 @@
+# Cluster jobs
+
+A cluster job runs one command on several machines at the same time. The machines start together, reach each other over
+encrypted links, and end together. When one is lost, Krater puts another machine in its place and starts the command
+again from the newest checkpoint that every machine has or can get.
+
+Only a provider with `ProviderInfo.clusters` can run them, which is partner compute ([partner.md](partner.md)), and only
+after an admin sets *Most machines of one job* in its settings on `/admin/compute`. Until then the form doesn't ask for
+machines and every job runs on one.
+
+## What a member sees
+
+- **The form** asks for *Machines*, and lets some of them run another command. The API takes `machines` and
+  `machine_commands` (`{"1": "bash main.sh"}`), the CLI `--machines` and `--command-for 1 "bash main.sh"`.
+- **Lists** show a cluster as one job. Its page has a table of its machines. Each machine has its own log, files,
+  history and use.
+- **Cancelling, limits, a priority and "Mark as final run"** count for all its machines. A spend cap is for all of them
+  together; the max runtime is each machine's.
+- **The price** is the provider's price of a machine, times the machines.
+- **The project's channel** hears when a machine is lost, when the job runs again, and when it ends.
+
+What the command gets, besides what [every job does](runner.md#what-a-members-job-sees):
+
+| Variable | |
+| --- | --- |
+| `KRATER_MACHINE` | this machine's number, from 1. A machine that takes a lost one's place gets its number |
+| `KRATER_NODE_COUNT` | how many machines there are |
+| `KRATER_NODE_RANK` | the number from 0, as `torchrun --node-rank` wants it |
+| `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | machine 1's address, and a port for the command to use |
+| `KRATER_RESUMED` | `1` when the command ran before |
+| `KRATER_RESUME_STEP` | the step that all go on from: the newest one of which every machine has, or can get, its finished checkpoint. Unset when there is none |
+| `NCCL_SOCKET_IFNAME`, `GLOO_SOCKET_IFNAME` | `krater1`, the link to the other machines, unless the job sets its own |
+
+The machines also have names: `machine-1`, `machine-2` and so on.
+
+**Checkpoints.** The job writes each one into a folder `step-<number>` in `$KRATER_CHECKPOINT_DIR`, and a file `DONE` in
+it last. The runner stores `DONE` after the rest of the folder, so a step that has it is whole. Each machine has its own
+checkpoint folder. A machine that replaces another one gets the lost machine's step from a
+[copy on another machine](#copies-on-another-machine), or from Krater's storage. A file that is only in
+`/krater-shared` isn't on the new machine.
+
+- **A run that was given up leaves no step behind.** Before the command starts in a round, the runner takes `DONE` from
+  every step after `KRATER_RESUME_STEP`, on the machine and in storage, and removes the copies of those steps that it
+  keeps (`clusterTeam.rewind`). Otherwise one machine's old step 8 and another's new one would count as the same
+  checkpoint. A copy also names the round in which it was taken, so an old one on a machine that was away doesn't count.
+- **Deleting an old step frees its stored copy.** A single job's stored checkpoints stay when it deletes them, because it
+  can write over `latest.pt`. A folder for each step is never written over. So when a job deletes the folder of a step
+  and a later one is stored, the runner deletes it from storage too. This is why a cluster's machine may delete files,
+  but only `step-<number>/` in its own checkpoints (`runner_api.delete_files`).
+
+## In the database
+
+`ComputeCluster` is the job that people see. It has one `ComputeJob` for each machine, with its `cluster_number`. The
+scheduler rents, watches and bills each of these rows as any other job's; only the cluster's code starts, ends or
+requeues them. `ComputeJob.whole` is what to show as the job, and `one_row_each()` filters lists and counts.
+`ComputeClusterLink` has what a machine said: its public key, its addresses, its finished steps, those in storage, and
+the copies that it keeps.
+
+| Module | |
+| --- | --- |
+| `krater/compute/clusters.py` | rounds, losses, crashes and the end |
+| `krater/compute/cluster_schedule.py` | the scheduler's part: starting, holding machines, making room |
+| `krater/compute/cluster_plan.py` | which machines, as a pure function |
+| `krater/compute/cluster_copies.py` | which step to go on from, copy and keep, as pure functions |
+| `runner/cluster.go`, `cluster_linux.go` | the runner's part: joining, and the links |
+| `runner/copies.go`, `copynet.go` | the copies on a machine, and how the runners send them |
+| `runner/peernet.go`, `peernet_linux.go` | the runners' port |
+| `runner/ahead.go` | the agent's download of an image in advance |
+
+## Rounds
+
+1. Each runner restores its files, but no step folder yet: it only notes which are in storage. It makes a new WireGuard
+   key, and sends Krater its public key, its addresses, and which finished steps it has: in its folder, in storage and
+   as copies (`POST /runner/v1/cluster/join`).
+2. When all have joined, each gets the others' keys and addresses, the step that all go on from, and who gets it from
+   whom (`fetch`). It makes the links, waits until it hears every other machine, gets its step if it hasn't it, waits
+   until the others that must get theirs have them, and starts the command.
+3. When a machine is lost, a link stays down or a runner starts again, the next round begins: every runner stops its
+   command, keeps its files, and joins again with a new key.
+
+**Lost.** A runner of a cluster reports every 10 seconds. A machine is lost when Krater hasn't heard it for 45 seconds
+*and* the other machines don't hear it either. While they hear it, it runs on, so a deploy of the portal loses nothing.
+
+**A link that is down.** Machines that report but don't hear each other for 60 seconds start again together. If that
+happens again within an hour, the machine that most of them don't hear is replaced.
+
+**A crash** ends the cluster, and its reason names the machine. The commands on the other machines crash too when a
+machine is lost, so Krater waits up to 90 seconds before it decides which of the two it was.
+
+**The end.** It succeeds when every command ended with code 0. Once machine 1's has, the others have 5 minutes to end
+too, and are then stopped. Each machine stores its files before it is given back.
+
+**Limits.** After an hour without a replacement, the other machines store their files and are given back, and the
+cluster goes first in the queue. Five losses within an hour end it. A machine that clusters lost twice within 6 hours gets no more of
+their work until an admin allows it again on `/admin/compute/partner`; other jobs still run on it.
+
+## Copies on another machine
+
+Storage gets a checkpoint only at the next upload, and a large one takes long to come back. So the machines also copy
+finished steps to each other, over the links. The job does nothing for this. Uploads to storage go on as before.
+
+**Who copies what to whom.** Each machine sends its own part of a step, the files in its own checkpoint folder, to one
+other machine: the next number that keeps copies, and after the last number the first. A machine keeps copies when it
+is a partner's machine with a [current agent](partner.md#the-machine-agent) and has room. Nothing is copied while some
+number has no other machine that could keep its copy.
+
+**When.** Krater names one step at a time, the same for all machines: the newest one that every machine has finished,
+unless it is on two machines for every number already. Else machines that save often would each copy other steps, and no
+step would ever be whole. Krater turns to a newer step when this one is copied, when a machine no longer has it in its
+folder, or after 3 hours when there is a newer one. The runners get the order in the answer to a heartbeat, and copy
+beside the command at a quarter of the speed of the slowest network that they have to others (as 1 Gb/s when no card's
+speed is known). `DONE` goes last. A step that the job changes or deletes meanwhile never counts as copied. A copy that
+fails is tried again after a minute, and the files that arrived are not sent again.
+
+**Which steps stay.** The two newest steps that are on two machines for every number, and all that are newer. Older
+copies go once there are two such steps. A job should keep at least its last two step folders, and better three when it
+saves often, so that the step that is being copied stays long enough.
+
+**After a loss.** Of machines that would do as well, for a replacement or for a cluster that starts again from the
+queue, Krater takes one that has the cluster's copies, else one that has the image. Each number goes back to the machine
+that had it, if it can. The step that all go on from is the newest one of which each number has its part somewhere. Each
+machine takes it from its own folder; else from a copy, its own first; else from storage. A copy from another machine
+comes at full speed, and the others wait for it.
+
+**After a closed window**, or whenever a runner ends while its cluster isn't over, it moves its 3 newest finished steps
+from the job's folder to the cluster's folder, on the same disk, so this takes no time. When the cluster goes on there
+from one of them, that step moves back. A machine that lost its power or its runner does not get to do this; the
+copy on another machine is what is left.
+
+**When a copy can't be had.** The runner tells Krater (`POST /runner/v1/cluster/fetch-failed`), and all machines start
+again. After 3 failures for one number from one machine, Krater goes on without that copy: with another, with storage,
+or from an older step. When the only other choice is to start from the beginning, Krater **ends the cluster** as
+failed, and keeps what is in storage.
+
+**Disk.** A cluster's folder on a machine may hold as much as the job's own disk, or less when the machine has less to
+spare after what it must still have free for a next job. With less than 1 GB, the machine keeps no copies. The runner
+also adds no copy that would leave less free disk than twice the machine's `reserve_disk_gb`. When there is no room,
+steps other than the one that comes in and those two go first, and then the copy is refused.
+
+**When copies are deleted.** Old ones as above; those after the step that a round goes on from; one that moves back to
+the job's folder; the whole folder once the cluster is over (Krater says so in the answer to the agent's poll) and no
+job of it runs on the machine; and a folder that no job used for 14 days.
+
+**An older runner.** When Krater was deployed between the starts of two machines, one may have a runner from before
+copies. Then the others download all their steps from storage, and the cluster goes on without copies.
+
+The job's page says what losing a machine would cost now: the step that it would go on from, or that nothing is
+protected yet.
+
+## The queue
+
+A cluster starts on all its machines at once, at one site, or not at all. Each machine is a whole one: no other job is on
+it. A project runs one cluster at a time. The order is that of every job ([scheduler.md](scheduler.md#priorities)), with
+two additions: a cluster that lost a machine comes first of all, and a job that was stopped for a cluster comes first
+among those of its priority.
+
+An admin decides what Krater may do for a cluster, in the provider's settings:
+
+| Setting | Default | |
+| --- | --- | --- |
+| Keep machines free | on | When it is next in line and can't start yet, machines that finish are kept for it. A job of up to an hour may still use one, if it is sure to end before the cluster can start |
+| Stop smaller jobs to replace a lost machine | on | |
+| Stop smaller jobs to start | off | Only a job that ran for an hour, and at most twice in a day |
+
+Krater never stops a job with a higher priority than the cluster's, nor a machine of another cluster, and stops none
+unless that gives the cluster all it needs. A job that is stopped stores its files first and goes back in the queue. Its
+history says why.
+
+`/admin/compute/queue` shows how many machines are kept free, for which cluster, and when it starts at the latest.
+
+**A spare.** Nothing is reserved. With one machine more than the cluster needs, that one runs small jobs until a machine
+is lost, and then takes its place.
+
+## The network
+
+Each machine has one WireGuard interface, `krater1`, with a peer for each other machine of the same cluster. The
+addresses are `198.19.0.<number>`. All of the cluster's traffic is encrypted, also on a private network. There is no link
+between two clusters, nor to machines that aren't in one.
+
+The link is made as the one to the relay ([runner.md](runner.md#the-network-of-a-sandboxed-job)) and weakens nothing in
+the sandbox. The job's network has no way to the machine's own network. The runner passes only WireGuard's encrypted
+packets between the two, through one socket for each peer that is bound to that peer's address and port. The job can't
+open such a socket or choose where it goes.
+
+| | |
+| --- | --- |
+| Ports on the machines' network | UDP `21000 + n` for machine `n`, up to 21064. Both ends are fixed |
+| Which addresses | The runner leaves out loopback, link-local and virtual ones, and says how fast each card is. Krater picks the fastest pair in one network |
+| Speed | One link carries as much as one or two CPU cores can encrypt and copy. The runner copies packets in rows (`UDP_SEGMENT`, `UDP_GRO`) where the kernel has that |
+
+**For a site.** The machines must be able to send each other UDP on ports 21001 to 21064. With links faster than
+1 Gb/s, set `net.core.rmem_max` and `net.core.wmem_max` to at least 8 MB (`8388608`): the default limits what the
+sockets can hold, and packets are then lost and sent again.
+
+**Private.** A machine's addresses are details of the site. They go to the runners of the same cluster and nowhere else:
+no log, event, page or API answer has them, and Krater deletes them when the cluster ends.
+
+## The runners' port
+
+The runners of a cluster's machines talk to each other over `krater1`: TCP port 21100 of each machine's cluster
+address. This needs nothing more of a site, since it is inside the encrypted link. A runner asks another one if it has
+its step, and sends and gets copies. The caller's number is the last part of the address that its connection comes from,
+and a link takes only that machine's own address from it. So a machine only ever reaches the copies of its own number.
+
+**Why no job can reach it.**
+
+- **The namespace.** The port is not on the machine's own network. The sockets are made in the job's network namespace
+  before the job's first program is there, and are then handed to the runner, which is outside it: one that listens
+  and 8 to connect with. A socket stays in the namespace where it was made. No new one can be made later, so the runner
+  uses these again.
+- **The socket mark.** Each of these sockets has a mark (`SO_MARK`). Setting one needs rights over the network
+  namespace, which the job doesn't have.
+- **The firewall rule.** The first rule for outgoing packets drops TCP to port 21100 without the mark, also on
+  loopback. Every machine of the cluster has it, so a job reaches neither its own runner nor another one. A job can't
+  use this port for itself.
+
+**Tested** by `TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches` (`runner/cluster_linux_test.go`, part of
+`runner/test-sandbox.sh`): of two linked sandboxes, first one runner opens many more connections to the other than there
+are sockets, some broken off. Then a job tries its own machine, the other one, loopback and a socket with the mark. All
+are closed to it, and the two jobs still reach each other.
+
+## How fast the links are
+
+Each heartbeat has the bytes per second that went over each link since the one before, by the other machine's number
+(`links`). Admins see them on the job's page: in and out for each machine, and the slowest link. It is the job's own
+traffic with the runners' copies, not the most that a link can do. Members don't see it, and it is gone when the round
+ends.
+
+## The image in advance
+
+A replacement must first download the job's image, which can take long. So after each full pass (not one for clusters
+only) the scheduler names, for each cluster that is starting or running, up to two machines that it would choose if it
+lost a machine, by the same search as for a replacement (`cluster_schedule.name_spares`). Nothing is reserved or stopped
+for them, and any job may run there.
+
+Their agents learn of the image in the answer to a poll ([partner.md](partner.md#the-jobs-image)) while the site's
+window is open, and download it. An agent downloads one such image at a time, and none while the partner uses the
+machine or a job gets ready there, which needs the network and the room. A download that stopped goes on later from
+where it was. After a failure, or with no room for the image, it waits 10 minutes. It makes room only by removing images
+that no job needs, and the new one goes like any of these. The file is checked against its sha256, and again before a
+job runs it. If naming the machines fails, the rest of the pass goes on.
+
+## Testing
+
+- `tests/compute/test_clusters.py` runs whole clusters on a simulated site (`tests/compute/fleet.py`), with machines that
+  lose power, lose Krater or don't hear each other. `test_cluster_plan.py` tries thousands of random sites.
+- `runner/cluster_test.go` runs the rounds without a sandbox. `copies_test.go` and `agentcopies_test.go` cover the
+  copies and the agent's folders for them, `ahead_test.go` the download in advance.
+- `tests/compute/test_cluster_copies.py` tries the choice of steps.
+- `runner/test-sandbox.sh` includes two real sandboxes that are linked: it tries to leave through the links and to reach
+  the runners' port, and copies a step and gets it back.
+- `cluster_speed_linux_test.go` measures the links. It needs root in a network of its own:
+  `KRATER_TEST_LINKS=1 unshare -n ./runner.test -test.run SpeedOf -test.v`

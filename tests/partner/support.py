@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import GpuPriceSample, PartnerMachine
+from krater.models import PartnerMachine
 from krater.partner import agent, machine_tokens
 from krater.partner.client import PartnerClient
 from krater.partner.sites import BusyTimes, Sites, parse
@@ -20,7 +20,7 @@ TOKEN = "partner-agent-token-for-tests"
 CODE = "PTN-4821"
 #: Where the SIFs are, for the links in a poll answer.
 STORE = FakeObjectStore()
-#: An RTX 3090's notional rate in the tests: the median of the price history's interruptible medians.
+#: The fixed price of an hour of a machine, until an admin sets another.
 RATE = 150_000
 
 
@@ -38,6 +38,13 @@ def site_entry(**overrides) -> dict:
 
 def make_sites(**overrides) -> Sites:
     return parse({"sites": [site_entry(**overrides)]})
+
+
+def always_open() -> Sites:
+    """For a test at the real time, whatever that is."""
+    days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    halves = [("00:00", "12:00"), ("12:00", "00:00")]
+    return make_sites(windows=[{"days": days, "start": start, "end": end} for start, end in halves])
 
 
 class Clock:
@@ -74,25 +81,6 @@ def sessions(db_session: Session, lever: Lever | None = None):
 
 def make_client(db_session: Session, sites: Sites, clock: Clock, lever: Lever | None = None, busy=None):
     return PartnerClient(sites, sessions=sessions(db_session, lever), busy=busy or BusyTimes(), clock=clock)
-
-
-def price(db_session: Session, at: datetime, gpu_name: str = "RTX 3090", median: int = RATE) -> None:
-    db_session.add(
-        GpuPriceSample(
-            sampled_at=at,
-            provider="vast",
-            gpu_name=gpu_name,
-            rental_type="bid",
-            num_gpus=1,
-            disk_gb=32,
-            offer_count=40,
-            truncated=False,
-            min_microusd=median - 50_000,
-            p10_microusd=median - 20_000,
-            median_microusd=median,
-        )
-    )
-    db_session.flush()
 
 
 def poll_body(machine: str = "m-1", *, gpus: int = 2, available: bool = True, jobs: list[dict] | None = None) -> dict:
@@ -137,9 +125,11 @@ def poll(
     jobs: list[dict] | None = None,
     token: str = TOKEN,
     runner_sha256: str | None = None,
+    **more,
 ) -> dict:
-    """One poll from the agent on `machine` of the site with this `token`, signed in with the machine's own."""
-    body = poll_body(machine, gpus=gpus, available=available, jobs=jobs)
+    """One poll from the agent on `machine` of the site with this `token`, signed in with the machine's own. `more` goes
+    into its body."""
+    body = {**poll_body(machine, gpus=gpus, available=available, jobs=jobs), **more}
     if sites.for_token(token) is not None:
         give_token(db_session, sites, body, now, token)
     return agent.poll(
@@ -165,7 +155,6 @@ __all__ = [
     "own_token",
     "poll",
     "poll_body",
-    "price",
     "report",
     "sessions",
     "site_entry",

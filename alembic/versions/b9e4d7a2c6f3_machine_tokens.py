@@ -4,7 +4,7 @@ Until now all machines of a site used the site's token. The machines that are th
 their agent asks for a token of its own, and get that one at once. A machine that comes later needs an admin's yes.
 
 Revision ID: b9e4d7a2c6f3
-Revises: d4f8b2c6e1a9
+Revises: d4a7c2f9b1e8
 Create Date: 2026-12-23 22:00:00.000000
 
 """
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b9e4d7a2c6f3"
-down_revision: str | Sequence[str] | None = "d4f8b2c6e1a9"
+down_revision: str | Sequence[str] | None = "d4a7c2f9b1e8"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

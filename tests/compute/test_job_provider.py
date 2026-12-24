@@ -150,7 +150,7 @@ def test_a_project_allowed_nothing_runs_nothing(db_session, admin, member, proje
     provider_settings.set_allowed(db_session, admin, project, [], reason="Paused for review")
     with pytest.raises(ValidationFailed) as refused:
         _submit(db_session, member, project)
-    assert "can't run on Vast.ai" in refused.value.errors["provider"]
+    assert refused.value.errors["provider"] == provider_settings.NOWHERE  # names no provider
 
 
 def test_a_gate_refuses_with_its_own_reason(db_session, member, project, two, monkeypatch) -> None:  # noqa: F811

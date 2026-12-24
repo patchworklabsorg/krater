@@ -73,8 +73,8 @@ neither. So a copied token never gives one site's machines and jobs to another.
 ## Several partners
 
 Every site has its own token, time zone, windows, blackouts and busy source, and its own machines. One site's token
-can't see, take, report on or end another site's jobs, also when both sites use the same `machine` id. Offers and
-notional rates follow each machine's own GPU model, count, memory, CUDA version and disk.
+can't see, take, report on or end another site's jobs, also when both sites use the same `machine` id. Offers
+follow each machine's own GPU model, count, memory, CUDA version and disk. The price is one for all of them.
 
 **To add a partner**, no code changes:
 
@@ -82,7 +82,6 @@ notional rates follow each machine's own GPU model, count, memory, CUDA version 
 2. Set up each machine and start its agent. A machine appears in Krater on its first poll with a live site's token, and
    waits there: it gets no jobs yet.
 3. Approve each machine on `/admin/compute/partner` ("Tokens" below). It gets jobs from then on, while its site is open.
-4. See that no machine there says "No price".
 
 To end a partner, set `"ended": true`. Its token and those of its machines stop working, and its jobs move. Leave the
 entry in the file.
@@ -159,14 +158,16 @@ live site.
 
 ## Notional value
 
-Partner compute costs Patchwork nothing, but each GPU-hour has a notional value, so a project can't use unlimited free
-compute and grant reports can say what it was worth.
+Partner compute costs Patchwork nothing, but each hour of a machine has a notional value, so a project can't use
+unlimited free compute and grant reports can say what it was worth.
 
-- **The rate** (`krater.partner.notional`) is the median interruptible price of the same GPU model in Krater's price
-  history (`/pricing/history`) over the day before the rental, or the latest price in the 30 days before. The price
-  history's figures include its basis disk (32 GB). Krater offers no machine of a model with no price.
-- **Each rental stores its rate** on its `compute_instances` row (`gpu_microusd`), as for every provider. A job asking
-  for 2 GPUs pays twice the rate. Disk and data are free.
+- **The rate** (`krater.partner.notional`) is one fixed price for an hour of any machine: $0.15 until an admin sets
+  another under **Providers** on `/admin/compute` (decided 2026-12-23; before, it was the GPU model's median price on
+  Vast). It is for the machine: a job that uses one of its GPUs pays the same as a job that uses all of them, and jobs
+  that share a machine each pay it. Disk and data are free. A machine of a GPU model without price history gets jobs
+  too.
+- **Each rental stores its rate** on its `compute_instances` row (`gpu_microusd`), as for every provider, so a new
+  price doesn't change a running job's or a past month's.
 - **Budgets.** The notional spend counts against the project's budget like real spend: Krater holds budget before it
   starts a job and stops the project's jobs at its budget. Because the provider's funding is `credits`, it stays out of
   cash spend (`spend_snapshots.cash_spend_cents`), so Quilt sees no cash for it.
@@ -202,7 +203,15 @@ The request:
   "disk_free_gb": 380,
   "available": true,
   "agent_version": "0.1.0",
-  "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}]
+  "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}],
+  "clusters": ["<cluster id>"],
+  "images": ["<sha256>"],
+  "use": {
+    "age_seconds": 12.3, "seconds": 60, "cpu_percent": 41.2, "cpu_peak_percent": 88, "cpu_cores": 64,
+    "mem_bytes": 1, "mem_total_bytes": 1, "disk_used_bytes": 1, "disk_total_bytes": 1,
+    "net_in_bps": 1, "net_out_bps": 1, "net_speed_bps": 125000000,
+    "gpus": [{"index": 0, "util": 97, "mem_bytes": 1, "mem_total_bytes": 1, "temp_c": 66, "power_w": 310, "power_limit_w": 350}]
+  }
 }
 ```
 
@@ -210,6 +219,11 @@ The request:
 - Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
   its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
+- `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
+  ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
+  images that are whole on its disk.
+- `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
+  be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
 - A job's `phase` is `starting`, `running`, `exited` (its process ended) or `interrupted` (the partner took
   it back, or the agent couldn't start it).
@@ -229,8 +243,10 @@ The answer:
 {
   "poll_seconds": 30,
   "stop_by": "2027-01-05T12:00:00+00:00",
-  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
-  "stop": ["<assignment id>"]
+  "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "cluster": null, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
+  "stop": ["<assignment id>"],
+  "forget_clusters": ["<cluster id>"],
+  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}]
 }
 ```
 
@@ -240,6 +256,11 @@ The answer:
 - `gpu_indexes` are positions in the `gpus` list of the same machine's poll, from 0. They are not the driver's GPU
   numbers: the agent maps each position to a physical GPU by its UUID, and keeps the order of `gpus` between polls.
 - `project` is the id of the job's project. The agent gives a job the shared folder of that project only.
+- `cluster` is the id of the job's cluster, or `null` for a job on one machine. The agent gives the job's runner that
+  cluster's folder for checkpoint copies.
+- `forget_clusters` are those of the reported `clusters` that are over, or that Krater doesn't know. Their copies can
+  go.
+- `prefetch` are images that a job may soon need here (["The job's image"](#the-jobs-image)).
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -297,7 +318,15 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
   (`url_expires_at`). A download that has started goes on after that; one that broke off continues with the link from
   the latest answer.
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
-  not either. Only the machine that has the live job gets it. No storage key ever goes to a machine.
+  not either. Only the machine that has the live job gets it, and those named in advance (below). No storage key ever
+  goes to a machine.
+- **In advance.** Up to two machines that would replace one of a running cluster
+  ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
+  `sha256`, `bytes` and a `url` that works for 5 minutes. Krater sends it only while the machine is available, its
+  site's window is open and its poll reported `images` without this one, with a new link each time. On the machine only
+  the agent's own account can read the file, and it goes like any other image that no job needs.
+- **An older agent** reports no `images` and no `clusters`, and ignores the fields that it doesn't know. So it gets no
+  image in advance and keeps no checkpoint copies. Its cluster jobs still run, and can get copies from other machines.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
 - `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from `KRATER_RUNNER_URL`.
   A deploy during the download changes it. So the agent gets the runner after the image, just before the job starts,
@@ -365,13 +394,13 @@ looks every 10 minutes) or when the agent starts again, normally after an update
 disk that is full for a moment, the job goes back as `interrupted`. The machine then reports no free disk for 10 minutes,
 after the next such job in a row for 20, then 40, then 60. So a job can't use up its attempts here in a few minutes.
 
-**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here may
-still write, `shared_gb` for each of their projects, and for each free GPU `shared_gb` and room for an image (30 GB),
-which Krater doesn't count. So a job on each free GPU has the disk that Krater gave it, if no image is larger than that
-and nothing else fills the disk. On a small disk the room for images is at most half of what is left, and then an image
-may not fit. The agent decides about each new job in the order in which Krater names them, and counts all jobs before it:
-the first gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent removes images that
-no job needs until all of that is free.
+**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here
+may still write (also the checkpoint copies of their clusters), `shared_gb` for each of their projects, and for each
+free GPU `shared_gb` and room for an image (30 GB), which Krater doesn't count. So a job on each free GPU has the disk
+that Krater gave it, if no image is larger than that and nothing else fills the disk. On a small disk the room for
+images is at most half of what is left, and then an image may not fit. The agent decides about each new job in the order
+in which Krater names them, and counts all jobs before it: the first gets the room, and one that doesn't fit goes back
+at once. Before a job starts, the agent removes images that no job needs until all of that is free.
 
 **Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
 
@@ -399,6 +428,31 @@ must cancel the old one and approve that. If the file is there and can't be read
 disk is split between them. The agent keeps the order of the GPUs in `machines.json`, because Krater names a GPU by its
 position. If a GPU stops answering, the machine is not available until it is back. A driver that hangs counts the same,
 and polls and stops go on without it.
+
+### Checkpoint copies and images in advance
+
+For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's
+runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
+([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
+and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
+([clusters.md](clusters.md#the-image-in-advance)). Neither has a setting.
+
+### The machine's own use
+
+The agent measures the whole machine from outside the jobs: CPU, memory, the disk of its own folder, the physical network
+cards together, and each GPU it offers. It looks every 15 s in the background, so a driver that hangs delays no poll, and
+each poll has the mean of the last minute (`use`). Rates are bytes per second, and `net_speed_bps` is the speed of the
+fastest card that is up.
+
+- **Nothing of the partner's own use.** While the partner uses the machine, and outside the site's hours, the agent
+  measures nothing, sends nothing and forgets what it had. Krater drops the newest figures then, and would keep none that
+  came. It goes by the same signs as for jobs: use that the agent can't see is counted.
+- **No names.** No network card, address, host, process or user is in it.
+- **Who sees it.** Admins, on `/admin/compute/partner` and each machine's own page there, with charts of the last 24
+  hours. Krater keeps one reading per 5 minutes (`partner_machine_metrics`, `krater/compute/machine_use.py`) for as long
+  as [jobs' metrics](runner.md#machine-use-metrics). Nothing is billed, stopped or scheduled by it.
+
+An agent before 1.1.0 sends no `use`.
 
 ### Shared files
 
@@ -510,8 +564,7 @@ the rental accrued at its stored rate.
   project has used it. Members never see a site code: the machine id is on no page they can open.
 - **`/admin/compute/partner`** (admins only) shows every machine whose agent has polled, with its site code, GPUs, live
   jobs, token and last poll, and the use per calendar month (UTC), in total and by site code. A rental counts in the month it
-  started, all of it. A machine marked "No price" has a GPU model that Krater's price history doesn't know, so it gets
-  no jobs.
+  started, all of it. The price of a machine is at the top.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
@@ -560,6 +613,11 @@ first.
 | 12. Set the real project's limits on `/admin/compute/projects/{id}`: "Machines at once" (4 by default) to at least the number of jobs that must run together, for example 15, and the storage quota (50 GB by default) to what their checkpoints need. The checkpoints of all its jobs share the quota, and past it uploads are refused | a Krater admin who is not on the project's team |
 | 13. Grant enough budget. Until it ends, each job holds its hourly rate times its maximum runtime, and the next jobs wait for budget | a Krater admin |
 | 14. Submit the jobs with a realistic maximum runtime: a long one holds budget that other jobs need | the project's team |
+
+Jobs on several machines come after that. The machines need the ports of
+[clusters.md](clusters.md#the-network) between them. An admin then sets "Most machines of one job" on `/admin/compute`.
+Try it first with two machines and a test project, and pull one machine's network cable while it runs. "Machines at
+once" (step 12) doesn't count a cluster's machines.
 
 To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
 is running.

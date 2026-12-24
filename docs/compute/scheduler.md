@@ -76,7 +76,7 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
    member aren't posted; a job that ended over an hour ago (a backlog after downtime) is marked and skipped.
    `compute_jobs.end_notified_at` keeps it to once.
-6. **Start** queued jobs, oldest first. A job whose team Weave hasn't cleared (ID verification, and a verified
+6. **Start** queued jobs: the highest priority first, then the oldest ("Priorities" below). A job whose team Weave hasn't cleared (ID verification, and a verified
    guardian for a member under 18; `krater.services.clearance`, docs/SPEC.md "Verification before funding") waits
    with the reason on its page and isn't searched for. Weave is asked once per project per pass, fresh; Weave down
    holds it too. Running machines aren't stopped for it. A project already at its `max_machines` (per project, default
@@ -152,7 +152,7 @@ the next pass tries again.
 ### Limits while it runs
 
 `compute_jobs.change_limits` (the job page's **Change limits**, `POST /api/v1/jobs/{id}/limits`, `krater limits`)
-changes a queued or running job's max runtime (1 to 10,080 minutes; not a smoke test's) and spend cap. A cap must be
+changes a queued or running job's max runtime (up to its provider's longest; not a smoke test's) and spend cap. A cap must be
 above what the job has cost. A higher cap raises the job's budget hold to the smaller of the cap and what the project
 has free plus what the job has spent, so a cap the budget can't cover is still taken and the hold covers what it can.
 It writes a `limits_changed` event, and an audit event when an admin makes the change. `resume_box` and
@@ -179,9 +179,24 @@ Off by default. With the organization limit "Credit reserve" above 0 hours, a jo
 account's credit, read in the last 2 hours, wouldn't cover that many hours of every machine Krater holds plus the new
 one. With no fresh reading nothing is held back: a wrong or missing reading mustn't stop all compute.
 
+### Priorities
+
+`krater.services.queue_priority`. Each job has one of five priorities: 5 Highest, 4 High, 3 Normal, 2 Low, 1 Lowest.
+It is the job's own (`compute_jobs.queue_priority`) if an admin gave it one, else its project's
+(`project_compute_settings.queue_priority`), else Normal, worked out when a pass reads the queue, so a change to a
+project counts for the jobs it already has waiting. Admins see each provider's queue in order on
+`/admin/compute/queue`, where they set one job's priority; a project's is on its compute settings page. Each change
+needs a reason and writes an `AuditEvent`.
+
+A job that can't start (no budget, no machine that fits) doesn't hold up the ones behind it, whatever their priority,
+and a priority never stops a running job. So a job that needs a whole machine can wait behind smaller ones that keep
+taking single GPUs. A cluster job is the exception: Krater can keep machines free for it, and stop smaller jobs for it if
+an admin allows that ([clusters.md](clusters.md#the-queue)). While a cluster waits for machines, a pass for clusters
+alone also runs between the full ones, at 20 and 40 seconds past the minute.
+
 ### Per-provider settings
 
-Admins set three things for each provider on `/admin/compute` under **Providers**
+Admins set these for each provider on `/admin/compute` under **Providers**
 (`krater.services.provider_settings`, the `compute_provider_settings` table; no row means the defaults). Each change
 needs a reason and writes an `AuditEvent`.
 
@@ -197,6 +212,15 @@ needs a reason and writes an `AuditEvent`.
   raises and outbid checks are in its own dollars.
 - **Its own transfer price cap**, in place of the global one; blank uses the global cap. It is compared with the
   multiplied price.
+
+- **A machine's fixed price** (`machine_hour_microusd`), for a provider that has one (partner compute, $0.15 by
+  default). The price multiplier applies to it. A queued job takes the new price when a pass next looks at it; a
+  running one keeps its own.
+- **The longest max runtime** a job may ask for (`max_runtime_minutes`): 30 days on partner compute, 7 days elsewhere
+  by default, up to 365. Jobs already queued or running keep theirs.
+
+- **Cluster jobs** (`max_cluster_machines`, null: none, and three switches), on a provider that can run them
+  ([clusters.md](clusters.md#the-queue)).
 
 The organization's daily and monthly spending caps and the credit reserve count the provider's own prices, since they
 protect real money: spend snapshots keep `list_spend_cents` where it differs from the budget estimate, and

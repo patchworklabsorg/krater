@@ -17,7 +17,7 @@ from krater.providers.types import OfferQuery, Phase
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from tests.conftest import ADMIN_SUB, REVIEWER_SUB
-from tests.partner.support import STORE, TOKEN, Clock, make_client, make_sites, poll_body, price, site_entry
+from tests.partner.support import STORE, TOKEN, Clock, make_client, make_sites, poll_body, site_entry
 
 NOW = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
 OWN = "the-machines-own-token"
@@ -82,7 +82,6 @@ def _offers(db_session, sites, now=NOW) -> list:
 
 
 def test_an_existing_machine_goes_on_with_the_sites_token_until_its_agent_asks(db_session, sites, existing) -> None:
-    price(db_session, NOW - timedelta(hours=1))
     job = _job(db_session, existing)
 
     assert [each["id"] for each in _poll(db_session, sites)["jobs"]] == [str(job.id)]
@@ -163,7 +162,6 @@ def test_a_machines_token_ends_with_its_site(db_session, sites, existing) -> Non
 
 
 def test_a_new_machine_waits_and_gets_no_job_or_offer(db_session, sites) -> None:
-    price(db_session, NOW - timedelta(hours=1))
 
     assert _ask(db_session, sites) == machine_tokens.WAITING
 
@@ -174,7 +172,6 @@ def test_a_new_machine_waits_and_gets_no_job_or_offer(db_session, sites) -> None
 
 
 def test_a_new_machine_that_never_asks_gets_no_job_either(db_session, sites) -> None:
-    price(db_session, NOW - timedelta(hours=1))
     _poll(db_session, sites)
     machine = _machine(db_session)
     job = _job(db_session, machine)
@@ -185,7 +182,6 @@ def test_a_new_machine_that_never_asks_gets_no_job_either(db_session, sites) -> 
 
 
 def test_an_admin_approves_the_token_whose_fingerprint_they_saw(db_session, sites, admin) -> None:
-    price(db_session, NOW - timedelta(hours=1))
     _ask(db_session, sites)
     machine = _machine(db_session)
 
@@ -212,7 +208,6 @@ def test_a_token_that_changed_since_the_page_loaded_isnt_approved(db_session, si
 
 
 def test_cancelling_ends_the_token_and_moves_the_jobs(db_session, sites, existing, admin) -> None:
-    price(db_session, NOW - timedelta(hours=1))
     _ask(db_session, sites)
     job = _job(db_session, existing)
     client = make_client(db_session, sites, Clock(NOW))
@@ -242,7 +237,6 @@ def test_cancelling_also_ends_an_existing_machines_use_of_the_sites_token(db_ses
 
 
 def test_no_job_goes_to_a_machine_whose_token_was_just_cancelled(db_session, sites, existing, admin) -> None:
-    price(db_session, NOW - timedelta(hours=1))
     [offer] = _offers(db_session, sites)
     machine_tokens.cancel(db_session, admin, existing.id, reason="r")
 

@@ -47,6 +47,8 @@ type fakeKrater struct {
 	ckptAtSync string
 	// Storage answers 503 to this many PUTs before working, to stand in for a transient storage outage.
 	storageFails int
+	// Krater answers 503 to this many deletes before working.
+	deleteFails int
 	// Storage answers 503 to this many GETs before working.
 	storageGetFails int
 	// The setup errors the runner reported with its exit.
@@ -233,6 +235,11 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		f.writeJSON(w, up)
 	case strings.HasSuffix(path, "/delete"):
+		if f.deleteFails > 0 {
+			f.deleteFails--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		area := strings.Split(path, "/")[4]
 		for _, name := range body["names"].([]any) {
 			f.deleted = append(f.deleted, name.(string))

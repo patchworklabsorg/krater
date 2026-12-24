@@ -4,7 +4,8 @@ A job on a bid machine can be outbid and moved at any time, and then carries on 
 job that never writes to `$KRATER_CHECKPOINT_DIR`, or stopped writing, would start over: the job page marks that
 "overdue" (`compute_files.checkpoint_freshness`), and this tells the project's channel once per attempt, mentioning
 whoever submitted it. Run every 15 minutes by the worker, since it lists storage for each running job. Smoke tests
-and on-demand machines (which can't be outbid) are left out. Framework-free.
+and on-demand machines (which can't be outbid) are left out. A cluster gets one warning for all its machines: it can
+only go on from a step that each of them has stored. Framework-free.
 """
 
 from __future__ import annotations
@@ -25,11 +26,17 @@ logger = logging.getLogger(__name__)
 EVENT = "checkpoint_overdue"
 
 
+def _attempt(job: ComputeJob) -> int:
+    """A cluster's machines have attempts of their own, but start their command again together."""
+    return job.attempts if job.cluster is None else job.cluster.restarts + 1
+
+
 def _warned(session: Session, job: ComputeJob) -> bool:
+    ids = [job.id] if job.cluster is None else [member.id for member in job.cluster.members]
     payloads = session.scalars(
-        sa.select(ComputeEvent.payload).where(ComputeEvent.job_id == job.id, ComputeEvent.kind == EVENT)
+        sa.select(ComputeEvent.payload).where(ComputeEvent.job_id.in_(ids), ComputeEvent.kind == EVENT)
     ).all()
-    return any((payload or {}).get("attempt") == job.attempts for payload in payloads)
+    return any((payload or {}).get("attempt") == _attempt(job) for payload in payloads)
 
 
 def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
@@ -68,8 +75,14 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
         ) + (
             f" (it uploads every {every} minutes). If the machine is outbid and the job moves, it starts again from "
             "its last stored checkpoint: save them to $KRATER_CHECKPOINT_DIR."
+            if job.cluster is None
+            else f" of machine {job.cluster_number} (it uploads every {every} minutes). When a machine is lost, all of "
+            "them start again from the newest step that each has in $KRATER_CHECKPOINT_DIR."
         )
-        session.add(ComputeEvent(job_id=job.id, kind=EVENT, message=message, payload={"attempt": job.attempts}, at=now))
+        session.add(
+            ComputeEvent(job_id=job.id, kind=EVENT, message=message, payload={"attempt": _attempt(job)}, at=now)
+        )
+        session.flush()
         audit.record(
             session,
             None,
@@ -77,7 +90,7 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
             project=job.project,
             payload={
                 "job_id": str(job.id),
-                "job_name": job.name,
+                "job_name": job.whole.name,
                 "owner_id": str(job.submitter_id),
                 "minutes_ago": fresh["minutes_ago"],
                 "every_minutes": every,
