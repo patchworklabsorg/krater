@@ -701,3 +701,14 @@ def test_sizes_are_cpu_only_and_found_whatever_the_case() -> None:
     found = skus.size("standard_d4als_v6")
     assert (found.name, found.vcpus, found.memory_gb, found.nvme) == ("Standard_D4als_v6", 4, 8, True)
     assert skus.size("Standard_NC4as_T4_v3") is None
+
+
+def test_a_refusal_names_no_subscription_or_client(fake: FakeAzure, client: AzureClient) -> None:
+    """It can reach the job's events, which the team reads."""
+    who = "11111111-2222-3333-4444-555555555555"
+    fake.refuse_next_deployment("AuthorizationFailed", f"The client '{who}' may not write '/subscriptions/{who}'.")
+    with pytest.raises(AzureRequestFailedError) as refused:
+        client.create_instance(D4, _request())
+    text = str(refused.value)
+    assert "AuthorizationFailed" in text and "The client '...' may not write" in text
+    assert who not in text and FAKE_CREDENTIALS.subscription_id not in text

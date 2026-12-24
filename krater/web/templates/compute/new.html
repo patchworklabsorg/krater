@@ -217,7 +217,7 @@
         <div class="field" data-needs="cpu">
           <span class="field-label">Machine</span>
           <div class="choice-list">
-            <label><input type="radio" name="machine" value="gpu" data-role="machine-choice" {% if not cpu_job %}checked{% endif %}> GPUs</label>
+            <label data-needs="gpu"><input type="radio" name="machine" value="gpu" data-role="machine-choice" {% if not cpu_job %}checked{% endif %}> GPUs</label>
             <label><input type="radio" name="machine" value="cpu" data-role="machine-choice" {% if cpu_job %}checked{% endif %}> CPU only</label>
           </div>
           <p class="field-hint">CPU-only machines run on {{ cpu_titles | join(" or ") }}. A CPU-only job gives its cores, and the GPU fields aren't used.</p>
@@ -342,7 +342,7 @@
         </div>
       </div>
       <div class="field" data-needs="rental-choice">
-        <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible: much cheaper, but it can pause when someone bids more. Untick it to rent on demand, which never pauses.</label>
+        <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible: much cheaper, but it can pause or move to another machine when someone bids more, or when the provider needs the machine back. Untick it to rent on demand, which is never interrupted.</label>
       </div>
       <div class="form-grid">
         <div class="field">

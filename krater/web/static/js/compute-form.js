@@ -50,6 +50,8 @@
       if (wait && wait.options[wait.selectedIndex].disabled) wait.selectedIndex = 0;
       // The kind the provider doesn't have was chosen: a job is what every provider runs.
       if (!chosen("kind")) form.querySelector('input[name="kind"][value="job"]').checked = true;
+      // The same for a provider with no GPUs.
+      if (!has("gpu")) form.querySelector('input[name="machine"][value="cpu"]').checked = true;
 
       var now = { kind: chosen("kind") || "job", machine: chosen("machine") || "gpu", order: chosen("order") || "limit" };
       ["kind", "machine", "order"].forEach(function (name) {

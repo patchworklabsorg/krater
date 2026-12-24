@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, sta
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute import clusters, image_scan, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
@@ -448,6 +449,7 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         "rental-choice": can.on_demand and can.interruptible,
         "on-demand": can.on_demand,
         "cpu": info.cpu_only,
+        "gpu": info.gpu_names != frozenset(),
     }
     models = None
     if choice.name == partner_usage.PROVIDER:
@@ -475,17 +477,20 @@ def _form_gpus(settings: Settings, shapes: dict[str, dict]) -> list[str]:
     return names
 
 
-def _follow_provider(session: Session, weave_client: WeaveClient, project: Project, posted: dict) -> bool:
+def _follow_provider(session: Session, weave_client: WeaveClient, project: Project, posted: dict) -> tuple[bool, bool]:
     """Set the choices that the job's provider doesn't leave to the member, which the form's script hides. Returns
-    whether its price is fixed, so that the form's price fields don't count."""
+    whether its price is fixed, so that the form's price fields don't count, and whether it takes bids, so that a limit
+    order can hold its machine."""
     chosen = provider_settings.resolve(session, weave_client, project, posted.get("provider") or None)
     if chosen is None:
-        return False
+        return False, True
+    if chosen.gpu_names == frozenset():
+        posted["machine"] = "cpu"
     if not chosen.capabilities.on_demand:
         posted["interruptible"] = "on"
     elif not chosen.capabilities.interruptible:
         posted.pop("interruptible", None)
-    return provider_settings.machine_rate(session, chosen.name) is not None
+    return provider_settings.machine_rate(session, chosen.name) is not None, chosen.capabilities.bids
 
 
 @router.get("/projects/{project_id}/compute/new")
@@ -605,6 +610,9 @@ def _posted_from(job: ComputeJob) -> dict:
         posted.update(order="limit", limit=_rate_text(job.target_microusd))
     else:
         posted.update(order="range", target=_rate_text(job.target_microusd), max=_rate_text(job.max_microusd))
+        info = providers.info(job.provider)
+        if info is not None and not info.capabilities.bids:
+            posted["limit"] = posted["max"]  # the one price the form's script shows there
     return posted
 
 
@@ -640,6 +648,7 @@ def submit_job(
     try:
         kind = ComputeJobKind.BOX if posted.get("kind") == "box" else ComputeJobKind.JOB
         min_vram = posted.get("min_vram", "").strip()
+        fixed_price, bids = _follow_provider(db_session, weave_client, project, posted)
         # CPU only: the GPU fields are hidden and not read (as the price fields of the order not chosen).
         cpu_only = posted.get("machine") == "cpu"
         cores, memory = posted.get("cpu_cores", "").strip(), posted.get("memory_gb", "").strip()
@@ -647,14 +656,15 @@ def submit_job(
         upload_every = posted.get("checkpoint_upload_minutes", "").strip()
         spend_cap = posted.get("max_spend", "").strip()
         inputs = [line.strip() for line in posted.get("inputs", "").splitlines() if line.strip()]
-        if _follow_provider(db_session, weave_client, project, posted):
+        if fixed_price:
             target = high = 0  # `compute_jobs.prepare` fills it in
             on_outbid = ComputeOutbid.MOVE
             data_in = data_out = ""
         elif posted.get("order") == "limit" or ("order" not in posted and posted.get("limit", "").strip()):
             target = high = _rate(posted.get("limit", ""), "limit")
-            # On demand is never outbid, so there's nothing to hold: the limit is just the most it pays.
-            on_outbid = ComputeOutbid.HOLD if posted.get("interruptible") == "on" else ComputeOutbid.MOVE
+            # On demand, or where the provider sets the price, a job is never outbid, so there's nothing to hold: the
+            # limit is just the most it pays.
+            on_outbid = ComputeOutbid.HOLD if bids and posted.get("interruptible") == "on" else ComputeOutbid.MOVE
         else:
             target, high = _rate(posted.get("target", ""), "target"), _rate(posted.get("max", ""), "max")
             on_outbid = ComputeOutbid.MOVE

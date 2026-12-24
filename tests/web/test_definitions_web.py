@@ -616,6 +616,24 @@ def test_a_build_that_cant_start_says_why(
     assert azure.fake.groups == {}
 
 
+def test_a_waiting_build_becomes_the_admins_own_once_krater_builds_by_hand_again(
+    client: TestClient, login_as, definition, store, db_session, auto, monkeypatch
+) -> None:
+    login_as(ADMIN_SUB)
+    _post(client, _url(definition), f"{_url(definition)}/approve", reason="read it")
+    db_session.expire_all()
+    assert definition.build_wanted_at is not None
+    monkeypatch.setattr(get_settings(), "compute_definition_builder", "by_hand")
+    base = f"/api/v1/projects/{definition.project_id}"
+    [row] = client.get(f"{base}/definitions", headers=_as(ADMIN_SUB)).json()["definitions"]
+    page = client.get(_url(definition)).text
+    assert row["building"] is False and "Not built yet" in page and "waiting to start" not in page
+
+    _start(client, login_as, definition)
+    db_session.expire_all()
+    assert definition.build_wanted_at is None and [build.auto for build in definition.builds] == [False]
+
+
 def test_the_task_without_build_machines_tells_the_page_and_the_admins(
     client: TestClient, login_as, definition, store, db_session, auto, monkeypatch
 ) -> None:

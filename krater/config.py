@@ -512,9 +512,10 @@ class Settings(BaseSettings):
                 raise ValueError("KRATER_AZURE_MODE must be 'live' when Krater Compute rents from Azure in production")
             if self.compute_definition_builder == "azure" and self.azure_mode != "live":
                 raise ValueError("KRATER_AZURE_MODE must be 'live' when Krater builds on Azure in production")
-            if self.compute_on and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
-                # The scheduler destroys unknown instances with its prefix: two Kraters on one Vast account with the
-                # same prefix would destroy each other's machines.
+            rents = self.compute_on or self.compute_definition_builder == "azure"
+            if rents and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
+                # The scheduler destroys unknown instances with its prefix, and `auto_build` build machines: two Kraters
+                # on one account with the same prefix would destroy each other's machines.
                 raise ValueError("Set KRATER_COMPUTE_LABEL_PREFIX to this deployment's own prefix in production")
             if self.slack_mode == "fake":
                 raise ValueError("KRATER_SLACK_MODE cannot be 'fake' when KRATER_ENV=production")

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import urllib.error
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
@@ -770,6 +771,16 @@ def machine(monkeypatch, tmp_path):
         found.said.append(body)
         return {"ok": True}
 
+    unlink = os.unlink
+
+    def only_here(path, **kwargs) -> None:
+        assert Path(path).is_relative_to(tmp_path), f"the script would delete {path}"
+        unlink(path, **kwargs)
+
+    # The script deletes files of the machine it runs on. Here that is the machine that runs the tests.
+    monkeypatch.setattr(build_machine, "SCRIPT_COPIES", ())
+    monkeypatch.setattr(build_machine.os, "unlink", only_here)
+    monkeypatch.setattr(build_machine.os, "umask", lambda mask: 0)
     for name in ("prepare", "fetch", "build", "upload", "check_network"):
         monkeypatch.setattr(build_machine, name, step(name))
     monkeypatch.setattr(build_machine, "block_private_networks", step("block", "rules"))

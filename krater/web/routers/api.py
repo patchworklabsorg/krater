@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import runner_api, sif_upload
+from krater.compute import auto_build, runner_api, sif_upload
 from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
@@ -363,8 +363,9 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         if "target_usd_per_hour" in body or "max_usd_per_hour" in body:
             raise ValidationFailed({"limit_usd_per_hour": "Give a limit, or a target and a max, not both."})
         target = high = _price(body, "limit_usd_per_hour")
-        # On demand is never outbid, so a limit there is just the most it pays.
-        outbid_default = (ComputeOutbid.HOLD if body.get("interruptible", True) else ComputeOutbid.MOVE).value
+        # On demand, or where the provider sets the price, a job is never outbid: a limit is just the most it pays.
+        holds = body.get("interruptible", True) and ("on_outbid" in body or _bids(body, session, project, weave_client))
+        outbid_default = (ComputeOutbid.HOLD if holds else ComputeOutbid.MOVE).value
     elif not {"target_usd_per_hour", "max_usd_per_hour"} & body.keys() and _fixed_price(
         body, session, project, weave_client
     ):
@@ -420,6 +421,12 @@ def _fixed_price(body: dict, session: Session, project: Project, weave_client: W
     """Whether the job's provider has one price for every machine."""
     chosen = provider_settings.resolve(session, weave_client, project, _provider(body))
     return chosen is not None and provider_settings.machine_rate(session, chosen.name) is not None
+
+
+def _bids(body: dict, session: Session, project: Project, weave_client: WeaveClient) -> bool:
+    """Whether the job's provider takes bids, so that a limit order can hold its machine when it's outbid."""
+    chosen = provider_settings.resolve(session, weave_client, project, _provider(body))
+    return chosen is None or chosen.capabilities.bids
 
 
 def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
@@ -1089,7 +1096,8 @@ def _definition_json(definition) -> dict:
         "reason": definition.reason,
         "submitted_at": _iso(definition.created_at),
         "built": bool(ready),
-        "building": definition.build_wanted_at is not None or any(build.open for build in definition.builds),
+        "building": (auto_build.on() and definition.build_wanted_at is not None)
+        or any(build.open for build in definition.builds),
         "built_bytes": ready[0].sif_bytes if ready else None,
     }
 

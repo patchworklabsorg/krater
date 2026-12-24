@@ -71,6 +71,21 @@ def test_production_refuses_a_fake_azure() -> None:
         )
 
 
+def test_production_builds_only_under_a_label_prefix_of_its_own() -> None:
+    """Without jobs too: another Krater with the same prefix would delete the build machines."""
+    with pytest.raises(ValueError, match="KRATER_COMPUTE_LABEL_PREFIX"):
+        Settings(
+            env="production",
+            compute_mode="off",
+            compute_definition_builder="azure",
+            azure_mode="live",
+            weave_mode="live",
+            pricing_mode="live",
+            slack_mode="live",
+            s3_mode="live",
+        )
+
+
 def test_azure_is_registered_for_cpu_only_jobs_and_off_by_default() -> None:
     info = providers.registered()["azure"]
 

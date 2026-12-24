@@ -125,13 +125,13 @@
     </div>
     <p class="muted">A new job runs the newest ready build, and keeps it on every machine it moves to. Krater deletes an older
       build's file when no job runs it any more.</p>
-  {% elif not definition.build_wanted_at %}
+  {% elif not (auto and definition.build_wanted_at) %}
     <p class="muted">Not built yet. An admin starts the build{% if auto %}, and Krater does the rest{% endif %}.</p>
   {% endif %}
   {% if auto and definition.build_wanted_at %}
     <p class="notice" role="status"><strong>A build is waiting to start.</strong>
       {{ definition.build_wait or "Krater starts it within a few minutes." }}</p>
-  {% elif definition.build_wait and definition.approved and not open_build %}
+  {% elif definition.build_wait and not definition.build_wanted_at and definition.approved and not open_build %}
     <p class="notice notice--warn" role="status">{{ definition.build_wait }}</p>
   {% endif %}
   {% if auto and definition.build_wanted_at %}

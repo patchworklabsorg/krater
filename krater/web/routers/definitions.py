@@ -57,6 +57,7 @@ def _list_page(request: Request, session: Session, actor: Actor, project: Projec
         {
             "project": project,
             "definitions": definition_files.for_project(session, project),
+            "auto": auto_build.on(),
             "can_submit": teams.on_team(project, actor.user.id) and project.status in definition_files.SUBMIT_STATUSES,
             "max_kb": definition_text.MAX_BYTES // 1024,
             "errors": errors or {},
@@ -206,6 +207,8 @@ def start_build(
             builder=definition_build.get_builder(),
             now=datetime.now(UTC),
         )
+        # One that Krater was to build, before it was set to builds by hand: this is that build.
+        auto_build.unwant(definition)
         db_session.commit()
     except (InvalidState, StorageError) as exc:
         db_session.rollback()

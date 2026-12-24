@@ -207,6 +207,55 @@ def test_lambda_rents_on_demand_whatever_the_form_says(client: TestClient, login
     assert job.interruptible is False and job.max_microusd == 4_500_000
 
 
+@pytest.fixture
+def azure(monkeypatch, login_as, project, db_session) -> None:
+    """A project that may use Azure alone, where every machine is CPU only."""
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "azure"])
+    admin = actor_for(login_as(ADMIN_SUB))
+    provider_settings.set_allowed(db_session, admin, project, ["azure"], reason="CPU jobs")
+
+
+@pytest.mark.parametrize("sent", [{"machine": "cpu"}, {"machine": "gpu", "order": "limit"}])  # with its script, without
+def test_the_form_for_azure_is_cpu_only_and_takes_one_price(
+    client: TestClient, login_as, project, db_session, azure, sent
+) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    shape = _shapes(page)["azure"]
+    assert {"cpu", "image", "price", "rental-choice", "on-demand"} <= set(shape["has"])
+    assert not {"gpu", "bids", "boxes", "cluster", "own-software"} & set(shape["has"])
+    assert shape["gpus"] == [] and shape["most_machines"] == 1 and not shape["fixed"]
+    assert '<label data-needs="gpu"><input type="radio" name="machine" value="gpu"' in page
+
+    data = {k: v for k, v in FORM.items() if k not in ("target", "max", "gpu")}
+    data |= {"cpu_cores": "8", "limit": "0.12", "csrf_token": get_csrf_token(page), **sent}
+    response = client.post(f"/projects/{project.id}/compute", data=data, follow_redirects=False)
+    assert response.status_code == 303, re.findall(r'field-error">([^<]*)', response.text)
+    [job] = _jobs(db_session, project)
+    assert (job.provider, job.num_gpus, job.gpu_names, job.cpu_cores) == ("azure", 0, [], 8)
+    # Interruptible at one price, but Azure has no bids: there is nothing to hold.
+    assert (job.interruptible, job.max_microusd, job.on_outbid.value) == (True, 120_000, "move")
+
+    again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
+    assert 'value="0.12"' in again.split('id="job-limit"')[1].split(">")[0]
+
+
+def test_the_api_takes_a_limit_for_azure_and_needs_no_gpu(client: TestClient, project, db_session, azure) -> None:
+    body = {k: v for k, v in JOB.items() if k not in ("gpu_names", "target_usd_per_hour", "max_usd_per_hour")}
+    body |= {"limit_usd_per_hour": "0.12", "num_gpus": 0, "cpu_cores": 8}
+    url = f"/api/v1/projects/{project.id}/jobs"
+    queued = client.post(url, json=body, headers=_as(MEMBER_SUB))
+    assert queued.status_code == 201, queued.text
+    [job] = _jobs(db_session, project)
+    assert (job.provider, job.on_outbid.value, job.max_microusd) == ("azure", "move", 120_000)
+
+    asked = client.post(url, json={**body, "on_outbid": "hold"}, headers=_as(MEMBER_SUB))
+    assert asked.status_code == 422 and set(asked.json()["fields"]) == {"on_outbid"}
+    gpu = client.post(url, json={**body, "num_gpus": 1}, headers=_as(MEMBER_SUB))
+    assert gpu.status_code == 422 and set(gpu.json()["fields"]) == {"num_gpus"}
+
+
 def test_the_api_lists_the_projects_providers_and_needs_no_price_for_a_fixed_one(
     client: TestClient, login_as, project, db_session, partner
 ) -> None:

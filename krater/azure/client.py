@@ -484,7 +484,7 @@ class AzureClient:
     ) -> httpx.Response:
         """One ARM call; `url` (a `nextLink`) replaces `path` and its query. Returns the response for any 2xx (and a
         404 with `allow_404`); raises otherwise."""
-        what = f"{method} {path}"
+        what = _IDS.sub("...", f"{method} {path}")  # an error can reach the job's events
         for attempt in range(2):
             token = self._access_token()
             send = partial(
@@ -516,8 +516,9 @@ class AzureClient:
         code, message = _error(response)
         if code in IN_PROGRESS_CODES:
             raise AzureUnavailableError(f"Azure is busy with another operation for {what} ({code})")
+        text = _IDS.sub("...", hide_logins(message))[:300]
         raise AzureRequestFailedError(
-            f"Azure refused {what} ({status}, {code or 'no error code'}): {hide_logins(message)[:300]}",
+            f"Azure refused {what} ({status}, {code or 'no error code'}): {text}",
             status_code=status,
             error=code,
         )
@@ -594,7 +595,7 @@ def _group_of(resource_id: Any) -> str | None:
     return None
 
 
-#: Subscription and object ids, which Azure's messages quote. A machine's status can reach the job's page.
+#: Subscription and object ids, which Azure's messages quote. A machine's status and a refusal can reach the job's page.
 _IDS = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
