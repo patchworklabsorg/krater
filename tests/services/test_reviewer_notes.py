@@ -51,10 +51,11 @@ def test_only_what_changed_is_audited_and_an_unchanged_save_writes_nothing(
     assert reviewer_notes.update(db_session, admin, project, internal="First.", ospool="For OSPool.")
     assert not reviewer_notes.update(db_session, admin, project, internal="First.", ospool="For OSPool.")
 
-    assert [event.payload for event in _events(db_session)] == [
-        {"reviewer_notes": "First."},
-        {"ospool_notes": "For OSPool."},
-    ]
+    payloads = [event.payload for event in _events(db_session)]
+    # In any order: one transaction can give both the same time.
+    assert (
+        len(payloads) == 2 and {"reviewer_notes": "First."} in payloads and {"ospool_notes": "For OSPool."} in payloads
+    )
 
 
 def test_a_member_may_not_edit_the_notes(db_session: Session, member: Actor, make_actor) -> None:
