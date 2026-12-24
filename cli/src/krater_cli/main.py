@@ -932,7 +932,12 @@ def _job_price(job: dict, *, long: bool = False) -> str:
         text = f"limit {_money(job['max_usd_per_hour'])}"
         return f"{text}/h (a limit order: keeps its machine when outbid)" if long else text
     if job["target_usd_per_hour"] == job["max_usd_per_hour"]:  # one price: a provider's fixed one
-        return f"{_money(job['max_usd_per_hour'])}/h" if long else _money(job["max_usd_per_hour"])
+        one, machines = _money(job["max_usd_per_hour"]), job.get("machines", 1)
+        if machines == 1:
+            return f"{one}/h" if long else one
+        # The provider's price is for one machine; the job pays for all of them.
+        together = _money(f"{Decimal(job['max_usd_per_hour']) * machines:.4f}")
+        return f"{one}/h for each of its {machines} machines ({together}/h together)" if long else together
     if long:
         held = "; keeps its machine when outbid" if job.get("on_outbid") == "hold" else ""
         return f"target {_money(job['target_usd_per_hour'])}/h, max {_money(job['max_usd_per_hour'])}/h{held}"

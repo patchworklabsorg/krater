@@ -969,6 +969,11 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(progressReader{io.NewSectionReader(file, offset, length), p, sent}), nil
 	}
+	if length == 0 {
+		// A length of 0 next to a body means "unknown" to Go's client, which then sends no Content-Length over HTTP/2.
+		// Krater signs the length into the link, so storage refused every empty file with a 403.
+		req.Body, req.GetBody = http.NoBody, nil
+	}
 	resp, err := s.Storage.Do(req)
 	if err != nil {
 		return "", 0, transferError(reqCtx, err)

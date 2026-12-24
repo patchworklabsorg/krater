@@ -280,7 +280,8 @@ def test_a_cluster_has_one_priority(client: TestClient, login_as, cluster, db_se
     login_as(ADMIN_SUB)
     page = client.get("/admin/compute/queue").text
     data = {"priority": "5", "reason": "Deadline", "csrf_token": get_csrf_token(page)}
-    client.post(f"/admin/compute/queue/{cluster.members[0].id}", data=data)
+    saved = client.post(f"/admin/compute/queue/{cluster.members[0].id}", data=data).text
+    assert f"Saved: {cluster.name} has Highest priority." in saved  # the whole job, not its machine 1
     rows = db_session.scalars(sa.select(ComputeJob).execution_options(populate_existing=True)).all()
     assert [row.queue_priority for row in rows] == [5, 5, 5]
     assert len(queue_priority.queue(db_session)) == 1

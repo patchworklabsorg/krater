@@ -268,6 +268,27 @@ def test_an_admin_sets_a_projects_priority_and_one_jobs(
     assert "Highest, set by a Krater admin" in client.get(f"/projects/{project.id}/compute/{job.id}").text
 
 
+def test_a_long_queue_looks_each_project_up_once(client: TestClient, login_as, approved_project, db_session) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    login_as(ADMIN_SUB)
+    asked = []
+    listen = (db_session.get_bind(), "before_cursor_execute", lambda *args: asked.append(args[2]))
+    counts = []
+    for more in (1, 5):
+        for _ in range(more):
+            _job(db_session, project, member)
+        db_session.expire_all()
+        asked.clear()
+        sa.event.listen(*listen)
+        try:
+            assert client.get("/admin/compute/queue").status_code == 200
+        finally:
+            sa.event.remove(*listen)
+        counts.append(sum("FROM project_compute_settings \nWHERE" in sql for sql in asked))
+    assert counts[0] == counts[1]
+
+
 def test_only_admins_see_the_queue_and_change_priorities(client: TestClient, login_as, approved_project, db_session):
     member = login_as(MEMBER_SUB)
     project = approved_project(member, login_as(REVIEWER_SUB))

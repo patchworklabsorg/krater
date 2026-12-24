@@ -25,7 +25,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import PartnerAssignment, PartnerMachine
+from krater.models import PartnerAssignment, PartnerMachine, PartnerName
 from krater.partner.sites import Site, Sites
 from krater.services import audit
 from krater.services.actor import Actor
@@ -155,14 +155,18 @@ def cancel(session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str
 
 
 def remove(session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str) -> str:
-    """Take a machine that never had a job off the list. One whose agent still runs comes back, and waits again."""
+    """Take a machine that never had a job off the list, and after a partner's last one the partner's name too: no page
+    shows it any more. One whose agent still runs comes back, and waits again."""
     machine, reason = _locked(session, actor, machine_id, reason)
     if machine.trusted:
         raise InvalidState(f"{machine.name} has a token. Cancel it first.")
     if session.scalar(sa.select(PartnerAssignment.id).where(PartnerAssignment.machine_id == machine.id).limit(1)):
         raise InvalidState(f"{machine.name} has had jobs, so it stays on the list.")
-    name = machine.name
+    name, code = machine.name, machine.site_code
     session.delete(machine)
+    session.flush()
+    others = sa.exists().where(PartnerMachine.site_code == code)
+    session.execute(sa.delete(PartnerName).where(PartnerName.site_code == code, ~others))
     audit.record(session, actor, AUDIT_REMOVED, payload={"machine": name}, reason=reason)
     session.flush()
     return name

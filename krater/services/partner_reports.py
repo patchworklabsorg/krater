@@ -19,7 +19,6 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import (
-    ComputeInstance,
     ComputeJob,
     MonthlyReport,
     MonthlyReportKind,
@@ -36,9 +35,9 @@ from krater.models import (
 from krater.services import audit, site_settings
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
-from krater.services.partner_usage import PROVIDER, site_code
+from krater.services.partner_usage import Rental, rentals
 from krater.services.report_blocks import MAX_ITEMS, Month, Report, count, digest
-from krater.services.report_writer import ADMIN_TESTS, ONE_JOB, UNTITLED, in_month, summary_of
+from krater.services.report_writer import ADMIN_TESTS, UNTITLED, in_month, summary_of
 
 AUDIT_CONTACT_ADD = "partner_contact_add"
 AUDIT_CONTACT_REMOVE = "partner_contact_remove"
@@ -227,38 +226,32 @@ def _completed(session: Session, source: str, month: Month) -> tuple[Project, ..
             )
         )
     else:
-        rows = _site_rentals(session, source, ComputeJob.project_id.in_(ids), ComputeInstance.created_at < month.end)
-        used = {row.project_id for row in rows}
+        used = {
+            rental.project_id
+            for rental in _site_rentals(session, source, ComputeJob.project_id.in_(ids), end=month.end)
+        }
     return _by_title(project for project in done if project.id in used)
 
 
-def _site_rentals(session: Session, source: str, *where) -> list:
-    rows = session.execute(
-        sa.select(
-            ComputeInstance.provider_machine_id,
-            ComputeInstance.run_seconds,
-            ComputeInstance.gpu_name,
-            ComputeJob.num_gpus,
-            ONE_JOB.label("job"),
-            ComputeJob.project_id,
-        )
-        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeInstance.provider == PROVIDER, ComputeJob.project_id.not_in(ADMIN_TESTS), *where)
-    ).all()
+def _site_rentals(session: Session, source: str, *where, end: datetime, start: datetime | None = None) -> list[Rental]:
+    found = rentals(session, ComputeJob.project_id.not_in(ADMIN_TESTS), *where, start=start, end=end)
     # Matched on the whole code, never on a prefix of the machine id: a group must not read another's hours. A machine
     # that never ran the job isn't use.
-    return [row for row in rows if site_code(row.provider_machine_id) == source and row.run_seconds]
+    return [rental for rental in found if rental.site == source and rental.run_seconds]
 
 
 def _site_uses(session: Session, source: str, month: Month) -> dict[uuid.UUID, Use]:
     uses: dict[uuid.UUID, Use] = {}
     jobs: set[uuid.UUID] = set()
-    for row in _site_rentals(session, source, in_month(ComputeInstance.created_at, month)):
-        hours = Decimal(row.run_seconds * max(row.num_gpus or 0, 0)) / 3600
+    for rental in _site_rentals(session, source, start=month.start, end=month.end):
+        seconds, usage = rental.within(month.start, month.end)
+        if not seconds:
+            continue
+        hours = Decimal(usage.gpu_seconds) / 3600
         # A job that moved between the group's machines, or ran on several of them together, is still one job.
-        use = Use(gpu_hours=hours, jobs=int(row.job not in jobs), gpus={row.gpu_name: hours} if hours else {})
-        jobs.add(row.job)
-        uses[row.project_id] = uses[row.project_id] + use if row.project_id in uses else use
+        use = Use(gpu_hours=hours, jobs=int(rental.job not in jobs), gpus={rental.gpu_name: hours} if hours else {})
+        jobs.add(rental.job)
+        uses[rental.project_id] = uses.get(rental.project_id, Use()) + use
     return uses
 
 
