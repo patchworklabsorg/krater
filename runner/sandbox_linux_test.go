@@ -295,8 +295,10 @@ P`
 func TestSandboxAGeneratorStoppedForTheMachineGoesOnElsewhere(t *testing.T) {
 	f := newFakeKrater(t)
 	first := newHostJob(t, f)
-	begin := time.Now()
-	first.stopWhen(func() bool { return time.Since(begin) > 6*time.Second }, 0) // the machine is needed then
+	first.stopWhen(func() bool { // the machine is needed once a few items are there
+		done, _ := os.ReadFile(filepath.Join(first.folder, "data", "checkpoints", "progress.txt"))
+		return strings.Count(string(done), "\n") > 3
+	}, 0)
 
 	if code := first.run(generator); code != ExitInterrupted {
 		t.Fatalf("sif-job ended with %d, want %d:\n%s", code, ExitInterrupted, first.log())
