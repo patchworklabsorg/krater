@@ -1129,7 +1129,16 @@ If the command fails on one machine, the job fails on all. A project runs one su
 **Cost.** The price of a machine, times the machines. A spend cap counts all of them together.
 
 **Output.** The job's page has a table of its machines; choose one to see its output, use and files. In a terminal:
-`krater logs train-8 --machine 3`, `krater download train-8 --machine 3`.
+`krater logs train-8 --machine 3` or `--machine all`, `krater download train-8 --machine 3`.
+
+**Large downloads.** The machines reach each other much faster than the internet, which all jobs there share. So let
+each file come from the internet once: one machine downloads it into `$KRATER_SHARED_DIR` and the others copy it from
+`http://machine-1:8000`, for example with `python3 -m http.server 8000` on machine 1. The files are still there for your
+next job on the same machine. For a model that is split over the machines, each needs only its own layers; keep a second
+copy on another machine, so that one that replaces a lost machine gets them quickly.
+
+**A model that is too large for one machine** can also answer questions this way (inference), not only train. Save the
+answer so far as a checkpoint, as above: after a loss, the job reads it again and goes on with the next word.
 
 **Speed.** The slowest machine's network decides how fast machines exchange data, and it is much slower than between the
 GPUs of one machine. Exchange little and seldom, and try a short run first.
