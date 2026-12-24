@@ -203,7 +203,10 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
 @router.post("/files/{area}/list")
 def list_files(area: str, request: Request, db_session: Annotated[Session, Depends(get_session)]):
     return _files(
-        request, db_session, lambda instance: {"files": runner_api.list_files(get_compute_store(), instance, area)}
+        request,
+        db_session,
+        lambda instance: {"files": runner_api.list_files(get_compute_store(), instance, area)},
+        storage_only=True,
     )
 
 
@@ -224,7 +227,6 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
             quota_bytes=compute_settings.effective_policy(db_session, instance.job.project).storage_quota_gb * 1024**3,
             now=_now(),
         )
-        db_session.commit()  # the reservation, and the project's row lock with it
         return upload
 
     return _files(request, db_session, _begin)
@@ -243,7 +245,6 @@ def begin_uploads(area: str, request: Request, db_session: Annotated[Session, De
             quota_bytes=compute_settings.effective_policy(db_session, instance.job.project).storage_quota_gb * 1024**3,
             now=_now(),
         )
-        db_session.commit()  # the reservations, and the project's row lock with them
         return {"uploads": uploads}
 
     return _files(request, db_session, _begin)
@@ -259,7 +260,7 @@ def complete_upload(area: str, request: Request, db_session: Annotated[Session, 
         )
         return {"ok": True}
 
-    return _files(request, db_session, _complete)
+    return _files(request, db_session, _complete, storage_only=True)
 
 
 @router.post("/files/{area}/delete")
@@ -268,12 +269,18 @@ def delete_files(area: str, request: Request, db_session: Annotated[Session, Dep
         request,
         db_session,
         lambda instance: {"deleted": runner_api.delete_files(get_compute_store(), instance, area, body.get("names"))},
+        storage_only=True,
     )
 
 
-def _files(request: Request, db_session: Session, action):
+def _files(request: Request, db_session: Session, action, *, storage_only: bool = False):
+    """`storage_only`: `action` only reads the instance and its job, and then waits for storage. It does so without a
+    database connection, which other requests need meanwhile."""
     try:
-        return action(_instance(request, db_session))
+        instance = _instance(request, db_session)
+        if storage_only and instance.job is not None:  # loads the job
+            db_session.commit()
+        return action(instance)
     except NotAllowed as exc:
         db_session.rollback()
         return _deny(exc)

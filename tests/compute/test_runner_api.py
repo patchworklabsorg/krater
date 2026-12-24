@@ -241,6 +241,34 @@ def test_a_job_only_sees_its_own_files(http, machine, store) -> None:
     assert [(f["name"], f["size"]) for f in outputs] == [("result.json", 2)]
 
 
+def test_storage_is_asked_without_a_lock_or_a_connection(http, machine, store, db_session, monkeypatch) -> None:
+    """A slow storage must not keep the project's row lock or a database connection: with many machines saving at once
+    no other request got one (staging, 2026-12-24)."""
+    _, _, token = machine
+    asked = []
+    for name in ("list_prefix", "create_multipart_upload", "complete_multipart_upload"):
+        real = getattr(store, name)
+
+        def watched(*args, _name=name, _real=real, **kwargs):
+            asked.append((_name, db_session.in_transaction()))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(store, name, watched)
+
+    def post(what: str, **body) -> dict:
+        response = http.post(f"/runner/v1/files/checkpoints/{what}", headers=_auth(token), json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    big = runner_api.PART_BYTES + 1
+    post("upload-batch", files=[{"name": "a.pt", "size": big}, {"name": "b.pt", "size": 5}])
+    upload = post("upload", name="c.pt", size=big)
+    post("complete", name="c.pt", upload_id=upload["upload_id"], etags=["one", "two"])
+    post("list")
+    assert {name for name, _ in asked} == {"list_prefix", "create_multipart_upload", "complete_multipart_upload"}
+    assert not [name for name, in_transaction in asked if in_transaction]
+
+
 @pytest.mark.parametrize(
     "name", ["../x", "a/../../x", "/abs", "a//b", "dir/", "", ".", "a/./b", "x/.", "a\b", " lead", "tab	x", "é.pt"]
 )
@@ -448,9 +476,9 @@ def test_the_quota_check_reuses_a_projects_listing(http, machine, store, monkeyp
 
     upload_at(0, "a.log")
     upload_at(60, "b.log")
-    upload_at(runner_api.USAGE_CACHE_SECONDS - 1, "c.log")
+    upload_at(runner_api.USAGE_CACHE_SECONDS // 2 - 1, "c.log")
     assert len(listed) == 1
-    upload_at(runner_api.USAGE_CACHE_SECONDS, "d.log")
+    upload_at(runner_api.USAGE_CACHE_SECONDS // 2, "d.log")  # in time: nobody has to wait for a listing
     assert len(listed) == 2
 
 
