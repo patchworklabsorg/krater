@@ -52,8 +52,7 @@
             <details class="account-menu" data-menu>
               <summary><span class="site-account__name">{{ signed_in_name }}</span></summary>
               <div class="account-menu__items">
-                <a href="/account/ssh-keys"{% if path == "/account/ssh-keys" %} aria-current="page"{% endif %}>SSH keys</a>
-                <a href="/account/reports"{% if path == "/account/reports" %} aria-current="page"{% endif %}>Monthly reports</a>
+                <a href="/account/ssh-keys"{% if path.startswith("/account") %} aria-current="page"{% endif %}>SSH keys</a>
                 <form action="/logout" method="post">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                   <button type="submit">Sign out</button>

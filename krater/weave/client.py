@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from krater.weave.types import ReportEmail, ReportReceipt, WeaveIdentity, WeaveUser
+from krater.weave.types import WeaveIdentity, WeaveUser
 
 
 @runtime_checkable
@@ -62,10 +62,4 @@ class WeaveClient(Protocol):
         """The Weave `sub` of a user's access token for the Krater CLI's app, or `None` when Weave says the token is
         no good: expired, revoked, issued to another app, or its user may no longer use the app. Raises
         `WeaveUnavailableError` when Weave can't answer: callers fail closed."""
-        ...
-
-    def send_report(self, report: ReportEmail) -> ReportReceipt:
-        """Ask Weave to email a monthly report, with Krater's own token of the scope `reports`. Safe to repeat: Weave
-        sends one email per reference. Raises `WeaveReportRefused` when Weave won't send it as written, and
-        `WeaveUnavailableError` when Weave can't be reached, has no reply address yet, or refuses the token."""
         ...

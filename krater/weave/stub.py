@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 
 from krater.weave.errors import WeaveAuthError
 from krater.weave.roles import RoleMapping
-from krater.weave.types import ReportEmail, ReportReceipt, WeaveIdentity, WeaveUser
+from krater.weave.types import WeaveIdentity, WeaveUser
 
 #: The fake client_credentials token `quilt_token` returns. A real Quilt refuses it (Weave never issued it).
 STUB_QUILT_TOKEN = "stub-quilt-token"
@@ -82,10 +82,6 @@ class StubWeaveClient:
         self.quilt_token_invalidations = 0
         self.stash_token_requests = 0
         self.stash_token_invalidations = 0
-        # Every monthly report `send_report` was asked for, and what it answers for a (kind, sub or address): a receipt,
-        # or an error to raise. Without one it answers as Weave does for an adult with nothing special about them.
-        self.reports: list[ReportEmail] = []
-        self.report_answers: dict[tuple[str, str], ReportReceipt | Exception] = {}
         for entry in raw_users:
             raw_roles = entry.get("roles")
             user = StubUser(
@@ -162,18 +158,6 @@ class StubWeaveClient:
         sub = token[len(prefix) :]
         user = self._users_by_sub.get(sub)
         return sub if user is not None and user.active else None
-
-    def send_report(self, report: ReportEmail) -> ReportReceipt:
-        self.reports.append(report)
-        reader = report.to or report.sub or ""
-        answer = self.report_answers.get((report.kind, reader))
-        if isinstance(answer, Exception):
-            raise answer
-        if answer is not None:
-            return answer
-        if report.kind != "partner" and reader not in self._users_by_sub:
-            return ReportReceipt(skipped="no_recipients")
-        return ReportReceipt(queued=1)
 
     # -- Stub-only helpers ---------------------------------------------------------------------------
 
