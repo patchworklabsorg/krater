@@ -50,7 +50,8 @@ def test_csp_lets_the_browser_upload_to_the_image_store_only_with_scans_on(clien
 
     monkeypatch.setattr(settings, "compute_image_scans", True)
     csp = client.get("/").headers["Content-Security-Policy"]
-    assert "connect-src 'self' https://files.example.com https://images.example.com;" in csp
+    # The command bar's peers follow on the same directive, so match the start of it rather than the whole.
+    assert "connect-src 'self' https://files.example.com https://images.example.com " in csp
     assert csp.count("images.example.com") == 1  # to connect to, and nothing else
 
 
@@ -82,7 +83,12 @@ def test_error_pages_also_carry_the_headers(client: TestClient) -> None:
 # No inline scripts / event-handler attributes anywhere in the templates that actually render.
 # --------------------------------------------------------------------------------------------------
 
-_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.IGNORECASE)
+# A `<script>` with no `src`, except a data block. `type="application/json"` is not executed: the browser
+# treats it as data for another script to read, and `script-src` does not apply to it (the ⌘K command bar
+# gets its app registry that way). Any other type, or none, is an inline script and is blocked by the CSP.
+_INLINE_SCRIPT = re.compile(
+    r"""<script(?![^>]*\bsrc=)(?![^>]*\btype\s*=\s*["']application/json["'])[^>]*>""", re.IGNORECASE
+)
 _INLINE_EVENT_HANDLER = re.compile(r"""\son\w+\s*=\s*["']""", re.IGNORECASE)
 
 

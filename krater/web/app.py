@@ -54,6 +54,7 @@ from krater.web.routers import (
     projects,
     reviews,
     runner,
+    search,
     sifs,
     slack_interactions,
     stash_events,
@@ -201,6 +202,7 @@ def create_app() -> FastAPI:
     app.include_router(gallery.router)
     app.include_router(pricing.router)
     app.include_router(help_pages.router)
+    app.include_router(search.router)
     app.include_router(slack_interactions.router)
     app.include_router(stash_events.router)
     app.include_router(api.router)

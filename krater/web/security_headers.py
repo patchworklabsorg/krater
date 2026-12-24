@@ -23,6 +23,7 @@ from starlette.responses import Response
 
 from krater.compute.sif_upload import scans_on
 from krater.config import Settings
+from krater.web import command_bar
 
 #: Locked down to nothing: this app embeds nothing and needs none of these.
 _PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
@@ -50,6 +51,11 @@ def build_csp(settings: Settings) -> str:
         images_origin = _origin(images or "")
         if images_origin and images_origin != s3_origin:
             connect_src += f" {images_origin}"
+    # The ⌘K command bar asks each peer Patchwork app for its own rows, from the browser, with the person's
+    # cookie for that app. Only the origins in the vendored registry for this environment, so staging never
+    # reaches production (see krater.web.command_bar.environment).
+    for peer in command_bar.peer_origins(settings):
+        connect_src += f" {peer}"
     form_action = "'self'" + (f" {s3_origin}" if s3_origin else "")
 
     directives = [
@@ -84,6 +90,26 @@ def apply_security_headers(response: Response, settings: Settings) -> None:
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
 
 
+def apply_no_store(request: Request, response: Response) -> None:
+    """`Cache-Control: no-store` on a page rendered for a signed-in person.
+
+    A page of one person's is still that person's page when it loads again later, out of the browser's
+    back/forward cache or a proxy. Two people share a machine, the second signs in, presses Back far
+    enough to reach the first person's page, and that page carries the first person's `person` value: the
+    command bar then takes the recent-pick key back for them, and the second person's picks are gone (see
+    patchworklabsorg/needle, docs/PROTOCOL.md, "Do not let a signed-in page be cached"). The rows
+    themselves name projects and people.
+
+    Only `text/html`, so `/static` keeps its `no-cache` revalidation and the two image routes keep the
+    `private, max-age=600` they set on a presigned redirect, which is no page and holds no name.
+    """
+    if not request.session.get("user_id"):
+        return
+    if not response.headers.get("content-type", "").startswith("text/html"):
+        return
+    response.headers["Cache-Control"] = "no-store"
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Stamps CSP and friends onto every response. See the module docstring."""
 
@@ -94,7 +120,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
         apply_security_headers(response, self._settings)
+        apply_no_store(request, response)
         return response
 
 
-__all__ = ["SecurityHeadersMiddleware", "apply_security_headers", "build_csp"]
+__all__ = ["SecurityHeadersMiddleware", "apply_no_store", "apply_security_headers", "build_csp"]

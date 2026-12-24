@@ -60,6 +60,11 @@ jobs:
       - name: Format check (ruff format)
         run: uv run ruff format --check .
 
+      # The command bar is a vendored copy of patchworklabsorg/needle, registry included, and that registry
+      # is the CORS allowlist. A hand edit here would keep working and quietly drift from every other app.
+      - name: Check the vendored command bar
+        run: bash scripts/check-vendored-needle.sh krater/web/static/vendor/needle
+
       - name: Run tests
         run: uv run pytest
 
