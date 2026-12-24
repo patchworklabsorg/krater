@@ -1,6 +1,8 @@
 # Krater Compute
 
-Krater rents Vast.ai machines for Ganymede members itself, replacing SkyPilot. This branch (`claude/krater-compute`, on
+Krater rents Vast.ai and Lambda machines for Ganymede members itself, replacing SkyPilot, and can run their jobs on a
+partner's idle machines ([partner.md](partner.md): running on real machines on staging, with parts of it still
+untested there). This branch (`claude/krater-compute`, on
 top of PR #1's `claude/compute-off`) is the Compute PR. Design: "Krater Compute v1: design" (a Claude Doc Adam shared).
 Its first paid round ran on staging on 2026-10-11: see [Paid checks](#paid-checks).
 
@@ -11,8 +13,9 @@ destroy, logs, charges and account SSH keys, built on what the 2026-10-11 spike 
 the 512-offer cap, the v1 list, never logging a create response). `FakeVast` serves the same API in tests and copies the
 behaviours that cost money to get wrong. Only the worker builds a client. See [vast-api.md](vast-api.md).
 
-**Providers** (`krater/providers/`). The seam a second provider plugs into: capabilities Krater branches on, the
-protocol the scheduler calls, neutral errors, and `KRATER_COMPUTE_MODE` naming the provider. Vast is the only one.
+**Providers** (`krater/providers/`). The seam each provider plugs into: capabilities Krater branches on, the protocol
+the scheduler calls, neutral errors, and `KRATER_COMPUTE_PROVIDERS` naming those in use (the older
+`KRATER_COMPUTE_MODE=vast` still works). There are three: Vast, Lambda and partner compute ([partner.md](partner.md)).
 [providers.md](providers.md) says how to add one, maps AWS and GCP onto it, and summarises the OSPool; [ospool.md](ospool.md) is the full integration report. [lambda.md](lambda.md) has Lambda's API facts, what a live machine
 showed, and how Krater runs jobs there.
 
@@ -30,7 +33,8 @@ box sync deadline, box resume timeout, machines at once, idle GPU warning.
 and monthly spending caps (off by default) halt everything within a pass (see [scheduler.md](scheduler.md#a-pass)).
 The worker reads the Vast account's credit every reconcile and counts Krater's storage every hour, by project; the
 alerts channel hears about a halt, unknown Vast charges, credit under the low credit alert (off by default) and the
-store 80% full (`KRATER_COMPUTE_STORE_CAPACITY_GB`). A completed or withdrawn project's compute files, with the images
+store 80% full (`KRATER_COMPUTE_STORE_CAPACITY_GB`), and small test writes that fail three
+times, each within 15 minutes of the one before. A completed or withdrawn project's compute files, with the images
 its jobs ran from, are deleted `finished_files_days` after it ends (30 by default, 0 keeps them); the date is posted in its
 channel. With `KRATER_RESULT_ARCHIVE_ENABLED`, a completed project's results are first moved to an admin-only archive
 ([result-archive.md](result-archive.md)).
@@ -52,6 +56,10 @@ bids min_bid plus the margin, holds budget under the project's row lock, survive
 and label committed first), destroys Krater-labelled machines it doesn't know, handles pauses (grace, raise the bid,
 move), runtime limits and finished projects, and confirms every destroy. Searches back off while they find nothing,
 to stay inside Vast's daily search quota. See [scheduler.md](scheduler.md).
+
+**Cluster jobs** (`krater/compute/clusters.py`, `runner/cluster.go`). One job on several partner machines that start
+together and reach each other over WireGuard; a lost machine is replaced. Off until an admin turns it on. See
+[clusters.md](clusters.md).
 
 **Spend**. A live estimate per instance (disk from create, GPU only while running) into `SpendSnapshot`, so the project
 page, the 80%, 95% and 100% alerts and Quilt events work as before; a hard stop one minute ahead of the ceiling; an hourly

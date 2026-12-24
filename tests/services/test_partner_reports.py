@@ -24,7 +24,19 @@ from krater.services.errors import InvalidState, NotAllowed, NotFound, Validatio
 from krater.services.report_blocks import Month, digest
 from tests.factories import approved_project
 from tests.services.conftest import PROFILES
-from tests.services.reports_support import BASE_URL, JANUARY, SENDING, age, at, complete, ospool_use, rental, words
+from tests.services.reports_support import (
+    BASE_URL,
+    JANUARY,
+    SENDING,
+    admins_tests,
+    age,
+    at,
+    complete,
+    ospool_use,
+    rental,
+    together,
+    words,
+)
 
 SITE, OTHER = "PTN-1234", "PTN-9876"
 
@@ -129,6 +141,37 @@ def test_a_job_that_moved_between_machines_is_one_job(db_session: Session, admin
     db_session.flush()
 
     assert "Alpha: 3.0 GPU-hours on RTX 4090, 1 job\n" in words(_save(db_session, admin, projects).blocks)
+
+
+def test_a_cluster_job_is_one_job_with_the_hours_of_all_its_machines(
+    db_session: Session, admin: Actor, projects
+) -> None:
+    machines = [
+        rental(db_session, projects[0], at(5), provider="partner", machine=f"{SITE}/m-{n}", hours=3, gpus=2, gpu=gpu)
+        for n, gpu in enumerate(("RTX 4090", "RTX 4090", "A100 SXM4"))
+    ]
+    together(db_session, *machines)
+
+    text = words(_save(db_session, admin, projects).blocks)
+
+    assert "GPU-hours: 18.0\nJobs: 1\nProjects: 1\n" in text
+    assert "Alpha: 18.0 GPU-hours (12.0 on RTX 4090, 6.0 on A100 SXM4), 1 job\n" in text
+
+
+def test_admins_test_runs_are_left_out(db_session: Session, admin: Actor, projects) -> None:
+    tests = admins_tests(db_session, admin.user)
+    rental(db_session, tests, at(5), provider="partner", machine=f"{SITE}/m-1", hours=3)
+    ospool_use(db_session, tests, admin.user, {date(2027, 1, 5): (7, 20)})
+    _ready(db_session, admin)
+
+    for source in (SITE, "ospool"):
+        lent = partner_reports.lent(db_session, source, JANUARY)
+        assert not lent.used and lent.projects == ()
+    assert partner_reports.to_approve(db_session, JANUARY) == []
+
+    rental(db_session, projects[0], at(5), provider="partner", machine=f"{SITE}/m-1", hours=1)
+    text = words(_save(db_session, admin, [tests, projects[0]]).blocks)
+    assert "GPU-hours: 1.0\nJobs: 1\nProjects: 1\n" in text and "Admin test runs" not in text
 
 
 def test_the_ospool_is_never_told_a_gpu_model(db_session: Session, admin: Actor, lending) -> None:

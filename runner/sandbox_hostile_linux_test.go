@@ -623,6 +623,44 @@ func TestSandboxAProgramThatHidesItsFilesEndsItsJob(t *testing.T) {
 	}
 }
 
+// A program whose first thread ended goes on in the others. The kernel keeps that thread's files from all but root, as it
+// does for a moment with every program that ends, and nothing is hidden there.
+const firstThreadEnds = `
+import ctypes, mmap, os, platform, threading, time
+def rest():
+    time.sleep(25)
+    print("to the end", flush=True)
+    os._exit(0)
+def first_ends():
+    threading.Thread(target=rest).start()
+    ctypes.CDLL(None).syscall({"aarch64": 93, "x86_64": 60}[platform.machine()], 0)
+`
+
+func TestSandboxAThreadThatEndedHidesNothing(t *testing.T) {
+	f := newFakeKrater(t)
+	j := newHostJob(t, f)
+	j.image(testImage(t, "tools"))
+	j.run("python3 - <<'P'" + firstThreadEnds + "first_ends()\nP")
+	if !strings.Contains(j.log(), "to the end") || len(f.exitCodes) != 1 || f.exitCodes[0] != 0 {
+		t.Errorf("Krater got %v:\n%s", f.exitCodes, j.log())
+	}
+	// What such a program keeps of a deleted file counts all the same.
+	f = newFakeKrater(t)
+	j = newHostJob(t, f)
+	j.image(testImage(t, "tools"))
+	j.spec.Limits.DiskBytes = 32 << 20
+	j.run("python3 - <<'P'" + firstThreadEnds + `
+path = os.environ["KRATER_OUTPUT_DIR"] + "/big"
+with open(path, "wb") as f: f.write(b"x" * (48 << 20))
+with open(path, "rb") as f: kept = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+os.remove(path)
+first_ends()
+P`)
+	if !strings.Contains(j.log(), "its files take") {
+		t.Errorf("Krater got %v:\n%s", f.exitCodes, j.log())
+	}
+}
+
 // What the agent made is read back, so a limit that isn't there stops the job.
 func TestSandboxNoLimitsNoJob(t *testing.T) {
 	for file, value := range map[string]string{"memory.max": "max", "memory.swap.max": "max", "pids.max": "max", "cpu.max": "max"} {
@@ -879,7 +917,7 @@ func TestTheJobsLogSaysWhenTheInternetIsAway(t *testing.T) {
 	defer syscall.Close(job)
 	defer syscall.Close(relay)
 	said := make(chan string, 10)
-	link := startTunnel(inner, outer, func(s string) { said <- s })
+	link := startTunnel(inner, outer, func(s string) { said <- s }, nil)
 	defer link.Close()
 	expect := func(want string) {
 		t.Helper()
@@ -914,7 +952,7 @@ func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := startTunnel(inner[0], outer[0], func(string) {})
+	link := startTunnel(inner[0], outer[0], func(string) {}, nil)
 	go func() {
 		for {
 			if _, err := syscall.Write(inner[1], []byte{4}); err != nil && !errors.Is(err, syscall.EINTR) {

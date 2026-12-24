@@ -17,7 +17,7 @@ from krater.db import get_session
 from krater.models import AuditEvent, BudgetEntry, BudgetEntryKind, ComputeJob, Project
 from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.enums import ComputeJobState
-from krater.services import budget, people
+from krater.services import budget, partner_usage, people
 from krater.services.actor import Actor
 from krater.services.errors import NotFound
 from krater.weave import WeaveClient, get_weave_client
@@ -169,20 +169,28 @@ def live_compute_page(
             .order_by(ComputeJob.queued_at)
         )
     )
-    rows = []
+    rows, seen = [], set()
     for job in jobs:
+        if job.cluster is not None:
+            # One line for a cluster, by its first machine, also when that one waits for another machine.
+            if job.cluster_id in seen:
+                continue
+            seen.add(job.cluster_id)
+            job = job.cluster.members[0]
         live = [each for each in job.instances if each.is_live]
-        rows.append({"job": job, "instance": live[-1] if live else None})
-    running = [row for row in rows if row["job"].state is not ComputeJobState.QUEUED]
-    queued = [row for row in rows if row["job"].state is ComputeJobState.QUEUED]
+        instance = live[-1] if live else None
+        site = partner_usage.codes_for_job(job).get(instance.id) if instance is not None else None
+        rows.append({"job": job, "instance": instance, "site": site})
+    running = [row for row in rows if row["job"].whole.state.value != "queued"]
+    queued = [row for row in rows if row["job"].whole.state.value == "queued"]
     return templates.TemplateResponse(
         request,
         "admin/live.html",
         {
             "running": running,
             "queued": queued,
-            "held_cents": sum(row["job"].hold_cents for row in rows),
-            "spend_cents": sum(row["job"].spend_cents for row in running),
+            "held_cents": sum(row["job"].whole.hold_cents for row in rows),
+            "spend_cents": sum(row["job"].whole.spend_cents for row in running),
             "compute_on": get_settings().compute_on,
             "now": datetime.now(UTC),
         },

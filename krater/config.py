@@ -101,13 +101,16 @@ class Settings(BaseSettings):
     # Run every job from Patchwork's private copy of its image (docs/compute/images.md "One image for every provider"):
     # an Apptainer SIF for a provider that runs only SIF files (krater.compute.image_import), and the image itself for
     # Vast and Lambda (krater.compute.image_copy), which pull it from Krater with a login per machine. Off: Vast and
-    # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
-    # apptainer, and `compute_store_capacity_gb` must be set.
+    # Lambda pull the member's image, and SIF providers take only jobs on a definition file. The worker
+    # that runs the `images` queue needs apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
-    # Scan every image Krater stores for a job, and start no job on one with a private key or a fixable high or critical
-    # vulnerability (krater.compute.image_scan). Needs image imports: without them Krater never holds the image. The
-    # worker that runs the `images` queue needs trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
+    # Scan every image Krater stores for a job, and start no job on one with a private key (krater.compute.image_scan).
+    # Needs image imports: without them Krater never holds the image. The worker that runs the `images` queue needs
+    # trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
     compute_image_scans: bool = False
+    # With scans on, start no job on an image with a high or critical vulnerability that an update fixes either, until
+    # an admin allows it. Off: these only warn. A change counts at once for every image that was scanned already.
+    compute_image_scans_block_fixable: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.
@@ -178,6 +181,10 @@ class Settings(BaseSettings):
         500,
         validation_alias=AliasChoices("KRATER_COMPUTE_MAX_HOURLY_COST_CENTS", "KRATER_SKYPILOT_MAX_HOURLY_COST_CENTS"),
     )
+
+    # What an admin's test project starts with (`krater.services.admin_tests`), granted once, in cents. Only another
+    # admin can add to it.
+    compute_test_budget_cents: int = Field(default=2_000, ge=0)
 
     # The public GPU price catalog behind /pricing and the budget estimator (krater.pricing.catalog,
     # docs/dev/pricing.md): SkyPilot's Vast catalog CSV, fetched from GitHub with no server or credentials. `fake`

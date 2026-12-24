@@ -23,6 +23,8 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute.clusters import AUDIT_BACK as AUDIT_CLUSTER_BACK
+from krater.compute.clusters import AUDIT_LOST as AUDIT_CLUSTER_LOST
 from krater.compute.runner_api import AUDIT_BOX_SAVE_FAILING
 from krater.config import get_settings
 from krater.models import (
@@ -71,6 +73,9 @@ from krater.weave.client import WeaveClient
 from krater.weave.errors import WeaveUnavailableError
 
 logger = logging.getLogger(__name__)
+
+#: Admins' test projects (`krater.services.admin_tests`) never get a channel, so their notices would wait for ever.
+_ADMIN_TESTS = sa.select(Project.id).where(Project.admin_test.is_(True))
 
 #: Slack channel names: lowercase letters, numbers and hyphens, 80 characters max.
 _MAX_CHANNEL_NAME_LENGTH = 80
@@ -907,6 +912,7 @@ def sync_budget_notifications(session: Session, slack_client: SlackClient) -> No
                 (AUDIT_BUDGET_WARNING, AUDIT_BUDGET_TEARDOWN, AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED)
             ),
             AuditEvent.project_id.is_not(None),
+            AuditEvent.project_id.not_in(_ADMIN_TESTS),
             AuditEvent.id.not_in(already_posted),
         )
         .order_by(AuditEvent.created_at, AuditEvent.id)
@@ -948,6 +954,8 @@ BOX_NOTICES = (
     AUDIT_JOB_ENDED,
     AUDIT_JOB_IDLE,
     AUDIT_CHECKPOINT_OVERDUE,
+    AUDIT_CLUSTER_LOST,
+    AUDIT_CLUSTER_BACK,
 )
 #: How each ended state reads in a job-ended notice.
 _ENDED = {
@@ -985,10 +993,25 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             if parts and payload.get("spend_cents")
             else ""
         )
+        on = f" on {payload['machines']} machines" if payload.get("machines") else ""
         text = (
-            f"{icon} *{title}*: {who}, *{name}*"
+            f"{icon} *{title}*: {who}, *{name}*{on}"
             + (f": {_escape_mrkdwn(reason)}" if reason and payload.get("state") != "succeeded" else ".")
             + f" It cost about {spent}{split}. <{link}|See its results and log>."
+        )
+    elif event.action == AUDIT_CLUSTER_LOST:
+        text = (
+            f":warning: *Machine lost*: {who}, *{name}* lost machine {payload.get('number')} of "
+            f"{payload.get('machines')}. Its command stopped on every machine. Krater gets another machine and starts "
+            f"it again from the last checkpoint that all machines have. You don't need to do anything. "
+            f"<{link}|See the job>."
+        )
+    elif event.action == AUDIT_CLUSTER_BACK:
+        minutes = int(payload.get("minutes") or 0)
+        took = f"after {minutes} minute{'' if minutes == 1 else 's'}" if minutes else "within a minute"
+        text = (
+            f":arrow_forward: *Running again*: {who}, *{name}* runs again on all {payload.get('machines')} machines, "
+            f"{took}. <{link}|See the job>."
         )
     elif event.action == AUDIT_JOB_IDLE:
         hourly = payload.get("hourly_microusd") or 0
@@ -1066,6 +1089,7 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
         .where(
             AuditEvent.action.in_(BOX_NOTICES),
             AuditEvent.project_id.is_not(None),
+            AuditEvent.project_id.not_in(_ADMIN_TESTS),
             AuditEvent.id.not_in(already_posted),
         )
         .order_by(AuditEvent.created_at, AuditEvent.id)

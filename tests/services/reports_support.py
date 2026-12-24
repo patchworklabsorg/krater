@@ -11,6 +11,9 @@ from sqlalchemy.orm import Session
 
 from krater.models import (
     BudgetEntry,
+    BudgetEntryKind,
+    ComputeCluster,
+    ComputeClusterState,
     ComputeEscalation,
     ComputeInstance,
     ComputeInstanceState,
@@ -129,6 +132,49 @@ def rental(
     )
     session.flush()
     return job
+
+
+def together(session: Session, *jobs: ComputeJob) -> None:
+    """Make `jobs` one cluster job: the first is its machine 1."""
+    cluster = ComputeCluster(
+        project_id=jobs[0].project_id,
+        submitter_id=jobs[0].submitter_id,
+        provider=jobs[0].provider,
+        name="train",
+        machines=len(jobs),
+        state=ComputeClusterState(jobs[0].state.value),
+    )
+    session.add(cluster)
+    session.flush()
+    for number, job in enumerate(jobs, start=1):
+        job.cluster_id, job.cluster_number = cluster.id, number
+    session.flush()
+
+
+def admins_tests(session: Session, admin: User) -> Project:
+    """The admin's project for test runs (`krater.services.admin_tests`), with its budget since November."""
+    since = datetime(2026, 11, 3, 12, tzinfo=UTC)
+    project = Project(
+        title="Admin test runs",
+        submitter_id=admin.id,
+        status=ProjectStatus.APPROVED,
+        admin_test=True,
+        created_at=since,
+    )
+    session.add(project)
+    session.flush()
+    session.add(
+        BudgetEntry(
+            project_id=project.id,
+            kind=BudgetEntryKind.ADMIN_ADJUSTMENT,
+            amount_cents=2_000,
+            actor_id=admin.id,
+            created_at=since,
+        )
+    )
+    session.flush()
+    session.refresh(project)
+    return project
 
 
 def ospool_use(session: Session, project: Project, actor: User, days: dict[date, tuple[int, int]]) -> OspoolGrant:

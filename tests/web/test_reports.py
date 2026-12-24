@@ -247,6 +247,19 @@ def test_unknown_partners_and_months_are_not_found(client: TestClient, login_as)
     assert user.weave_sub == ADMIN_SUB
 
 
+@pytest.mark.parametrize("now", [datetime(2026, 12, 23, tzinfo=UTC), SENDING])
+def test_every_page_opens_with_every_kind_off(client: TestClient, login_as, db_session, monkeypatch, now) -> None:
+    monkeypatch.setattr("tests.web.test_reports.SENDING", now)
+    user = login_as(ADMIN_SUB)
+    db_session.add(PartnerContact(source=SITE, email="lab@example.org", added_by_id=user.id))
+    db_session.commit()
+    settings = site_settings.current(db_session)
+    assert not any(getattr(settings, field) for field in site_settings.REPORT_SETTINGS)
+
+    for path in ("/admin", "/admin/reports", "/admin/reports/preview", PAGE, "/account/reports"):
+        assert client.get(path).status_code == 200, path
+
+
 def test_before_february_there_is_nothing_to_write(client: TestClient, login_as, db_session, monkeypatch) -> None:
     monkeypatch.setattr("tests.web.test_reports.SENDING", datetime(2026, 12, 22, tzinfo=UTC))
     user = login_as(ADMIN_SUB)

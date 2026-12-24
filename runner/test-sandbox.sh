@@ -149,14 +149,15 @@ sudo ip route replace default via 44.31.0.3 table 78
 sudo ip rule show | grep -q "lookup 78" || sudo ip rule add to 44.30.0.0/24 table 78
 sudo ip netns exec krater-rhost sysctl -qw net.ipv4.ip_forward=1
 secrets=$(mktemp -d)
-(umask 077; wg genkey >"$secrets/relay"; wg genkey >"$secrets/job")
+(umask 077; wg genkey >"$secrets/relay"; wg genkey >"$secrets/job"; wg genkey >"$secrets/job2")
 cat >"$secrets/config.json" <<J
 {"listen_port": 51820, "private_key_file": "$secrets/relay", "uplink": "eth1", "host_addresses": ["44.98.0.1"],
  "blocked": ["44.31.0.0/24", "44.10.2.0/24", "45.55.0.0/16"],
  "limits": {"mbytes_per_second": 1000, "packets_per_second": 1000000, "gbytes_per_month": 1000, "new_connections_per_second": 1000, "connections": 4000},
  "total": {"mbytes_per_second": 1000, "packets_per_second": 1000000, "new_connections_per_second": 1000, "connections": 8000, "gbytes_per_month": 1000},
  "cut": {"refused_per_minute": 1000000, "destinations_per_minute": 100000, "destinations_per_day": 1000000},
- "peers": [{"name": "slot-1", "public_key": "$(wg pubkey <"$secrets/job")", "address": "198.18.0.2"}]}
+ "peers": [{"name": "slot-1", "public_key": "$(wg pubkey <"$secrets/job")", "address": "198.18.0.2"},
+           {"name": "slot-2", "public_key": "$(wg pubkey <"$secrets/job2")", "address": "198.18.0.3"}]}
 J
 chmod 640 "$secrets/config.json" # `blocked` is a secret of the site's
 relay_flags="-config $secrets/config.json -state $secrets -logs $secrets -run $secrets -host-socket $secrets/host"
@@ -167,6 +168,7 @@ sudo systemd-run --quiet --collect --unit=krater-test-relay -p "User=$(id -un)" 
 sleep 1
 sudo ip netns exec krater-rhost "$relay" $relay_flags up "$(systemctl show -P MainPID krater-test-relay)"
 sudo install -m 600 -o "$user" "$secrets/job" "$state/relay.key"
+sudo install -m 600 -o "$user" "$secrets/job2" "$state/relay2.key" # for the second machine of a cluster
 test_relay="{\"endpoint\":\"10.88.0.2:51820\",\"public_key\":\"$(wg pubkey <"$secrets/relay")\",\"key_file\":\"$state/relay.key\",\"address\":\"198.18.0.2\"}"
 
 # Web servers that say who asks, and the world's name service.

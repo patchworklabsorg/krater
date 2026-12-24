@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+
+{% block title %}Test runs{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin/compute">&larr; Compute settings</a>
+    <h1>Test runs</h1>
+    <p class="page-subtitle">
+      Check that Krater can rent each kind of machine and run work on it. A test job shows the hardware, saves one
+      file and ends within minutes. A test box stays open for up to {{ limits.MAX_RUNTIME_MINUTES }} minutes, for you
+      to SSH into. These rent real machines for real money.
+    </p>
+  </div>
+</div>
+
+{% if halted %}
+  <p class="budget-banner" role="status">
+    <strong>Compute is stopped:</strong> {{ halted }}. Tests wait until it starts again. <a href="/admin/compute#stop-switch">Stop switch</a>
+  </p>
+{% endif %}
+{% if errors.form %}<p class="budget-banner" role="alert">{{ errors.form }}</p>{% endif %}
+
+<dl class="stats stats--compact">
+  <div class="stat{% if remaining_cents <= 0 %} stat--bad{% endif %}"><dt>Left in your test budget</dt><dd>{{ remaining_cents | dollars }}</dd></div>
+  <div class="stat"><dt>Most a machine may cost</dt><dd>{{ cap_cents | dollars }}/h</dd></div>
+</dl>
+<p class="muted">
+  Each admin gets one test budget of {{ budget_cents | dollars }}, and only another admin can add to it.
+  {% if project %}They do that on <a href="/projects/{{ project.id }}">your test project's page</a>.{% endif %}
+</p>
+
+{% if rows %}
+<form method="post" action="/admin/compute/tests" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <section class="card form-card form" aria-labelledby="options-title">
+    <h2 id="options-title">Options</h2>
+    <div class="form-grid">
+      <div class="field">
+        <label for="gpu">GPU</label>
+        <select id="gpu" name="gpu">
+          <option value="">Any with {{ limits.MIN_GPU_RAM_GB }} GB or more</option>
+          {% for name in gpus %}<option value="{{ name }}"{% if posted.gpu == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        </select>
+        <p class="field-hint">For GPU jobs and boxes. A provider that doesn't have it refuses the test.</p>
+        {% if errors.gpu_names %}<p class="field-error">{{ errors.gpu_names }}</p>{% endif %}
+      </div>
+      <div class="field">
+        <label for="max">Highest price per hour ($)</label>
+        <input type="text" inputmode="decimal" id="max" name="max" value="{{ posted.max or "" }}" placeholder="{{ "%.2f" | format(default_max_cents / 100) }}">
+        <p class="field-hint">Krater takes the best value under it, up to {{ cap_cents | dollars }}. No offer within {{ limits.MAX_WAIT_MINUTES }} minutes cancels the test.</p>
+        {% if errors.max %}<p class="field-error">{{ errors.max }}</p>{% endif %}
+      </div>
+      <div class="field">
+        <label for="max_spend">Spend cap per test ($)</label>
+        <input type="text" inputmode="decimal" id="max_spend" name="max_spend" value="{{ posted.max_spend or "" }}" placeholder="{{ "%.2f" | format(limits.DEFAULT_SPEND_CAP_CENTS / 100) }}">
+        <p class="field-hint">A test that has cost this much is stopped.</p>
+        {% if errors.max_spend %}<p class="field-error">{{ errors.max_spend }}</p>{% endif %}
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Run the ticked tests</button>
+      <button type="submit" name="all" value="1" class="button">Run all {{ rows | length }}</button>
+    </div>
+    {% if errors.targets %}<p class="field-error">{{ errors.targets }}</p>{% endif %}
+  </section>
+
+  <section aria-labelledby="targets-title">
+    <div class="section-head">
+      <h2 id="targets-title">What to test</h2>
+      <p>Everything the enabled providers can run, and how its last test went, whoever ran it.</p>
+    </div>
+    {% if not has_ssh_key %}
+      <p class="budget-banner budget-banner--warn" role="status">You have no SSH key here, so you can't get into a test box. <a href="/account/ssh-keys">Add one</a> first.</p>
+    {% endif %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Test</th>
+            <th scope="col">Price</th>
+            <th scope="col">Last test</th>
+            <th scope="col"><span class="visually-hidden">Run</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            {% set target = row.target %}
+            <tr>
+              <td class="cell-title">
+                <label><input type="checkbox" name="target" value="{{ target.key }}"{% if target.key in (posted.targets or []) %} checked{% endif %}> {{ target.provider_title }} {{ target.what }}</label>
+                {% if row.stopped %}<div><span class="badge badge--warn">Provider stopped</span></div>{% endif %}
+                {% if row.refused %}<p class="field-error">{{ row.refused }}</p>{% endif %}
+              </td>
+              <td>{{ target.price }}</td>
+              <td>
+                {% if row.last %}
+                  <a href="/projects/{{ row.last.project_id }}/compute/{{ row.last.id }}"><span class="badge badge--compute-{{ row.last.state.value }}">{{ row.last.state.value | capitalize }}</span></a>
+                  <span class="cell-sub">{{ row.last.queued_at | when }}</span>
+                {% else %}<span class="muted">Never</span>{% endif %}
+              </td>
+              <td><button type="submit" name="only" value="{{ target.key }}" class="button button--small" aria-label="Run {{ target.title }}">Run</button></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</form>
+{% else %}
+  <p class="budget-banner" role="status">Compute is off here: <code>KRATER_COMPUTE_PROVIDERS</code> names no provider, so there is nothing to test.</p>
+{% endif %}
+
+<section aria-labelledby="recent-title">
+  <div class="section-head">
+    <h2 id="recent-title">Recent tests</h2>
+    <p>The last {{ limits.RECENT }}, by every admin. Open one for its log, its files and a box's SSH command, or to cancel it.</p>
+  </div>
+  {% if recent %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">Test</th>
+            <th scope="col">State</th>
+            <th scope="col">Run by</th>
+            <th scope="col">Queued</th>
+            <th scope="col" class="num">Spent</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for job in recent %}
+            <tr>
+              <td class="cell-title"><a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a></td>
+              <td>
+                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
+                {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
+              </td>
+              <td>{{ names[job.project.submitter_id] }}</td>
+              <td class="nowrap">{{ job.queued_at | when }}</td>
+              <td class="num">{{ job.spend_cents | dollars }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No tests yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -24,6 +24,7 @@ from krater.models import (
     QuiltOutboxState,
     StashArchive,
     StashArchiveState,
+    StashLastArchive,
 )
 from krater.services import ops_alerts
 from krater.slack.errors import SlackRequestFailedError
@@ -94,6 +95,39 @@ def test_failures_spread_wider_than_the_window_never_open_an_alert(db_session: S
     assert db_session.get(OpsAlert, "slack").opened_at is None
 
 
+def test_an_alert_that_clears_on_success_ignores_silence(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    slack = FakeSlackClient()
+    for minutes in (0, 5, 10):
+        ops_alerts.record_failure(db_session, "storage_writes", "refused", now=NOW + timedelta(minutes=minutes))
+    assert _watch(db_session, slack, NOW + timedelta(minutes=11)) == ["storage_writes"]
+
+    # The check stopped running: no news isn't good news.
+    assert _watch(db_session, slack, NOW + timedelta(hours=2)) == []
+    # Failing again after the silence is the same problem, not a new count.
+    ops_alerts.record_failure(db_session, "storage_writes", "refused", now=NOW + timedelta(hours=2))
+    row = db_session.get(OpsAlert, "storage_writes")
+    assert (row.failures, row.first_failed_at) == (4, NOW)
+    # It works, but failed minutes ago: still open.
+    ops_alerts.record_success(db_session, "storage_writes", now=NOW + timedelta(hours=2, minutes=5))
+    assert _watch(db_session, slack, NOW + timedelta(hours=2, minutes=5)) == []
+
+    ops_alerts.record_success(db_session, "storage_writes", now=NOW + timedelta(hours=2, minutes=20))
+    assert _watch(db_session, slack, NOW + timedelta(hours=2, minutes=20)) == ["storage_writes"]
+    assert "cleared" in _texts(slack)[-1]
+
+
+def test_storage_that_comes_and_goes_opens_the_alert(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    slack = FakeSlackClient()
+    for minutes in (0, 10, 20):
+        assert _watch(db_session, slack, NOW + timedelta(minutes=minutes)) == []
+        ops_alerts.record_failure(db_session, "storage_writes", "refused", now=NOW + timedelta(minutes=minutes))
+        ops_alerts.record_success(db_session, "storage_writes", now=NOW + timedelta(minutes=minutes + 5))
+
+    assert _watch(db_session, slack, NOW + timedelta(minutes=25)) == ["storage_writes"]
+
+
 def test_quilts_backlog_and_refused_events_open_an_alert(db_session: Session) -> None:
     _fresh_prices(db_session)
     slack = FakeSlackClient()
@@ -147,11 +181,23 @@ def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
     row.first_attempted_at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
     db_session.flush()
     assert _watch(db_session, slack, NOW, settings) == ["stash_backlog"]
-    assert "trying to archive a submitted link" in _texts(slack)[-1]
+    assert "trying to archive a project's link" in _texts(slack)[-1]
     row.state = StashArchiveState.ARCHIVED
     db_session.flush()
     assert _watch(db_session, slack, NOW + timedelta(minutes=5), settings) == ["stash_backlog"]
     assert "cleared" in _texts(slack)[-1]
+
+
+def test_a_last_archive_that_waits_counts_for_stashs_backlog(db_session: Session, member) -> None:
+    from tests.factories import new_project
+
+    _fresh_prices(db_session)
+    project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
+    at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
+    db_session.add(StashLastArchive(project_id=project.id, url="https://example.com/repo", first_attempted_at=at))
+    db_session.flush()
+
+    assert _watch(db_session, FakeSlackClient(), NOW, Settings(stash_url="https://stash.example")) == ["stash_backlog"]
 
 
 def test_stale_prices_open_an_alert(db_session: Session) -> None:

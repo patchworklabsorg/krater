@@ -68,8 +68,9 @@ def _states(session: Session) -> dict[str, MonthlyReportState]:
 
 
 def test_everything_is_off_until_an_admin_turns_it_on(db_session: Session, weave, admin: Actor, rover) -> None:
-    assert _run(db_session, weave) == monthly_reports.Result()
-    assert weave.reports == []
+    # `None` for Weave: any call to it would fail.
+    for now in (SENDING, LATER):
+        assert _run(db_session, None, now) == monthly_reports.Result()
     assert db_session.scalars(sa.select(MonthlyReport)).all() == []
 
     _turn_on(db_session, admin)

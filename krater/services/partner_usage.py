@@ -12,19 +12,36 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeInstance, ComputeJob, PartnerAssignment, PartnerMachine, Project
+from krater.compute import machine_use
+from krater.models import (
+    ComputeInstance,
+    ComputeJob,
+    PartnerAssignment,
+    PartnerMachine,
+    PartnerMachineMetric,
+    Project,
+)
 from krater.partner.agent import polling
-from krater.partner.notional import rate_microusd
+from krater.partner.machine_tokens import fingerprint
+from krater.services import audit
+from krater.services.actor import Actor
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 
+AUDIT_CLEARED = "partner_machine_cleared"
 PROVIDER = "partner"
 TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
+#: A machine's newest reading counts as "now" for this long.
+USE_FRESH = timedelta(minutes=5)
+#: How far back a machine's page charts its use.
+USE_HOURS = 24
+_MB = 1024**2
 
 
 @dataclass(frozen=True)
@@ -51,6 +68,16 @@ class Usage:
 def site_code(machine_id: str | None) -> str:
     """The site code in a partner machine id, `PTN-1234/m-7f3a` -> `PTN-1234`."""
     return (machine_id or "").partition("/")[0] or "unknown"
+
+
+def codes_for_job(job: ComputeJob) -> dict[uuid.UUID, str]:
+    """The site code of each partner machine `job` had, by its instance, in the order Krater rented them. For admins
+    only: a page members can open must not get this for them."""
+    return {
+        row.id: site_code(row.provider_machine_id)
+        for row in job.instances
+        if row.provider == PROVIDER and row.provider_machine_id
+    }
 
 
 def _rows(session: Session, *where):
@@ -110,15 +137,44 @@ class MachineLine:
     machine: PartnerMachine
     jobs: int
     gpus_in_use: int
-    #: The notional rate of one of its GPUs now, or `None` when the price history has none: it gets no work then.
-    rate_microusd: int | None
     #: Whether its agent reported so lately that the scheduler gives it new jobs.
     polling: bool
+    #: Whether it has had a job: `krater.partner.machine_tokens.remove` keeps such a machine.
+    had_jobs: bool
+    #: Its newest use in one short line; None without a reading from now.
+    use: str | None = None
+
+    @property
+    def fingerprint(self) -> str | None:
+        """Of the token it asks for, for the admin who compares it with the machine's journal."""
+        return fingerprint(self.machine.asked_sha256) if self.machine.asked_sha256 is not None else None
+
+
+def fresh(machine: PartnerMachine, now: datetime) -> bool:
+    """Whether `machine`'s newest reading says how it is now."""
+    return machine.available and machine.use_at is not None and now - machine.use_at <= USE_FRESH
+
+
+def gpu_util(gpus: list) -> float | None:
+    """The mean use of the GPUs that said one."""
+    known = [gpu["util"] for gpu in gpus if "util" in gpu]
+    return sum(known) / len(known) if known else None
+
+
+def _use_line(use: dict) -> str | None:
+    parts = []
+    if "cpu_percent" in use:
+        parts.append(f"CPU {use['cpu_percent']:.0f}%")
+    util = gpu_util(use.get("gpus") or [])
+    if util is not None:
+        parts.append(f"GPU {util:.0f}%")
+    if "net_in_bps" in use:
+        parts.append(f"network {use['net_in_bps'] / _MB:.0f} MB/s in")
+    return ", ".join(parts) or None
 
 
 def machines(session: Session, *, now: datetime) -> list[MachineLine]:
-    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs and its GPU's
-    notional rate."""
+    """Every partner machine whose agent has ever polled, by site and machine key, with its live jobs."""
     live = {
         machine_id: (count, gpus)
         for machine_id, count, gpus in session.execute(
@@ -134,18 +190,85 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     rows = session.scalars(
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
-    rates = {name: rate_microusd(session, name, now) for name in {row.gpu_name for row in rows}}
-    return [MachineLine(row, *live.get(row.id, (0, 0)), rates[row.gpu_name], polling(row, now)) for row in rows]
+    used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
+    return [
+        MachineLine(
+            row,
+            *live.get(row.id, (0, 0)),
+            polling(row, now),
+            row.id in used,
+            _use_line(row.use) if row.use and fresh(row, now) else None,
+        )
+        for row in rows
+    ]
+
+
+@dataclass(frozen=True)
+class MachineUse:
+    machine: PartnerMachine
+    polling: bool
+    #: The newest reading, None while the partner uses the machine and for one that never sent any.
+    latest: dict | None
+    fresh: bool
+    #: The last USE_HOURS, oldest first. It has no times when the partner used the machine.
+    rows: list[PartnerMachineMetric]
+
+
+def use_of(session: Session, machine_id: uuid.UUID, *, now: datetime) -> MachineUse:
+    """What a partner machine's page shows of its use."""
+    machine = session.get(PartnerMachine, machine_id)
+    if machine is None:
+        raise NotFound("No such machine.")
+    return MachineUse(
+        machine=machine,
+        polling=polling(machine, now),
+        latest=machine.use if machine.available else None,
+        fresh=fresh(machine, now),
+        rows=machine_use.history(session, machine, since=now - timedelta(hours=USE_HOURS)),
+    )
+
+
+def clear_for_clusters(
+    session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str, now: datetime
+) -> PartnerMachine:
+    """Let clusters use a machine again that they lost too often. What they lost before `now` no longer counts."""
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may clear a machine.")
+    if not reason.strip():
+        raise ValidationFailed({"reason": "A reason is required."})
+    machine = session.get(PartnerMachine, machine_id, with_for_update=True)
+    if machine is None:
+        raise NotFound("No such machine.")
+    if machine.cluster_benched_at is None:
+        raise InvalidState("Clusters may use this machine already.")
+    payload = {"machine": machine.name, "benched_at": machine.cluster_benched_at.isoformat()}
+    machine.cluster_benched_at, machine.cluster_cleared_at = None, now
+    audit.record(session, actor, AUDIT_CLEARED, payload=payload, reason=reason.strip())
+    session.flush()
+    return machine
+
+
+def gpu_models(session: Session) -> list[str]:
+    """The GPU models of the machines whose agents have ever polled, for the job form."""
+    return list(session.scalars(sa.select(PartnerMachine.gpu_name).distinct().order_by(PartnerMachine.gpu_name)))
 
 
 __all__ = [
     "PROVIDER",
     "TITLE",
+    "USE_HOURS",
     "MachineLine",
+    "MachineUse",
     "Period",
     "Usage",
     "by_month",
+    "clear_for_clusters",
+    "codes_for_job",
     "for_project",
+    "fresh",
+    "gpu_models",
+    "gpu_util",
     "machines",
     "site_code",
+    "use_of",
 ]

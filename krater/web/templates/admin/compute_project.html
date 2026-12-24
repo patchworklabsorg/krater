@@ -66,6 +66,33 @@
   </form>
 </section>
 
+<section class="card form-card" id="priority" aria-labelledby="priority-title">
+  <h2 id="priority-title">Queue priority</h2>
+  <p>
+    When a machine is free, queued jobs with a higher priority start first; with the same one, the job that has waited
+    longest. It never stops a running job. One job can have its own priority, on
+    <a href="/admin/compute/queue">the queue</a>.
+  </p>
+  <form method="post" action="/admin/compute/projects/{{ project.id }}/priority" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="project-priority">This project's jobs</label>
+      <select id="project-priority" name="priority">
+        {% for value, label in priorities.items() %}<option value="{{ value }}" {% if value == priority %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      {% if priority_errors.priority %}<p class="field-error">{{ priority_errors.priority }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="priority-reason">Reason (required)</label>
+      <textarea id="priority-reason" name="reason" rows="2"></textarea>
+      {% if priority_errors.reason %}<p class="field-error">{{ priority_errors.reason }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">Save priority</button>
+    </div>
+  </form>
+</section>
+
 <section class="card form-card" id="sifs" aria-labelledby="sifs-title">
   <h2 id="sifs-title">Uploaded SIFs</h2>
   <p>

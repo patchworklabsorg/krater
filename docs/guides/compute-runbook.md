@@ -105,8 +105,25 @@ saving, and jobs that end lose their last outputs.
 4. If the store is simply too small, it's grown in the infra repo (`storage.maxVolumes` for the deployment, and the
    host's disk), then `KRATER_COMPUTE_STORE_CAPACITY_GB` updated to match.
 
-The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
+This alert can stay closed while the store is full: see the next one. The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
 it compacts a volume.
+
+## "Krater's storage doesn't take writes"
+
+Every five minutes the worker writes a small file to each bucket and deletes it. This alert opens after three
+failures, each within 15 minutes of the one before, and says which bucket failed last and why. Uploads to that bucket
+likely fail too: checkpoints stop saving, and jobs that end lose their last outputs. It clears 15 to 20 minutes after the
+writes work again.
+
+1. **"InternalError"** from the storage: it is probably out of volumes or disk, even if **Spend and storage** shows room.
+   SeaweedFS gives each bucket its own volumes out of one limit, and the page counts only stored bytes. Inside the
+   storage's container, `curl -s http://localhost:9333/dir/status` (its master port, which isn't published) shows `Free`
+   volumes and each bucket's `writables`. With Compose: `docker compose exec storage curl ...`. With `Free` at 0 and no `writables` for the bucket, raise the limit in the
+   infra repo, as in step 4 above. Deleting files helps only once the store has compacted its volumes.
+2. **A connection error or a timeout**: the storage is down, or the worker can't reach it.
+3. **"AccessDenied", "SignatureDoesNotMatch" or "InvalidAccessKeyId"**: its login changed.
+4. **"could not delete"**: uploads work, but Krater can't delete files, so the storage fills up. Check what its login
+   may do.
 
 ## "Job images wait for room in the storage"
 
@@ -122,13 +139,14 @@ that disk (`KRATER_COMPUTE_IMAGE_WORK_DIR`).
 
 ## "Stored job images have new findings that block jobs"
 
-A scan found a fixable vulnerability, or a private key, in an image that jobs ran, or could run, before. Running jobs go on, and
-new ones on that image fail.
+A scan found a private key in an image that jobs ran, or could run, before. With
+`KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` on, it can also be a vulnerability with a fix. Running jobs go on, and new ones
+on that image fail.
 
-1. Open **Scans** on `/admin/images`. The blocked images come first.
-2. Ask the team to update the packages and push the image again. If jobs must run on it meanwhile, an admin who isn't on
-   the team can allow the image there, with a reason.
-3. For a private key there is no override: tell the team to replace that key at once
+1. Open **Scans** on `/admin/images`. The images that a scan blocked come first.
+2. For vulnerabilities, ask the team to update the packages and push the image again. If jobs must run on it
+   meanwhile, an admin who isn't on the team can allow the image there, with a reason.
+3. For a private key, there is no override: tell the team to replace that key at once
    ([images.md](../compute/images.md#scanning)).
 
 ## "Machines can't get their images from Krater"

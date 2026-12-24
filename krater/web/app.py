@@ -36,6 +36,7 @@ from krater.web.routers import (
     admin_archives,
     admin_drafts,
     admin_images,
+    admin_tests,
     api,
     auth,
     builds,
@@ -190,6 +191,7 @@ def create_app() -> FastAPI:
     app.include_router(reports.router)
     app.include_router(account.router)
     app.include_router(compute_admin.router)
+    app.include_router(admin_tests.router)
     # Before `compute`, whose /projects/{id}/compute/{job}/{action} would take /admin-access.
     app.include_router(compute.router)
     app.include_router(runner.router)

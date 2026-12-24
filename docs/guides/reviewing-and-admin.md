@@ -273,6 +273,17 @@ project's Admin card, **Compute settings for this project**). Each change needs 
 | Machines at once | 4 | The most machines one project may have running, starting or outbid; a stopped box doesn't count |
 | Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long gets one warning in its channel (0 = off) |
 
+Under **Providers**, each provider also has its **longest max runtime** (30 days on partner compute, 7 days elsewhere),
+and partner compute its **price of a machine** ($0.15 an hour). A new price counts for queued jobs; running ones keep
+theirs.
+
+Partner compute can also run one job on several machines. **Most machines of one job** turns that on (2 to 64; blank is
+off), and three ticks say what Krater may do for such a job: keep machines free for it when it is next in line, stop
+smaller jobs to replace a machine it lost, and stop smaller jobs so that it can start (off by default). Krater never stops
+a job with a higher priority. **Queue and priorities** shows what is kept free and for which job. A machine that such jobs lost twice
+in 6 hours gets no more of them: `/admin/compute/partner` shows it, with a button to use it again. "Machines at once" doesn't count
+their machines. How it works: `docs/compute/clusters.md` in the repository.
+
 Below the defaults are the **organization limits**, one value for all of Krater:
 
 | Limit | Default | What it does |
@@ -349,6 +360,12 @@ the finished project's other files. The rules are in [sif-uploads.md](../compute
 
 ## Watching compute
 
+- **Test runs** (`/admin/compute/tests`) rents a real machine of any kind Krater can and runs a short job or a box on it,
+  one kind or all at once, and shows how the last test of each went. Use it after a deploy or when a provider was down.
+  Tests spend your own small test budget, which only another admin can add to.
+- **Queue and priorities** (`/admin/compute/queue`) lists the queued jobs in the order they'll start. Give a job a
+  priority there, or give all of a project's jobs one on the project's compute settings page. The highest starts first,
+  then the one that has waited longest. A priority never stops a running job.
 - **Live compute** (`/admin/live`) lists every queued job and every machine Krater holds, on every project.
 - **Spend and storage** (`/admin/compute/overview`) shows, for the last 7 or 30 days, this month or all time, what
   each project spent, its budget left, its machines and queue, its storage against its quota, and its last check

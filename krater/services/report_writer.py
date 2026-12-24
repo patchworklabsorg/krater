@@ -7,7 +7,6 @@ written. Progress updates are quoted as the team wrote them, so they may name a 
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -60,6 +59,12 @@ _SUBMITTED = {
     RevisionKind.AMENDMENT: "Change to the project submitted for review",
     RevisionKind.COMPLETION: "Finished project submitted for review",
 }
+
+#: Admins' own test projects (`krater.services.admin_tests`): no report names or counts them. Only what their machines
+#: cost is in the admins' spending by provider, because it is real money.
+ADMIN_TESTS = sa.select(Project.id).where(Project.admin_test.is_(True))
+#: What counts as one job: a cluster job has a `ComputeJob` row for each of its machines.
+ONE_JOB = sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id)
 
 
 def summary_of(project: Project) -> str:
@@ -139,9 +144,9 @@ def project_month(session: Session, project: Project, month: Month) -> ProjectMo
         )
     )
     jobs = session.scalar(
-        sa.select(sa.func.count())
-        .select_from(ComputeJob)
-        .where(ComputeJob.project_id == project.id, in_month(ComputeJob.created_at, month))
+        sa.select(sa.func.count(sa.distinct(ONE_JOB))).where(
+            ComputeJob.project_id == project.id, in_month(ComputeJob.created_at, month)
+        )
     )
     grant_id = session.scalar(sa.select(OspoolGrant.id).where(OspoolGrant.project_id == project.id))
     gpu_hours, core_hours = None, Decimal(0)
@@ -265,16 +270,20 @@ def _count(session: Session, column, *where) -> int:
 
 
 def _program_section(session: Session, report: Report, month: Month) -> None:
-    before = sa.select(SpendSnapshot.project_id).where(in_month(SpendSnapshot.taken_at, month)).distinct()
+    before = (
+        sa.select(SpendSnapshot.project_id)
+        .where(in_month(SpendSnapshot.taken_at, month), SpendSnapshot.project_id.not_in(ADMIN_TESTS))
+        .distinct()
+    )
     spent = 0
     for project_id in session.scalars(before):
         spent += max(spend_at(session, project_id, month.end) - spend_at(session, project_id, month.start), 0)
     granted = session.scalar(
         sa.select(sa.func.coalesce(sa.func.sum(BudgetEntry.amount_cents), 0)).where(
-            in_month(BudgetEntry.created_at, month)
+            in_month(BudgetEntry.created_at, month), BudgetEntry.project_id.not_in(ADMIN_TESTS)
         )
     )
-    running = _count(session, Project.id, Project.status == ProjectStatus.APPROVED)
+    running = _count(session, Project.id, Project.status == ProjectStatus.APPROVED, Project.admin_test.is_(False))
     report.heading("The program")
     report.facts(
         [
@@ -337,7 +346,11 @@ def stalled(session: Session, month: Month) -> list[Project]:
     that got its budget during the month, or whose funding is on hold, isn't stalled."""
     candidates = session.scalars(
         sa.select(Project)
-        .where(Project.status == ProjectStatus.APPROVED, Project.funding_hold.is_(None))
+        .where(
+            Project.status == ProjectStatus.APPROVED,
+            Project.funding_hold.is_(None),
+            Project.admin_test.is_(False),
+        )
         .order_by(Project.title)
     ).all()
     rows = []
@@ -362,14 +375,15 @@ def _stalled_section(session: Session, report: Report, month: Month) -> None:
 
 def _provider_section(session: Session, report: Report, month: Month) -> None:
     """What the machines rented in the month cost, by provider. A rental counts in the month it started, all of it
-    (`krater.services.partner_usage`)."""
+    (`krater.services.partner_usage`). Admins' test runs count too: they cost real money."""
     report.heading("Spending by provider")
     rows = session.execute(
         sa.select(
             ComputeInstance.provider,
-            sa.func.count(sa.distinct(ComputeInstance.job_id)),
+            sa.func.count(sa.distinct(ONE_JOB)),
             sa.func.coalesce(sa.func.sum(ComputeInstance.accrued_microusd), 0),
         )
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
         .where(in_month(ComputeInstance.created_at, month))
         .group_by(ComputeInstance.provider)
         .order_by(sa.func.sum(ComputeInstance.accrued_microusd).desc())
@@ -385,23 +399,25 @@ def _provider_section(session: Session, report: Report, month: Month) -> None:
         info = providers.info(provider)
         facts.append((info.title if info else provider, f"{worth} ({count(jobs, 'job')})"))
     report.facts(facts)
-    report.text("Machines rented in the month. One that ran past its end counts here in full.")
+    report.text("Machines rented in the month, admins' test runs too. One that ran past its end counts here in full.")
 
 
 def _problems_section(session: Session, report: Report, month: Month, *, base_url: str, now: datetime) -> None:
     report.heading("Problems")
-    states: dict[ComputeJobState, int] = defaultdict(int)
-    for state, number in session.execute(
-        sa.select(ComputeJob.state, sa.func.count())
-        .where(in_month(ComputeJob.created_at, month))
-        .group_by(ComputeJob.state)
-    ):
-        states[state] = number
-    held = len(grants.all_pending(session))
-    on_hold = _count(session, Project.id, Project.funding_hold.is_not(None), Project.status.not_in(FINISHED))
+    of_month = (in_month(ComputeJob.created_at, month), ComputeJob.project_id.not_in(ADMIN_TESTS))
+    started = _count(session, ONE_JOB, *of_month)
+    failed = _count(session, ONE_JOB, *of_month, ComputeJob.state == ComputeJobState.FAILED)
+    held = sum(not hold.project.admin_test for hold in grants.all_pending(session))
+    on_hold = _count(
+        session,
+        Project.id,
+        Project.funding_hold.is_not(None),
+        Project.status.not_in(FINISHED),
+        Project.admin_test.is_(False),
+    )
     report.facts(
         [
-            ("Jobs that failed", f"{states[ComputeJobState.FAILED]:,} of {sum(states.values()):,} started"),
+            ("Jobs that failed", f"{failed:,} of {started:,} started"),
             ("Budgets held until a team is verified", f"{held:,}"),
             ("Projects waiting for funding or a 3rd party review", f"{on_hold:,}"),
         ]

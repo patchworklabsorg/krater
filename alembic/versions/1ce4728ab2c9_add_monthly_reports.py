@@ -2,7 +2,7 @@
 
 
 Revision ID: 1ce4728ab2c9
-Revises: c7d2e9a4f1b8
+Revises: d8e3f1a5b9c4
 Create Date: 2026-12-22 21:00:00.000000
 
 """
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "1ce4728ab2c9"
-down_revision: str | Sequence[str] | None = "c7d2e9a4f1b8"
+down_revision: str | Sequence[str] | None = "d8e3f1a5b9c4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

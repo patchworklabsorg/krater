@@ -2402,7 +2402,8 @@ h1 .badge {
   color: var(--good);
 }
 
-.badge--compute-paused {
+.badge--compute-paused,
+.badge--compute-replacing {
   background: var(--warn-soft);
   color: var(--warn);
 }

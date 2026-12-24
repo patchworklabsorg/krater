@@ -46,6 +46,9 @@ from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
 from krater.compute import (
+    cluster_plan,
+    cluster_schedule,
+    clusters,
     image_copy,
     image_import,
     image_scan,
@@ -63,6 +66,7 @@ from krater.compute import (
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
+    ComputeClusterState,
     ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
@@ -103,6 +107,7 @@ from krater.services import (
     job_costs,
     network_watch,
     provider_settings,
+    queue_priority,
     smoke,
     workspaces,
 )
@@ -234,8 +239,19 @@ MAX_SLOW_FETCHES = 2
 MAX_UNSTARTED_ENDS = 4
 #: The `destroy_reason`s that count towards it (not the ones that Krater or the member chose).
 _UNSTARTED_REASONS = (ENDED_BY_PROVIDER, FETCH_TOO_SLOW, HOST_FAILED, RUNNER_NOT_STARTED)
+#: `destroy_reason` of a machine whose job made room for a cluster (`krater.compute.cluster_schedule`). It isn't a
+#: failure of the job's, which keeps its place in the queue.
+MADE_ROOM = "made room for a cluster"
 #: The reasons whose job goes back in the queue once the machine is confirmed gone.
-_REQUEUE_REASONS = (MOVED_BY_MEMBER, HALTED, ENDED_BY_PROVIDER, PRICE_OVER_MAX, FETCH_TOO_SLOW)
+_REQUEUE_REASONS = (
+    MOVED_BY_MEMBER,
+    HALTED,
+    ENDED_BY_PROVIDER,
+    PRICE_OVER_MAX,
+    FETCH_TOO_SLOW,
+    MADE_ROOM,
+    clusters.MACHINE_LOST,
+)
 #: A batch job that ended longer ago than this when the scheduler first sees it gets no channel notice (a worker
 #: that was down for a day shouldn't post a backlog).
 END_NOTICE_WINDOW = timedelta(hours=1)
@@ -426,8 +442,13 @@ class Scheduler:
         ssh_check: ssh_reach.SshCheck | None = None,
         image_store: ObjectStore | None = None,
         provider: providers.ProviderInfo | None = None,
+        only_clusters: bool = False,
     ) -> None:
         self.session = session
+        # A pass between the regular ones, while a cluster waits for a machine: it looks at nothing else.
+        self.only_clusters = only_clusters
+        # The machines held for a cluster this pass, and when it can start at the latest (`cluster_schedule`).
+        self.held_machines: dict[str, datetime | None] = {}
         # Asked whether a box's direct SSH port takes connections (`_record_ssh`). Without one (tests, one-off
         # passes), the direct port is trusted, as Vast lists it.
         self.ssh_check = ssh_check
@@ -526,8 +547,9 @@ class Scheduler:
         self._watch(listing)
 
     def shared_after(self) -> None:
-        """Once a run, after every provider's watch: requeue orphaned jobs, post job endings."""
+        """Once a run, after every provider's watch: requeue orphaned jobs, settle clusters, post job endings."""
         self._requeue_orphans()
+        self._settle_clusters()
         self._notify_endings()
 
     def start_step(self) -> None:
@@ -547,8 +569,30 @@ class Scheduler:
             )
         else:
             self._start_queued()
+        if not self.only_clusters:
+            self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
         self.session.commit()
+
+    def _name_spares(self) -> None:
+        """Which machines get a running cluster's image in advance. Only a help: when it fails, all else goes on."""
+        try:
+            cluster_schedule.name_spares(self)
+            self.session.commit()
+        except Exception as exc:
+            self.session.rollback()
+            logger.exception("krater.compute: naming the clusters' spare machines failed")
+            self._note_error("naming the clusters' spare machines", exc)
+
+    def _settle_clusters(self) -> None:
+        for cluster_id in clusters.unsettled(self.session):
+            try:
+                clusters.settle(self.session, cluster_id, now=self.now)
+                self.session.commit()
+            except Exception as exc:
+                self.session.rollback()
+                logger.exception("krater.compute: settling cluster %s failed", cluster_id)
+                self._note_error(f"settling cluster {cluster_id}", exc)
 
     def _give_boxes_workspaces(self) -> None:
         """A box queued by an older release (one rolled back to, say) has no workspace row: give it one at its own
@@ -742,6 +786,10 @@ class Scheduler:
             ComputeInstance.provider_instance_id.is_not(None),
             self._ours(),
         )
+        if self.only_clusters:
+            stmt = stmt.join(ComputeJob, ComputeJob.id == ComputeInstance.job_id).where(
+                sa.or_(ComputeJob.cluster_id.is_not(None), ComputeInstance.make_room_at.is_not(None))
+            )
         stmt = stmt.order_by(ComputeInstance.created_at, ComputeInstance.id)
         self.session.commit()  # so that a rollback below undoes one machine's watch and nothing before it
         unanswered = 0
@@ -909,6 +957,8 @@ class Scheduler:
             return
 
         if seen.phase is Phase.GONE:
+            if seen.silent and clusters.heard(self.session, row, now=self.now):
+                return  # it only can't reach Krater: the other machines of its cluster work with it
             self._gone(row, job, seen)
             return
         if seen.current_hourly is not None and self._price_moved(row, job, seen.current_hourly):
@@ -921,6 +971,9 @@ class Scheduler:
             self._halt_one(row, job, policy)
             return
         if self._ending(row, job, seen, policy):
+            return
+        if row.make_room_at is not None:
+            self._make_room(row, job, policy)
             return
         if job.kind is ComputeJobKind.JOB and row.stop_requested_at is not None:
             row.stop_requested_at = None  # a halt ended while the job was saving: it carries on
@@ -1161,7 +1214,9 @@ class Scheduler:
         )
         if self._never_starts(row, job, seen.status_msg or "the machine ended"):
             return
-        if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
+        # A cluster counts how often a machine drops out (`clusters.often_lost`).
+        reason = clusters.MACHINE_LOST if job.cluster_id is not None and seen.silent else ENDED_BY_PROVIDER
+        if self._destroy(row, reason) and self._still_active(job):
             _requeue(
                 self.session,
                 job,
@@ -1202,6 +1257,28 @@ class Scheduler:
                 now=self.now,
             )
         return True
+
+    def _make_room(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
+        """The machine is needed for a cluster, or a cluster gives its machines back: save, then queue the job again.
+        It was no fault of the job's, so it keeps its wait and goes before others of its priority."""
+        saved = None
+        if row.state is ComputeInstanceState.RUNNING and row.runner_starts > 0:
+            why = "its cluster waits for another machine" if job.cluster_id else "a cluster needs the machine"
+            saved = self._save_first(row, job, policy, why=why, reason=MADE_ROOM)
+            if saved is None:
+                return  # still saving
+        note = {True: " Its checkpoints were saved first.", False: " Its checkpoints weren't confirmed saved."}
+        _event(
+            self.session,
+            job,
+            "made_room",
+            f"It made room.{note.get(saved, '')}",
+            now=self.now,
+            instance=row,
+            saved=saved,
+        )
+        if self._destroy(row, MADE_ROOM):
+            self._requeue_moved(job)
 
     @property
     def downloads(self) -> bool:
@@ -1355,12 +1432,17 @@ class Scheduler:
         for job in list(self.session.scalars(stmt)):
             if job.state_reason != reason:
                 job.state_reason = reason
+            if job.cluster is not None and job.cluster.state is ComputeClusterState.QUEUED:
+                job.cluster.state_reason = reason
         self.session.commit()
 
     def _check_job_idle(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """Warn a batch job's team once when its GPU has stayed under `IDLE_GPU_PERCENT` for the policy's idle warning
         time, from the runner's own samples. The job keeps running: some jobs have long stretches without the GPU.
         After the GPU is busy again, a new idle stretch can warn again."""
+        if job.cluster is not None and job.cluster.state is not ComputeClusterState.RUNNING:
+            row.idle_since = None  # it waits for the other machines
+            return
         minutes = policy.job_idle_warn_minutes
         beat = row.last_heartbeat or {}
         if job.cpu_only:
@@ -1408,6 +1490,7 @@ class Scheduler:
             ComputeJob.kind == ComputeJobKind.JOB,
             ComputeJob.state.in_(FINISHED_JOB_STATES),
             ComputeJob.end_notified_at.is_(None),
+            ComputeJob.cluster_id.is_(None),
         )
         for job in list(self.session.scalars(stmt)):
             job.end_notified_at = self.now
@@ -1431,6 +1514,7 @@ class Scheduler:
                     "cost_parts": _cost_parts(job),
                 },
             )
+        cluster_schedule.notify_endings(self.session, now=self.now, window=END_NOTICE_WINDOW)
         self.session.commit()
 
     def _failed_machines(self, job: ComputeJob, *reasons: str) -> set[str]:
@@ -1756,6 +1840,12 @@ class Scheduler:
                 return
             if job.kind is ComputeJobKind.BOX:
                 self._stop_box(row, job, "the runner stopped reporting")
+                return
+            if job.cluster_id is not None:
+                if clusters.heard(self.session, row, now=self.now):
+                    return
+                if self._destroy(row, clusters.MACHINE_LOST):
+                    self._requeue_moved(job)
                 return
             _finish(
                 job,
@@ -2193,13 +2283,19 @@ class Scheduler:
             ENDED_BY_PROVIDER: f"{title} ended its machine",
             PRICE_OVER_MAX: "Its machine's price rose over the job's max",
             FETCH_TOO_SLOW: "The image download took too long",
+            MADE_ROOM: "Its machine was needed for a cluster",
+            clusters.MACHINE_LOST: "Its machine was lost",
         }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
 
     def _requeue_moved(self, job: ComputeJob) -> None:
         # A member may have cancelled the job, or a budget stop ended it, since this pass loaded it: never revive it.
         if not self._still_active(job):
             return
-        _requeue(
+        last = max(job.instances, key=lambda one: one.attempt, default=None)
+        made_room = last is not None and last.destroy_reason == MADE_ROOM
+        if made_room:
+            job.made_room_at = self.now
+        (_requeue_in_place if made_room else _requeue)(
             self.session,
             job,
             f"{self._why_moved(job)}. Waiting for another offer; it resumes from its last checkpoint.",
@@ -2282,17 +2378,27 @@ class Scheduler:
         stmt = (
             sa.select(ComputeJob)
             .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
-            # Jobs that waited for one image import all got its end as `queued_at`.
-            .order_by(ComputeJob.queued_at, ComputeJob.created_at)
+            # Jobs that waited for one image import all got its end as `queued_at`; `created_at` then decides.
+            .order_by(*queue_priority.order())
         )
+        if self.only_clusters:
+            stmt = stmt.where(ComputeJob.cluster_id.is_not(None))
         taken: set[str] = set()
+        tried: set[uuid.UUID] = set()  # a cluster has a row for each machine, and is tried at the first
         self.session.commit()  # so that a rollback below undoes one job's start and nothing before it
         try:
             for job_id, job in [(job.id, job) for job in self.session.scalars(stmt)]:
+                if job.cluster_id is not None:
+                    if job.cluster_id in tried:
+                        continue
+                    tried.add(job.cluster_id)
                 try:
                     try:
                         self._check_stored(job)
                         for _ in range(RENT_TRIES):
+                            if job.cluster_id is not None:
+                                stop = cluster_schedule.start(self, job.cluster_id, taken)
+                                break
                             stop = self._start_one(job, taken)
                             if stop or not self._offer_was_gone(job):
                                 break
@@ -2450,6 +2556,9 @@ class Scheduler:
             blocked = image_scan.refusal(scan) if scan is not None else None
             if row.state == IMPORT_FAILED and blocked is not None:
                 reason = blocked
+            elif row.state == IMPORT_FAILED and (row.error or "").startswith(image_scan.VULNERABLE):
+                # Since then an admin allowed it, or `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` was turned off.
+                reason = "A scan blocked the image, but it doesn't any more. Submit the job again."
             elif row.state == IMPORT_FAILED and row.no_room:
                 reason = f"The image is too big for Krater. {row.error}"
             elif row.state == IMPORT_FAILED and row.error == image_copy.NOT_PULLED:
@@ -2499,8 +2608,8 @@ class Scheduler:
         self.session.refresh(job, with_for_update=True)
         return job.state in states if states else job.is_active
 
-    def _start_one(self, job: ComputeJob, taken: set[str]) -> bool:
-        """Try to rent for `job`. Returns `True` when the pass should stop starting jobs (Vast unreachable)."""
+    def may_start(self, job: ComputeJob) -> bool:
+        """Whether anything but a machine keeps `job` from starting. If so, its reason says what, or it has ended."""
         if not self._still_active(job, ComputeJobState.QUEUED):
             return False  # cancelled since this pass listed the queue
         project = job.project
@@ -2525,9 +2634,10 @@ class Scheduler:
             return False
         if self._scan_refused(job):
             return False
+        # An admin limits the machines of a cluster by its provider's setting, not here.
         limit_machines = self._policy(project).max_machines
         in_use = compute_jobs.machines_in_use(self.session, project)
-        if in_use >= limit_machines:
+        if job.cluster_id is None and in_use >= limit_machines:
             # Before any search: a job that can't rent spends none of the provider's search quota.
             job.state_reason = (
                 f"Waiting: the project has {in_use} machines at once, its limit. It starts when one of them ends."
@@ -2546,6 +2656,17 @@ class Scheduler:
             # Its max wait is for offers, and it couldn't look for one (as when a halt ends, `compute_halt.end_halt`).
             job.queued_at = min(job.queued_at + (self.now - job.held_since), self.now)
             job.held_since = None
+        return True
+
+    def _start_one(self, job: ComputeJob, taken: set[str]) -> bool:
+        """Try to rent for `job`. Returns `True` when the pass should stop starting jobs (Vast unreachable)."""
+        if not self.may_start(job):
+            return False
+        project = job.project
+        fixed = provider_settings.machine_rate(self.session, self.provider.name)
+        if fixed is not None:
+            # An admin may have changed the price since the job was queued: at the old one it might never start.
+            job.target_microusd = job.max_microusd = fixed
         plan = self._plan(job)
         if plan is None:
             market.record_wait(
@@ -2559,7 +2680,10 @@ class Scheduler:
             _finish(
                 job,
                 ComputeJobState.CANCELLED,
-                f"No offer met the {'limit' if job.is_limit_order else 'target'} within {_span(job.max_wait_minutes)}.",
+                f"No machine was free within {_span(job.max_wait_minutes)}."
+                if fixed is not None
+                else f"No offer met the {'limit' if job.is_limit_order else 'target'} within "
+                f"{_span(job.max_wait_minutes)}.",
                 now=self.now,
             )
             _event(self.session, job, "cancelled", "Cancelled after its max wait, as chosen.", now=self.now)
@@ -2577,6 +2701,14 @@ class Scheduler:
         failed = self._failed_machines(job, *never_started) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
+        if self.held_machines:
+            runtime = timedelta(minutes=smoke.runtime_cap_minutes(job))
+            found = [
+                offer
+                for offer in found
+                if offer.machine_id not in self.held_machines
+                or cluster_plan.may_use_held(runtime, self.held_machines[offer.machine_id], now=self.now)
+            ]
         digest, _ = self._image_for(job)
         if (own := sif.own(job)) is not None:
             transfer = _transfer(job, own.sif_bytes)
@@ -2599,6 +2731,9 @@ class Scheduler:
             )
             if choice is not None:
                 break
+        if choice is None and fixed is not None:
+            job.state_reason = "Waiting for a free machine."
+            return False
         if choice is None:
             low = offers.cheapest(
                 [o for o in found if o.id not in taken],
@@ -2663,7 +2798,7 @@ class Scheduler:
 
     def _bid_margin(self, policy: ComputePolicy) -> int:
         """The margin over an interruptible offer's price: only where Krater bids (Vast), so a provider that sets its
-        own price (a cloud's spot price, partner compute's notional rate) is counted at that price."""
+        own price (a cloud's spot price, partner compute's fixed one) is counted at that price."""
         return policy.bid_margin_percent if self.provider.capabilities.bids else 0
 
     def _own_sif_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
@@ -2743,14 +2878,13 @@ class Scheduler:
         cap = self.provider_settings.max_concurrent_per_project
         if cap is None:
             return None
+        one_job = sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id)  # a cluster is one, whatever its machines
         running = self.session.scalar(
-            sa.select(sa.func.count())
-            .select_from(ComputeJob)
-            .where(
+            sa.select(sa.func.count(sa.distinct(one_job))).where(
                 ComputeJob.project_id == job.project_id,
                 ComputeJob.provider == self.provider.name,
                 ComputeJob.state.in_(ACTIVE_JOB_STATES),
-                ComputeJob.id != job.id,
+                one_job != (job.cluster_id or job.id),
             )
         )
         if running < cap:
@@ -2875,15 +3009,15 @@ class Scheduler:
                 return None
             # Every price from here on is what the budget pays: the provider's own times its multiplier, or nothing at
             # all for a provider that bills nothing.
-            multiplier = self.provider_settings.price_multiplier_bp
-            found = self.client.search_offers(query)
-            self._searches[key] = (
-                [pricing.free_offer(offer) for offer in found]
-                if self.free
-                else [pricing.budget_offer(offer, multiplier) for offer in found]
-            )
+            self._searches[key] = [self.budget_offer(offer) for offer in self.client.search_offers(query)]
         self._searched.add(pace_key)
         return pace_key, self._searches[key]
+
+    def budget_offer(self, offer: Offer) -> Offer:
+        """The provider's offer at what the budget pays for it."""
+        if self.free:
+            return pricing.free_offer(offer)
+        return pricing.budget_offer(offer, self.provider_settings.price_multiplier_bp)
 
     def _held_cents(self, project: Project, *, exclude: ComputeJob) -> int:
         """Budget other active jobs of `project` still expect to spend."""
@@ -2969,17 +3103,135 @@ class Scheduler:
         image_bytes: int | None = None,
         limit_microusd: int | None = None,
     ) -> bool:
-        if job.kind is ComputeJobKind.BOX and self._account_has_ssh_keys():
-            job.state_reason = (
-                f"Krater doesn't start boxes while the {self.provider.title} account has SSH keys: they may reach "
-                "every machine. "
-                "An admin must remove them."
+        return self.rent_all(
+            [(job, choice)], hold_cents=hold_cents, taken=taken, image_bytes=image_bytes, limit_microusd=limit_microusd
+        )
+
+    def rent_all(
+        self,
+        rentals: list[tuple[ComputeJob, offers.Choice]],
+        *,
+        hold_cents: int,
+        taken: set[str],
+        image_bytes: int | None = None,
+        limit_microusd: int | None = None,
+    ) -> bool:
+        """Rent a machine for a job, or for each of a cluster's: then all of them or none. `hold_cents` is for each.
+        Returns `True` when the pass should stop starting jobs (the provider doesn't answer)."""
+        for job, _ in rentals:
+            if job.kind is ComputeJobKind.BOX and self._account_has_ssh_keys():
+                job.state_reason = (
+                    f"Krater doesn't start boxes while the {self.provider.title} account has SSH keys: they may reach "
+                    "every machine. "
+                    "An admin must remove them."
+                )
+                return False
+            if self._own_sif_refused(job, lock=True):
+                return False  # revoked while this pass searched
+            if self._scan_refused(job, lock=True):
+                return False
+        prepared = [
+            self._prepare_rental(
+                job, choice, hold_cents=hold_cents, image_bytes=image_bytes, limit_microusd=limit_microusd
             )
-            return False
-        if self._own_sif_refused(job, lock=True):
-            return False  # revoked while this pass searched
-        if self._scan_refused(job, lock=True):
-            return False
+            for job, choice in rentals
+        ]
+        taken.update(choice.offer.id for _, choice in rentals)
+        # Durable before Vast is called: if the response is lost, the next pass finds the machine by its label.
+        self.session.commit()
+
+        rows = [(job, row) for (job, _), (row, _) in zip(rentals, prepared, strict=True)]
+        requests = [(choice.offer.id, request) for (_, choice), (_, request) in zip(rentals, prepared, strict=True)]
+        try:
+            if rentals[0][0].cluster_id is not None:
+                given = self.client.create_group(requests)
+            else:
+                given = [self.client.create_instance(*requests[0])]
+        except ProviderUnavailableError as exc:
+            if exc.not_done:
+                # It never reached the provider, so there's no machine to look for: the job keeps its place.
+                for job, row in rows:
+                    row.state = ComputeInstanceState.CREATE_FAILED
+                    self._back_in_queue(
+                        job, f"Waiting: {self.provider.title} isn't answering right now. Krater keeps trying."
+                    )
+                    _event(self.session, job, "create_not_sent", f"Couldn't rent: {exc}.", now=self.now, instance=row)
+                self._note_error(f"renting for job {rows[0][0].id}", exc)
+                return True
+            for job, row in rows:
+                logger.warning(
+                    "krater.compute: create for %s unconfirmed; the next pass settles it by label", row.label
+                )
+                _event(
+                    self.session,
+                    job,
+                    "create_unconfirmed",
+                    f"{self.provider.title} didn't confirm the rental ({exc}); checking next pass.",
+                    now=self.now,
+                    instance=row,
+                )
+            self._note_error(f"renting for job {rows[0][0].id}", exc)
+            return True
+        except ProviderRequestFailedError as exc:
+            for job, row in rows:
+                self._rental_refused(job, row, exc)
+            return False  # the provider answers: the next job gets its turn
+        for (job, row), instance_id in zip(rows, given, strict=True):
+            row.provider_instance_id = instance_id
+            row.state = ComputeInstanceState.PROVISIONING
+            _event(
+                self.session,
+                job,
+                "rented",
+                f"Rented instance {instance_id}.",
+                now=self.now,
+                instance=row,
+                provider_instance_id=instance_id,
+            )
+            self.result.rented.append(row.label)
+        return False
+
+    def _rental_refused(self, job: ComputeJob, row: ComputeInstance, exc: ProviderRequestFailedError) -> None:
+        if exc.may_have_happened:
+            # Treat it like a lost answer and let the next pass find the machine by its label.
+            logger.warning("krater.compute: create for %s refused but may have happened; settling by label", row.label)
+            _event(
+                self.session,
+                job,
+                "create_unconfirmed",
+                f"{self.provider.title} didn't confirm the rental ({exc}); checking next pass.",
+                now=self.now,
+                instance=row,
+                error=exc.error,
+                refused=True,
+            )
+            return
+        row.state = ComputeInstanceState.CREATE_FAILED
+        if exc.unavailable and job.cluster_id is None:
+            # Nothing to destroy: this keeps the machine out of the next search. For a cluster it says nothing about
+            # this one of its machines.
+            row.destroy_reason = UNAVAILABLE
+        self._back_in_queue(job, "The offer was taken before Krater could rent it; trying again.")
+        _event(
+            self.session,
+            job,
+            "create_refused",
+            f"{self.provider.title} refused the rental: {exc}",
+            now=self.now,
+            instance=row,
+            error=exc.error,
+        )
+
+    def _prepare_rental(
+        self,
+        job: ComputeJob,
+        choice: offers.Choice,
+        *,
+        hold_cents: int,
+        image_bytes: int | None,
+        limit_microusd: int | None,
+    ) -> tuple[ComputeInstance, object]:
+        """The row and the provider's create request for one machine."""
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
         token, token_hash = runner_api.new_token()
@@ -3019,15 +3271,17 @@ class Scheduler:
             created_at=self.now,
         )
         self.session.add(row)
+        self.session.flush()  # the "renting" event and the login name the row's id
         login = None
         if self._runs_copy(job):
-            self.session.flush()  # the login names the row's id
             login = pull_login.issue(row, image_copy.registry_host(self.settings), now=self.now)
         job.attempts = attempt
         job.state = ComputeJobState.STARTING
         job.state_reason = f"Renting {_machine_words(job, choice.offer)} at {_dollars(choice.full_microusd)}."
         job.hold_cents = hold_cents
-        taken.add(choice.offer.id)
+        job.made_room_at = None
+        if job.cluster_id is not None:
+            job.num_gpus = choice.offer.num_gpus  # it has the whole machine
         _event(
             self.session,
             job,
@@ -3039,9 +3293,6 @@ class Scheduler:
             full_microusd=choice.full_microusd,
             bid=str(choice.bid) if choice.bid is not None else None,
         )
-        # Durable before Vast is called: if the response is lost, the next pass finds the machine by this label.
-        self.session.commit()
-
         request = self.provider.create_request(
             launch.launch_for(
                 job,
@@ -3055,71 +3306,7 @@ class Scheduler:
                 wait=not self.provider.ends_on_exit,
             )
         )
-        try:
-            vast_id = self.client.create_instance(choice.offer.id, request)
-        except ProviderUnavailableError as exc:
-            if exc.not_done:
-                # It never reached the provider, so there's no machine to look for: the job keeps its place.
-                row.state = ComputeInstanceState.CREATE_FAILED
-                self._back_in_queue(
-                    job, f"Waiting: {self.provider.title} isn't answering right now. Krater keeps trying."
-                )
-                _event(self.session, job, "create_not_sent", f"Couldn't rent: {exc}.", now=self.now, instance=row)
-                self._note_error(f"renting for job {job.id}", exc)
-                return True
-            logger.warning("krater.compute: create for %s unconfirmed; the next pass settles it by label", label)
-            _event(
-                self.session,
-                job,
-                "create_unconfirmed",
-                f"{self.provider.title} didn't confirm the rental ({exc}); checking next pass.",
-                now=self.now,
-                instance=row,
-            )
-            self._note_error(f"renting for job {job.id}", exc)
-            return True
-        except ProviderRequestFailedError as exc:
-            if exc.may_have_happened:
-                # Treat it like a lost answer and let the next pass find the machine by its label.
-                logger.warning("krater.compute: create for %s refused but may have happened; settling by label", label)
-                _event(
-                    self.session,
-                    job,
-                    "create_unconfirmed",
-                    f"{self.provider.title} didn't confirm the rental ({exc}); checking next pass.",
-                    now=self.now,
-                    instance=row,
-                    error=exc.error,
-                    refused=True,
-                )
-                return False  # the provider answers: the next job gets its turn
-            row.state = ComputeInstanceState.CREATE_FAILED
-            if exc.unavailable:
-                row.destroy_reason = UNAVAILABLE  # nothing to destroy: this keeps the machine out of the next search
-            self._back_in_queue(job, "The offer was taken before Krater could rent it; trying again.")
-            _event(
-                self.session,
-                job,
-                "create_refused",
-                f"{self.provider.title} refused the rental: {exc}",
-                now=self.now,
-                instance=row,
-                error=exc.error,
-            )
-            return False
-        row.provider_instance_id = vast_id
-        row.state = ComputeInstanceState.PROVISIONING
-        _event(
-            self.session,
-            job,
-            "rented",
-            f"Rented instance {vast_id}.",
-            now=self.now,
-            instance=row,
-            provider_instance_id=vast_id,
-        )
-        self.result.rented.append(label)
-        return False
+        return row, request
 
 
 def run_all(
@@ -3135,6 +3322,7 @@ def run_all(
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
     image_store: ObjectStore | None = None,
+    only_clusters: bool = False,
 ) -> PassResult:
     """One run over every enabled provider (`providers.enabled`), each in its own `try` so one failing provider
     doesn't stop the next: the shared steps once (spend, budgets, the global halt), each provider's watch, the shared
@@ -3166,6 +3354,7 @@ def run_all(
                 ssh_check=ssh_check,
                 image_store=image_store,
                 provider=info,
+                only_clusters=only_clusters,
             )
         )
     by_name = {each.provider.name: each for each in passes}
@@ -3225,6 +3414,7 @@ def run_pass(
     network: network_watch.NetworkCheck | None = None,
     ssh_check: ssh_reach.SshCheck | None = None,
     image_store: ObjectStore | None = None,
+    only_clusters: bool = False,
 ) -> PassResult:
     return Scheduler(
         session,
@@ -3238,4 +3428,5 @@ def run_pass(
         network=network,
         ssh_check=ssh_check,
         image_store=image_store,
+        only_clusters=only_clusters,
     ).run()

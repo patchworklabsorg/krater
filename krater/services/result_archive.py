@@ -109,6 +109,7 @@ def can_mark(session: Session, actor: Actor, job: ComputeJob) -> bool:
         and job.kind is ComputeJobKind.JOB
         and not job.smoke_minutes
         and job.state in FINISHED_JOB_STATES
+        and (job.cluster is None or (job.cluster.is_final and not job.cluster.saving))
         and job.project.status is not ProjectStatus.WITHDRAWN
         and job.project.files_deleted_at is None
         and _marks_open(session, job.project)
@@ -124,7 +125,9 @@ def _set_final(session: Session, actor: Actor, job: ComputeJob, value: datetime 
         _lock_now(session, archive)
     if not can_mark(session, actor, job):
         raise InvalidState("This job's final run mark can't be changed (any more).")
-    job.final_run_at = value
+    # A cluster's results are those of all its machines.
+    for row in job.cluster.members if job.cluster is not None else [job]:
+        row.final_run_at = value
     session.flush()
     return job
 

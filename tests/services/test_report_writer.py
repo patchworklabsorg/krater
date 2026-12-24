@@ -7,13 +7,25 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy.orm import Session
 
-from krater.models import FundingHold, ProjectStatus
+from krater.models import BudgetEntry, BudgetEntryKind, ComputeJobState, FundingHold, ProjectStatus
 from krater.services import report_writer
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.services.report_blocks import MAX_BLOCKS, MAX_TEXT, Month, Report
 from tests.factories import approved_project, draft_project, submitted_project
 from tests.services.conftest import PROFILES, add_to_team
-from tests.services.reports_support import BASE_URL, JANUARY, age, at, ospool_use, rental, spent, update, words
+from tests.services.reports_support import (
+    BASE_URL,
+    JANUARY,
+    admins_tests,
+    age,
+    at,
+    ospool_use,
+    rental,
+    spent,
+    together,
+    update,
+    words,
+)
 
 MEMBER = frozenset({GROUP_MEMBER})
 REVIEWER = frozenset({GROUP_MEMBER, GROUP_REVIEWER})
@@ -152,6 +164,21 @@ def test_a_submission_is_activity(db_session: Session, lead: Actor) -> None:
     assert "Budget" not in text
 
 
+def test_a_cluster_job_is_one_job(db_session: Session, lead: Actor, rover) -> None:
+    together(db_session, *(rental(db_session, rover, at(19)) for _ in range(3)))
+    rental(db_session, rover, at(20))
+
+    assert "Compute: 2 jobs started" in _member(db_session, lead)
+
+
+def test_an_admins_test_runs_make_no_report_of_theirs(db_session: Session, make_actor, rover) -> None:
+    admin = make_actor(groups=ADMIN)
+    rental(db_session, admins_tests(db_session, admin.user), at(9))
+
+    assert _member(db_session, admin) is None
+    assert _guardian(db_session, admin) is None
+
+
 # -- Parents and guardians ---------------------------------------------------------------------------------------
 
 
@@ -235,3 +262,40 @@ def test_stalled_projects(db_session: Session, weave, lead: Actor, reviewer: Act
     assert new.status is ProjectStatus.APPROVED
     assert report_writer.stalled(db_session, JANUARY) == [rover]
     assert "They have budget left" in _staff(db_session, reviewer)
+
+
+def test_the_staff_reports_leave_out_admins_test_projects(db_session: Session, make_actor, reviewer, rover) -> None:
+    admin = make_actor(groups=ADMIN)
+    admins_tests(db_session, make_actor(groups=ADMIN).user)  # idle, with budget left
+    tests = admins_tests(db_session, admin.user)
+    rental(db_session, tests, at(9), cents=70, state=ComputeJobState.FAILED)
+    spent(db_session, tests, 70, at(9))
+    entry = BudgetEntry(project_id=tests.id, kind=BudgetEntryKind.ADMIN_ADJUSTMENT, amount_cents=500, created_at=at(9))
+    entry.actor_id = admin.user.id
+    db_session.add(entry)
+    db_session.flush()
+
+    assert report_writer.stalled(db_session, JANUARY) == [rover]
+    for actor in (admin, reviewer):
+        text = _staff(db_session, actor)
+        assert "Approved projects running now: 1\n" in text
+        assert "Budget added, less budget taken back: $0.00" in text
+        assert "Budget used: $0.00" in text
+        assert "Admin test runs" not in text
+    text = _staff(db_session, admin)
+    assert "Jobs that failed: 0 of 0 started" in text
+    # What they cost is real money, so it is with the rest of the spending, which says so.
+    assert "Vast.ai: $0.70 (1 job)" in text and "admins' test runs too" in text
+
+
+def test_the_admins_report_counts_a_cluster_as_one_job(db_session: Session, make_actor, rover) -> None:
+    machines = [
+        rental(db_session, rover, at(9), provider="partner", machine=f"PTN-1234/m-{n}", cents=50, state=state)
+        for n, state in enumerate((ComputeJobState.FAILED, ComputeJobState.FAILED, ComputeJobState.RUNNING))
+    ]
+    together(db_session, *machines)
+
+    text = _staff(db_session, make_actor(groups=ADMIN))
+
+    assert "worth $1.50, not paid in cash (1 job)" in text
+    assert "Jobs that failed: 1 of 1 started" in text

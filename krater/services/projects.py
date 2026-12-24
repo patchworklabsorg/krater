@@ -1438,6 +1438,8 @@ def withdraw(session: Session, actor: Actor, *, project: Project, reason: str | 
     is_self = actor.user.id == project.submitter_id
     if not is_self and not actor.is_admin:
         raise NotAllowed("Only the project's lead or an admin may withdraw this project.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it can't be withdrawn.")
 
     _lock_project(session, project)
     if project.status in _TERMINAL_STATUSES:
@@ -1498,15 +1500,18 @@ def get_project(session: Session, *, project_id: uuid.UUID) -> Project:
     return project
 
 
-def list_projects_for_user(session: Session, *, user_id: uuid.UUID) -> list[Project]:
+def list_projects_for_user(session: Session, *, user_id: uuid.UUID, admin_tests: bool = False) -> list[Project]:
     """Every project `user_id` leads or has joined the team of, newest first. Pending invitations are listed
-    separately (`teams.pending_invitations`)."""
+    separately (`teams.pending_invitations`). An admin's test project (`krater.services.admin_tests`) is left out
+    unless `admin_tests`: the CLI finds a test box's project in this list."""
     joined = sa.exists().where(
         ProjectMember.project_id == Project.id,
         ProjectMember.user_id == user_id,
         ProjectMember.accepted_at.is_not(None),
     )
     stmt = sa.select(Project).where(sa.or_(Project.submitter_id == user_id, joined)).order_by(Project.created_at.desc())
+    if not admin_tests:
+        stmt = stmt.where(Project.admin_test.is_(False))
     return list(session.scalars(stmt).all())
 
 

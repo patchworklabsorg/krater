@@ -24,6 +24,15 @@ if TYPE_CHECKING:
 
 class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
+    __table_args__ = (
+        # One test project per admin, so two clicks at once can't make (and fund) two.
+        sa.Index(
+            "uq_projects_admin_test_submitter_id",
+            "submitter_id",
+            unique=True,
+            postgresql_where=sa.text("admin_test"),
+        ),
+    )
 
     title: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     submitter_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,6 +92,9 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # stay in Krater; the ones for OSPool can go in the funder packet (`krater.services.funder_packet`).
     reviewer_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
     ospool_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
+    # An admin's own project for test runs (`krater.services.admin_tests`): approved with no proposal, a small fixed
+    # budget, and left out of the lists of members' projects.
+    admin_test: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
     submitter: Mapped[User] = relationship(foreign_keys=[submitter_id], back_populates="projects")
     current_revision: Mapped[ProjectRevision | None] = relationship(
