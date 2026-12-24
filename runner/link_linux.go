@@ -533,6 +533,11 @@ func (l *jobLinks) Close() {
 	l.relay.Close()
 }
 
+// stageStart lets one stage start at a time. Go writes a new user namespace's maps through a file that it doesn't mark
+// close-on-exec, and lets programs start side by side: a second stage would inherit the first one's map, and its sandbox
+// refuses a file of the host's. A machine starts one sandbox at a time, but the tests start two.
+var stageStart sync.Mutex
+
 // startNetStage starts the stage in its namespaces and in the box's cgroup, and joins it to the relay. The returned
 // command is the job's: by then the stage has become Apptainer.
 func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env []string, stdin, output *os.File) (*exec.Cmd, *jobLinks, error) {
@@ -579,7 +584,9 @@ func (b *apptainerBox) startNetStage(plan netPlan, team *clusterPlan, argv, env 
 	if err == nil {
 		var dir *os.File
 		if dir, err = leaf.into(cmd.SysProcAttr); err == nil {
+			stageStart.Lock()
 			err = cmd.Start()
+			stageStart.Unlock()
 			dir.Close()
 		}
 	}
