@@ -101,3 +101,11 @@ def test_a_secret_of_several_lines(client: TestClient, project, db_session, monk
 def test_an_update_can_come_from_a_file(client: TestClient, project) -> None:  # noqa: F811
     page = client.get(f"/projects/{project.id}/updates/new").text
     assert 'data-text-file="update-body"' in page and "/static/js/text-file.js" in page
+
+
+def test_a_command_of_several_lines_has_no_carriage_returns(client: TestClient, project, db_session) -> None:  # noqa: F811
+    # As a browser sends a text field: `cd /app\r` would fail on the machine.
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    data = {**FORM, "command": "cd /app\r\npython train.py\r\n", "csrf_token": get_csrf_token(page)}
+    client.post(f"/projects/{project.id}/compute", data=data)
+    assert db_session.scalars(sa.select(ComputeJob)).one().command == "cd /app\npython train.py\n"

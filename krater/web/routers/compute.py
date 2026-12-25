@@ -770,11 +770,12 @@ def submit_job(
 ):
     _require_compute()
     project = _project(db_session, actor, project_id)
-    posted = {key: str(value) for key, value in form.items() if key != "csrf_token"}
+    # A browser sends the lines of a text field with CRLF, and `sh` on the machine would take each CR for text.
+    posted = {key: str(value).replace("\r\n", "\n") for key, value in form.items() if key != "csrf_token"}
     others = [name.strip() for name in posted.pop("gpu_other", "").split(",")]
     posted["gpu"] = list(dict.fromkeys(name for name in [*map(str, form.getlist("gpu")), *others] if name))
     posted["commands"] = [
-        {"machine": str(number).strip(), "command": str(text)}
+        {"machine": str(number).strip(), "command": str(text).replace("\r\n", "\n")}
         for number, text in zip(form.getlist("command_machine"), form.getlist("machine_command"), strict=False)
         if str(number).strip() or str(text).strip()
     ]
