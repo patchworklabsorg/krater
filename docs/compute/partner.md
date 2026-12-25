@@ -340,7 +340,7 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 - **An older agent** reports no `images` and no `clusters`, and ignores the fields that it doesn't know. So it gets no
   image in advance and keeps no checkpoint copies. Its cluster jobs still run, and can get copies from other machines.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
-- `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from `KRATER_RUNNER_URL`.
+- `runner_sha256` is the checksum of the runner that Krater serves now, which the agent gets from its own `krater_url`.
   A deploy during the download changes it. So the agent gets the runner after the image, just before the job starts,
   and checks it against the latest answer. If they differ, it polls again and gets the runner again.
 
@@ -577,15 +577,42 @@ that gives root directly, would give it more. Keep the machine's kernel up to da
 ### Daily work
 
 - **To pause**: `sudo touch /var/lib/krater-agent/pause`. Remove the file to go on.
-- **To update**: run the script with the new program, then `sudo systemctl restart krater-agent`. Jobs save and move to
-  another machine. The runner itself needs no update here: the agent gets it from Krater for each job. When the
+- **To update**: nothing to do where updates are on ([below](#updates-without-a-person)). Elsewhere, run the script with
+  the new program, then `sudo systemctl restart krater-agent`. Jobs save and move to another machine. The runner itself needs no update here: the agent gets it from Krater for each job. When the
   agent is too old for that runner, the machine takes no jobs, and the journal says so.
 - **To remove**: `sudo bash setup-machine.sh remove`, with `--purge` also the agent's folder. The packages and the
   account stay, and the script lists them. If a disk is mounted at the agent's folder, `--purge` empties it, and the
   folder stays.
 
 `runner/test-setup.sh` proves this on a virtual machine: accounts that are refused, install, a second run,
-jobs, a job that tries to become root, a pause, a crash, an update and a reboot.
+jobs, a job that tries to become root, a pause, a crash, an update and a reboot. `runner/test-update.sh` proves the updates
+without a person.
+
+### Updates without a person
+
+`setup-machine.sh install ... --updates on` lets a machine update its agent. It is off until a person turns it on, and a
+later run of the script keeps the choice (`--updates off` ends it). About once an hour, each machine at its own minute,
+`krater-agent-update` asks Krater which agent it serves (`GET /runner/v1/agent`). If the version differs from the
+installed one, also after a revert, it:
+
+1. waits until no job and no program on the GPUs is there, but at most 12 hours. After that the jobs save and move;
+2. gets the program and checks its SHA-256, puts it in place and restarts the agent;
+3. waits up to 20 minutes for the escape test. If the test finds a hole, it puts the old program back and doesn't try
+   that program again, unless the old agent's test had failed too. If there is no result, for example because the relay is away, it puts the old one back and tries again
+   after 6 hours.
+
+It does nothing while the machine is paused, a person uses it (`pause_when_in_use`) or the agent is stopped. To see what it did: `journalctl -u krater-agent-update`.
+`/admin/compute/partner` shows each machine's version.
+
+**What it can't change.** Only the agent's program comes in this way, and that runs as `krater-agent`, like the runner that
+every job already gets from Krater. A release with a changed `setup-machine.sh` is not installed: a person must run the new
+script, and the journal says so.
+
+**What decides that a program may go out is the review.** Both the runner and the agent come from the Krater
+in the machine's `krater_url`, and each deploy there reaches the machines without another question: the runner with the next
+job, the agent when `agentVersion` in `runner/agent.go` changes. Staging deploys each merge to `main`; production deploys
+what the branch `production` has. So `.github/CODEOWNERS` names who must approve a change to that code. Raise `agentVersion` in
+each change that installed agents need.
 
 ## Usage
 

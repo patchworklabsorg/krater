@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -361,6 +362,27 @@ def test_the_runner_binary_is_served_when_built(http, tmp_path, monkeypatch) -> 
     response = http.get("/runner/v1/krater-runner")
 
     assert response.status_code == 200 and response.content == b"\x7fELF fake"
+
+
+def test_the_agent_release_names_the_served_program(http, tmp_path, monkeypatch) -> None:
+    binary = tmp_path / "krater-runner-linux-amd64"
+    monkeypatch.setattr(get_settings(), "compute_runner_binary_path", str(binary))
+    release = tmp_path / "agent.json"
+    release.write_text('{"version": "1.3.0", "setup_sha256": "' + "a" * 64 + '"}')
+    assert http.get("/runner/v1/agent").status_code == 404  # no program
+
+    binary.write_bytes(b"\x7fELF fake")
+    response = http.get("/runner/v1/agent")
+    assert response.status_code == 200
+    assert response.json() == {
+        "version": "1.3.0",
+        "sha256": hashlib.sha256(b"\x7fELF fake").hexdigest(),
+        "setup_sha256": "a" * 64,
+    }
+
+    for wrong in ("", "[]", "{}"):
+        release.write_text(wrong)
+        assert http.get("/runner/v1/agent").status_code == 404
 
 
 def test_runner_sha256_follows_the_file(tmp_path) -> None:
