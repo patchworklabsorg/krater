@@ -54,6 +54,7 @@ from krater.services import (
     definition_files,
     funding_holds,
     image_checks,
+    job_models,
     private_keys,
     provider_settings,
     smoke,
@@ -238,6 +239,13 @@ class JobSpec:
     data_out_gb: int | None = None
     # Names (or folders ending in /) from the project's inputs to copy onto the machine (`compute_inputs`).
     inputs: tuple[str, ...] = ()
+    # The model whose weights the machines get before the command (`krater.services.job_models`): `owner/name` on
+    # Hugging Face, or a folder of the inputs. `split_model`: each machine of a cluster gets only its own layers.
+    model: str | None = None
+    split_model: bool = False
+    # Set by `job_models.choose`, not by the member: the model's row, and the most that one machine stores of it.
+    model_id: uuid.UUID | None = None
+    model_bytes: int = 0
     # A smoke test of this many minutes (`krater.services.smoke`); None for the full run.
     smoke_minutes: int | None = None
     # Upload changed checkpoint files every this many minutes; None for the default. More often loses less work when
@@ -328,12 +336,13 @@ def transfer_estimate(
 
 
 def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> int:
-    """The total size of the inputs `spec` asks for; raises `ValidationFailed` for one that isn't stored."""
+    """The total size of the inputs and the model that a machine gets for `spec`; raises `ValidationFailed` for an input
+    that isn't stored."""
     if not spec.inputs:
-        return 0
+        return spec.model_bytes
     if store is None:
         raise ValidationFailed({"inputs": "Krater's storage isn't set up, so a job can't take inputs."})
-    return compute_inputs.resolve(store, project.id, spec.inputs)
+    return spec.model_bytes + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
 def _can_launch_for(actor: Actor, project: Project) -> bool:
@@ -342,10 +351,13 @@ def _can_launch_for(actor: Actor, project: Project) -> bool:
     return teams.on_team(project, actor.user.id)
 
 
-def prepare(session: Session, weave_client: object, project: Project, spec: JobSpec) -> JobSpec:
+def prepare(
+    session: Session, weave_client: object, project: Project, spec: JobSpec, *, store: ObjectStore | None = None
+) -> JobSpec:
     """`spec` with what its provider decides: the provider itself when `project` may use only one, and the price where
     it is fixed (`provider_settings.machine_rate`). A member who gives no price there, or a max at or above it, pays the
-    fixed one."""
+    fixed one. Finds the model it names too (`job_models.choose`), which needs the `store`."""
+    spec = job_models.choose(session, project, spec, store, now=datetime.now(UTC))
     chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
     if chosen is None:
         return spec
@@ -584,7 +596,7 @@ def submit_job(
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
     # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
-    spec = prepare(session, weave_client, project, spec)
+    spec = prepare(session, weave_client, project, spec, store=store)
     own = _own_sif(session, project, spec)
     if own is not None:
         spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
@@ -626,6 +638,10 @@ def submit_job(
         data_out_gb=spec.data_out_gb,
         input_names=list(spec.inputs),
         inputs_bytes=inputs_bytes,
+        model_name=spec.model,
+        model_id=spec.model_id,
+        model_split=spec.split_model,
+        model_share_bytes=spec.model_bytes if spec.model else None,
         smoke_minutes=spec.smoke_minutes,
         checkpoint_upload_minutes=spec.checkpoint_upload_minutes,
         max_spend_cents=spec.max_spend_cents,

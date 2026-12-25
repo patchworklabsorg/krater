@@ -166,6 +166,11 @@ class Settings(BaseSettings):
     # How big Krater's object store is, in GB (infra sets it from SeaweedFS's volume limit), for the admin overview
     # and the "storage nearly full" alert. 0 = unknown: no alert.
     compute_store_capacity_gb: int = 0
+    # How much of that store the models that jobs name may fill (docs/compute/models.md), in percent. The one that no
+    # job used for longest goes first. 0: jobs can't name a model on Hugging Face. Needs the store's size above.
+    compute_model_store_percent: int = Field(default=40, ge=0, le=90)
+    # The most that Krater downloads from Hugging Face, in MB per second: its host's line serves the site too.
+    compute_model_fetch_mbytes_per_second: int = Field(default=40, ge=1)
     # The bucket for job checkpoints and outputs, on the same S3 storage as screenshots. Machines only ever get
     # presigned URLs for their own job's keys in it.
     compute_s3_bucket: str = "krater-compute"

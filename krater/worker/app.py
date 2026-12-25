@@ -30,6 +30,7 @@ from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
+from krater.compute import model_fetch as compute_model_fetch
 from krater.compute import reconcile as compute_reconciler
 from krater.compute import scheduler as compute_scheduler
 from krater.compute import search_quota as compute_search_quota
@@ -40,9 +41,11 @@ from krater.compute.image_scanner import TrivyScanner
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import CONNECTION_OPTIONS, get_sessionmaker
+from krater.hub import get_hub
 from krater.models import ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
+from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY
 from krater.ospool.accounting import get_accounting_client
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
@@ -53,6 +56,7 @@ from krater.services import (
     draft_reminders,
     grants,
     job_history,
+    job_models,
     live_prices,
     network_watch,
     ops_alerts,
@@ -484,6 +488,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
         failed = failed or unused.error
         if unused.objects:
             logger.info("krater compute_storage_cleanup: deleted %d unused image files", unused.objects)
+        job_models.clean_up(session, store, now=now)
         if providers.active(get_settings()) is not None:
             aborted = compute_storage.abort_abandoned_uploads(session, store, now=now)
             if aborted:
@@ -695,6 +700,54 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
         _report_failure("image_import", f"The import task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
+
+
+MODEL_FETCH_LOCK = "model_fetch"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="model_fetch", queue="images", lock=MODEL_FETCH_LOCK, queueing_lock=MODEL_FETCH_LOCK, pass_context=True)
+def model_fetch(context: procrastinate.JobContext, timestamp: int) -> None:
+    """Fetch the next model that a job waits for from Hugging Face (`krater.compute.model_fetch`). On the `images`
+    queue: it can take long, and that queue's worker has a way out to public hosts only."""
+    del timestamp
+    settings = get_settings()
+    if compute_model_fetch.limit_bytes(settings) <= 0:
+        return
+    session = get_sessionmaker()()
+    try:
+        model = compute_model_fetch.run_next(
+            session,
+            get_compute_store(),
+            get_hub(settings.compute_image_egress_proxy),
+            settings,
+            clock=lambda: datetime.now(UTC),
+            should_stop=context.should_abort,
+        )
+        if model is None:
+            return
+        if model.state == MODEL_READY:
+            kick_compute()
+        elif model.state == MODEL_FAILED:
+            _report_failure("model_fetch", f"Model {model.id} couldn't be fetched. Its error is in `stored_models`.")
+        if model.state != MODEL_PENDING or model.next_try_at is None:
+            kick_model_fetch()  # it, or the next one, goes on now
+    except Exception as exc:
+        logger.exception("krater.model_fetch failed")
+        session.rollback()
+        _report_failure("model_fetch", _failure(exc))
+    finally:
+        session.close()
+
+
+def kick_model_fetch() -> None:
+    """Defer `model_fetch` before its next minute. Never fails the caller."""
+    try:
+        model_fetch.defer(timestamp=int(time.time()))
+    except procrastinate.exceptions.AlreadyEnqueued:
+        pass
+    except Exception:
+        logger.warning("krater: could not defer model_fetch; it runs every minute anyway", exc_info=True)
 
 
 DEFINITION_BUILD_LOCK = "definition_builds"

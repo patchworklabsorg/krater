@@ -247,6 +247,18 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         metavar="NAME",
         help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable)",
     )
+    parser.add_argument(
+        "--model",
+        metavar="NAME",
+        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B, or "
+        "a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
+    )
+    parser.add_argument(
+        "--split-model",
+        action="store_true",
+        help="with --model and --machines: give each machine only its own layers, for programs that split the model over "
+        "the machines",
+    )
     parser.add_argument("--count", type=int, help="queue this many copies, each with $KRATER_SWEEP_INDEX (0, 1, ...)")
     parser.add_argument(
         "--sweep",
@@ -924,6 +936,14 @@ def _queue(
                 "before it started.",
                 status=1,
             )
+        if body.get("model") and not job.get("model"):
+            # A Krater from before models ignores the field: the job would find no $KRATER_MODEL_DIR.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --model yet, so it queued the job without its model; it was cancelled before "
+                "it started.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -1063,6 +1083,10 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
+    if getattr(args, "model", None):
+        body["model"] = args.model
+        if getattr(args, "split_model", False):
+            body["split_model"] = True
     if (getattr(args, "machines", None) or 1) != 1:
         body["machines"] = args.machines
     if getattr(args, "command_for", None):
@@ -1237,6 +1261,11 @@ def _run_here(
                 "all of the project's inputs: an input data/x.csv is read from "
                 f"{os.path.join(args.input_dir, 'data', 'x.csv')}."
             )
+    if "model" in body:
+        say(
+            f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
+            "fall back to a folder or a name of yours."
+        )
     names = _project_env_names(http, args.project, say) if args.project else []
     passed = [name for name in names if name in os.environ]
     unset = len(names) - len(passed)
@@ -2544,6 +2573,7 @@ FIELD_OPTIONS = {
     "data_in_gb": "--data-in",
     "data_out_gb": "--data-out",
     "inputs": "--input",
+    "model": "--model",
 }
 
 

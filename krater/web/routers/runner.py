@@ -19,7 +19,7 @@ from krater.compute import clusters, metrics, runner_api
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
-from krater.services import compute_settings
+from krater.services import compute_settings, job_models
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
 
@@ -199,6 +199,17 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
         return _deny(exc)
     db_session.commit()
     return {"state": job.state.value}
+
+
+@router.post("/model")
+def model_files(request: Request, db_session: Annotated[Session, Depends(get_session)]):
+    """Where the files of the job's model are, for an hour (`krater.services.job_models`)."""
+    return _files(
+        request,
+        db_session,
+        lambda instance: job_models.for_runner(get_compute_store(), instance),
+        storage_only=True,
+    )
 
 
 @router.post("/files/{area}/list")
