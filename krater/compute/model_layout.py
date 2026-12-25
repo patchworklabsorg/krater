@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,9 +44,20 @@ def usable_name(name: str) -> bool:
     return len(name) <= 300 and all(_NAME.fullmatch(p) and p not in (".", "..") and p == p.strip() for p in parts)
 
 
+def named_files(names: Collection[str], only: str) -> list[str]:
+    """The files of a repository that `only` names: one, or several with commas between, in an order of their own so
+    that the same ones are the same model. Raises `Unusable`."""
+    if only in names:  # a file's name may have a comma in it
+        return [only]
+    parts = sorted({part.strip() for part in only.split(",")} - {""})
+    if missing := [part for part in parts if part not in names] or ([] if parts else [only]):
+        raise Unusable(f"It has no file {', '.join(missing)}.")
+    return parts
+
+
 def wanted(files: Iterable[tuple[str, int]], only: str | None = None) -> list[str]:
     """Which of a repository's files a job gets: its `.safetensors` files and the small files beside them, or with
-    `only` that one and the small files. Raises `Unusable`."""
+    `only` the ones it names (`named_files`) and the small files. Raises `Unusable`."""
     sizes = {name: size for name, size in files if usable_name(name)}
     small = {
         name
@@ -56,9 +67,7 @@ def wanted(files: Iterable[tuple[str, int]], only: str | None = None) -> list[st
         and not name.startswith("original/")
     }
     if only is not None:
-        if only not in sizes:
-            raise Unusable(f"It has no file {only}.")
-        return sorted(small - {_INDEX} | {only})
+        return sorted(small - {_INDEX} | set(named_files(sizes, only)))
     weights = [name for name in sizes if name.endswith(".safetensors")]
     if "model_index.json" in sizes:  # a pipeline of several models, each in its folder
         weights = [name for name in weights if ".fp16." not in name and ".non_ema." not in name and "/" in name]

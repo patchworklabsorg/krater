@@ -651,6 +651,7 @@ Partner machines also keep the model for your project's next job there, which th
 | `Qwen/Qwen3-8B` | A public model on Hugging Face, or its web address, copied from your browser |
 | `Qwen/Qwen3-8B@<version>` | One version: a branch, a tag or a commit. Without it, the newest one when you queue the job |
 | `owner/name-GGUF:name-Q4_K_M.gguf` | One file of it, with the small files beside it. For models in other formats than `.safetensors` |
+| `owner/name-GGUF:name-Q4_K_M.gguf,mmproj-F16.gguf` | Several files of it, with commas between: such as the part of a model that sees, or all parts of a model in several files |
 | `my-model/` | Your own: a folder of the project's [inputs](#inputs) |
 
 **A model that asks you to accept a licence** (Llama, Gemma) can't be named, because Krater can't accept it for you.
@@ -1054,7 +1055,7 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--confirm-transfer-cost` | Queue without asking, even if transfer could cost a large share of the budget |
 | `--estimate` | Say what the job may cost and queue nothing |
 | `--input NAME` | Copy a project [input](#inputs) (a folder ends in /) into `$KRATER_INPUT_DIR` first; repeatable |
-| `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, or a folder of the inputs ending in / |
+| `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, some of its files (`owner/name:a.gguf,b.gguf`), or a folder of the inputs ending in / |
 | `--split-model` | With `--model` and `--machines`: each machine gets only [its own layers](#several-machines) |
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
 | `--sweep NAME=V1,V2`, `--count N` | Queue one job per value (and N of each), with `$NAME` and `$KRATER_SWEEP_INDEX` set ([how](#a-hyperparameter-sweep)) |

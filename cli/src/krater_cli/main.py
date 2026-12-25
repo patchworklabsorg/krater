@@ -257,8 +257,8 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model",
         metavar="NAME",
-        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B, or "
-        "a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
+        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B "
+        "(some of its files: owner/name:a.gguf,b.gguf), or a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
     )
     parser.add_argument(
         "--split-model",

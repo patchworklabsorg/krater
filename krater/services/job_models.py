@@ -210,6 +210,8 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
             f"{repo} has {total / GB:.0f} GB, and Krater stores models of up to {limit / GB:.0f} GB. Take a smaller or "
             "a quantized one, or have the job download it itself."
         )
+    if only:
+        only = ",".join(model_layout.named_files(names, only))
     source = f"hf:{found.repo}@{found.revision}" + (f":{only}" if only else "")
     values = dict(
         id=uuid.uuid4(),
