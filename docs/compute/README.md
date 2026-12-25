@@ -25,6 +25,9 @@ optional pinning to it, and the admin images page. With image imports on, the po
 machines pulling Patchwork's private copy of their image. See [images.md](images.md). A team can bring an Apptainer
 definition file instead: [definition-files.md](definition-files.md). Or upload a finished SIF: [sif-uploads.md](sif-uploads.md).
 
+**Models** (`krater/hub.py`, `krater/compute/model_*.py`, `runner/weights.go`). A job can name a Hugging Face model, which
+Krater fetches once, keeps on the machines, and shares out between a job's machines. See [models.md](models.md).
+
 **Settings** (`/admin/compute`). Every policy number is a global default with per-project overrides, changed with a
 reason and an audit event: reliability floor, bid margin, pause grace, move after, box idle, destroy after, data
 transfer price cap, data transfer warning, reconcile alert, runner start deadline, heartbeat timeout, storage quota,

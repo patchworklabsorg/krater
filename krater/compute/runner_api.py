@@ -42,9 +42,10 @@ from krater.models import (
     StorageReservation,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
-from krater.services import audit, box_access, compute_settings, project_secrets, smoke, workspaces
+from krater.services import audit, box_access, compute_settings, job_models, project_secrets, smoke, workspaces
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
+from krater.storage.types import ListedObject
 
 #: The runner's timings, sent with `start` so they can change without a new runner build.
 HEARTBEAT_SECONDS = 60
@@ -129,6 +130,8 @@ class StartInfo:
     lifecycle: dict[str, str] = field(default_factory=lambda: {"on_exit": "wait"})
     # Whether the job asked for any of its project's inputs: the runner copies them in before the command.
     inputs: bool = False
+    # The model that the job named (`krater.services.job_models.start`): the runner gets its files from `/model`.
+    model: dict[str, Any] | None = None
     # Legacy wire names, still sent for runners already on Vast machines, which know only Vast's integer id for the
     # machine and its API's address (`runner/api.go` ignores them when `self_stop` is present). `None` for any other
     # provider's machine, and then left off the wire (`wire`).
@@ -150,6 +153,8 @@ class StartInfo:
             del body["vast_instance_id"], body["vast_api_url"]
         if self.cluster is None:
             del body["cluster"]
+        if self.model is None:
+            del body["model"]
         return body
 
 
@@ -270,6 +275,7 @@ def start(
         vast_api_url=settings.vast_api_url if instance.provider == "vast" else None,
         secrets=secrets_env,
         inputs=bool(job.input_names),
+        model=job_models.start(job, now=now),
         smoke_seconds=(job.smoke_minutes or 0) * 60,
         checkpoint_sync_seconds=checkpoint_sync_seconds(job),
         cluster={"number": job.cluster_number, "machines": job.cluster.machines, "fetches": True}
@@ -297,6 +303,9 @@ _HEARTBEAT_FIELDS = {
     # Bytes the container received and sent since its job's first start on this machine (runner/netcount.go).
     "net_in_bytes": int,
     "net_out_bytes": int,
+    # How far the job's model and large inputs are, while they come (runner/weights.go).
+    "files_bytes": int,
+    "files_total": int,
 }
 
 #: The link speed assumed when the host's offer gave none, Mbps.
@@ -561,9 +570,15 @@ def list_files(store: ObjectStore, instance: ComputeInstance, area: str) -> list
             "name": item.key[len(prefix) :],
             "size": item.size_bytes,
             "url": store.presign_download(item.key, expires=URL_EXPIRES_SECONDS),
+            **({"version": _version(item)} if area == INPUTS else {}),
         }
         for item in items
     ]
+
+
+def _version(item: ListedObject) -> str:
+    """Names what is stored under a key now. A machine keeps large inputs under it for the project's next job."""
+    return hashlib.sha256(f"{item.key}\n{item.size_bytes}\n{item.last_modified}".encode()).hexdigest()
 
 
 def project_usage_bytes(store: ObjectStore, instance: ComputeInstance) -> dict[str, int]:

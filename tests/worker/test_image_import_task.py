@@ -248,7 +248,7 @@ def test_the_import_worker_clears_its_folder_at_start_and_exits_with_an_error_if
     with patch("krater.worker.imports.ImportWorker") as worker, patch.object(worker_app.app, "open_async"):
         worker.return_value.run, worker.return_value.broke = AsyncMock(), broke
         assert import_worker.main() == int(broke)
-    assert worker.call_args.kwargs == {"queues": ["images"], "concurrency": 2, "shutdown_graceful_timeout": 0}
+    assert worker.call_args.kwargs == {"queues": ["images"], "concurrency": 3, "shutdown_graceful_timeout": 0}
     assert not (tmp_path / "krater-sif-old").exists()
 
 

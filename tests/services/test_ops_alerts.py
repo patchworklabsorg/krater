@@ -290,6 +290,15 @@ def test_an_image_import_waiting_behind_a_long_build_is_normal(db_session: Sessi
     assert _watch(db_session, slack, NOW) == ["jobs_waiting"]
 
 
+def test_a_model_waiting_behind_a_large_one_is_normal(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    _job(db_session, "model_fetch", "todo", NOW - timedelta(hours=1))
+    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(hours=2))
+    _started(db_session, running, NOW - timedelta(hours=2))
+    assert _watch(db_session, FakeSlackClient(), NOW) == []
+    assert _watch(db_session, FakeSlackClient(), NOW + timedelta(hours=2)) == ["jobs_waiting"]  # it hangs
+
+
 def test_one_job_cut_off_by_its_worker_opens_an_alert(db_session: Session) -> None:
     _fresh_prices(db_session)
     slack = FakeSlackClient()

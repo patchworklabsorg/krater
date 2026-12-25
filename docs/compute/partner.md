@@ -472,6 +472,10 @@ after `shared_gb` was set to 0.
 **It is a cache.** Krater may empty it at any time when no job of the project uses it, and a file that is only there is
 then lost. A job keeps its results in `$KRATER_OUTPUT_DIR` and its progress in `$KRATER_CHECKPOINT_DIR`.
 
+**Krater keeps files there too**, in `.krater`: models, and inputs of 64 MB and more ([models.md](models.md)). It fills the
+folder to at most 80% of the limit. When jobs fill it to 90%, the runner removes kept files that no job uses, those unused
+for longest first.
+
 The folders are in `/var/lib/krater-agent/shared`. A folder that several machines share over a network isn't supported,
 because a job could read there which server it is from. All of the agent's files are in `/var/lib/krater-agent`: to use
 another disk, mount it there.

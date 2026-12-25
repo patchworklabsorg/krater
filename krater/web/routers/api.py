@@ -67,7 +67,7 @@ from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
-from krater.worker.app import kick_compute, slack_post_project_update
+from krater.worker.app import kick_compute, kick_model_fetch, slack_post_project_update
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +176,8 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "state": "running" if saving else whole.state.value,
         "state_reason": "Its machines store their results." if saving else whole.state_reason,
         "image": job.image,
+        "model": job.model_name,
+        "split_model": job.model_split,
         "gpu_names": list(job.gpu_names),
         "num_gpus": job.num_gpus,
         "cpu_cores": job.cpu_cores,
@@ -226,7 +228,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         data["max_wait_minutes"] = job.max_wait_minutes
         data["on_max_wait"] = job.on_max_wait.value
         data["inputs"] = list(job.input_names or [])
-        data["inputs_bytes"] = job.inputs_bytes
+        data["inputs_bytes"] = job.inputs_bytes - (job.model_share_bytes or 0)
         # What it was queued with, as a submit body: `krater rerun` posts it again (with a new name, if given).
         data["spec"] = submit_body(job)
         if provider_settings.machine_rate(session, job.provider) is not None:
@@ -307,6 +309,10 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "inputs": list(job.input_names or []),
         "provider": job.provider,
     }
+    if job.model_name:
+        body["model"] = job.model_name
+        if job.model_split:
+            body["split_model"] = True
     if job.definition_build is not None:
         body.update(image=None, definition=str(job.definition_build.definition_id))
     if job.sif_upload_id is not None:
@@ -403,8 +409,17 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
         provider=_provider(body),
+        model=_model(body),
+        split_model=body.get("split_model") is True,
         **_workspace_spec(body, session, project),
     )
+
+
+def _model(body: dict) -> str | None:
+    model = body.get("model")
+    if model is not None and not isinstance(model, str):
+        raise ValidationFailed({"model": "Give the model's name as a string, such as Qwen/Qwen3-8B."})
+    return model or None
 
 
 def _machine_commands(body: dict) -> dict[int, str]:
@@ -631,7 +646,7 @@ def submit(
             now=datetime.now(UTC),
             weave_client=weave_client,
             confirm_transfer_cost=body.get("confirm_transfer_cost") is True,
-            store=get_compute_store() if spec.inputs else None,
+            store=get_compute_store() if spec.inputs or spec.model else None,
             registry=registry,
         )
     except ConfirmationRequired as exc:
@@ -653,6 +668,8 @@ def submit(
     db_session.commit()
     if job.provider == "partner":
         kick_compute()
+    if job.model is not None and not job.model.ready:
+        kick_model_fetch()
     shown = {**_job_json(job), "estimate": _estimate_json(db_session, project, job)}
     # What the image's checks warn of (`krater.services.image_checks`); the job's history keeps them too.
     shown["warnings"] = list(getattr(job, "image_warnings", []))
@@ -676,7 +693,8 @@ def estimate(
         return _error(400, "Send a JSON object.")
     try:
         spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
-        spec = compute_jobs.prepare(db_session, weave_client, project, spec)
+        store = get_compute_store() if spec.inputs or spec.model else None
+        spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)
         report = compute_jobs.validate_spec(
             spec,
             cap_cents=hourly_cap_cents(project, get_settings()),
@@ -685,7 +703,7 @@ def estimate(
             project=project,
         )
         spec = replace(spec, min_cuda_major=report.min_cuda_major)
-        inputs_bytes = compute_jobs.inputs_size(get_compute_store() if spec.inputs else None, project, spec)
+        inputs_bytes = compute_jobs.inputs_size(store, project, spec)
     except ValidationFailed as exc:
         return _error(422, "Check the job's fields.", fields=exc.errors)
     except StorageError:

@@ -82,6 +82,7 @@ from krater.models import (
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
 from krater.models.image_import import IMPORT_FAILED, ImageImport
+from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_REMOVED, StoredModel
 from krater.providers import (
     ComputeProvider,
     Phase,
@@ -106,6 +107,7 @@ from krater.services import (
     funding_holds,
     image_checks,
     job_costs,
+    job_models,
     network_watch,
     provider_settings,
     queue_priority,
@@ -1717,7 +1719,8 @@ class Scheduler:
     def _by_preference(self, job: ComputeJob, found: list[Offer]) -> list[list[Offer]]:
         """`found` in the order to try it. A machine that took too long to download an image, `job`'s at any time or
         any job's in the last BAD_HOST_WINDOW, comes last: it could take each new job for hours. The other machines of
-        its site come before it, since they may share its link, and other sites first."""
+        its site come before it, since they may share its link, and other sites first. Before all, where every machine
+        costs the same, one that still has the job's model or large inputs."""
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
             ComputeInstance.destroy_reason == FETCH_TOO_SLOW,
@@ -1728,10 +1731,14 @@ class Scheduler:
             ),
         )
         slow = set(self.session.scalars(stmt))
+        one_price = self.provider.machine_hour_microusd is not None
+        kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow if one_price else set()
+        warm = [[offer for offer in found if offer.machine_id in kept]] if kept else []
         if not slow:
-            return [found]
+            return [*warm, found]
         sites = {_site(machine) for machine in slow}
         return [
+            *warm,
             [offer for offer in found if _site(offer.machine_id) not in sites],
             [offer for offer in found if offer.machine_id not in slow],
             found,
@@ -2608,6 +2615,17 @@ class Scheduler:
         else:
             job.state_reason = "Waiting: Krater is building its image for this provider."
 
+    def _wait_for_model(self, job: ComputeJob, model: StoredModel) -> None:
+        """Before any search: the job's model isn't stored yet (`krater.compute.model_fetch`), or can't be."""
+        if model.state == MODEL_FAILED:
+            reason = job_models.failed(model)
+            _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+            _event(self.session, job, "model_failed", reason, now=self.now, model_id=str(model.id))
+            return
+        if model.state == MODEL_REMOVED:  # it made room between two jobs
+            model.state = MODEL_PENDING
+        job.state_reason = job_models.waiting(model)
+
     def _plan(self, job: ComputeJob) -> tuple[RentalType, int] | None:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
@@ -2653,6 +2671,9 @@ class Scheduler:
             return False  # it stays queued and starts once Weave clears the team
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
+            return False
+        if job.model is not None and not job.model.ready:
+            self._wait_for_model(job, job.model)
             return False
         if self._own_sif_refused(job):
             return False

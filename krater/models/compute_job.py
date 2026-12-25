@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from krater.models.image_import import ImageImport
     from krater.models.project import Project
     from krater.models.sif_upload import SifUpload
+    from krater.models.stored_model import StoredModel
 
 
 class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -96,6 +97,15 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # command: names, and folders ending in "/". Their total size when queued, counted as data in.
     input_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     inputs_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
+    # The model whose weights the runner puts on the machine before the command (`krater.services.job_models`), as the
+    # team named it. `model_split`: each machine of a cluster gets only its own layers.
+    model_name: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("stored_models.id"), nullable=True, index=True
+    )
+    # The most that one machine gets of it. `inputs_bytes` has it too: it is data into the machine.
+    model_share_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    model_split: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     # A smoke test (`krater.services.smoke`): the runner stops the command after this many minutes and the job
     # succeeds. Null for an ordinary job.
     smoke_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
@@ -186,6 +196,7 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     image_copy: Mapped[ImageCopy | None] = relationship()
     definition_build: Mapped[DefinitionBuild | None] = relationship()
     sif_upload: Mapped[SifUpload | None] = relationship()
+    model: Mapped[StoredModel | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property

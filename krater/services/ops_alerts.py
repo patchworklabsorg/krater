@@ -79,6 +79,8 @@ JOBS_WAITING_AGE = timedelta(minutes=15)
 #: The longest one `image_import` run can take: a copy and a build of up to 3 hours each
 #: (`krater.compute.image_import`), and their uploads. A longer one has hung, and holds up every project's images.
 IMAGE_IMPORT_LONGEST = timedelta(hours=7)
+#: The same for `model_fetch`: it ends between two files, and one file of a large model takes a while.
+MODEL_FETCH_LONGEST = timedelta(hours=3)
 #: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
 #: scans.
 IMAGE_SCANS_LONGEST = timedelta(hours=6)
@@ -151,6 +153,8 @@ FAILURE_RULES = {
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
     # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).
     "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
+    # One is enough: it was tried for over an hour, and its jobs fail (`krater.compute.model_fetch`).
+    "model_fetch": FailureRule("Fetching a model that jobs wait for failed", 1, timedelta(hours=24)),
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
@@ -309,10 +313,13 @@ def _jobs_waiting(session: Session, settings: Settings, now: datetime) -> str | 
             "AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
             "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
             "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "
+            "AND NOT (j.task_name = 'model_fetch' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
+            "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
+            "WHERE running.task_name = 'model_fetch' AND running.status = 'doing' AND begun.at >= :model_hung)) "
             "GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
-        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest},
+        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest, "model_hung": now - MODEL_FETCH_LONGEST},
     ).all()
     if not rows:
         return None

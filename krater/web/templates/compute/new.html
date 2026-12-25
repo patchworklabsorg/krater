@@ -178,6 +178,15 @@
         <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
         {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
       </div>
+      <div class="field" data-kind="job">
+        <label for="job-model">Model (optional)</label>
+        <input type="text" id="job-model" name="model" value="{{ posted.model or '' }}" placeholder="Qwen/Qwen3-8B" autocomplete="off" spellcheck="false">
+        <p class="field-hint">A public model on Hugging Face, or a folder of the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a> (ending in /). Krater downloads it before your command starts: load it from <code>$KRATER_MODEL_DIR</code>. <a href="/help/compute-jobs#models">How models work</a>.</p>
+        {% if errors.model %}<p class="field-error">{{ errors.model }}</p>{% endif %}
+        {% if clusters or posted.split_model %}
+        <label class="choice" data-needs="cluster"><input type="checkbox" name="split_model"{% if posted.split_model %} checked{% endif %}> <span>With several machines: give each only its own layers. For programs that split the model over the machines, not for ones that need all of it on each.</span></label>
+        {% endif %}
+      </div>
       {% if clusters or posted.commands or (posted.machines or "1") != "1" %}
       <div class="field" data-kind="job" data-needs="cluster">
         <label for="job-machines">Machines</label>

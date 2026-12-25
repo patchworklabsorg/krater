@@ -52,6 +52,8 @@ type StartInfo struct {
 	Lifecycle *Lifecycle `json:"lifecycle"`
 	// One of the machines of a cluster job (cluster.go); nil: the job has one machine.
 	Cluster *ClusterInfo `json:"cluster"`
+	// The model whose files the job gets first (weights.go); nil: it names none.
+	Model *ModelInfo `json:"model"`
 }
 
 // Lifecycle is what the runner does once the job is done.
@@ -82,6 +84,8 @@ type RemoteFile struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	URL  string `json:"url"`
+	// Of an input: what is stored under the name now. Blank from an older Krater.
+	Version string `json:"version"`
 }
 
 // Upload is Krater's answer to /files/{area}/upload: one URL, or a multipart upload with a URL per part.

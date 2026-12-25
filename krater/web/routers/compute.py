@@ -79,7 +79,7 @@ from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.routers import sifs
 from krater.web.templates import templates
-from krater.worker.app import kick_compute
+from krater.worker.app import kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
 OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
@@ -596,6 +596,8 @@ def _posted_from(job: ComputeJob) -> dict:
         "max_runtime_minutes": str(job.max_runtime_minutes),
         "inputs": "\n".join(job.input_names or []),
         "provider": job.provider,
+        "model": job.model_name or "",
+        "split_model": "on" if job.model_split else "",
     }
     if job.definition_build is not None:
         posted.update(image=compute_jobs.DEFAULT_IMAGE, definition=str(job.definition_build.definition_id))
@@ -703,6 +705,8 @@ def submit_job(
             data_in_gb=_int(data_in, "data_in_gb", "data into the machine") if data_in else None,
             data_out_gb=_int(data_out, "data_out_gb", "data out of the machine") if data_out else None,
             inputs=tuple(compute_inputs.check_names(inputs)),
+            model=posted.get("model", "").strip() or None if kind is ComputeJobKind.JOB else None,
+            split_model=posted.get("split_model") == "on",
             smoke_minutes=smoke.DEFAULT_SMOKE_MINUTES if posted.get("smoke") == "on" else None,
             # Blank (or a box, whose form hides the field) keeps the default.
             checkpoint_upload_minutes=_int(upload_every, "checkpoint_upload_minutes", "checkpoint upload interval")
@@ -714,10 +718,10 @@ def submit_job(
             sif_id=_sif_id(posted),
             **_workspace_fields(posted, kind),
         )
-        store = get_compute_store() if spec.inputs else None
+        store = get_compute_store() if spec.inputs or spec.model else None
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
-            spec = compute_jobs.prepare(db_session, weave_client, project, spec)
+            spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)
             report = compute_jobs.validate_spec(
                 spec,
                 cap_cents=hourly_cap_cents(project, get_settings()),
@@ -787,6 +791,8 @@ def submit_job(
     db_session.commit()
     if job.provider == "partner":
         kick_compute()
+    if job.model is not None and not job.model.ready:
+        kick_model_fetch()
     fixed = provider_settings.machine_rate(db_session, job.provider) is not None
     waits_for = (
         f"{job.machines} machines are free"

@@ -191,6 +191,8 @@ def test_one_cluster_of_a_project_runs_at_a_time(db_session, member, project, fl
     site = fleet(4)
     first = _cluster(db_session, member, project, 2)
     second = _cluster(db_session, member, project, 2)
+    for job in second.members:  # not in the same moment
+        job.queued_at += timedelta(seconds=1)
     site.run(3)
     assert first.state is RUNNING and second.state is QUEUED and "one cluster at a time" in second.state_reason
 

@@ -20,9 +20,11 @@ type diskWatch struct {
 	limits Limits
 	folder string // the job's folder: data and work are its own
 	shared string // the project's shared folder on this machine's disk, or blank
-	box    cgroup
-	stop   func(StopRequest)
-	kill   func()
+	// relieve removes what is only kept there for later jobs, down to so many bytes. Optional.
+	relieve func(aim int64)
+	box     cgroup
+	stop    func(StopRequest)
+	kill    func()
 
 	// What the last count of the job's own files found, for its metrics (use).
 	used    atomic.Int64
@@ -127,6 +129,10 @@ func (w *diskWatch) checkShared() error {
 		return nil
 	}
 	used, err := diskUse(w.shared)
+	if err == nil && w.relieve != nil && used > w.limits.SharedBytes/10*9 {
+		w.relieve(w.limits.SharedBytes / 10 * 8)
+		used, err = diskUse(w.shared)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", errShared, err)
 	}

@@ -42,8 +42,9 @@ class ImportWorker(Worker):
 async def run() -> bool:
     """Until it is told to stop, or breaks. Whether it broke."""
     async with app.open_async():
-        # Two at a time: builds take turns (the task's lock), and other work on the queue doesn't wait for one.
-        worker = ImportWorker(app, queues=["images"], concurrency=2, shutdown_graceful_timeout=0)
+        # Three at a time: builds take turns (the task's lock), as models do, and other work on the queue doesn't wait
+        # for them.
+        worker = ImportWorker(app, queues=["images"], concurrency=3, shutdown_graceful_timeout=0)
         await worker.run()
         return worker.broke
 
