@@ -87,6 +87,10 @@ really handles, not what is on the wire. If the slots' limits for bandwidth, pac
 more than the total, several slots that flood together can slow the others. To exclude that, set each limit to the total
 divided by the number of slots.
 
+**A second server.** The relay can run on more than one ([partner.md](partner.md#the-machine-agent), "More than one server
+for the relay"). Give each the same private key, `peers`, `blocked` networks and limits. A place's limits and its
+monthly traffic count on each server apart.
+
 ## What the rules refuse
 
 - private, link-local, cloud metadata, tailnet (100.64.0.0/10) and reserved addresses
