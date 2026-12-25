@@ -501,6 +501,7 @@
       <div class="action-row">
         {% if can_rerun %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
+          <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/job.toml">Save as a job file</a>
         {% endif %}
         {% if can_go_on %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">Go on from its checkpoints</a>

@@ -50,6 +50,7 @@ from krater.services import (
     compute_settings,
     definition_files,
     job_costs,
+    job_files,
     live_prices,
     partner_usage,
     people,
@@ -66,6 +67,9 @@ from krater.services import (
     workspaces,
 )
 from krater.services import projects as project_service
+from krater.services import (
+    starter as starter_job,
+)
 from krater.services.actor import Actor
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -351,6 +355,7 @@ def _form_page(
     starter: bool = False,
     image_warnings: list[str] | None = None,
     estimate_jobs: int = 1,
+    job_file: dict | None = None,
 ):
     settings = get_settings()
     policy = compute_settings.effective_policy(db_session, project)
@@ -396,6 +401,7 @@ def _form_page(
             "live_table": live_table,
             "source": source,
             "starter": starter,
+            "job_file": job_file,
             # It runs a public image at a price of a few cents, which only a marketplace of cheap machines has.
             "starter_fits": any({"image", "bids"} <= set(shape["has"]) for shape in shapes.values()),
             "image_warnings": image_warnings or [],
@@ -557,15 +563,87 @@ def new_job(
             posted = {"kind": "box", "workspace": str(workspace), "order": "limit", "interruptible": "on"}
         return _form_page(request, db_session, project, weave_client, posted=posted, live_table=live_table)
     # "Run again": the same job's fields, to queue as they are or change first. Only a job of this project.
-    posted = _posted_from(source)
-    if (whole := sweeps.kept(db_session, source)) is not None:
-        # The smoke test of a sweep: again, or without the tick all of it.
-        own = [{"machine": number, "command": text} for number, text in whole["machine_commands"].items()]
-        posted.update({key: str(whole[key]) for key in ("name", "command", "copies", "sweep")}, commands=own)
-    posted = code_folders.as_posted(posted)
+    posted = code_folders.as_posted(_queued_as(db_session, source))
     if checkpoints:  # "Go on from its checkpoints"
         posted["checkpoints_from"] = str(source.id)
     return _form_page(request, db_session, project, weave_client, posted=posted, source=source, live_table=live_table)
+
+
+def _queued_as(session: Session, job: ComputeJob) -> dict:
+    """The form's fields that queued `job`: with the whole sweep, if it is a sweep's smoke test."""
+    posted = _posted_from(job)
+    if (whole := sweeps.kept(session, job)) is not None:
+        own = [{"machine": number, "command": text} for number, text in whole["machine_commands"].items()]
+        posted.update({key: str(whole[key]) for key in ("name", "command", "copies", "sweep")}, commands=own)
+    return posted
+
+
+@router.post("/projects/{project_id}/compute/new", dependencies=[Depends(verify_csrf_token)])
+def new_job_from_file(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(session_actor)],
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    job_file: Annotated[str, Form()] = "",
+):
+    """The form, filled in from a job file (`krater submit -f`). Queues nothing."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    if not _is_team(actor, project):
+        raise NotAllowed("Only the project's team can run jobs on its budget.")
+    shown = {"text": job_file, "error": None, "notes": []}
+    posted = None
+    try:
+        loaded = job_files.load(db_session, project, job_file)
+    except ValidationFailed as exc:
+        shown["error"] = " ".join(exc.errors.values())
+    else:
+        posted, shown["notes"] = code_folders.as_posted(loaded.posted), loaded.notes
+    return _form_page(
+        request,
+        db_session,
+        project,
+        weave_client,
+        posted=posted,
+        job_file=shown,
+        live_table=live_quote.start_table(db_session),
+        status_code=422 if shown["error"] else 200,
+    )
+
+
+@router.get("/projects/{project_id}/compute/starter.zip")
+def starter_zip(
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(session_actor)],
+):
+    """The starter job as a folder, as `krater init` writes it, for this project."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    return Response(
+        starter_job.as_zip(project),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{starter_job.NAME}.zip"'},
+    )
+
+
+@router.get("/projects/{project_id}/compute/{job_id}/job.toml")
+def job_as_file(
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(session_actor)],
+):
+    """The job as a job file, which `krater submit -f` or the form queues again."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    return Response(
+        job_files.dump(db_session, project, _queued_as(db_session, job)),
+        media_type="application/toml",
+        headers={"Content-Disposition": 'attachment; filename="job.toml"'},
+    )
 
 
 def _verification(session: Session, weave_client: WeaveClient, project: Project) -> dict:

@@ -1,0 +1,26 @@
+{# Fills in the form below from a job file (krater/services/job_files.py). A form of its own, before the job's. #}
+{% if job_file and job_file.notes %}
+  <div class="notice" role="status">
+    <p>Filled in from the job file. Check it, then queue it.</p>
+    <ul>{% for note in job_file.notes %}<li>{{ note }}</li>{% endfor %}</ul>
+  </div>
+{% elif job_file and not job_file.error %}
+  <div class="notice" role="status"><p>Filled in from the job file. Check it, then queue it.</p></div>
+{% endif %}
+<details class="estimator__more" id="job-file"{% if job_file and job_file.error %} open{% endif %}>
+  <summary>Start from a job file (job.toml)</summary>
+  <form method="post" action="/projects/{{ project.id }}/compute/new" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="job-file-text">Job file</label>
+      <textarea id="job-file-text" name="job_file" rows="6" class="mono" spellcheck="false" autocapitalize="off" placeholder="name = &quot;train&quot;">{{ job_file.text if job_file else '' }}</textarea>
+      <div class="file-upload" hidden>
+        <label for="job-file-load">Or load it from a file</label>
+        <input type="file" id="job-file-load" data-text-file="job-file-text" accept=".toml">
+      </div>
+      <p class="field-hint">It fills in the form below and queues nothing. A job's page has <strong>Save as a job file</strong>. <a href="/projects/{{ project.id }}/compute/starter.zip">Download the starter job</a> for a folder with a training script, its job file and a Dockerfile.</p>
+      {% if job_file and job_file.error %}<p class="field-error" role="alert">{{ job_file.error }}</p>{% endif %}
+    </div>
+    <div class="action-row"><button type="submit" class="button">Fill in the form</button></div>
+  </form>
+</details>

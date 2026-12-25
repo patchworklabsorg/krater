@@ -31,6 +31,8 @@
     job</a>: everything filled in, a few cents.</p>
 {% endif %}
 
+{% include "compute/_job_file.html" %}
+
 {% if source %}
   <div class="notice" role="status">
     <p>Filled in from <a href="/projects/{{ project.id }}/compute/{{ source.id }}">{{ source.name }}</a>. Change anything you like, then queue it.</p>
@@ -518,6 +520,7 @@
 {% block scripts %}
 <script src="/static/js/compute-form.js"></script>
 {% if sifs_on %}<script src="/static/js/sif-upload.js" defer></script>{% endif %}
+<script src="/static/js/text-file.js" defer></script>
 <script src="/static/js/private-keys.js" defer></script>
 <script src="/static/js/input-upload.js" defer></script>
 <script src="/static/js/code-folder.js" defer></script>
