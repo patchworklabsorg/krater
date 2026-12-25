@@ -400,7 +400,8 @@ tries one each minute, with a GPU that is free and that GPU's place at the relay
 internet from the jobs, or so that jobs share more than one line. All are the same relay: the same private key, places
 (`peers`) and blocked networks. An agent from 1.3.0 can use them, and only when both of these are done:
 
-- the machine's configuration names the others in `relay.more_endpoints`;
+- the machine's configuration names the others in `relay.more_endpoints`. Update the agent first: an older one doesn't
+  know that field, and doesn't start with it;
 - an admin enters a share for each server under "Share of jobs per relay server" on `/admin/compute`, in the order of
   the configuration. `70, 30` sends 70% of the new jobs over the first server. With `0, 100` all jobs use the second and
   the first is the backup. Blank, the default: every job uses the first server and no other.
