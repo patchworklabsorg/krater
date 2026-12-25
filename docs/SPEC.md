@@ -617,6 +617,10 @@ served publicly.
   instead. Machines that finish are kept free for the
   cluster next in line. Krater may stop smaller jobs to replace a lost machine, and only if an admin allows it to start a
   cluster; never a job with a higher priority. Machines' addresses go only to the same cluster's runners.
+- **Models** (added Dec 25, 2026; [compute/models.md](compute/models.md)). A job can name a public model on Hugging Face,
+  or a folder of its project's inputs, and finds it on the machine before its command starts. Krater checks each download,
+  and refuses a model that asks for a licence, because it can't accept one for a member. Partner machines keep models
+  for the next job. On a cluster job, each machine can get only its own layers.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how
