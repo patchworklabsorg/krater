@@ -99,7 +99,7 @@ jobs:
     # The Go runner Krater starts on rented machines (runner/, standard library only). Skipped only when `changes` says
     # for sure that a pull request doesn't touch it; the merge queue runs it in any case.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.runner != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,7 +140,7 @@ jobs:
     # The way out for partner compute's jobs (relay/, docs/compute/relay.md), with real traffic between namespaces. On
     # pull requests only: a deploy waits for every check of a commit on main. And only on those that change it (`changes`).
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.relay != 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.relay == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -166,7 +166,7 @@ jobs:
     # needs Docker Hub, and a deploy waits for every check of a commit on main. And only on those that change the runner
     # or the relay (`changes`).
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.runner != 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
