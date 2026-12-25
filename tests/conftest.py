@@ -11,12 +11,16 @@ import os
 os.environ["KRATER_ENV"] = "test"
 # Never read OSG's live accounting from a test.
 os.environ["KRATER_OSPOOL_ACCOUNTING_MODE"] = "fake"
-_database_url = os.environ.get("KRATER_TEST_DATABASE_URL", "postgresql+psycopg://root:root@localhost:5432/krater_test")
+from sqlalchemy.engine import make_url  # noqa: E402
+
+_database_url = make_url(
+    os.environ.get("KRATER_TEST_DATABASE_URL", "postgresql+psycopg://root:root@localhost:5432/krater_test")
+)
 # With `pytest -n 4` (pytest-xdist) each worker has a database of its own: krater_test_gw0, krater_test_gw1...
 _worker = os.environ.get("PYTEST_XDIST_WORKER")
 if _worker:
-    _database_url += f"_{_worker}"
-os.environ["KRATER_DATABASE_URL"] = _database_url
+    _database_url = _database_url.set(database=f"{_database_url.database}_{_worker}")
+os.environ["KRATER_DATABASE_URL"] = _database_url.render_as_string(hide_password=False)
 
 from collections.abc import Generator  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -26,7 +30,7 @@ import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, event, select, text  # noqa: E402
-from sqlalchemy.engine import Engine, make_url  # noqa: E402
+from sqlalchemy.engine import URL, Engine  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 from sqlalchemy.pool import NullPool  # noqa: E402
 
@@ -55,10 +59,10 @@ def pytest_make_parametrize_id(config, val, argname: str) -> str | None:
     return f"{argname}-of-{len(val)}" if isinstance(val, str | bytes) and len(val) > 1000 else None
 
 
-def _create_database(url: str) -> None:
+def _create_database(url: URL) -> None:
     """Create this worker's database if it isn't there yet. The server's `postgres` database always is."""
-    server = create_engine(make_url(url).set(database="postgres"), isolation_level="AUTOCOMMIT", poolclass=NullPool)
-    name = make_url(url).database
+    server = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT", poolclass=NullPool)
+    name = url.database
     with server.connect() as connection:
         if not connection.scalar(text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}):
             connection.execute(text(f'CREATE DATABASE "{name}"'))
