@@ -1,0 +1,72 @@
+# Models and large inputs on the machines
+
+A job can name a model (`--model Qwen/Qwen3-8B`). Its files are then on the machine, in `$KRATER_MODEL_DIR`, before the
+command starts. For members: [Models](../guides/compute-jobs.md#models). This page says how it works.
+
+Two things make this worth it. A machine's way to the internet is slow compared to a model, and all jobs of a partner's
+site share it. And many jobs in a row use the same model.
+
+## The path of a model
+
+1. **Someone queues a job.** `krater/services/job_models.py` asks Hugging Face what the model has, and refuses a wrong name,
+   a model behind a licence, or one that is too large, at once. The `stored_models` row is for that commit, so all jobs
+   with the same version share it.
+2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue, which has a way
+   out to public hosts only). Files go straight into the storage, under `models/<id>/files/`, and each is checked against
+   the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One model comes at a time.
+3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
+4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
+   addresses that last an hour, and checks every file's sum.
+
+A folder of the project's inputs is a model too. Its files stay where they are. Krater doesn't know their sums, so the
+first machine that gets one notes the sum, and later uses are checked against that.
+
+No account and no token of Patchwork is used, and Krater never loads a model: it reads only the headers of `.safetensors`
+files, which are JSON.
+
+## What a machine keeps
+
+Where the job has its project's shared folder ([partner.md](partner.md#shared-files)), files of 8 MB and more are kept in
+`.krater/files/<id>` there (`runner/keep_linux.go`), and inputs from 64 MB on. The model's folder has links to them; inputs
+are copied, because jobs may change their inputs.
+
+- The id is made of the content's sum, so the same file is kept once, whatever model it is of.
+- Jobs of the same project can write there, so **a kept file is read and its sum checked on each use**. A damaged one is
+  removed and comes again.
+- **Projects can't see each other's files**, because only the project's own folder is in its sandbox.
+- Two jobs that start at once wait for one download. When it gets no further for a minute, the other gets its own.
+- With no room, the file goes to the job's own folder.
+
+A job starts on a free machine that had the same model or the same large inputs for its project in the last 14 days, if
+there is one (`job_models.machines_that_kept`). A split model's machines get the numbers that they had. Nobody waits for
+such a machine.
+
+On rented machines nothing outlives the job. A job that goes on after a pause finds its files, and they are checked again.
+
+## The machines of one job
+
+They get their files after their links are up (`clusterTeam.meet`). Every file has one machine whose turn it is to get it
+from storage. The others see that it's coming (`GET /kept` on the runners' port) and get it from there. When nobody brings
+a file for 30 seconds, a machine that needs it gets it from storage itself. With a model, all commands start when all
+machines have their files.
+
+### Split by layers
+
+`--split-model` gives each machine only the layers that it runs. A `.safetensors` file is a header and then the tensors, so
+a stretch of it with a header of its own is a `.safetensors` file again. When Krater fetches a model it plans these
+pieces, one for each stretch of a layer (`krater/compute/model_layout.py`), and computes their sums. Stored files stay
+whole: a machine asks for a range of one.
+
+Machine *i* of *N* gets the layers *L(i-1)/N* to *Li/N*, rounded down. Tensors outside the main stack of layers go to the
+first and the last machine, and small files to all. A model isn't split when its layers aren't numbered from 0 without a
+gap, or when it has fewer than the job has machines. Then all machines get all of it, and the job's log says so.
+
+## Settings
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `KRATER_COMPUTE_MODEL_STORE_PERCENT` | 40 | how much of `KRATER_COMPUTE_STORE_CAPACITY_GB` fetched models may take. 0: Krater fetches none. A single model can't be larger |
+| `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND` | 40 | how fast one comes at most |
+
+When there is no room, the models that no job used for longest are deleted, but never one that a waiting or running job
+names.

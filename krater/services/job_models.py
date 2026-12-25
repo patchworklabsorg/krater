@@ -26,7 +26,7 @@ from krater.compute import model_fetch, model_layout, runner_api
 from krater.compute.model_layout import Unusable
 from krater.config import get_settings
 from krater.hub import HubError, HubModel, NeedsLicense, NoSuchModel
-from krater.models import ComputeInstance, ComputeJob, ComputeJobKind, Project, StoredModel
+from krater.models import ComputeCluster, ComputeInstance, ComputeJob, ComputeJobKind, Project, StoredModel
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
 from krater.services.errors import ValidationFailed
@@ -256,6 +256,60 @@ def start(job: ComputeJob, *, now: datetime) -> dict[str, Any] | None:
         else:
             said["note"] = "Krater can't split this model by layers, so each machine gets all of it."
     return said
+
+
+#: As long as a partner's machine keeps a project's files by default (`shared_keep_days`).
+KEPT_ON_MACHINES = timedelta(days=14)
+#: The runner keeps larger inputs only (`largeInput` in runner/weights.go).
+KEPT_INPUT_BYTES = 64 * 1024**2
+
+
+def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> set[str]:
+    """The machines (by the provider's id) that probably still have `job`'s model or large inputs, because a job of its
+    project had them there. Wrong is no harm: the runner looks what is there."""
+    same = []
+    if job.model_id is not None:
+        same.append(ComputeJob.model_id == job.model_id)
+    if job.input_names and job.inputs_bytes - (job.model_share_bytes or 0) >= KEPT_INPUT_BYTES:
+        same.append(ComputeJob.input_names == job.input_names)
+    if not same:
+        return set()
+    found = session.scalars(
+        sa.select(ComputeInstance.provider_machine_id)
+        .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+        .where(
+            ComputeJob.project_id == job.project_id,
+            ComputeInstance.provider == job.provider,
+            ComputeInstance.provider_machine_id.is_not(None),
+            ComputeInstance.runner_started_at >= now - KEPT_ON_MACHINES,
+            sa.or_(*same),
+        )
+        .distinct()
+    )
+    return set(found)
+
+
+def split_before(session: Session, cluster: ComputeCluster, *, now: datetime) -> ComputeCluster | None:
+    """The project's last cluster that split the same model over as many machines: each number's layers may still be
+    on the machine that had that number."""
+    lead = cluster.members[0]
+    if lead.model_id is None or not lead.model_split:
+        return None
+    return session.scalars(
+        sa.select(ComputeCluster)
+        .join(ComputeJob, ComputeJob.cluster_id == ComputeCluster.id)
+        .where(
+            ComputeCluster.id != cluster.id,
+            ComputeCluster.project_id == cluster.project_id,
+            ComputeCluster.machines == cluster.machines,
+            ComputeCluster.created_at >= now - KEPT_ON_MACHINES,
+            ComputeJob.cluster_number == 1,
+            ComputeJob.model_id == lead.model_id,
+            ComputeJob.model_split,
+        )
+        .order_by(ComputeCluster.created_at.desc())
+        .limit(1)
+    ).first()
 
 
 def for_runner(store: ObjectStore, instance: ComputeInstance) -> dict[str, Any]:

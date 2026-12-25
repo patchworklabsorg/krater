@@ -15,7 +15,7 @@ half an hour, for a few cents. This guide is the reference for everything after 
 [What your command sees](#what-your-command-sees)
 
 **Running a job:** [On the web](#submitting-a-job-on-the-web) · [Choosing a price](#choosing-a-price) ·
-[Inputs](#inputs) · [Data transfer](#data-transfer) · [After you queue it](#after-you-queue-it) ·
+[Models](#models) · [Inputs](#inputs) · [Data transfer](#data-transfer) · [After you queue it](#after-you-queue-it) ·
 [Getting your results](#getting-your-results)
 
 **Working interactively:** [Boxes](#boxes-working-interactively) · [Secrets](#secrets)
@@ -198,9 +198,9 @@ Rules for the file:
 - Only `%files from <stage>` can copy files, with one or two plain absolute paths on a line. Get your code in `%post`, for example with `git` at a fixed commit.
 - `%setup`, `%pre`, `%arguments` and `{{ ... }}` aren't allowed, nor lines of more than 1,000 characters.
 - **No secrets.** Reviewers read the text. Use [project secrets](#secrets).
-- **No model in the image.** It makes every start slower. Download it when the job runs, into `$KRATER_SHARED_DIR`
-  (`/krater-shared`) on machines that have shared storage. The next job on that machine can then find it
-  there. **That folder is a cache.** Krater may empty it at any time between your project's jobs, for example when it is
+- **No model in the image.** It makes every start slower. [Name it](#models) when you queue the job. Other large files you
+  can download when the job runs, into `$KRATER_SHARED_DIR` (`/krater-shared`) on machines that have shared storage. The
+  next job on that machine can then find them there. **That folder is a cache.** Krater may empty it at any time between your project's jobs, for example when it is
   full, and a file that is only there is lost. So always check for the file, keep results in `$KRATER_OUTPUT_DIR`, and
   save progress in `$KRATER_CHECKPOINT_DIR`.
 - The image is read-only when the job runs. `%runscript` and `%startscript` aren't run: your command is.
@@ -342,6 +342,7 @@ Krater sets these environment variables for your command:
 | `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, or a restart after a pause. Load your latest checkpoint |
 | `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
+| `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | The job's id and which attempt this is (1, 2, ...), for your own logs |
 | `KRATER_SMOKE` | `1` in a [smoke test](#trying-it-before-paying): the command is stopped after a few minutes, so take a few steps only |
 | `KRATER_LOCAL` | `1` when the job runs on your own computer with [`krater run`](#trying-it-before-paying) |
@@ -474,6 +475,7 @@ runs** is the first question.
 | **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
 | **Or your own SIF** | Only for a project that may [upload SIFs](#uploaded-sifs). The file you choose runs in place of the container image |
 | **Command** | What the job runs, through `sh -c`, such as `cd /app && python train.py --epochs 3`. Up to 2,000 characters: put longer scripts in the image. A box has no command |
+| **Model** | Optional. A public model on Hugging Face, such as `Qwen/Qwen3-8B` (its web address works too), or a folder of your inputs ending in `/`. Krater downloads it before your command starts ([Models](#models)) |
 
 ### Machine
 
@@ -614,6 +616,60 @@ Krater protects your budget four ways:
 
 Download big datasets once per machine, not once per step. Keep checkpoints small.
 
+## Models
+
+Name a model, and its files are on the machine before your command starts:
+
+```bash
+krater submit vision --name ask --image ghcr.io/you/ask:v1 --gpu "RTX 3090" --limit 0.25 \
+  --model Qwen/Qwen3-8B --command "python ask.py"
+```
+
+```python
+# ask.py
+import os
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+folder = os.environ["KRATER_MODEL_DIR"]
+tokenizer = AutoTokenizer.from_pretrained(folder)
+model = AutoModelForCausalLM.from_pretrained(folder, torch_dtype="auto", device_map="auto")
+```
+
+On the form it is the field **Model**, and in a job file `model = "Qwen/Qwen3-8B"`. `$KRATER_MODEL_DIR` has the same
+files, with the same names, as the model has on Hugging Face, so any program that loads a model from a folder can use it.
+
+**Why not download it in the command?** Because it's slower and can fail. Krater fetches a model from Hugging Face once
+and keeps it for everyone. It checks that every file is right, and goes on where it was when a download breaks off.
+Partner machines also keep the model for your project's next job there, which then starts without a download.
+
+| What to write | What you get |
+| --- | --- |
+| `Qwen/Qwen3-8B` | A public model on Hugging Face, or its web address, copied from your browser |
+| `Qwen/Qwen3-8B@<version>` | One version: a branch, a tag or a commit. Without it, the newest one when you queue the job |
+| `owner/name-GGUF:name-Q4_K_M.gguf` | One file of it, with the small files beside it. For models in other formats than `.safetensors` |
+| `my-model/` | Your own: a folder of the project's [inputs](#inputs) |
+
+**A model that asks you to accept a licence** (Llama, Gemma) can't be named, because Krater can't accept it for you.
+Accept it on Hugging Face, download the model, upload the folder, and name that:
+
+```bash
+hf download meta-llama/Llama-3.1-8B-Instruct --local-dir llama
+krater inputs upload vision llama/
+krater submit vision ... --model llama/
+```
+
+The first job with a model waits until Krater has it. The job's page says how far that is. Models are for jobs: in a
+box, download what you need into `/workspace`.
+
+- **Disk.** Krater asks for a larger disk by itself when yours is too small for the model.
+- **It's read-only** on some machines. A program that changes the model writes the new one to `$KRATER_OUTPUT_DIR`.
+- **Size.** Krater refuses a model that is too large to store, and says how large it may be. Models that no job used for
+  the longest time make room for new ones, and come again when a job needs them.
+- **Data transfer.** The model counts as data into the machine, as inputs do. It doesn't count towards your project's
+  storage quota, unless it's in your inputs.
+
+For one model over several machines, see [Several machines](#several-machines).
+
 ## Inputs
 
 Inputs are files the team uploads to the project once, for any job to copy in: a dataset, a tokenizer, starting
@@ -634,7 +690,8 @@ it, say) the job fails to start instead of running without them. A name that doe
 
 Inputs count toward the project's storage quota. Their size counts as data into the machine: in the estimate, when
 choosing a host, and in the budget hold, without adding it to `--data-in`. They come from Krater's storage, so the
-download is as fast as the host's link allows.
+download is as fast as the host's link allows. Partner machines keep files of 64 MB and more for your project's next job
+there. The job gets a copy, so it can change its inputs.
 
 ## After you queue it
 
@@ -964,6 +1021,8 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--confirm-transfer-cost` | Queue without asking, even if transfer could cost a large share of the budget |
 | `--estimate` | Say what the job may cost and queue nothing |
 | `--input NAME` | Copy a project [input](#inputs) (a folder ends in /) into `$KRATER_INPUT_DIR` first; repeatable |
+| `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, or a folder of the inputs ending in / |
+| `--split-model` | With `--model` and `--machines`: each machine gets only [its own layers](#several-machines) |
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
 | `--sweep NAME=V1,V2`, `--count N` | Queue one job per value (and N of each), with `$NAME` and `$KRATER_SWEEP_INDEX` set ([how](#a-hyperparameter-sweep)) |
 
@@ -1131,11 +1190,38 @@ If the command fails on one machine, the job fails on all. A project runs one su
 **Output.** The job's page has a table of its machines; choose one to see its output, use and files. In a terminal:
 `krater logs train-8 --machine 3` or `--machine all`, `krater download train-8 --machine 3`.
 
-**Large downloads.** The machines reach each other much faster than the internet, which all jobs there share. So let
-each file come from the internet once: one machine downloads it into `$KRATER_SHARED_DIR` and the others copy it from
-`http://machine-1:8000`, for example with `python3 -m http.server 8000` on machine 1. The files are still there for your
-next job on the same machine. For a model that is split over the machines, each needs only its own layers; keep a second
-copy on another machine, so that one that replaces a lost machine gets them quickly.
+**Models and large inputs.** Name them with [`--model`](#models) and [`--input`](#inputs), and don't download them in the
+command. The machines reach each other much faster than the internet, so Krater downloads each file once and the machines
+pass it on to each other. With a model, the command starts when all of them have it. A machine that replaces a lost one
+gets its files from the others.
+
+**One model split over the machines.** When each machine runs only some of the model's layers, add `--split-model` (on the
+form, the tick box under **Model**). Each machine then downloads only its own layers:
+
+```bash
+krater submit vision --name big --image ghcr.io/you/big:v1 --gpu "RTX 3090" --machines 4 --max-runtime 2h \
+  --model Qwen/Qwen3-32B --split-model --command "python serve.py"
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `KRATER_MODEL_LAYERS` | This machine's first and last layer, from 0, such as `16-31` |
+| `KRATER_MODEL_PARTITION` | How many layers each machine has, such as `16,16,16,16` |
+
+The first and the last machine also get what isn't in a layer (the embeddings and the output). All machines get the
+configuration and the tokenizer. The weights are ordinary `.safetensors` files, with an index:
+
+```python
+import glob, os
+from safetensors.torch import load_file
+
+weights = {}
+for file in glob.glob(f"{os.environ['KRATER_MODEL_DIR']}/*.safetensors"):
+    weights |= load_file(file)  # model.layers.16..., model.layers.17...
+```
+
+Leave `--split-model` out when each machine needs the whole model, as in most training. Then every machine gets all files.
+When Krater can't split a model by layers, every machine gets all of it too, and the job's log says so.
 
 **A model that is too large for one machine** can also answer questions this way (inference), not only train. Save the
 answer so far as a checkpoint, as above: after a loss, the job reads it again and goes on with the next word.
@@ -1175,6 +1261,9 @@ GPUs of one machine. Exchange little and seldom, and try a short run first.
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |
 | "... can't be pulled" on the form, or failed: "The image ... couldn't be pulled" | The registry refused it. Check the name and tag character by character (a stray full stop counts), and that it's public: `docker logout ghcr.io && docker pull <image>` should work |
+| Queued, "Krater fetches the model" | Krater downloads the job's [model](#models) for the first time, and says how far it is. The job starts by itself |
+| "Hugging Face has no public model ..." on the form | Check the name: it is `owner/name`, as in the model's web address. A private model has to go in your [inputs](#models) |
+| "No such file or directory" for files in `$KRATER_MODEL_DIR` | With `--split-model` a machine has only its own layers. Leave it out if your program needs the whole model |
 | Failed in `starting` | The image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |

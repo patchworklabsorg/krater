@@ -708,7 +708,7 @@ func addArriving(beat map[string]any) {
 
 func megabytes(n int64) string {
 	if n < 10e9 {
-		return fmt.Sprintf("%d MB", n/1e6)
+		return fmt.Sprintf("%d MB", max(n/1e6, 1))
 	}
 	return fmt.Sprintf("%.1f GB", float64(n)/1e9)
 }
@@ -728,7 +728,7 @@ func (j *jobFiles) finish() error {
 		text string
 	}{{j.stats.stored.Load(), "from Krater's storage"}, {j.stats.machines.Load(), "from the job's other machines"},
 		{j.stats.kept.Load(), "were on this machine already"}} {
-		if part.n > 0 {
+		if part.n >= 1e6 || part.n == j.all() {
 			from = append(from, megabytes(part.n)+" "+part.text)
 		}
 	}
@@ -751,6 +751,7 @@ func (j *jobFiles) together(ctx context.Context, port *runnersPort, number, mach
 	}
 	arriving.Store(j)
 	defer arriving.Store(nil)
+	j.began = time.Now()
 	logf("getting %s: %s, shared out with the other machines", j.what, megabytes(j.all()))
 	j.use(j.list)
 	if err := j.withOthers(ctx, port, number, machines, j.list); err != nil {

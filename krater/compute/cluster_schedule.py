@@ -28,7 +28,7 @@ from krater.models import (
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.providers.types import SEARCH_RESULT_CAP, ClusterMachine
-from krater.services import audit, budget, compute_jobs, provider_settings, queue_priority, smoke
+from krater.services import audit, budget, compute_jobs, job_models, provider_settings, queue_priority, smoke
 from krater.services.launch_rules import hourly_cap_cents
 
 if TYPE_CHECKING:
@@ -115,7 +115,8 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         keep_some=replacing,
     )
     own = {row.provider_machine_id for row in rows} if replacing else set()
-    machines = [_machine(each, work, cluster) for name, each in found.items() if name not in own]
+    kept = job_models.machines_that_kept(session, lead, now=now)
+    machines = [_machine(each, work, cluster, kept) for name, each in found.items() if name not in own]
     lost = clusters.lost_by(session, cluster, now=now)
     placement = place((machine for machine in machines if machine.id not in lost), need, now=now)
     if not placement.start and lost:
@@ -129,7 +130,10 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
         return wait(_waiting(need, placement, replacing=replacing, now=now))
 
     choices = []
-    for name in _by_number(missing, placement.start, clusters.last_machines(session, cluster)):
+    last = clusters.last_machines(session, cluster)
+    if not last and (before := job_models.split_before(session, cluster, now=now)) is not None:
+        last = clusters.last_machines(session, before)
+    for name in _by_number(missing, placement.start, last):
         offer = sched.budget_offer(found[name].offer)
         choice = offers.choose(
             [offer],
@@ -235,7 +239,8 @@ def name_spares(sched: Scheduler) -> None:
 
             theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
             work = _work(session, found.values(), now=now)
-            machines = [_machine(each, work, cluster) for name, each in found.items() if name not in theirs]
+            kept = job_models.machines_that_kept(session, lead, now=now)
+            machines = [_machine(each, work, cluster, kept) for name, each in found.items() if name not in theirs]
             need = Need(
                 machines=1,
                 priority=queue_priority.of_job(session, lead),
@@ -254,9 +259,13 @@ def name_spares(sched: Scheduler) -> None:
 
 def _by_number(missing: list, machines: tuple[str, ...], last: dict[int, str]) -> list[str]:
     """The machines in the order of the numbers that they get: each number goes where it was, if it can, because its
-    checkpoints may still be there."""
-    left = [name for name in machines if name not in {last.get(job.cluster_number) for job in missing}]
-    return [last[job.cluster_number] if last.get(job.cluster_number) in machines else left.pop(0) for job in missing]
+    checkpoints, or its layers of the model, may still be there."""
+    left, places = list(machines), {}
+    for job in missing:
+        if last.get(job.cluster_number) in left:
+            places[job.cluster_number] = last[job.cluster_number]
+            left.remove(last[job.cluster_number])
+    return [places.get(job.cluster_number) or left.pop(0) for job in missing]
 
 
 def _site(rows: list[ComputeInstance]) -> str | None:
@@ -296,7 +305,13 @@ def _work(session: Session, machines, *, now: datetime) -> dict[str, tuple[Compu
     return out
 
 
-def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]], cluster: ComputeCluster) -> Machine:
+def _machine(
+    found: ClusterMachine,
+    work: dict[str, tuple[ComputeInstance, Work]],
+    cluster: ComputeCluster,
+    kept: set[str],
+) -> Machine:
+    """`kept`: the machines that probably have the cluster's model or large inputs."""
     image = sif.for_job(cluster.members[0])
     known = [work[label] for label in found.labels if label in work]
     leaving = [
@@ -306,12 +321,17 @@ def _machine(found: ClusterMachine, work: dict[str, tuple[ComputeInstance, Work]
     stays = tuple(each for (_, each), leaves in zip(known, leaving, strict=True) if not leaves)
     # A rental Krater has no row for is swept in the next pass.
     clearing = found.clearing or any(leaving) or len(known) < len(found.labels)
+    name = found.offer.machine_id or found.offer.id
+    if str(cluster.id) in found.clusters:
+        rank = 0
+    else:
+        rank = 4 - 2 * (name in kept) - (image is not None and image.sha256 in found.images)
     return Machine(
-        id=found.offer.machine_id or found.offer.id,
+        id=name,
         site=found.site,
         work=stays,
         clearing=clearing,
-        rank=0 if str(cluster.id) in found.clusters else 1 if image is not None and image.sha256 in found.images else 2,
+        rank=rank,
     )
 
 

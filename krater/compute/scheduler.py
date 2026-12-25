@@ -1719,7 +1719,8 @@ class Scheduler:
     def _by_preference(self, job: ComputeJob, found: list[Offer]) -> list[list[Offer]]:
         """`found` in the order to try it. A machine that took too long to download an image, `job`'s at any time or
         any job's in the last BAD_HOST_WINDOW, comes last: it could take each new job for hours. The other machines of
-        its site come before it, since they may share its link, and other sites first."""
+        its site come before it, since they may share its link, and other sites first. Before all, where every machine
+        costs the same, one that still has the job's model or large inputs."""
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
             ComputeInstance.destroy_reason == FETCH_TOO_SLOW,
@@ -1730,10 +1731,13 @@ class Scheduler:
             ),
         )
         slow = set(self.session.scalars(stmt))
+        kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow if self.free else set()
+        warm = [[offer for offer in found if offer.machine_id in kept]] if kept else []
         if not slow:
-            return [found]
+            return [*warm, found]
         sites = {_site(machine) for machine in slow}
         return [
+            *warm,
             [offer for offer in found if _site(offer.machine_id) not in sites],
             [offer for offer in found if offer.machine_id not in slow],
             found,
