@@ -295,9 +295,12 @@ def set_secret(
     actor: Annotated[Actor, Depends(fresh_actor)],
     name: Annotated[str, Form()] = "",
     value: Annotated[str, Form()] = "",
+    value_lines: Annotated[str, Form()] = "",
 ):
     _require_compute()
     project = _project(db_session, actor, project_id)
+    # A browser sends the lines of a text field with CRLF, which a key file on a machine can't have.
+    value = value or value_lines.replace("\r\n", "\n")
     try:
         secret = project_secrets.set_secret(
             db_session, actor, project=project, name=name, value=value, settings=get_settings()
@@ -405,6 +408,7 @@ def _form_page(
             **_sif_choices(db_session, project),
             "sif_kept": _sif_kept(db_session, project, (posted or {}).get("sif", "")),
             "smoke_minutes": smoke.DEFAULT_SMOKE_MINUTES,
+            "smoke_max": smoke.MAX_SMOKE_MINUTES,
             "max_sweep_jobs": sweeps.MAX_JOBS,
             **input_pages.upload_widget(project),  # for the folder of code
             "estimate_jobs": estimate_jobs,
@@ -457,6 +461,11 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
     rate = provider_settings.machine_rate(session, choice.name)
     image = not info.runs_sif or settings.compute_image_imports
     most_machines = provider_settings.max_cluster_machines(session, choice.name) or 1
+    models = None
+    if choice.name == partner_usage.PROVIDER:
+        models = partner_usage.gpu_models(session) or None
+    elif info.gpu_names is not None:
+        models = [name for name in settings.price_history_gpus if gpu_catalog.canonical(name) in info.gpu_names]
     has = {
         f"is-{choice.name}": True,
         "cluster": most_machines > 1,
@@ -470,12 +479,8 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         "on-demand": can.on_demand,
         "cpu": info.cpu_only,
         "gpu": info.gpu_names != frozenset(),
+        "any-gpu": info.gpu_names is None and choice.name != partner_usage.PROVIDER,
     }
-    models = None
-    if choice.name == partner_usage.PROVIDER:
-        models = partner_usage.gpu_models(session) or None
-    elif info.gpu_names is not None:
-        models = [name for name in settings.price_history_gpus if gpu_catalog.canonical(name) in info.gpu_names]
     return {
         "name": choice.name,
         "title": choice.title,
@@ -626,7 +631,7 @@ def _posted_from(job: ComputeJob) -> dict:
     if job.sif_upload_id is not None:
         posted.update(image=compute_jobs.DEFAULT_IMAGE, sif=str(job.sif_upload_id))
     if job.smoke_minutes:
-        posted["smoke"] = "on"
+        posted.update(smoke="on", smoke_minutes=str(job.smoke_minutes))
     if job.checkpoint_upload_minutes:
         posted["checkpoint_upload_minutes"] = str(job.checkpoint_upload_minutes)
     if job.whole.max_spend_cents:
@@ -639,6 +644,8 @@ def _posted_from(job: ComputeJob) -> dict:
     if job.is_limit_order:
         posted.update(order="limit", limit=_rate_text(job.target_microusd))
     else:
+        if job.on_outbid is ComputeOutbid.HOLD:
+            posted["on_outbid"] = "hold"  # not what this order does by itself
         posted.update(order="range", target=_rate_text(job.target_microusd), max=_rate_text(job.max_microusd))
         info = providers.info(job.provider)
         if info is not None and not info.capabilities.bids:
@@ -675,7 +682,8 @@ def submit_job(
     _require_compute()
     project = _project(db_session, actor, project_id)
     posted = {key: str(value) for key, value in form.items() if key != "csrf_token"}
-    posted["gpu"] = [str(g) for g in form.getlist("gpu")]
+    others = [name.strip() for name in posted.pop("gpu_other", "").split(",")]
+    posted["gpu"] = list(dict.fromkeys(name for name in [*map(str, form.getlist("gpu")), *others] if name))
     posted["commands"] = [
         {"machine": str(number).strip(), "command": str(text)}
         for number, text in zip(form.getlist("command_machine"), form.getlist("machine_command"), strict=False)
@@ -692,6 +700,8 @@ def submit_job(
         upload_every = posted.get("checkpoint_upload_minutes", "").strip()
         spend_cap = posted.get("max_spend", "").strip()
         inputs = [line.strip() for line in posted.get("inputs", "").splitlines() if line.strip()]
+        holds = bids and posted.get("interruptible") == "on"
+        default_smoke = str(smoke.DEFAULT_SMOKE_MINUTES)
         if fixed_price:
             target = high = 0  # `compute_jobs.prepare` fills it in
             on_outbid = ComputeOutbid.MOVE
@@ -700,10 +710,12 @@ def submit_job(
             target = high = _rate(posted.get("limit", ""), "limit")
             # On demand, or where the provider sets the price, a job is never outbid, so there's nothing to hold: the
             # limit is just the most it pays.
-            on_outbid = ComputeOutbid.HOLD if bids and posted.get("interruptible") == "on" else ComputeOutbid.MOVE
+            on_outbid = ComputeOutbid.HOLD if holds else ComputeOutbid.MOVE
         else:
             target, high = _rate(posted.get("target", ""), "target"), _rate(posted.get("max", ""), "max")
             on_outbid = ComputeOutbid.MOVE
+        if holds and posted.get("on_outbid"):  # not as the order does by itself
+            on_outbid = ComputeOutbid(posted["on_outbid"])
         spec = JobSpec(
             name=posted.get("name", ""),
             image=posted.get("image", "").strip(),
@@ -731,7 +743,11 @@ def submit_job(
             checkpoints_from=posted.get("checkpoints_from", "").strip() or None if kind is ComputeJobKind.JOB else None,
             model=posted.get("model", "").strip() or None if kind is ComputeJobKind.JOB else None,
             split_model=posted.get("split_model") == "on",
-            smoke_minutes=smoke.DEFAULT_SMOKE_MINUTES if posted.get("smoke") == "on" else None,
+            smoke_minutes=_int(
+                posted.get("smoke_minutes") or default_smoke, "smoke_minutes", "the smoke test's minutes"
+            )
+            if posted.get("smoke") == "on"
+            else None,
             # Blank (or a box, whose form hides the field) keeps the default.
             checkpoint_upload_minutes=_int(upload_every, "checkpoint_upload_minutes", "checkpoint upload interval")
             if upload_every and kind is ComputeJobKind.JOB

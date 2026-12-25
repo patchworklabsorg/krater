@@ -234,12 +234,18 @@
           <p class="field-hint">CPU-only machines run on {{ cpu_titles | join(" or ") }}. A CPU-only job gives its cores, and the GPU fields aren't used.</p>
         </div>
       {% endif %}
-      <div class="field" data-needs-one="gpu min_vram" data-needed="Choose GPU models, or a minimum amount of GPU memory below."{% if cpu_titles %} data-machine="gpu"{% endif %}>
+      <div class="field" data-needs-one="gpu min_vram gpu_other" data-needed="Choose GPU models, or a minimum amount of GPU memory below."{% if cpu_titles %} data-machine="gpu"{% endif %}>
         <span class="field-label">GPU models</span>
         <div class="choice-list">
           {% for name in gpus %}
             <label data-gpu="{{ name }}"><input type="checkbox" name="gpu" value="{{ name }}" {% if name in (posted.gpu or []) %}checked{% endif %}> {{ name }}</label>
           {% endfor %}
+        </div>
+        {% set others = (posted.gpu or []) | reject("in", gpus) | list %}
+        <div data-needs="any-gpu">
+          <label for="job-gpu-other">Other models (optional)</label>
+          <input type="text" id="job-gpu-other" name="gpu_other" value="{{ others | join(', ') }}" placeholder="RTX 4080S, Tesla V100" autocomplete="off" spellcheck="false">
+          <p class="field-hint">As Vast names them, with commas between them.</p>
         </div>
         {% if errors.gpu_names %}<p class="field-error">{{ errors.gpu_names }}</p>{% endif %}
       </div>
@@ -255,18 +261,16 @@
           {% if clusters %}<p class="field-hint">With several machines, at least this many: the job gets all GPUs of each.</p>{% endif %}
           {% if errors.num_gpus and not cpu_job %}<p class="field-error">{{ errors.num_gpus }}</p>{% endif %}
         </div>
-        {% if cpu_titles %}
-          <div class="field" data-needs="cpu">
-            <label for="job-cores">CPU cores (at least; required for CPU only)</label>
+          <div class="field">
+            <label for="job-cores">CPU cores (at least; {{ "required for CPU only" if cpu_titles else "optional" }})</label>
             <input type="text" inputmode="numeric" id="job-cores" name="cpu_cores" value="{{ posted.cpu_cores or '' }}">
             {% if errors.cpu_cores %}<p class="field-error">{{ errors.cpu_cores }}</p>{% endif %}
           </div>
-          <div class="field" data-needs="cpu">
+          <div class="field">
             <label for="job-memory">Memory (GB, at least; optional)</label>
             <input type="text" inputmode="numeric" id="job-memory" name="memory_gb" value="{{ posted.memory_gb or '' }}">
             {% if errors.memory_gb %}<p class="field-error">{{ errors.memory_gb }}</p>{% endif %}
           </div>
-        {% endif %}
         <div class="field">
           <label for="job-disk">Disk (GB)</label>
           <input type="text" inputmode="numeric" id="job-disk" name="disk_gb" value="{{ posted.disk_gb or '32' }}">
@@ -358,6 +362,14 @@
           {% if errors.max %}<p class="field-error">{{ errors.max }}</p>{% endif %}
         </div>
       </div>
+      <div class="field" data-needs="bids">
+        <label for="job-outbid">If it's outbid</label>
+        <select id="job-outbid" name="on_outbid">
+          <option value="">As the order above says</option>
+          <option value="hold"{% if posted.on_outbid == "hold" %} selected{% endif %}>Hold the machine: wait there with its files</option>
+          <option value="move"{% if posted.on_outbid == "move" %} selected{% endif %}>Move to another machine</option>
+        </select>
+      </div>
       <div class="field" data-needs="rental-choice">
         <label class="choice"><input type="checkbox" name="interruptible" {% if not posted or posted.interruptible %}checked{% endif %}> Interruptible: much cheaper, but it can pause or move to another machine when someone bids more, or when the provider needs the machine back. Untick it to rent on demand, which is never interrupted.</label>
       </div>
@@ -389,7 +401,10 @@
         </div>
       </div>
       <div class="field" data-kind="job">
-        <label class="choice"><input type="checkbox" name="smoke"{% if posted.smoke %} checked{% endif %}> <span>Smoke test first (jobs only): stop the command after {{ smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set. It passes if the command hasn't failed by then. Then queue it again without the tick for the full run.</span></label>
+        <label class="choice"><input type="checkbox" name="smoke"{% if posted.smoke %} checked{% endif %}> <span>Smoke test first (jobs only): stop the command after a few minutes of running, with <code>KRATER_SMOKE=1</code> set. It passes if the command hasn't failed by then. Then queue it again without the tick for the full run.</span></label>
+        <label for="job-smoke-minutes">Minutes of the smoke test</label>
+        <input type="text" inputmode="numeric" id="job-smoke-minutes" name="smoke_minutes" value="{{ posted.smoke_minutes or smoke_minutes }}">
+        <p class="field-hint">1 to {{ smoke_max }}. Used only with the tick.</p>
         {% if errors.smoke_minutes %}<p class="field-error">{{ errors.smoke_minutes }}</p>{% endif %}
       </div>
     </fieldset>

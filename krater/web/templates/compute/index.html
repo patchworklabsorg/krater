@@ -162,6 +162,18 @@
           <input type="password" id="secret-value" name="value" autocomplete="off">
           {% if errors.value %}<p class="field-error">{{ errors.value }}</p>{% endif %}
         </div>
+        <details class="estimator__more">
+          <summary>A value of several lines, such as a private key</summary>
+          <div class="field">
+            <label for="secret-lines">Value</label>
+            <textarea id="secret-lines" name="value_lines" rows="4" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <p class="field-hint">Used when the field above is blank. It shows on your screen while you're here, and never again after you save.</p>
+            <div class="file-upload" hidden>
+              <label for="secret-lines-file">Or load it from a file</label>
+              <input type="file" id="secret-lines-file" data-text-file="secret-lines">
+            </div>
+          </div>
+        </details>
         <button type="submit" class="button button--primary">Save secret</button>
       </form>
     {% else %}
@@ -171,4 +183,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if can_manage_secrets and secrets_enabled %}<script src="/static/js/text-file.js" defer></script>{% endif %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
