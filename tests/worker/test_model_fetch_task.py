@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -50,6 +51,22 @@ def test_a_failure_is_reported_without_the_models_name(model_kicks) -> None:
     key, message = report.call_args.args
     assert key == "model_fetch" and "m-1" in message and "acme" not in message
     assert _run(RuntimeError("x")).call_args.args[0] == "model_fetch"
+
+
+@pytest.mark.parametrize(
+    ("given", "runs"),
+    [
+        ({"concurrency": 2}, 3),
+        ({"concurrency": 2, "queues": ["default", "images"]}, 3),
+        ({"concurrency": 2, "queues": ["default"]}, 2),
+        ({}, None),
+    ],
+)
+def test_it_has_a_place_of_its_own_in_the_worker(given, runs) -> None:
+    with patch.object(worker_app.app, "_worker") as worker:
+        worker.return_value.run = AsyncMock()
+        asyncio.run(worker_app.app.run_worker_async(**given))
+    assert worker.call_args.kwargs.get("concurrency") == runs
 
 
 def test_it_does_nothing_where_no_models_are_stored(monkeypatch) -> None:
