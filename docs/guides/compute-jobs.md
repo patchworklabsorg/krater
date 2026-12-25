@@ -28,7 +28,7 @@ half an hour, for a few cents. This guide is the reference for everything after 
 ## The short version
 
 1. Get your project approved, with a budget, and every team member verified in Weave.
-2. Send your code: either a folder of it with `krater submit --code .` (it runs on a stock PyTorch image, nothing
+2. Send your code: either a folder of it, chosen on the form or with `krater submit --code .` (it runs on a stock PyTorch image, nothing
    to build), or your own container image on a public registry (Docker Hub, GitHub Container Registry). See
    [Preparing your image](#preparing-your-image).
 3. Make your program save checkpoints to `$KRATER_CHECKPOINT_DIR`, resume from them when `$KRATER_RESUMED` is `1`, and
@@ -83,7 +83,8 @@ Check these, in order. Each one stops a job from starting.
 
 ### No image: send a folder of code
 
-From a terminal, `--code FOLDER` sends a folder of code with the job instead, so there's nothing to build or publish:
+Send a folder of code with the job instead, so there's nothing to build or publish. On the form, choose it under
+**A folder of code to run it in**. From a terminal:
 
 ```bash
 krater submit vision --name train --code . --command "python train.py" --gpu "RTX 3090" --limit 0.25
@@ -101,8 +102,8 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
   try runs the same command. `krater init` writes a starter job set up this way.
 - A folder that holds a private key (an SSH key, a `.pem` file) isn't sent, because everyone on the team could download
   it. Move the key out of the folder, and use [project secrets](#secrets) if the job needs one. For a key that only your
-  tests use, add `--allow-private-keys`.
-- It's for jobs; a box keeps its own `/workspace`. On the web form, use an image.
+  tests use, tick the box that then appears, or add `--allow-private-keys`.
+- It's for jobs; a box keeps its own `/workspace`.
 
 Old versions stay in the project's inputs for a while and count toward its storage quota. Krater deletes a
 `code/<hash>/` folder once it's a week old and no unfinished job uses it; `krater inputs rm <project> code/` clears
@@ -678,8 +679,9 @@ For one model over several machines, see [Several machines](#several-machines).
 ## Inputs
 
 Inputs are files the team uploads to the project once, for any job to copy in: a dataset, a tokenizer, starting
-weights. Upload them from a terminal (a folder keeps its name, and files already there at the same size are skipped,
-so running it again finishes an interrupted upload). As with `--code`, a file that holds a private key stops the upload:
+weights. Upload them on the project's **Inputs** page (from **Compute**), whole folders too, or from a terminal. A folder
+keeps its name, and files already there at the same size are skipped, so doing it again finishes an interrupted upload.
+As with a folder of code, a file that holds a private key stops the upload:
 
 ```bash
 krater inputs upload vision data/          # data/train.csv, data/val.csv, ...
@@ -803,14 +805,16 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 ## Getting your results
 
 - **On the web:** the job's **Files** section lists outputs, checkpoints and logs. A download link works for 15
-  minutes after you click it. **Stored files** on the project's Compute page shows everything the project keeps:
+  minutes after you click it. **Download as a ZIP file** gets all of them, or one kind, in one file: Chrome and Edge on a
+  computer write it straight to your disk at any size, and other browsers can do up to 2 GB at once. **Stored files** on the project's Compute page shows everything the project keeps:
   inputs, workspaces and every job's files, with how much of the storage quota they use.
 - **From a terminal:** `krater download <job> results/` puts them under `results/outputs/`, `results/checkpoints/` and
   `results/logs/`. `--only outputs` fetches just one kind, and `--skip-existing` leaves alone files you already have
   (handy for logs, which only grow). `krater submit ... --follow` queues the job, prints its output as it runs, and
   downloads its outputs into the current folder if it succeeds.
-- **Comparing runs:** if your job writes a JSON object to `$KRATER_OUTPUT_DIR/metrics.json` (such as
-  `{"loss": 0.41, "eval": {"acc": 0.88}}`), `krater compare <job> <job> ...` shows each job's metrics side by side.
+- <a id="comparing-jobs"></a>**Comparing runs:** if your job writes a JSON object to `$KRATER_OUTPUT_DIR/metrics.json` (such as
+  `{"loss": 0.41, "eval": {"acc": 0.88}}`), **Compare jobs** on the Compute page, or `krater compare <job> <job> ...`,
+  shows each job's metrics side by side.
 
 Who can see them: everyone on the team, and admins. Reviewers see the job but not its files or output.
 
@@ -968,8 +972,8 @@ putting it in your image or command:
 - **From a terminal:** `krater secrets set <project> HF_TOKEN`. It reads the value without echoing it, so it never
   lands in your shell history.
 
-A **private key** (an SSH deploy key, say) goes in from a terminal, since the web form takes one line:
-`krater secrets set <project> DEPLOY_KEY < deploy_key`. In the job, write it back to a file with its last line break:
+A **private key** (an SSH deploy key, say) is a value of several lines: open **A value of several lines** and load it
+from its file, or use `krater secrets set <project> DEPLOY_KEY < deploy_key`. In the job, write it back to a file with its last line break:
 `printf '%s\n' "$DEPLOY_KEY" > /tmp/deploy_key && chmod 600 /tmp/deploy_key`. Make a key for this project alone, with
 read-only access. Krater refuses a private key in a job's command, a proposal or an update.
 
@@ -1099,7 +1103,8 @@ Every command takes `--json` for scripts. More detail is in [compute/cli.md](../
 
 `--sweep NAME=V1,V2` queues one job per value, and the command sees the value as `$NAME`. Give `--sweep` more than
 once for every combination; `--count N` queues N copies of each (for seeds). Every job also gets
-`$KRATER_SWEEP_INDEX` (0, 1, ...) and a name ending in `-<index>`:
+`$KRATER_SWEEP_INDEX` (0, 1, ...) and a name ending in `-<index>`. The form has the same under **Several jobs at once**,
+with a line for each name, such as `lr = 1e-4, 3e-4`. For values that hold a comma, write a list: `mix = ["a,b", "c"]`.
 
 ```bash
 krater submit vision --name sweep --image ghcr.io/you/train:v1 \
@@ -1115,7 +1120,8 @@ its expected cost while it runs (see below), so a big sweep can wait for budget.
 
 ### Keep a job's options in a file
 
-`krater submit -f job.toml` reads the options from a TOML file, under their long names. Anything you also type on the
+`krater submit -f job.toml` reads the options from a TOML file, under their long names. The form reads one too (**Start
+from a job file**), and a job's page has **Save as a job file**. Anything you also type on the
 command line wins, so one file can serve several runs:
 
 ```toml
@@ -1225,7 +1231,8 @@ If the command fails on one machine, the job fails on all. A project runs one su
 
 **Cost.** The price of a machine, times the machines. A spend cap counts all of them together.
 
-**Output.** The job's page has a table of its machines; choose one to see its output, use and files. In a terminal:
+**Output.** The job's page has a table of its machines; choose one to see its output, use and files, or open the end of
+each machine's output on one page. In a terminal:
 `krater logs train-8 --machine 3` or `--machine all`, `krater download train-8 --machine 3`.
 
 **Models and large inputs.** Name them with [`--model`](#models) and [`--input`](#inputs), and don't download them in the

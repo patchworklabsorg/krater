@@ -2,7 +2,8 @@
 
 Krater Compute from a terminal: submit jobs and boxes, watch them, SSH into a box, manage a project's secrets. It's a
 small separate package in `cli/` (Python 3.10+, httpx only) that talks to Krater's API (`/api/v1/`,
-`krater.web.routers.api`) and signs in with Weave.
+`krater.web.routers.api`) and signs in with Weave. The website does the same without a terminal, and what a new command or
+option needs there is in [web-and-cli.md](web-and-cli.md).
 
 ## For members
 
