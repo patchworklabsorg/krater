@@ -195,6 +195,21 @@ def test_an_admin_approves_the_token_whose_fingerprint_they_saw(db_session, site
     assert SUM not in str(event.payload)
 
 
+def test_a_poll_that_crossed_the_approval_isnt_shown_as_misuse(db_session, sites, admin) -> None:
+    assert _ask(db_session, sites) == machine_tokens.WAITING  # the agent polls with the site's token next
+    machine = _machine(db_session)
+    machine_tokens.approve(db_session, admin, machine.id, asked_sha256=SUM, reason="Compared it.", now=NOW)
+
+    with pytest.raises(NotAllowed):
+        _poll(db_session, sites, now=NOW + timedelta(seconds=1))
+    assert machine.refused_at == NOW + timedelta(seconds=1) and machine.refusal_to_check is None
+
+    # Somebody who still uses it a minute later isn't the machine's own agent.
+    with pytest.raises(NotAllowed):
+        _poll(db_session, sites, now=NOW + timedelta(minutes=1))
+    assert machine.refusal_to_check == NOW + timedelta(minutes=1)
+
+
 def test_a_token_that_changed_since_the_page_loaded_isnt_approved(db_session, sites, admin) -> None:
     _ask(db_session, sites)
     _ask(db_session, sites, OTHER)

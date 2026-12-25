@@ -9,7 +9,7 @@ for every provider.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -19,6 +19,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
 from krater.models.mixins import UUIDPrimaryKeyMixin
+
+#: An agent that asked just before its token was approved still uses the site's once after it.
+APPROVAL_GRACE = timedelta(minutes=1)
 
 
 class PartnerMachine(UUIDPrimaryKeyMixin, Base):
@@ -55,6 +58,15 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     cancelled_sha256: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     #: When somebody last used the site's token for this machine although it has its own.
     refused_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
+    @property
+    def refusal_to_check(self) -> datetime | None:
+        """`refused_at`, if admins should look into it. Not in the first minute of a token: there it is the machine's
+        own agent, which hasn't heard of the approval yet. Anybody else who goes on with it shows after that."""
+        if self.refused_at is None or self.token_at is None or self.refused_at - self.token_at < APPROVAL_GRACE:
+            return None
+        return self.refused_at
+
     #: The machine is from before machines had tokens: it may use the site's until it asks for its own, which it then
     #: gets at once. Nothing sets this again.
     site_token_ok: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
