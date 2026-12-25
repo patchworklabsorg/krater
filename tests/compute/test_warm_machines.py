@@ -75,8 +75,11 @@ def test_the_next_job_with_the_model_goes_to_the_same_machine(
     _only(site, "m-05")
     assert _runs_on(site, [submit(project)]) == ["m-05"]
     _only(site)
-    assert _runs_on(site, [submit(project, model=None)]) != ["m-05"]
-    assert _runs_on(site, [submit(other_project)]) != ["m-05"]  # it can't see the first project's files
+    # Without a kept copy any machine will do, m-05 too, so where such a job runs shows nothing.
+    without, others = submit(project, model=None), submit(other_project)  # another project can't see its files
+    assert not job_models.machines_that_kept(db_session, without, now=site.now)
+    assert not job_models.machines_that_kept(db_session, others, now=site.now)
+    _runs_on(site, [without, others])
     assert _runs_on(site, [submit(project)]) == ["m-05"]
 
 

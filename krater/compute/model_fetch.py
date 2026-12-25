@@ -12,9 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 
 import sqlalchemy as sa
@@ -37,6 +41,9 @@ NO_ROOM_RETRY = timedelta(minutes=10)
 SLICE = timedelta(minutes=8)
 #: How often a download that broke off goes on where it was, without a byte in between.
 RESUMES = 5
+#: How many blocks of a file come at once, and their size. The worker holds one more than that in memory.
+STREAMS = 4
+BLOCK = 32 * 1024 * 1024
 #: How often the job's page learns how far it is.
 PROGRESS_SECONDS = 3.0
 
@@ -77,6 +84,13 @@ class _Download:
         self.pieces: list[dict[str, Any]] = []
         self._cut = [model_layout.Piece(file["name"], file["name"], 0, file["size"])]
         self._now, self._sum, self._summed = 0, hashlib.sha256(), 0
+        try:
+            self._begin(file)
+        except BaseException:
+            self.close()
+            raise
+
+    def _begin(self, file: dict[str, Any]) -> None:
         if file["name"].endswith(".safetensors"):
             self._fill(8)
             length = model_layout.header_length(bytes(self.buffer[:8]))
@@ -88,33 +102,63 @@ class _Download:
         self._pending = bytes(self.buffer)
         self._note(self._pending)
 
-    def _chunks(self) -> Iterator[bytes]:
-        size, broken = self.file["size"], 0
-        began, paced = time.monotonic(), 0
-        while self.at < size:
-            before = self.at
+    def _block(self, start: int, end: int, over: threading.Event) -> list[bytes]:
+        """These bytes of the file. A download that breaks off goes on where it was. In a thread of its own."""
+        at, broken, got = start, 0, []
+        while at < end:
+            before = at
             try:
-                with self.hub.read(self.model.repo, self.model.revision, self.file["name"], self.at) as chunks:
+                # Asked for in parts only when there are several: a file that is longer than it should be must show.
+                until = end if end < self.file["size"] else None
+                with self.hub.read(self.model.repo, self.model.revision, self.file["name"], at, until) as chunks:
                     for chunk in chunks:
-                        if self.should_stop():
+                        if over.is_set():
                             raise Stopped
-                        self.at += len(chunk)
-                        if self.at > size:
+                        at += len(chunk)
+                        if at > end:
                             raise Damaged("It is longer than Hugging Face says.")
-                        self.whole.update(chunk)
-                        self.came(len(chunk))
-                        yield chunk
-                        paced += len(chunk)
-                        ahead = paced / self.rate - (time.monotonic() - began)
-                        if ahead > 0:
-                            self.sleep(min(ahead, 5.0))
-                if self.at < size:
+                        got.append(chunk)
+                if at < end:
                     raise HubError("The download from Hugging Face ended early.")
             except HubError:
-                broken = 0 if self.at > before else broken + 1
+                broken = 0 if at > before else broken + 1
                 if broken >= RESUMES:
                     raise
                 self.sleep(1.0 + broken)
+        return got
+
+    def _chunks(self) -> Iterator[bytes]:
+        """The file in order. `STREAMS` blocks come at once, also while the storage takes what is there."""
+        size = self.file["size"]
+        blocks = iter([(at, min(at + BLOCK, size)) for at in range(0, size, BLOCK)])
+        began, paced, over = time.monotonic(), 0, threading.Event()
+        pool = ThreadPoolExecutor(STREAMS, thread_name_prefix="model-fetch")
+        try:
+            coming = deque(pool.submit(self._block, *block, over) for block in islice(blocks, STREAMS))
+            while coming:
+                while not wait([coming[0]], timeout=1.0).done:
+                    if self.should_stop():
+                        raise Stopped
+                chunks = coming.popleft().result()
+                coming.extend(pool.submit(self._block, *block, over) for block in islice(blocks, 1))
+                for chunk in chunks:
+                    if self.should_stop():
+                        raise Stopped
+                    self.at += len(chunk)
+                    self.whole.update(chunk)
+                    self.came(len(chunk))
+                    yield chunk
+                    paced += len(chunk)
+                    ahead = paced / self.rate - (time.monotonic() - began)
+                    if ahead > 0:
+                        self.sleep(min(ahead, 5.0))
+        finally:
+            over.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def close(self) -> None:
+        """Ends what is still coming, when the storage didn't take all of it."""
+        self.chunks.close()
 
     def _fill(self, n: int) -> None:
         while len(self.buffer) < n and (chunk := next(self.chunks, None)) is not None:
@@ -319,6 +363,8 @@ def _fetch(
         except Damaged:
             store.delete(key)
             raise
+        finally:
+            download.close()
         model.done[file["name"]] = download.pieces
         flag_modified(model, "done")
         model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
