@@ -181,7 +181,7 @@
       <div class="field" data-kind="job">
         <label for="job-model">Model (optional)</label>
         <input type="text" id="job-model" name="model" value="{{ posted.model or '' }}" placeholder="Qwen/Qwen3-8B" autocomplete="off" spellcheck="false">
-        <p class="field-hint">A public model on Hugging Face, or a folder of the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a> (ending in /). Krater downloads it before your command starts: load it from <code>$KRATER_MODEL_DIR</code>. <a href="/help/compute-jobs#models">How models work</a>.</p>
+        <p class="field-hint">A public model on Hugging Face, or a folder of the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a> (ending in /). For some files of a model only: <code>owner/name:file</code>, with commas between several. Krater downloads it before your command starts: load it from <code>$KRATER_MODEL_DIR</code>. <a href="/help/compute-jobs#models">How models work</a>.</p>
         {% if errors.model %}<p class="field-error">{{ errors.model }}</p>{% endif %}
         {% if clusters or posted.split_model %}
         <label class="choice" data-needs="cluster"><input type="checkbox" name="split_model"{% if posted.split_model %} checked{% endif %}> <span>With several machines: give each only its own layers. For programs that split the model over the machines, not for ones that need all of it on each.</span></label>
@@ -276,7 +276,7 @@
     <fieldset class="form-fieldset" data-step="Machine">
       <legend>Data and checkpoints</legend>
       {# Open whenever it holds something: a value that's folded away would be a surprise on the bill. #}
-      <details class="estimator__more"{% if posted.data_in_gb or posted.data_out_gb or posted.checkpoint_upload_minutes or posted.inputs or errors.data_in_gb or errors.data_out_gb or errors.checkpoint_upload_minutes or errors.inputs %} open{% endif %}>
+      <details class="estimator__more"{% if posted.data_in_gb or posted.data_out_gb or posted.checkpoint_upload_minutes or posted.checkpoints_from or posted.inputs or errors.checkpoints_from or errors.data_in_gb or errors.data_out_gb or errors.checkpoint_upload_minutes or errors.inputs %} open{% endif %}>
       <summary>Inputs, checkpoints and data transfer (all optional)</summary>
       <p class="field-hint" data-needs="bids">
         Vast bills each GB into and out of the machine at the host's own price, on top of the hourly price.
@@ -304,10 +304,16 @@
         <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work.<span data-needs="price"> Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</span></p>
         {% if errors.checkpoint_upload_minutes %}<p class="field-error">{{ errors.checkpoint_upload_minutes }}</p>{% endif %}
       </div>
+      <div class="field" data-kind="job">
+        <label for="job-checkpoints-from">Start from the checkpoints of (a finished job's id, optional)</label>
+        <input type="text" id="job-checkpoints-from" name="checkpoints_from" value="{{ posted.checkpoints_from or '' }}">
+        <p class="field-hint">Its stored checkpoints are in <code>$KRATER_CHECKPOINT_DIR</code> when the command starts, with <code>KRATER_RESUMED=1</code>. That job's own files stay as they are. For a job on one machine.</p>
+        {% if errors.checkpoints_from %}<p class="field-error">{{ errors.checkpoints_from }}</p>{% endif %}
+      </div>
       <div class="field">
         <label for="job-inputs">Inputs from this project (optional)</label>
         <textarea id="job-inputs" name="inputs" rows="2" placeholder="data/train.tar">{{ posted.inputs or '' }}</textarea>
-        <p class="field-hint">One per line: a file from the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a>, or a folder ending in /. Copied into <code>$KRATER_INPUT_DIR</code> before the command starts, and counted as data in.</p>
+        <p class="field-hint">One per line: a file from the project's <a href="/projects/{{ project.id }}/compute#inputs">inputs</a>, or a folder ending in /. A finished job's files work too: <code>job:&lt;its id&gt;/outputs/</code>. Copied into <code>$KRATER_INPUT_DIR</code> before the command starts, and counted as data in.</p>
         {% if errors.inputs %}<p class="field-error">{{ errors.inputs }}</p>{% endif %}
       </div>
       </details>

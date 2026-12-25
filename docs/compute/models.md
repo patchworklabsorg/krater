@@ -10,7 +10,7 @@ site share it. And many jobs in a row use the same model.
 
 1. **Someone queues a job.** `krater/services/job_models.py` asks Hugging Face what the model has, and refuses a wrong name,
    a model behind a licence, or one that is too large, at once. The `stored_models` row is for that commit, so all jobs
-   with the same version share it.
+   with the same version share it. With files named (`owner/name:a.gguf,b.gguf`) it is for those files, in any order.
 2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker
    may run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and
    each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One

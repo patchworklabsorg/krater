@@ -976,16 +976,17 @@ def _finish_member(
 
 
 def machine_exited(
-    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, never_started: str | None = None
+    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, why: str | None = None
 ) -> None:
-    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran."""
+    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran, or that
+    this machine ends the job for another reason: `why`."""
     job = instance.job
     cluster = lock(session, job.cluster_id)
     session.refresh(job)
     if job.state not in ACTIVE_JOB_STATES:
         return
     if not cluster.is_final:
-        why = never_started or f"it ended with code {exit_code} before the others"
+        why = why or f"it ended with code {exit_code} before the others"
         end(session, cluster, ComputeClusterState.FAILED, f"Machine {job.cluster_number}: {why}.", now=now)
     _finish_member(cluster, job, now=now, exit_code=exit_code)
     event(
