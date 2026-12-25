@@ -81,6 +81,37 @@
     </div>
   {% endif %}
 </section>
+
+{% if latest or unoffered %}
+<section class="card" id="latest">
+  <h2>Every model at the last check</h2>
+  {% if latest %}
+    <p class="muted">Krater checks every hour; this check was at {{ latest | map(attribute="sampled_at") | max | when }}. Cheapest first.</p>
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">GPU</th><th scope="col">Rental</th><th scope="col" class="num">Cheapest</th>
+            <th scope="col" class="num">Median</th><th scope="col" class="num">Offers</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in latest %}
+            <tr>
+              <td class="nowrap">{{ s.gpu_name }}</td>
+              <td>{{ "Interruptible" if s.rental_type == "bid" else "On demand" }}</td>
+              <td class="num">{% if s.min_microusd is not none %}{{ s.min_microusd | rate }}{% else %}&ndash;{% endif %}</td>
+              <td class="num">{% if s.median_microusd is not none %}{{ s.median_microusd | rate }}{% else %}&ndash;{% endif %}</td>
+              <td class="num">{{ s.offer_count }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+  {% if unoffered %}<p class="muted">Nobody offered these: {{ unoffered | join(", ") }}.</p>{% endif %}
+</section>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}

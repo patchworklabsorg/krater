@@ -48,6 +48,8 @@ from krater.web.routers import (
     gallery,
     help_pages,
     image_registry,
+    inputs,
+    job_tools,
     pages,
     partner_agent,
     past_projects,
@@ -197,6 +199,7 @@ def create_app() -> FastAPI:
     app.include_router(compute_admin.router)
     app.include_router(admin_tests.router)
     # Before `compute`, whose /projects/{id}/compute/{job}/{action} would take /admin-access.
+    app.include_router(job_tools.router)  # before the next: its /compute/compare is no job's id
     app.include_router(compute.router)
     app.include_router(runner.router)
     app.include_router(partner_agent.router)
@@ -204,6 +207,7 @@ def create_app() -> FastAPI:
     app.include_router(builds.router)
     app.include_router(definitions.router)
     app.include_router(sifs.router)
+    app.include_router(inputs.router)
     app.include_router(gallery.router)
     app.include_router(pricing.router)
     app.include_router(help_pages.router)

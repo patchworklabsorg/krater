@@ -2567,7 +2567,7 @@ def test_submit_with_code_uploads_the_folder_and_runs_the_command_inside_it(http
     assert body["image"] == main.code_mod.DEFAULT_IMAGE
     assert body["inputs"] == [prefix]
     assert body["command"] == (
-        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
     )
     assert f"Code: uploaded {folder} (2 files, 0 KB) as the input {prefix}" in said
 
@@ -2601,7 +2601,7 @@ def test_code_with_requirements_installs_them_first_and_keeps_a_given_image(http
     body = fake.jobs[0]["body"]
     assert body["image"] == "python:3.12"
     assert (
-        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt && python train.py"
+        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt || exit; python train.py"
         in body["command"]
     )
 
@@ -2660,7 +2660,9 @@ def test_run_with_code_mounts_the_folder_where_krater_puts_it(http, fake, tmp_pa
     digest = main.code_mod.collect(folder).digest
     assert spec.image == main.code_mod.DEFAULT_IMAGE
     assert spec.mounts == [(folder, f"/krater/inputs/code/{digest}")]
-    assert spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+    assert (
+        spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
+    )
     assert f"{os.path.abspath(folder)}:/krater/inputs/code/{digest}:ro" in spec.docker_args("c")
 
 
@@ -2699,7 +2701,7 @@ def test_the_initialised_job_file_runs_its_own_folder(http, fake, tmp_path) -> N
 
     assert run(["submit", "-f", str(target / "job.toml")], http=http, say=said.append) == 0, said
     body = fake.jobs[0]["body"]
-    assert body["command"].endswith(" && python train.py --minutes 20")
+    assert body["command"].endswith(" || exit; python train.py --minutes 20")
     assert body["checkpoint_upload_minutes"] == 5 and body["limit_usd_per_hour"] == "0.15"
     assert {name.rsplit("/", 1)[-1] for name in fake.inputs} >= {"train.py", "job.toml", "README.md"}
 

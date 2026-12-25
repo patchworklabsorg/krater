@@ -1,0 +1,26 @@
+{# Uploads files and folders to the project's inputs from the browser (static/js/input-upload.js). #}
+<div class="form file-upload" data-input-upload data-url="{{ input_url }}" data-csrf-token="{{ csrf_token() }}" data-name-pattern="{{ input_name_pattern }}">
+  <div class="form" data-role="controls" hidden>
+    <div class="form-grid">
+      <div class="field">
+        <label for="input-files">Files</label>
+        <input type="file" id="input-files" multiple data-role="files">
+      </div>
+      <div class="field">
+        <label for="input-folder">Or a whole folder</label>
+        <input type="file" id="input-folder" webkitdirectory data-role="folder">
+        <p class="field-hint">It keeps its name: <code>data/train.csv</code>.</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="input-as">Store it under another name (optional)</label>
+      <input type="text" id="input-as" data-role="as" placeholder="base/weights.pt" autocomplete="off" spellcheck="false">
+      <p class="field-hint">For one file or one folder.</p>
+    </div>
+    <label class="choice"><input type="checkbox" data-role="allow-keys"> <span>Upload even if a file holds a private key (a test key, say). The whole team can download it.</span></label>
+    <div class="action-row"><button type="button" class="button button--primary" data-role="send">Upload</button></div>
+  </div>
+  <progress max="100" value="0" data-role="progress" aria-label="Upload" hidden></progress>
+  <p class="field-hint" data-role="status" role="status"></p>
+  <noscript><p class="field-hint">An upload from the browser needs JavaScript.</p></noscript>
+</div>

@@ -16,7 +16,7 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -58,6 +58,7 @@ from krater.services import (
     private_keys,
     provider_settings,
     smoke,
+    sweeps,
     teams,
     workspaces,
 )
@@ -287,7 +288,8 @@ class JobSpec:
 
 @dataclass(frozen=True)
 class TransferEstimate:
-    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap."""
+    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap. For several
+    `jobs` queued together, all of theirs."""
 
     in_gb: int
     out_gb: int
@@ -296,6 +298,7 @@ class TransferEstimate:
     budget_cents: int
     remaining_cents: int
     warn_percent: int
+    jobs: int = 1
 
     @property
     def percent_of_budget(self) -> int:
@@ -313,6 +316,12 @@ class TransferEstimate:
             f"This job's data transfer could cost up to ${self.cost_cents / 100:,.2f}: {self.in_gb:,} GB into the "
             f"machine and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each way (the most Krater pays). "
         )
+        if self.jobs > 1:
+            text = (
+                f"The data transfer of these {self.jobs} jobs could cost up to ${self.cost_cents / 100:,.2f} in all: "
+                f"{self.in_gb:,} GB into the machines and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each "
+                "way (the most Krater pays). "
+            )
         if self.cost_cents > max(self.remaining_cents, 0):
             text += f"That's more than the ${max(self.remaining_cents, 0) / 100:,.2f} left in the project's budget. "
         else:
@@ -324,15 +333,15 @@ class TransferEstimate:
 
 
 def transfer_estimate(
-    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0
+    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0, jobs: int = 1
 ) -> TransferEstimate | None:
-    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, or `None` without
-    an estimate."""
+    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, for `jobs` like it,
+    or `None` without an estimate."""
     if spec.data_in_gb is None and spec.data_out_gb is None and not inputs_bytes:
         return None
     policy = compute_settings.effective_policy(session, project)
-    in_gb = (spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB)
-    out_gb = spec.data_out_gb or 0
+    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB))
+    out_gb = jobs * (spec.data_out_gb or 0)
     cost_microusd = (in_gb + out_gb) * policy.transfer_cap_microusd_per_gb
     return TransferEstimate(
         in_gb=in_gb,
@@ -342,6 +351,7 @@ def transfer_estimate(
         budget_cents=budget.ceiling_cents(session, project),
         remaining_cents=budget.remaining_cents(session, project),
         warn_percent=policy.transfer_warn_percent,
+        jobs=jobs,
     )
 
 
@@ -621,6 +631,39 @@ def submit_job(
     hourly cap (`launch_rules.hourly_cap_cents`). Raises `ConfirmationRequired` when the job's estimated data
     transfer could cost a large share of the budget, unless `confirm_transfer_cost`. Given a `registry`, an image it
     refuses is a `ValidationFailed` (`check_image`); the shell submitter (`krater.compute.submit`) passes none."""
+    [job] = submit_jobs(
+        session,
+        actor,
+        project=project,
+        spec=spec,
+        sweep=sweeps.Sweep(),
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+    return job
+
+
+def submit_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
+    in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
+    smoke test queues only the first: one job that starts and runs shows that for all of them."""
     if not _can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
     if project.status not in LAUNCHABLE_STATUSES:
@@ -630,7 +673,11 @@ def submit_job(
     own = _own_sif(session, project, spec)
     if own is not None:
         spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
+    runs = sweeps.expand(spec, sweep)
+    smoke_of_sweep = spec.smoke_minutes is not None and len(runs) > 1
+    for run in runs:
+        _validate(run, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
+    runs = runs[:1] if smoke_of_sweep else runs
     report = _image_report(registry, spec, own, session=session, now=now)
     # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
     spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
@@ -639,12 +686,12 @@ def submit_job(
     inputs_bytes = inputs_size(store, project, spec)
     # A fixed price has the data in it.
     fixed = provider_settings.machine_rate(session, spec.provider or "vast") is not None
-    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
+    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs))
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
-    if get_settings().compute_image_scans and (runs := own or imported or copied) is not None:
-        image_scan.try_again(session, runs)
+    if get_settings().compute_image_scans and (used := own or imported or copied) is not None:
+        image_scan.try_again(session, used)
     shape = dict(
         project_id=project.id,
         submitter_id=actor.user.id,
@@ -698,26 +745,33 @@ def submit_job(
         queued_at=now,
         wait_started_at=now,
     )
-    if spec.machines > 1:
-        job = _add_cluster(session, shape, spec)
-    else:
-        job = ComputeJob(name=spec.name.strip(), command=spec.command, **shape)
-        session.add(job)
+    payload = sweeps.keep(spec, sweep) if smoke_of_sweep else {}
+    jobs = []
+    for index, run in enumerate(runs):
+        shape["queued_at"] = now + timedelta(microseconds=index)  # in the sweep's order, for the queue and the lists
+        if run.machines > 1:
+            job = _add_cluster(session, dict(shape), run)
+        else:
+            job = ComputeJob(name=run.name.strip(), command=run.command, **shape)
+            session.add(job)
+        jobs.append(job)
     session.flush()
-    session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload={}, at=now))
-    for warning in report.warnings:
-        session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
-    # Not stored on the job: what the API's submit answers with (the events above keep them).
-    job.image_warnings = report.warnings
+    for job in jobs:
+        session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload=payload, at=now))
+        for warning in report.warnings:
+            session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
+        # Not stored on the job: what the API's submit answers with (the events above keep them).
+        job.image_warnings = report.warnings
     if spec.kind is ComputeJobKind.BOX:
+        [box] = jobs  # a sweep has none
         if spec.workspace_id is not None:
             workspaces.attach(
-                session, actor, job=job, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
+                session, actor, job=box, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
             )
         else:
-            workspaces.start_new(session, job, name=spec.workspace_name)
+            workspaces.start_new(session, box, name=spec.workspace_name)
     session.flush()
-    return job
+    return jobs
 
 
 def _add_cluster(session: Session, shape: dict, spec: JobSpec) -> ComputeJob:

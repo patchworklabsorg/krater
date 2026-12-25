@@ -41,7 +41,7 @@
     <p class="muted">
       Each box saves <code>/workspace</code> into a workspace, which stays after the box ends. Open one to browse and
       download its files; continue it in a new box from <a href="/projects/{{ project.id }}/compute/new">New job or
-      box</a>, or with <code>krater submit --box --workspace NAME</code>.
+      box</a>.
     </p>
     {% if files.workspaces %}
       <div class="table-scroll">
@@ -82,7 +82,7 @@
   <section class="card" id="jobs">
     <div class="card-head"><h2>Jobs' files</h2></div>
     <p class="muted">What jobs left: outputs (<code>$KRATER_OUTPUT_DIR</code>), checkpoints and logs. Open a job to
-      download them, or use <code>krater download JOB dir/</code>.</p>
+      download them, one by one or all in one ZIP file.</p>
     {% if files.jobs %}
       <div class="table-scroll">
         <table class="table">
@@ -117,7 +117,7 @@
   <section class="card" id="inputs">
     <div class="card-head"><h2>Inputs</h2></div>
     <p>{{ "{:,}".format(files.inputs.files) }} {{ "file" if files.inputs.files == 1 else "files" }}, {{ files.inputs.bytes | filesize }}.
-      <a href="/projects/{{ project.id }}/compute#inputs">See them</a>.</p>
+      <a href="/projects/{{ project.id }}/inputs">See them</a>.</p>
     {% if files.images.files %}
       <p class="muted">Also {{ files.images.files }} {{ "image" if files.images.files == 1 else "images" }} for its jobs, with those the team uploaded ({{ files.images.bytes | filesize }}).{% if files.imported.files %} {{ files.imported.bytes | filesize }} of it are images that Krater copied or converted, which don't count toward the quota.{% endif %}</p>
     {% endif %}

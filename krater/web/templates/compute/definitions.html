@@ -50,6 +50,10 @@
     <div class="field">
       <label for="definition-content">Definition file</label>
       <textarea id="definition-content" name="content" rows="18" class="mono" spellcheck="false" autocapitalize="off" aria-describedby="definition-hint">{{ posted.content or '' }}</textarea>
+      <div class="file-upload" hidden>
+        <label for="definition-content-file">Or load it from a file</label>
+        <input type="file" id="definition-content-file" data-text-file="definition-content">
+      </div>
       <p class="field-hint" id="definition-hint">Up to {{ max_kb }} KB. Start with <code>Bootstrap: docker</code>. Don't put
         a password, a token or a model in it: reviewers read the file, and a job gets secrets and downloads when it
         runs. A submitted version can't be changed; submit a new one.</p>
@@ -67,3 +71,5 @@
 <p class="muted">You can submit a definition file once the project's proposal is submitted.</p>
 {% endif %}
 {% endblock %}
+
+{% block scripts %}{% if can_submit %}<script src="/static/js/text-file.js" defer></script>{% endif %}{% endblock %}

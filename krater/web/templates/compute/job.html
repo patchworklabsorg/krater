@@ -72,7 +72,7 @@
       </tbody>
     </table>
   </div>
-  <p class="muted">Below: machine {{ job.cluster_number }}'s output, use and files. Choose a machine to see its own.</p>
+  <p class="muted">Below: machine {{ job.cluster_number }}'s output, use and files. Choose a machine to see its own{% if can_read_files %}, or <a href="/projects/{{ project.id }}/compute/{{ job.id }}/logs">the end of each machine's output</a> on one page{% endif %}.</p>
 </section>
 {% endif %}
 
@@ -107,7 +107,7 @@
       {% endif %}
     </dd>
     {% if job.command %}<dt>Command{% if cluster %} of machine {{ job.cluster_number }}{% endif %}</dt><dd><code>{{ job.command }}</code></dd>{% endif %}
-    {% if job.smoke_minutes %}<dt>Smoke test</dt><dd>the command is stopped after {{ job.smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set; it passes if it hasn't failed by then. Run it again without the smoke test for the full run.</dd>{% endif %}
+    {% if job.smoke_minutes %}<dt>Smoke test</dt><dd>the command is stopped after {{ job.smoke_minutes }} minutes of running, with <code>KRATER_SMOKE=1</code> set; it passes if it hasn't failed by then. Run it again without the smoke test for the full run{% if smoke_of_sweep %}, which is a sweep of {{ smoke_of_sweep.jobs }} jobs: this is only the first of them{% endif %}.</dd>{% endif %}
     {% if job.kind.value == "job" %}<dt>Checkpoint uploads</dt><dd>changed files in <code>$KRATER_CHECKPOINT_DIR</code> go up every {% if job.checkpoint_upload_minutes == 1 %}minute{% else %}{{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes{% endif %}{% if not job.checkpoint_upload_minutes %} (the default){% endif %}, and when the command ends</dd>{% endif %}
     {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest | clock }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
     {% if job.model_name %}<dt>Model</dt><dd>{% if job.model and job.model.repo %}<a href="https://huggingface.co/{{ job.model.repo }}/tree/{{ job.model.revision }}">{{ job.model_name }}</a>{% else %}<code>{{ job.model_name }}</code>{% endif %}{% if job.model %} ({{ job.model.total_bytes | filesize }}{% if job.model.license %}, licence {{ job.model.license }}{% endif %}){% endif %}, in <code>$KRATER_MODEL_DIR</code>{% if job.model_split %}. Each machine gets only its own layers{% endif %}</dd>{% endif %}
@@ -229,8 +229,20 @@
       <a class="muted" href="/projects/{{ project.id }}/compute/{{ job.id }}/files/logs/attempt-{{ log.attempt }}.log">Download the whole log</a>
     {% endif %}
   </div>
+  {% if log_attempts | length > 1 or (asked_attempt is not none and log_attempts) %}
+    <p class="muted">
+      Attempt:
+      {% for number in log_attempts %}{% if log and number == log.attempt %}<strong aria-current="true">{{ number }}</strong>{% else %}<a href="?attempt={{ number }}#output">{{ number }}</a>{% endif %} {% endfor %}
+      {% if asked_attempt is not none %}<a href="?#output">Always the newest</a>{% endif %}
+    </p>
+  {% endif %}
+  {% if log and asked_attempt is none and job.attempts > log.attempt %}
+    <p class="muted">Attempt {{ job.attempts }} has no output yet. {{ preparing or "" }} This is attempt {{ log.attempt }}'s.</p>
+  {% endif %}
   {% if files_error %}
     <p class="muted">Krater's storage didn't answer, so the output can't be shown right now.</p>
+  {% elif asked_attempt is not none and not log %}
+    <p class="muted">Attempt {{ asked_attempt }} left no output.</p>
   {% elif log %}
     <p class="muted">
       {% if job.kind.value == "box" %}
@@ -361,9 +373,11 @@
   <p class="muted">
     What the job saved in <code>$KRATER_OUTPUT_DIR</code> (uploaded when the command exits) and
     <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
-    and its output logs. A link works for 15 minutes after you click it. From a terminal: <code>krater download {{ job.id }}</code>.
+    and its output logs. A link works for 15 minutes after you click it.
+    From a terminal: <code>krater download {{ job.id }}</code>.
   </p>
   {% if files %}
+    {% include "compute/_download_all.html" %}
     <div class="table-scroll">
       <table class="table">
         <thead><tr><th scope="col">File</th><th scope="col">Kind</th><th scope="col" class="num">Size</th></tr></thead>
@@ -501,6 +515,7 @@
       <div class="action-row">
         {% if can_rerun %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
+          <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/job.toml">Save as a job file</a>
         {% endif %}
         {% if can_go_on %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">Go on from its checkpoints</a>
@@ -585,4 +600,4 @@
 </div>
 {% endblock %}
 
-{% block scripts %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{# Also while there are no files: live.js brings the card with the button later, and no scripts. #}{% if can_read_files %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}

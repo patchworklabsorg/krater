@@ -2,7 +2,8 @@
 
 Krater Compute from a terminal: submit jobs and boxes, watch them, SSH into a box, manage a project's secrets. It's a
 small separate package in `cli/` (Python 3.10+, httpx only) that talks to Krater's API (`/api/v1/`,
-`krater.web.routers.api`) and signs in with Weave.
+`krater.web.routers.api`) and signs in with Weave. The website does the same without a terminal, and what a new command or
+option needs there is in [web-and-cli.md](web-and-cli.md).
 
 ## For members
 
@@ -119,7 +120,7 @@ submit.
 - `--code FOLDER` (`krater_cli.code`) uploads the folder as the input `code/<hash>/` (the first 16 hex of a SHA-256
   over each file's path and bytes, so a same-size edit is a new folder) through the same upload calls, skipping it
   when every file is already stored, and then submits an ordinary job: `inputs` gets the folder, `command` becomes
-  `cd "$KRATER_INPUT_DIR/code/<hash>" && [pip install -r requirements.txt && ]<command>`, and `image` defaults to
+  `cd "$KRATER_INPUT_DIR/code/<hash>" [&& pip install -r requirements.txt] || exit; <command>`, and `image` defaults to
   `code.DEFAULT_IMAGE` (keep it equal to `compute_jobs.DEFAULT_IMAGE`). Krater needs no change for it. It skips VCS,
   cache, virtualenv and Krater folders and refuses more than 100 MB or 5,000 files. In a job file the folder is
   relative to the file. `krater run --code` mounts it read-only at the same path instead of uploading.

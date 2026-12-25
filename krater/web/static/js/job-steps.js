@@ -106,11 +106,26 @@
       return count % 60 ? count + " min" : count / 60 + " h";
     }
 
+    // Copies and a sweep: how many jobs the form queues (krater/services/sweeps.py counts them again).
+    function jobs() {
+      var count = Number(value("copies")) || 1;
+      value("sweep").split("\n").forEach(function (line) {
+        var text = line.slice(line.indexOf("=") + 1);
+        var values = null;
+        try {
+          values = JSON.parse(text);
+        } catch (err) { /* no list */ }
+        if (!Array.isArray(values)) values = text.split(",").filter(function (each) { return each.trim(); });
+        if (line.trim()) count *= values.length || 1;
+      });
+      return count;
+    }
+
     function summary() {
       var list = form.querySelector('[data-role="job-summary"]');
       var box = value("kind") === "box";
       var cpu = checked("machine")[0] === "cpu"; // not `value`, which also reads a choice that is hidden
-      var gpus = checked("gpu").join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
+      var gpus = checked("gpu").concat(value("gpu_other").split(",").map(function (name) { return name.trim(); }).filter(Boolean)).join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
       var smoke = checked("smoke").length;
       var several = Number(value("machines")) || 1;
       var own = Array.prototype.map.call(form.querySelectorAll('[name="command_machine"]'), function (el) {
@@ -123,15 +138,19 @@
         ["Definition file", chosen("definition")],
         ["SIF", chosen("sif")],
         ["Runs", box ? "" : value("command")],
+        ["In the folder", box || !value("code") ? "" : value("code") === "not-uploaded" ? "not uploaded yet" : "code/" + value("code") + "/"],
+        ["Queues", box || jobs() < 2 ? "" : (smoke ? "the first of " : "") + jobs() + " jobs" +
+          (value("sweep") ? ": " + value("sweep").split(/\s*\n\s*/).join("; ") : "")],
         ["Runs another command", own.length ? "machine " + own.join(", ") : ""],
         ["Where", provider()],
         [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
-          ", " + value("disk_gb") + " GB disk"],
+          (!cpu && value("cpu_cores") ? ", " + value("cpu_cores") + " CPU cores" : "") +
+          (value("memory_gb") ? ", " + value("memory_gb") + " GB memory" : "") + ", " + value("disk_gb") + " GB disk"],
         ["Pays", fixedPrice() || (checked("order")[0] === "range"
           ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
           : "at most $" + (value("limit") || "?")) + " per hour, " +
           (checked("interruptible").length ? "interruptible" : "on demand")],
-        ["Stops", smoke && !box ? "as a smoke test, after a few minutes" : "after " + minutes("max_runtime_minutes") +
+        ["Stops", smoke && !box ? "as a smoke test, after " + (value("smoke_minutes") || "a few") + " minutes" : "after " + minutes("max_runtime_minutes") +
           " of running" + (value("max_spend") ? ", or once it has cost $" + value("max_spend") : "")],
         ["Starts from", value("checkpoints_from") && "the checkpoints of job " + value("checkpoints_from")],
         ["Inputs", value("inputs").split(/\s*\n\s*/).join(", ")]

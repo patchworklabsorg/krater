@@ -42,6 +42,10 @@
       <textarea id="update-body" name="body" rows="10" maxlength="{{ body_max }}"
                 {% if not topup %}required{% endif %}
                 {% if errors.body %}aria-invalid="true" aria-describedby="update-body-error"{% endif %}>{{ posted.body or '' }}</textarea>
+      <div class="file-upload" hidden>
+        <label for="update-body-file">Or load it from a text or Markdown file</label>
+        <input type="file" id="update-body-file" data-text-file="update-body">
+      </div>
       <p class="field-hint">
         Results, what worked and what didn't, links to a repo or demo. Markdown works.
         {% if topup %}Reviewers read this first: a top-up without it is hard to approve.{% endif %}
@@ -92,3 +96,5 @@
   </form>
 </section>
 {% endblock %}
+
+{% block scripts %}<script src="/static/js/text-file.js" defer></script>{% endblock %}

@@ -73,13 +73,14 @@ class Code:
         """The job's command: into the folder, a plain error when the image has no Python, the requirements if there
         are any, then the member's own. PIP_BREAK_SYSTEM_PACKAGES lets pip install into an image whose Python is the
         system's own (Ubuntu's, in the newer pytorch/pytorch images), which it otherwise refuses; elsewhere it does
-        nothing."""
+        nothing. `|| exit` and not `&&`: of a command with several lines, that would skip only the first when something
+        before it fails, and the job could end as a success."""
         parts = [f'cd "$KRATER_INPUT_DIR/{INPUTS_PREFIX}/{self.digest}"']
         if self.has_requirements or re.search(r"\bpython3?\b|\bpip3?\b", command):
             parts.append(NEEDS_PYTHON)
         if self.has_requirements:
             parts.append("PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt")
-        return " && ".join(parts) + " && " + command
+        return " && ".join(parts) + " || exit; " + command
 
     def builds_cuda(self) -> list[str]:
         """What in the folder compiles CUDA code on the machine, which needs an image with the CUDA toolkit (a
