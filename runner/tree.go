@@ -178,6 +178,18 @@ func (t *jailTree) Rename(from, to string) error {
 	return t.root.Rename(relFrom, relTo)
 }
 
+// Symlink replaces what has the name by a link. `to` is a path as the job sees it.
+func (t *jailTree) Symlink(to, path string) error {
+	rel, err := t.rel(path)
+	if err != nil {
+		return err
+	}
+	if err := t.root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return t.root.Symlink(to, rel)
+}
+
 func (t *jailTree) Remove(path string) error {
 	rel, err := t.rel(path)
 	if err != nil {

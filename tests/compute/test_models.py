@@ -114,7 +114,10 @@ def test_the_pieces_together_are_the_model_and_each_is_a_file_of_its_own(db_sess
         else:
             assert content == hub.models[TINY][name]
     assert found == tiny_model.tensors_of(12)
-    # What is stored is what Hugging Face has.
+    # What is stored is what Hugging Face has, and a machine that needs all of it gets that.
+    assert {f["name"]: (f["end"], f["sha256"]) for f in manifest["files"]} == {
+        n: (len(c), hashlib.sha256(c).hexdigest() if len(c) > 1000 else None) for n, c in hub.models[TINY].items()
+    }
     assert store.read_prefix(f"{model.prefix}files/config.json", 100) == hub.models[TINY]["config.json"]
 
 
@@ -143,7 +146,7 @@ def test_a_second_stack_of_layers_is_no_layer_of_the_model() -> None:
     pieces = model_layout.cut("model.safetensors", content[8 : 8 + length], len(content))
     done = {"model.safetensors": [model_layout.as_done(p, sha256=None, source="x") for p in pieces]}
 
-    manifest, layers = model_layout.manifest([{"name": "model.safetensors"}], done)
+    manifest, layers = model_layout.manifest([{"name": "model.safetensors", "size": len(content)}], done, source="x")
 
     assert layers == 4 and [p["layer"] for p in manifest["pieces"]].count(None) == 9
 
@@ -153,7 +156,7 @@ def test_a_model_whose_layers_are_not_all_there_or_that_has_none_is_not_split() 
         content = tiny_model.safetensors(dict.fromkeys(names, b"x" * 10))
         pieces = model_layout.cut("a.safetensors", content[8 : -10 * len(names)], len(content))
         done = {"a.safetensors": [model_layout.as_done(p, sha256=None, source="x") for p in pieces]}
-        manifest, layers = model_layout.manifest([{"name": "a.safetensors"}], done)
+        manifest, layers = model_layout.manifest([{"name": "a.safetensors", "size": len(content)}], done, source="x")
         assert layers is None and {p["layer"] for p in manifest["pieces"]} == {None}
 
 
@@ -165,7 +168,7 @@ def test_a_file_in_no_order_stays_whole(monkeypatch) -> None:
     (piece,) = model_layout.cut("a.safetensors", content[8 : 8 + length], len(content))
     done = {"a.safetensors": [model_layout.as_done(piece, sha256=None, source="x")]}
     assert (piece.name, piece.start, piece.end) == ("a.safetensors", 8 + length, len(content))
-    assert model_layout.manifest([{"name": "a.safetensors"}], done)[1] is None
+    assert model_layout.manifest([{"name": "a.safetensors", "size": len(content)}], done, source="x")[1] is None
 
 
 @pytest.mark.parametrize(

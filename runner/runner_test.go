@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,11 @@ type fakeKrater struct {
 	// The lifecycle /start answers with (nil: none, as an older Krater).
 	lifecycle map[string]any
 
+	// What /start says of the job's model, and its manifest. Its files are the objects "model/<name>".
+	model    map[string]any
+	manifest map[string]any
+	reads    []string // "<key> <range>" of each GET of storage
+
 	mu         sync.Mutex
 	objects    map[string][]byte // "area/name" -> content
 	deleted    []string          // names the runner asked to delete
@@ -151,10 +157,24 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		if syncSeconds == 0 {
 			syncSeconds = 3600
 		}
-		f.writeJSON(w, map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
+		answer := map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
 			"kind": kind, "ssh_keys": f.sshKeys, "heartbeat_seconds": 1, "checkpoint_sync_seconds": syncSeconds,
 			"log_sync_seconds": f.logSyncSeconds, "secrets": f.secrets, "inputs": f.inputs,
-			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle})
+			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle}
+		if f.model != nil {
+			answer["model"] = f.model
+		}
+		f.writeJSON(w, answer)
+	case path == "/runner/v1/model":
+		urls := map[string]string{}
+		for key := range f.objects {
+			if name, ok := strings.CutPrefix(key, "model/"); ok {
+				urls[name] = f.server.URL + "/storage/" + key
+			}
+		}
+		data, _ := json.Marshal(f.manifest)
+		f.objects["manifest.json"] = data
+		f.writeJSON(w, map[string]any{"manifest": f.server.URL + "/storage/manifest.json", "files": urls})
 	case path == "/runner/v1/heartbeat":
 		f.heartbeats = append(f.heartbeats, body)
 		if f.onBeat != nil {
@@ -214,7 +234,8 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		for key, data := range f.objects {
 			if strings.HasPrefix(key, area+"/") {
 				name := strings.TrimPrefix(key, area+"/")
-				files = append(files, map[string]any{"name": name, "size": len(data), "url": f.server.URL + "/storage/" + key})
+				files = append(files, map[string]any{"name": name, "size": len(data), "url": f.server.URL + "/storage/" + key,
+					"version": fmt.Sprintf("%x", sha256.Sum256(append([]byte(key), data...)))})
 			}
 		}
 		f.writeJSON(w, map[string]any{"files": files})
@@ -333,6 +354,11 @@ func (f *fakeKrater) storage(w http.ResponseWriter, r *http.Request, key string)
 		data, ok := f.objects[key]
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		f.reads = append(f.reads, key+" "+r.Header.Get("Range"))
+		if r.Header.Get("Range") != "" {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 			return
 		}
 		_, _ = w.Write(data)

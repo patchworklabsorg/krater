@@ -30,11 +30,14 @@ import (
 //	POST /finish?step=             all of them are there
 //	GET  /list?step=               the files of the caller's step that are here
 //	GET  /file?step=&name=         one of them, also from a Range on
+//	GET  /kept                     the large files that this machine has, and those that it gets (weights.go)
+//	GET  /kept?id=                 one of them, also from a Range on
 type runnersPort struct {
 	copies  *copyStore // nil: this machine keeps none
 	network peerNetwork
 	client  *http.Client
 	ready   atomic.Bool
+	files   []*jobFiles // what this machine can pass on
 
 	mu   sync.Mutex
 	told map[int]bool // the machines that heard that this one is ready
@@ -140,6 +143,26 @@ func (p *runnersPort) serve() {
 		http.ServeContent(w, r, "", time.Time{}, f)
 		return nil
 	}))
+	mux.HandleFunc("GET /kept", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			var held heldFiles
+			for _, j := range p.files {
+				j.held(&held)
+			}
+			_ = json.NewEncoder(w).Encode(held)
+			return
+		}
+		for _, j := range p.files {
+			if f, err := j.open(id); err == nil {
+				defer f.Close()
+				w.Header().Set("Content-Type", "application/octet-stream")
+				http.ServeContent(w, r, "", time.Time{}, f)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second}
 	_ = server.Serve(p.network)
 	server.Close()
@@ -440,11 +463,24 @@ func (t *clusterTeam) meet(outer context.Context, network peerNetwork) error {
 	joined, round, rate := t.joined, t.round, copyRate(t.mbps)
 	t.mu.Unlock()
 	port := newRunnersPort(t.copies, network)
+	port.files = t.files
 	up, down := context.WithCancel(context.Background())
 	go func() { defer down(); port.serve() }()
 	err := t.getStep(ctx, port, joined)
+	for _, files := range t.files {
+		if err == nil {
+			if err = files.together(ctx, port, t.info.Number, t.info.Machines); err != nil && ctx.Err() == nil {
+				err = fmt.Errorf("%w: getting %s: %w", errNoCluster, files.what, oneLine(err))
+			}
+		}
+	}
 	if err == nil {
 		port.ready.Store(true)
+		if t.waits {
+			err = t.waitForAll(ctx, port)
+		}
+	}
+	if err == nil {
 		for _, f := range joined.Fetch {
 			if f.Machine == t.info.Number {
 				if err = port.tellAll(ctx, t.info.Machines-1); err != nil {
@@ -466,6 +502,19 @@ func (t *clusterTeam) meet(outer context.Context, network peerNetwork) error {
 	}
 	go t.copySteps(up, port, round, rate, copyLook, copyAgain)
 	return nil
+}
+
+// waitForAll waits until all machines have the model: the commands wait for each other no longer than their program lets
+// them, and one that ends early would take its files with it.
+func (t *clusterTeam) waitForAll(ctx context.Context, port *runnersPort) error {
+	for n := 1; n <= t.info.Machines; n++ {
+		if n != t.info.Number {
+			if err := port.readyAt(ctx, n); err != nil {
+				return err
+			}
+		}
+	}
+	return port.tellAll(ctx, t.info.Machines-1)
 }
 
 func (t *clusterTeam) getStep(ctx context.Context, port *runnersPort, joined *joinAnswer) error {

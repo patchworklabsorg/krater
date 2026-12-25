@@ -90,6 +90,7 @@ type Config struct {
 	Sandbox Sandbox
 	Files   tree
 	Stops   <-chan StopRequest
+	Keep    fileKeeper // keeps large files for the project's next job; nil: nothing does
 	Copies  *copyStore // where a cluster's machine keeps copies of checkpoints; nil: nowhere
 }
 
@@ -435,17 +436,48 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	case restored > 0:
 		logf("restored %d checkpoint files", restored)
 	}
+	var large, there []*jobFiles // what is still to come, and what came
+	modelDir := filepath.Join(filepath.Dir(cfg.InputDir), "model")
+	if info.Model != nil {
+		var model *jobFiles
+		dir, err := usableDir(modelDir, fallbacks...)
+		if err == nil {
+			modelDir = dir
+			whileRestoring(ctx, api, beatEvery, func() { model, err = jobModel(ctx, api, info, dir, cfg.Files, storageHTTP, cfg.Keep) })
+		}
+		if code, err := stopped(); err != nil {
+			return code, err
+		}
+		if err != nil {
+			return setupFailed(ctx, api, "getting the job's model", err)
+		}
+		large = append(large, model)
+	}
 	if info.Inputs {
 		// The job asked for project inputs: without them it would run (and bill) for nothing, so it fails instead.
 		var code int
 		var err error
-		whileRestoring(ctx, api, beatEvery, func() { code, err = restoreInputs(ctx, api, &cfg, storageHTTP, fallbacks) })
+		whileRestoring(ctx, api, beatEvery, func() { large, code, err = restoreInputs(ctx, api, &cfg, info, storageHTTP, fallbacks, large) })
 		if code, err := stopped(); err != nil {
 			return code, err
 		}
 		if err != nil {
 			return code, err
 		}
+	}
+
+	if info.Cluster == nil || !info.Cluster.Fetches {
+		for _, files := range large {
+			var err error
+			whileRestoring(ctx, api, beatEvery, func() { err = files.alone(ctx) })
+			if code, err := stopped(); err != nil {
+				return code, err
+			}
+			if err != nil {
+				return setupFailed(ctx, api, "getting "+files.what, err)
+			}
+		}
+		large, there = nil, large
 	}
 
 	if cfg.Sandbox != nil && (info.Kind == "box" || info.Command == "") {
@@ -520,6 +552,12 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		stdout, stderr = io.MultiWriter(stdout, out), io.MultiWriter(stderr, out)
 		logs = NewSyncer(api, "logs", logDir, storageHTTP)
 	}
+	if info.Model != nil && info.Model.Note != "" {
+		logf("%s", info.Model.Note)
+	}
+	for _, files := range there {
+		logf("%s", files.said)
+	}
 	var team *clusterTeam
 	if info.Cluster != nil {
 		box, ok := cfg.Sandbox.(clusterSandbox)
@@ -528,7 +566,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		}
 		team = &clusterTeam{api: api, info: *info.Cluster, box: box, checkpoints: checkpoints, resumed: info.Resumed}
 		if info.Cluster.Fetches {
-			team.copies = cfg.Copies
+			team.copies, team.files, team.waits = cfg.Copies, large, info.Model != nil
 			checkpoints.MayGo = team.mayGo
 			box.Linked(team.meet)
 			defer team.keepOwn() // after the last uploads
@@ -551,6 +589,9 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		"KRATER_OUTPUT_DIR="+inJob(cfg.OutputDir),
 		"KRATER_INPUT_DIR="+inJob(cfg.InputDir),
 	)
+	if info.Model != nil {
+		env = append(env, modelEnv(info, inJob(modelDir))...)
+	}
 	if info.SmokeSeconds > 0 {
 		env = append(env, "KRATER_SMOKE=1")
 	}
@@ -1052,20 +1093,34 @@ func seconds(n, fallback int) time.Duration {
 
 // restoreInputs copies the project inputs the job asked for into cfg.InputDir. On failure it tells Krater the job
 // couldn't start and returns SetupFailed.
-func restoreInputs(ctx context.Context, api *API, cfg *Config, storage *http.Client, fallbacks []string) (int, error) {
+//
+// Large ones are left for later, added to `large`, where the machine keeps them or a cluster's machines share them out.
+func restoreInputs(ctx context.Context, api *API, cfg *Config, info *StartInfo, storage *http.Client, fallbacks []string,
+	large []*jobFiles) ([]*jobFiles, int, error) {
 	dir, err := usableDir(cfg.InputDir, fallbacks...)
 	if err == nil {
 		cfg.InputDir = dir
 		var n int
 		inputs := NewSyncer(api, "inputs", cfg.InputDir, storage)
 		inputs.Files = cfg.Files
+		machines := 1
+		if info.Cluster != nil && info.Cluster.Fetches {
+			machines = info.Cluster.Machines
+		}
+		if cfg.Keep != nil || machines > 1 {
+			inputs.Large = func(f RemoteFile) bool { return f.Size >= largeInput && sha256Hex.MatchString(f.Version) }
+		}
 		n, err = restoreFully(ctx, inputs, inputRestoreWindow)
 		if err == nil {
 			logf("copied %d input files into %s", n, cfg.InputDir)
-			return 0, nil
+			if len(inputs.large) > 0 {
+				large = append(large, largeInputs(inputs, cfg.Keep, machines))
+			}
+			return large, 0, nil
 		}
 	}
-	return setupFailed(ctx, api, "copying the job's inputs", err)
+	code, err := setupFailed(ctx, api, "copying the job's inputs", err)
+	return nil, code, err
 }
 
 // hasEnv says whether `env` (NAME=value entries) sets `name`.

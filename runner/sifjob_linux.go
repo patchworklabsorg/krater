@@ -81,6 +81,16 @@ func sifJob(folder string) int {
 		}
 	}
 
+	if spec.Shared != "" {
+		spare := func() int64 { return freeBytes(spec.Shared) - 2*spec.Limits.DiskReserve }
+		if keep, err := newFileKeep(spec.Shared, spec.Limits.SharedBytes/10*8, spare); err != nil {
+			journalf("no files are kept for later jobs: %v", oneLine(err))
+		} else {
+			cfg.Keep = keep
+			defer keep.Close()
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		logf("%v", err)
@@ -154,6 +164,9 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	defer box.Relay.Close()
 	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, box: box.Cgroup.child("box"), stop: stop,
 		kill: func() { box.Kill(nil) }}
+	if keep, ok := cfg.Keep.(*fileKeep); ok {
+		disk.relieve = keep.relieve
+	}
 	for _, check := range []func() error{box.Check, box.preflight, disk.checkShared} {
 		if err := check(); err != nil {
 			return refused(err)

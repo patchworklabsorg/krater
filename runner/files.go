@@ -55,6 +55,9 @@ type Syncer struct {
 	// MayGo is a cluster's word on which stored steps may go: those before the one that it returns. `full`: the
 	// project's storage is. Nil: what is stored here decides alone.
 	MayGo func(full bool) int64
+	// Large leaves a file out of Restore, for `large`: it comes in another way (weights.go). Optional.
+	Large func(RemoteFile) bool
+	large []RemoteFile
 	// The steps whose DONE is in storage.
 	whole   map[int64]bool
 	wholeMu sync.Mutex
@@ -97,6 +100,16 @@ func (s *Syncer) Restore(ctx context.Context) (int, error) {
 	}
 	if s.Steps {
 		files = s.learn(files)
+	}
+	if s.Large != nil {
+		s.large = nil
+		files = slices.DeleteFunc(files, func(f RemoteFile) bool {
+			if s.Large(f) {
+				s.large = append(s.large, f)
+				return true
+			}
+			return false
+		})
 	}
 	return s.restoreFiles(ctx, files, false)
 }

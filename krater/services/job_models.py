@@ -149,7 +149,7 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
             pieces = model_layout.cut(each, header, size)
         done[each] = [model_layout.as_done(piece, sha256=None, source=source) for piece in pieces]
     files = [{"name": each, "size": items[each].size_bytes, "sha256": None} for each in names]
-    manifest, layers = model_layout.manifest(files, done)
+    manifest, layers = model_layout.manifest(files, done, source=source)
     if model is None:
         model = StoredModel(id=uuid.uuid4(), source=source, created_at=now, used_at=now, files=files, total_bytes=0)
         session.add(model)

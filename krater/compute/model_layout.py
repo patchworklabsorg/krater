@@ -186,8 +186,11 @@ def _names(header: str | None) -> list[tuple[str, int]]:
     return [(n, t["data_offsets"][1] - t["data_offsets"][0]) for n, t in said.items() if n != "__metadata__"]
 
 
-def manifest(files: list[dict[str, Any]], done: dict[str, list[dict[str, Any]]]) -> tuple[dict[str, Any], int | None]:
-    """What a machine is told about the model, and how many layers it has (None: it can't be split)."""
+def manifest(
+    files: list[dict[str, Any]], done: dict[str, list[dict[str, Any]]], *, source: str
+) -> tuple[dict[str, Any], int | None]:
+    """What a machine is told about the model, and how many layers it has (None: it can't be split). A machine that
+    needs all of it gets the `files`, as they are; one with a share of the layers gets `pieces`."""
     every = [(piece, _names(piece["header"])) for file in files for piece in done[file["name"]]]
     stack = stack_of((name, size) for _, names in every for name, size in names)
     numbers: set[int] = set()
@@ -205,7 +208,18 @@ def manifest(files: list[dict[str, Any]], done: dict[str, list[dict[str, Any]]])
     if not whole:
         for piece in pieces:
             piece["layer"] = None
-    return {"version": 1, "layers": count if whole else None, "pieces": pieces}, count if whole else None
+    every_file = [
+        {
+            key: value
+            for key, value in as_done(
+                Piece(each["name"], each["name"], 0, each["size"]), sha256=each.get("sha256"), source=source
+            ).items()
+            if key in ("id", "name", "end", "sha256")
+        }
+        for each in files
+    ]
+    layers = count if whole else None
+    return {"version": 1, "layers": layers, "files": every_file, "pieces": pieces}, layers
 
 
 def as_done(piece: Piece, *, sha256: str | None, source: str) -> dict[str, Any]:

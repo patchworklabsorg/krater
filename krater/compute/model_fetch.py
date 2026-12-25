@@ -323,7 +323,7 @@ def _fetch(
         flag_modified(model, "done")
         model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
         session.commit()
-    said, layers = model_layout.manifest(model.files, model.done)
+    said, layers = model_layout.manifest(model.files, model.done, source=model.source)
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")
     model.layers, model.state, model.finished_at, model.error = layers, MODEL_READY, clock(), None
     model.next_try_at, model.attempts = None, 0

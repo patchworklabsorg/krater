@@ -236,9 +236,11 @@ type clusterTeam struct {
 	info        ClusterInfo
 	box         clusterSandbox
 	checkpoints *Syncer
-	copies      *copyStore // nil: this machine keeps none
-	restored    bool       // all that was stored is here, for machines that fetch nothing
-	resumed     bool       // the cluster ran before
+	copies      *copyStore  // nil: this machine keeps none
+	restored    bool        // all that was stored is here, for machines that fetch nothing
+	resumed     bool        // the cluster ran before
+	files       []*jobFiles // large ones, which the machines pass on to each other
+	waits       bool        // no command starts before all machines have theirs
 
 	mu      sync.Mutex
 	round   int   // the one that this machine joined
