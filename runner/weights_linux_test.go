@@ -152,6 +152,26 @@ func TestTheHeartbeatsSayHowFarTheModelIs(t *testing.T) {
 	}
 }
 
+func TestALargeFileCountsWhileItComes(t *testing.T) {
+	var got bytes.Buffer
+	var count atomic.Int64
+	in, out := io.Pipe()
+	ended := make(chan error, 1)
+	go func() { _, err := io.Copy(countWriter{&got, &count}, in); ended <- err }()
+	for want := int64(5); want <= 15; want += 5 {
+		_, _ = out.Write([]byte("12345"))
+		for end := time.Now().Add(5 * time.Second); count.Load() != want; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d bytes counted, want %d", count.Load(), want)
+			}
+		}
+	}
+	out.Close()
+	if err := <-ended; err != nil || got.Len() != 15 {
+		t.Errorf("%d bytes, %v", got.Len(), err)
+	}
+}
+
 func TestTheNextJobFindsTheModelAndADamagedFileComesAgain(t *testing.T) {
 	quickFiles(t)
 	shared := t.TempDir()

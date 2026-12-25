@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+import time
+from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -301,6 +304,37 @@ def test_a_download_that_breaks_off_goes_on_where_it_was(submit, fetch, hub, sto
     assert model.ready
     ((name, start),) = [read for read in hub.reads if read[1]]
     assert start == 2_000 and store.read_prefix(f"{model.prefix}files/{name}", 10**6) == hub.models[TINY][name]
+
+
+def test_a_file_comes_in_blocks_side_by_side_and_is_whole(submit, fetch, hub, store, monkeypatch) -> None:
+    monkeypatch.setattr(model_fetch, "BLOCK", 1_000)
+    submit()
+    hub.break_after = 300  # one block breaks off and goes on; the others don't notice
+    model = fetch()
+    assert model.ready and model.attempts == 0 and any(start % 1_000 == 300 for _, start in hub.reads)
+    for name, content in hub.models[TINY].items():
+        assert store.read_prefix(f"{model.prefix}files/{name}", 10**6) == content
+        assert {start for read, start in hub.reads if read == name} >= set(range(0, len(content), 1_000))
+    until = time.monotonic() + 5
+    while any(each.name.startswith("model-fetch") for each in threading.enumerate()):
+        assert time.monotonic() < until, "a download's threads are still there"
+        time.sleep(0.02)
+
+
+def test_a_stopping_worker_leaves_a_download_that_hangs(submit, fetch, hub, monkeypatch) -> None:
+    submit()
+    let_go = threading.Event()
+
+    @contextmanager
+    def hangs(*_args):
+        let_go.wait(20)
+        yield iter([])
+
+    monkeypatch.setattr(hub, "read", hangs)
+    began = time.monotonic()
+    assert fetch(should_stop=lambda: time.monotonic() > began + 0.2) is None
+    assert time.monotonic() - began < 5
+    let_go.set()
 
 
 def test_what_is_not_what_hugging_face_says_is_not_kept(db_session, submit, fetch, hub, store) -> None:
