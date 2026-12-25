@@ -709,7 +709,8 @@ MODEL_FETCH_LOCK = "model_fetch"
 @app.task(name="model_fetch", queue="images", lock=MODEL_FETCH_LOCK, queueing_lock=MODEL_FETCH_LOCK, pass_context=True)
 def model_fetch(context: procrastinate.JobContext, timestamp: int) -> None:
     """Fetch the next model that a job waits for from Hugging Face (`krater.compute.model_fetch`). On the `images`
-    queue: it can take long, and that queue's worker has a way out to public hosts only."""
+    queue, because it can take long: where that has a worker of its own, the scheduler never waits for a model. It runs
+    nothing of what it fetches, so any worker may do it, unlike an image import."""
     del timestamp
     settings = get_settings()
     if compute_model_fetch.limit_bytes(settings) <= 0:

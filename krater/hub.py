@@ -57,10 +57,20 @@ class Hub(Protocol):
         ...
 
 
+def _only_https(request: httpx.Request) -> None:
+    """Also for each address that an answer redirects to."""
+    if request.url.scheme != "https":
+        raise HubError("Hugging Face sent Krater to an address without HTTPS.")
+
+
 class LiveHub:
     def __init__(self, *, proxy: str | None = None, transport: httpx.BaseTransport | None = None):
         self._http = httpx.Client(
-            proxy=proxy, transport=transport, timeout=_SECONDS, headers={"User-Agent": "python-httpx"}
+            proxy=proxy,
+            transport=transport,
+            timeout=_SECONDS,
+            headers={"User-Agent": "python-httpx"},
+            event_hooks={"request": [_only_https]},
         )
 
     def describe(self, repo: str, revision: str = "main") -> HubModel:
@@ -102,8 +112,6 @@ class LiveHub:
             with self._http.stream(
                 "GET", address, headers=headers, follow_redirects=True, timeout=_STALL_SECONDS
             ) as answer:
-                if answer.url.scheme != "https":
-                    raise HubError("Hugging Face sent Krater to an address without HTTPS.")
                 if answer.status_code in (401, 403, 404):
                     raise NoSuchModel(repo)
                 if answer.status_code != (206 if start else 200):

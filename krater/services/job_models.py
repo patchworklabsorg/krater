@@ -352,15 +352,4 @@ def clean_up(session: Session, store: ObjectStore, *, now: datetime) -> int:
     return len(old)
 
 
-def stored(session: Session) -> list[StoredModel]:
-    """The fetched models and those on their way, the newest use first."""
-    return list(
-        session.scalars(
-            sa.select(StoredModel)
-            .where(StoredModel.repo.is_not(None), StoredModel.state != MODEL_REMOVED)
-            .order_by(StoredModel.used_at.desc())
-        )
-    )
-
-
-__all__ = ["choose", "clean", "clean_up", "failed", "for_runner", "start", "stored", "waiting"]
+__all__ = ["choose", "clean", "clean_up", "failed", "for_runner", "start", "waiting"]

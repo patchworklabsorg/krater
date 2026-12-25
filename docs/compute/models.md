@@ -11,9 +11,10 @@ site share it. And many jobs in a row use the same model.
 1. **Someone queues a job.** `krater/services/job_models.py` asks Hugging Face what the model has, and refuses a wrong name,
    a model behind a licence, or one that is too large, at once. The `stored_models` row is for that commit, so all jobs
    with the same version share it.
-2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue, which has a way
-   out to public hosts only). Files go straight into the storage, under `models/<id>/files/`, and each is checked against
-   the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One model comes at a time.
+2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker may
+   run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and each is checked against
+   the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One model comes at a time, and other work on the queue gets its turn
+   between two files after 8 minutes.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
