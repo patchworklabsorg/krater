@@ -11,7 +11,7 @@ import pytest
 import sqlalchemy as sa
 
 from krater.config import get_settings
-from krater.models import PartnerAssignment, PartnerMachine
+from krater.models import ComputeProviderSettings, PartnerAssignment, PartnerMachine
 from tests.partner.support import CODE, TOKEN, site_entry
 
 BODY = {
@@ -66,6 +66,34 @@ def test_a_job_comes_with_a_link_to_its_sif_that_nothing_may_cache(client, db_se
     assert job["runner_sha256"] == hashlib.sha256(runner.read_bytes()).hexdigest()
     assert (job["sif"]["sha256"], job["sif"]["bytes"]) == ("a" * 64, 7)
     assert "images/one.sif" in job["sif"]["url"]
+
+
+def test_a_job_uses_another_server_of_the_relay_only_once_an_admin_has_turned_that_on(
+    client, db_session, sites_file
+) -> None:
+    _poll(client)
+    db_session.execute(sa.update(PartnerMachine).values(token_sha256=hashlib.sha256(b"its own").hexdigest()))
+    launch = {"project": str(uuid.uuid4()), "image": "python:3.12", "bootstrap": "true", "box": False}
+    launch |= {"runner_sha256": "b" * 64, "sif_key": "images/one.sif", "sif_sha256": "a" * 64, "sif_bytes": 7}
+    machine = db_session.scalar(sa.select(PartnerMachine))
+    db_session.add(
+        PartnerAssignment(
+            machine_id=machine.id, label="job", gpu_indexes=[0], disk_gb=32, launch=launch, created_at=datetime.now(UTC)
+        )
+    )
+    db_session.flush()
+
+    def _told(servers) -> tuple:
+        answer = _poll(client, {**BODY, "relays": servers}, token="its own").json()
+        return answer["relays"], answer["jobs"][0]["relays"]
+
+    assert _told(2) == (None, None)  # the machine knows two, and nobody has turned the second on
+    row = ComputeProviderSettings(provider="partner", relay_shares=[0, 100])
+    db_session.add(row)
+    db_session.flush()
+    assert _told(2) == ([1, 0], [1, 0])
+    for one in (1, 0, 9, "2", True, None):  # an agent with one server, an older one, or nonsense
+        assert _told(one) == (None, None)
 
 
 def _ask(client, sum_, token=TOKEN, **change):

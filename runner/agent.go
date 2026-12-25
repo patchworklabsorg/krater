@@ -90,6 +90,7 @@ type Agent struct {
 	// The sandbox must hold on this machine before a job may start: at each start of the agent, and again after a job
 	// found a hole.
 	proven, proving bool
+	relays          relayServers
 	relayAway       bool      // the last job or test had no answer from the relay
 	proveAt         time.Time // not before
 	// The runner that didn't take a job from this agent, by its sum. No job comes until Krater serves another one.
@@ -113,7 +114,10 @@ type machine struct {
 
 	absent int // how many looks in a row a GPU didn't answer
 	stopBy time.Time
-	over   time.Time // when its jobs must be gone: stopBy, but never sooner than stopLead after it was learned
+	// Its last report, and the last that Krater answered, said that there is no room: a server of the relay is to be tested.
+	saying, told bool
+
+	over time.Time // when its jobs must be gone: stopBy, but never sooner than stopLead after it was learned
 
 	// The rest is the poll loop's own.
 	nextAt      time.Time
@@ -156,7 +160,8 @@ type pollRequest struct {
 	Jobs         []pollJob `json:"jobs"`
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
-	Images   []string `json:"images"` // the whole ones, by their sums
+	Images   []string `json:"images"`           // the whole ones, by their sums
+	Relays   int      `json:"relays,omitempty"` // servers of the relay in this machine's settings, when there is more than one
 	// It can download a model before the job comes (pollAnswer.PrefetchModel).
 	FetchesModels bool `json:"fetches_models"`
 	// The machine's own use. Not there without a figure from now, and never while the partner uses the machine
@@ -175,6 +180,7 @@ type assignment struct {
 	RunnerSHA256 string            `json:"runner_sha256"` // blank for null
 	SIF          *SIF              `json:"sif"`
 	Cluster      string            `json:"cluster"` // its cluster's id; blank for null, and from an older Krater
+	Relays       []int             `json:"relays"`  // RelayConfig.order; nil: only the first
 }
 
 type pollAnswer struct {
@@ -186,6 +192,9 @@ type pollAnswer struct {
 	Forget []string `json:"forget_clusters"`
 	// Images that a job may soon need here (Agent.fetchAhead).
 	Prefetch []SIF `json:"prefetch"`
+	// The order of the relay's servers for the escape test. nil: only the first, as long as an admin hasn't turned the
+	// others on.
+	Relays []int `json:"relays"`
 	// The same for one model.
 	PrefetchModel *aheadModel `json:"prefetch_model"`
 }
@@ -578,6 +587,10 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	defer a.mu.Unlock()
 	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
 		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0}
+	m.saying = a.relays.trying
+	if more := len(a.Config.Relay.More); more > 0 {
+		r.Relays = 1 + more
+	}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
@@ -596,7 +609,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 		free -= open(each.GPUs) * a.Config.SharedGB << 30
 	}
 	// Without disk, Krater gives no new job, and those that run go on.
-	if err == nil && !a.relayAway && a.misfit == "" && !time.Now().Before(a.heldUntil) {
+	if err == nil && !a.relayAway && !a.relays.trying && !a.relays.recheck && a.misfit == "" && !time.Now().Before(a.heldUntil) {
 		share := max(free, 0) / int64(len(a.machines))
 		r.DiskFreeGB = max(share-max(open(m.GPUs), 1)*biggestImage, share/2) >> 30
 	}
@@ -715,6 +728,10 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 			a.assign(m, job)
 		}
 	}
+	a.mu.Lock()
+	a.relays.order = answer.Relays
+	m.told = m.told || m.saying // and the jobs of this answer have their GPUs
+	a.mu.Unlock()
 	a.fetchAhead(m, answer.Prefetch, answer.PrefetchModel)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
 }

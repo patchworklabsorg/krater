@@ -115,3 +115,28 @@ def test_a_free_provider_has_a_limit_on_jobs_at_once(client: TestClient, login_a
 
     client.post("/admin/compute/providers/cloud", data=_form(page, max_concurrent="", reason="No limit"))
     assert provider_settings.get(db_session, "cloud").max_concurrent_per_project is None
+
+
+def test_an_admin_shares_out_the_jobs_over_the_relays_servers(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    where = "/admin/compute/providers/partner"
+    assert (
+        page.count('name="relay_shares"') == 1 and 'name="relay_shares" value=""' in page
+    )  # off, and partner compute's
+    assert provider_settings.get(db_session, "partner").relay_shares is None
+
+    client.post(where, data=_form(page, relay_shares="0, 100"))
+    assert provider_settings.get(db_session, "partner").relay_shares == [0, 100]
+    assert 'name="relay_shares" value="0, 100"' in client.get("/admin/compute").text
+    client.post(where, data=_form(page))  # a page from before this field
+    assert provider_settings.get(db_session, "partner").relay_shares == [0, 100]
+
+    bad = client.post(where, data=_form(page, relay_shares="100"))
+    assert bad.status_code == 422 and 'name="relay_shares" value="100"' in bad.text and "such as 70, 30" in bad.text
+    refused = client.post("/admin/compute/providers/vast", data=_form(page, relay_shares="50, 50"))
+    assert refused.status_code == 422
+
+    client.post(where, data=_form(page, relay_shares=""))
+    db_session.expire_all()
+    assert db_session.get(ComputeProviderSettings, "partner").relay_shares is None

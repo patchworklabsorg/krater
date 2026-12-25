@@ -637,7 +637,7 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(folder)))[:12]
 	const marker = "krater-escape-marker"
 	t := escapeTargets{Marker: marker, Processes: spec.Limits.Processes, Memory: spec.Limits.MemoryBytes, Echo: echo, Offline: echo == "",
-		Secrets: []string{spec.Relay.Endpoint, spec.Relay.PublicKey}}
+		Secrets: append([]string{spec.Relay.Endpoint, spec.Relay.PublicKey}, spec.Relay.More...)}
 	host := func(ok bool, what string) {
 		word := "ok  "
 		if !ok {

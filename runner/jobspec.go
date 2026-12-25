@@ -67,10 +67,13 @@ type Limits struct {
 
 // RelaySpec is one GPU's place at the relay.
 type RelaySpec struct {
-	Endpoint  string `json:"endpoint"`   // host:port. The site's setting, without a default
-	PublicKey string `json:"public_key"` // the relay's
-	KeyFile   string `json:"key_file"`   // this place's own, made on this machine
-	Address   string `json:"address"`    // this place's own, inside the tunnel
+	Endpoint string `json:"endpoint"` // host:port. The site's setting, without a default
+	// Other servers that are the same relay, with its key and places: the job goes on over one of them when the first
+	// doesn't answer. Usually none.
+	More      []string `json:"more_endpoints,omitempty"`
+	PublicKey string   `json:"public_key"` // the relay's
+	KeyFile   string   `json:"key_file"`   // this place's own, made on this machine
+	Address   string   `json:"address"`    // this place's own, inside the tunnel
 }
 
 // jobRange has the relay and its places: a range for benchmarks, which no real network and no tailnet uses.

@@ -200,6 +200,8 @@ class ComputeProviderSettings(Base):
     cluster_wait_is_free: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=False, server_default=sa.false()
     )
+    # The share of the jobs for each server of the relay (`krater.partner.relays`). Null: all use the first.
+    relay_shares: Mapped[list[int] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )
