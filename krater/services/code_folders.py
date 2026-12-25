@@ -27,8 +27,9 @@ NEEDS_PYTHON = (
 #: PIP_BREAK_SYSTEM_PACKAGES lets pip install into an image whose Python is the system's own.
 REQUIREMENTS = "PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt"
 _WRAPPED = re.compile(
-    rf'cd "\$KRATER_INPUT_DIR/{PREFIX}/([0-9a-f]{{16}})" && '
-    rf"(?:{re.escape(NEEDS_PYTHON)} && )?(?:{re.escape(REQUIREMENTS)} && )?(.+)\Z",
+    rf'cd "\$KRATER_INPUT_DIR/{PREFIX}/([0-9a-f]{{16}})"'
+    rf"(?: && {re.escape(NEEDS_PYTHON)})?(?: && {re.escape(REQUIREMENTS)})?"
+    r"(?: \|\| exit; | && )(.+)\Z",  # with && until 2026-12-25, and from an older CLI
     re.DOTALL,
 )
 
@@ -39,13 +40,14 @@ def input_name(digest: str) -> str:
 
 def wrap(command: str, digest: str, *, requirements: bool) -> str:
     """The job's command: into the folder, a plain error when the image has no Python, its requirements.txt if there
-    is one, then the member's own."""
+    is one, then the member's own. `|| exit` and not `&&`: of a command with several lines, that would skip only the
+    first when something before it fails, and the job could end as a success."""
     parts = [f'cd "$KRATER_INPUT_DIR/{PREFIX}/{digest}"']
     if requirements or re.search(r"\bpython3?\b|\bpip3?\b", command):
         parts.append(NEEDS_PYTHON)
     if requirements:
         parts.append(REQUIREMENTS)
-    return " && ".join([*parts, command])
+    return f"{' && '.join(parts)} || exit; {command}"
 
 
 def unwrap(command: str | None) -> tuple[str, str] | None:

@@ -145,7 +145,7 @@ def test_a_job_runs_in_an_uploaded_folder_of_code(client: TestClient, login_as, 
     client.post(f"/projects/{project.id}/compute", data=fields, follow_redirects=False)
     first, second = db_session.scalars(sa.select(ComputeJob).order_by(ComputeJob.queued_at))
     start = f'export KRATER_SWEEP_INDEX=1; cd "$KRATER_INPUT_DIR/code/{"ab" * 8}" && '
-    assert second.command.startswith(start) and second.command.endswith(" && python train.py")
+    assert second.command.startswith(start) and second.command.endswith(" || exit; python train.py")
     assert first.input_names == [f"code/{'ab' * 8}/"] and first.inputs_bytes == 5
 
     client.post(f"/projects/{project.id}/compute", data={**fields, "copies": "1"}, follow_redirects=False)

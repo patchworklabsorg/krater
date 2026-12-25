@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
@@ -70,3 +73,26 @@ def test_what_it_refuses(change, digest, field) -> None:
     with pytest.raises(ValidationFailed) as refused:
         code_folders.apply(_store("train.py"), PROJECT, replace(SPEC, **change), digest)
     assert list(refused.value.errors) == [field]
+
+
+@pytest.mark.parametrize("command", ["echo one\necho two", "echo one; echo two"])
+def test_nothing_of_the_command_runs_when_its_setup_fails(tmp_path, command) -> None:
+    if (shell := shutil.which("sh")) is None:
+        pytest.skip("no sh here")
+    folder = tmp_path / "code" / DIGEST
+
+    def run() -> subprocess.CompletedProcess:
+        environ = {**os.environ, "KRATER_INPUT_DIR": tmp_path.as_posix()}
+        text = code_folders.wrap(command, DIGEST, requirements=False)
+        return subprocess.run([shell, "-c", text], env=environ, capture_output=True, text=True, timeout=30)
+
+    missing = run()
+    assert missing.returncode != 0 and missing.stdout == ""
+    folder.mkdir(parents=True)
+    assert run().returncode == 0 and run().stdout.split() == ["one", "two"]
+
+
+def test_a_command_that_an_older_cli_wrote_is_still_read() -> None:
+    for between in ("", f" && {code_folders.NEEDS_PYTHON}", f" && {code_folders.REQUIREMENTS}"):
+        old = f'cd "$KRATER_INPUT_DIR/code/{DIGEST}"{between} && python train.py && echo done'
+        assert code_folders.unwrap(old) == (DIGEST, "python train.py && echo done")
