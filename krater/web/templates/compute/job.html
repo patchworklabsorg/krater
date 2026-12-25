@@ -72,7 +72,7 @@
       </tbody>
     </table>
   </div>
-  <p class="muted">Below: machine {{ job.cluster_number }}'s output, use and files. Choose a machine to see its own.</p>
+  <p class="muted">Below: machine {{ job.cluster_number }}'s output, use and files. Choose a machine to see its own{% if can_read_files %}, or <a href="/projects/{{ project.id }}/compute/{{ job.id }}/logs">the end of each machine's output</a> on one page{% endif %}.</p>
 </section>
 {% endif %}
 
@@ -229,8 +229,20 @@
       <a class="muted" href="/projects/{{ project.id }}/compute/{{ job.id }}/files/logs/attempt-{{ log.attempt }}.log">Download the whole log</a>
     {% endif %}
   </div>
+  {% if log_attempts | length > 1 or (asked_attempt is not none and log_attempts) %}
+    <p class="muted">
+      Attempt:
+      {% for number in log_attempts %}{% if log and number == log.attempt %}<strong aria-current="true">{{ number }}</strong>{% else %}<a href="?attempt={{ number }}#output">{{ number }}</a>{% endif %} {% endfor %}
+      {% if asked_attempt is not none %}<a href="?#output">Always the newest</a>{% endif %}
+    </p>
+  {% endif %}
+  {% if log and asked_attempt is none and job.attempts > log.attempt %}
+    <p class="muted">Attempt {{ job.attempts }} has no output yet. {{ preparing or "" }} This is attempt {{ log.attempt }}'s.</p>
+  {% endif %}
   {% if files_error %}
     <p class="muted">Krater's storage didn't answer, so the output can't be shown right now.</p>
+  {% elif asked_attempt is not none and not log %}
+    <p class="muted">Attempt {{ asked_attempt }} left no output.</p>
   {% elif log %}
     <p class="muted">
       {% if job.kind.value == "box" %}
@@ -361,9 +373,11 @@
   <p class="muted">
     What the job saved in <code>$KRATER_OUTPUT_DIR</code> (uploaded when the command exits) and
     <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
-    and its output logs. A link works for 15 minutes after you click it. From a terminal: <code>krater download {{ job.id }}</code>.
+    and its output logs. A link works for 15 minutes after you click it.
+    From a terminal: <code>krater download {{ job.id }}</code>.
   </p>
   {% if files %}
+    {% include "compute/_download_all.html" %}
     <div class="table-scroll">
       <table class="table">
         <thead><tr><th scope="col">File</th><th scope="col">Kind</th><th scope="col" class="num">Size</th></tr></thead>
@@ -586,4 +600,4 @@
 </div>
 {% endblock %}
 
-{% block scripts %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if files %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}

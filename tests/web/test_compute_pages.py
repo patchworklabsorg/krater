@@ -538,6 +538,29 @@ def test_price_history_draws_the_chart_and_a_table(client: TestClient, db_sessio
     assert page.status_code == 200
     assert '<svg class="chart"' in page.text and "chart__band" in page.text
     assert "Cheapest offer" in page.text and "$0.2000/h" in page.text
+
+
+def test_price_history_lists_every_model_at_the_last_check(client: TestClient, db_session) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    for gpu, offers, cheapest in (("A100 SXM4", 4, 551_100), ("RTX 4090", 40, 200_000), ("L4", 0, None)):
+        db_session.add(
+            GpuPriceSample(
+                sampled_at=now,
+                gpu_name=gpu,
+                rental_type="ondemand",
+                num_gpus=1,
+                disk_gb=32,
+                offer_count=offers,
+                truncated=False,
+                min_microusd=cheapest,
+                median_microusd=cheapest,
+            )
+        )
+    db_session.flush()
+
+    listed = client.get("/pricing/history").text.split('id="latest"')[1]
+
+    assert listed.index("RTX 4090") < listed.index("A100 SXM4") < listed.index("Nobody offered these: L4.")
     assert "Not enough samples" in client.get("/pricing/history?gpu=H200").text
 
 

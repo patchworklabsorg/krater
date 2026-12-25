@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block title %}Compare jobs: {{ project.title or "Untitled proposal" }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
+    <h1>Compare jobs</h1>
+    <p class="page-subtitle">
+      What each job cost and how long it ran, with the numbers it wrote to <code>$KRATER_OUTPUT_DIR/metrics.json</code>,
+      a JSON object such as <code>{"loss": 0.12}</code>. <a href="/help/compute-jobs#comparing-jobs">How to write one</a>.
+    </p>
+  </div>
+</div>
+
+{% for error in errors.values() %}<p class="flash flash--error" role="alert">{{ error }}</p>{% endfor %}
+
+{% if columns %}
+<section class="card" id="table">
+  <h2>{{ columns | length }} {{ "job" if columns | length == 1 else "jobs" }}</h2>
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col"><span class="visually-hidden">What</span></th>
+          {% for column in columns %}<th scope="col"><a href="/projects/{{ column.job.project_id }}/compute/{{ column.job.id }}">{{ column.name }}</a></th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">State</th>{% for column in columns %}<td><span class="badge badge--compute-{{ column.job.whole.state.value }}">{{ column.job.whole.state.value | capitalize }}</span></td>{% endfor %}</tr>
+        <tr><th scope="row">Cost</th>{% for column in columns %}<td>{{ column.job.whole.spend_cents | dollars }}</td>{% endfor %}</tr>
+        <tr><th scope="row">Runtime</th>{% for runtime, _ in facts %}<td class="nowrap">{{ runtime }}</td>{% endfor %}</tr>
+        <tr><th scope="row">GPU</th>{% for _, gpu in facts %}<td class="nowrap">{{ gpu }}</td>{% endfor %}</tr>
+        {% for name in metrics %}
+          <tr><th scope="row"><code>{{ name }}</code></th>{% for column in columns %}<td class="nowrap">{{ cell(column.metrics.get(name)) }}</td>{% endfor %}</tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if more %}<p class="muted">{{ more }} more numbers aren't shown.</p>{% endif %}
+  {% for column in columns if column.problem %}<p class="muted">{{ column.name }}: {{ column.problem }}</p>{% endfor %}
+</section>
+{% endif %}
+
+<section class="card" id="choose">
+  <h2>Choose jobs</h2>
+  {% if sweeps %}
+    <p>A sweep, or copies of a job:</p>
+    <div class="action-row">
+      {% for name, rows in sweeps.items() %}<a class="button button--small" href="?sweep={{ name | urlencode }}"{% if name == sweep %} aria-current="true"{% endif %}>{{ name }} ({{ rows | length }} jobs)</a>{% endfor %}
+    </div>
+  {% endif %}
+  <form method="get" class="form">
+    {% if jobs %}
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col" class="num">Spent</th></tr></thead>
+          <tbody>
+            {% for job in jobs %}
+              <tr>
+                <td class="cell-title"><label class="choice"><input type="checkbox" name="job" value="{{ job.id }}"{% if job.id in chosen %} checked{% endif %}> <span>{{ job.whole.name }}</span></label></td>
+                <td><span class="badge badge--compute-{{ job.whole.state.value }}">{{ job.whole.state.value | capitalize }}</span></td>
+                <td class="num">{{ job.whole.spend_cents | dollars }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}<p class="muted">This project has no jobs yet.</p>{% endif %}
+    <div class="field">
+      <label for="other-jobs">Jobs of your other projects (ids, optional)</label>
+      <input type="text" id="other-jobs" name="other" value="{{ other }}" autocomplete="off" spellcheck="false">
+      <p class="field-hint">A job's id is in its page's address. The first 8 characters will do.</p>
+    </div>
+    <div class="action-row"><button type="submit" class="button button--primary">Compare</button></div>
+  </form>
+</section>
+{% endblock %}

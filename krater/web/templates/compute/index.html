@@ -25,6 +25,12 @@
 <section aria-labelledby="jobs">
   <div class="section-head">
     <h2 id="jobs">Jobs and boxes</h2>
+    {% if all_jobs %}
+      <div class="action-row">
+        <a class="button button--small" href="{{ '?' if only_active else '?show=active' }}">{{ "Show all " ~ all_jobs if only_active else "Only active" }}</a>
+        {% if can_see_files %}<a class="button button--small" href="/projects/{{ project.id }}/compute/compare">Compare jobs</a>{% endif %}
+      </div>
+    {% endif %}
   </div>
   {% if jobs %}
     <div class="table-scroll">
@@ -60,8 +66,8 @@
     </div>
   {% else %}
     <div class="empty-state">
-      <p class="empty-state__title">No jobs yet.</p>
-      {% if can_launch %}<p>Queue one with <strong>New job or box</strong>, or from a terminal with <code>krater submit</code>.</p>{% endif %}
+      <p class="empty-state__title">{{ "No active jobs." if all_jobs else "No jobs yet." }}</p>
+      {% if can_launch %}<p>Queue one with <strong>New job or box</strong>.</p>{% endif %}
     </div>
   {% endif %}
 </section>

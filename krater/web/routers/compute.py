@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -67,9 +68,7 @@ from krater.services import (
     workspaces,
 )
 from krater.services import projects as project_service
-from krater.services import (
-    starter as starter_job,
-)
+from krater.services import starter as starter_job
 from krater.services.actor import Actor
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -237,13 +236,23 @@ def compute_index(
     project_id: uuid.UUID,
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(session_actor)],
+    show: str = "",
 ):
     _require_compute()
     project = _project(db_session, actor, project_id)
-    return _index_page(request, db_session, actor, project)
+    return _index_page(request, db_session, actor, project, only_active=show == "active")
 
 
-def _index_page(request: Request, db_session: Session, actor: Actor, project: Project, *, errors=None, posted=None):
+def _index_page(
+    request: Request,
+    db_session: Session,
+    actor: Actor,
+    project: Project,
+    *,
+    errors=None,
+    posted=None,
+    only_active: bool = False,
+):
     jobs = list(
         db_session.scalars(
             sa.select(ComputeJob)
@@ -256,7 +265,9 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
         "compute/index.html",
         {
             "project": project,
-            "jobs": jobs,
+            "jobs": [job for job in jobs if job.whole.state.value not in OVER] if only_active else jobs,
+            "all_jobs": len(jobs),
+            "only_active": only_active,
             "fixed_price": {
                 name
                 for name in {job.provider for job in jobs}
@@ -1074,7 +1085,9 @@ def job_page(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],  # it shows or signs the job's files
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    attempt: int | None = None,
 ):
+    """`attempt`: whose output to show, instead of the newest one's that has any."""
     _require_compute()
     project = _project(db_session, actor, project_id)
     job = _job(db_session, project, job_id)
@@ -1117,7 +1130,7 @@ def job_page(
         store = get_compute_store()
         try:
             files = compute_files.list_files(store, actor, job=job)
-            log = compute_files.log_tail(store, actor, job=job)
+            log = compute_files.log_tail(store, actor, job=job, attempt=attempt)
         except StorageError:
             files_error = True
     priority = queue_priority.of_job(db_session, job)
@@ -1186,6 +1199,11 @@ def job_page(
             "can_read_files": can_read_files,
             "files": files,
             "log": log,
+            "log_attempts": compute_files.log_attempts(files),
+            "asked_attempt": attempt,
+            "download_url": f"/projects/{project.id}/compute/{job.id}/downloads",
+            "download_name": _file_name(job.name, job.id),
+            "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
             "box_admin_names": box_admin_names,
             "admin_on_box": actor.is_admin and any(user.id == actor.user.id for user in box_admins),
@@ -1321,8 +1339,15 @@ def workspace_page(
             "files_error": files_error,
             "can_continue": _is_team(actor, project) and actor.is_member,
             "can_delete": _is_team(actor, project) or actor.is_admin,
+            "download_url": f"/projects/{project.id}/files/workspaces/{workspace.id}/downloads",
+            "download_name": _file_name(workspace.name, workspace.id),
         },
     )
+
+
+def _file_name(name: str, own_id: uuid.UUID) -> str:
+    """For the ZIP file with all of a job's or a workspace's files, and the folder in it."""
+    return f"{re.sub(r'[^A-Za-z0-9._-]+', '-', name).strip('-.')[:60] or 'krater'}-{str(own_id)[:8]}"
 
 
 def _folder_rows(entries: list[workspaces.WorkspaceEntry], folder: str) -> list[dict]:
@@ -1502,6 +1527,11 @@ def price_history_page(
         if s.min_microusd is not None and s.p10_microusd is not None and s.median_microusd is not None
     ]
     kind = "bid" if rental_type == "bid" else "on-demand"
+    # As `krater prices` lists them: the cheapest first, and the ones nobody offers last.
+    now_rows = sorted(
+        price_history.latest(db_session),
+        key=lambda s: (s.min_microusd is None, s.min_microusd or 0, s.gpu_name, s.rental_type),
+    )
     return templates.TemplateResponse(
         request,
         "pricing/history.html",
@@ -1511,6 +1541,8 @@ def price_history_page(
             "rental": rental_type,
             "days": days,
             "points": points,
+            "latest": [s for s in now_rows if s.offer_count],
+            "unoffered": sorted({s.gpu_name for s in now_rows} - {s.gpu_name for s in now_rows if s.offer_count}),
             "disk_gb": settings.price_history_disk_gb,
             "chart": price_chart_svg(points, title=f"{gpu} {kind} price per hour, last {days} days"),
         },

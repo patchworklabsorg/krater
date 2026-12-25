@@ -51,53 +51,58 @@ def can_read(actor: Actor, project: Project) -> bool:
     return is_team or actor.is_admin
 
 
-def _require(actor: Actor, project: Project) -> None:
+def require_read(actor: Actor, project: Project) -> None:
     if not can_read(actor, project):
         raise NotAllowed("Only the project's team and admins can read a job's output and files.")
 
 
-def _prefix(job: ComputeJob, area: str) -> str:
+def prefix(job: ComputeJob, area: str) -> str:
     return f"projects/{job.project_id}/jobs/{job.id}/{area}/"
 
 
 def list_files(store: ObjectStore, actor: Actor, *, job: ComputeJob) -> list[JobFile]:
     """Every file the job left, by area (outputs, checkpoints, logs) and name."""
-    _require(actor, job.project)
+    require_read(actor, job.project)
     files = []
     for area in AREAS:
-        prefix = _prefix(job, area)
+        start = prefix(job, area)
         files += [
-            JobFile(area, item.key[len(prefix) :], item.size_bytes, item.last_modified)
-            for item in store.list_prefix(prefix)
+            JobFile(area, item.key[len(start) :], item.size_bytes, item.last_modified)
+            for item in store.list_prefix(start)
         ]
     return sorted(files, key=lambda f: (AREAS.index(f.area), f.name))
 
 
 def download_url(store: ObjectStore, actor: Actor, *, job: ComputeJob, area: str, name: str) -> str:
     """A short-lived URL for one of the job's files. Only for a file that exists, so a name can't reach elsewhere."""
-    _require(actor, job.project)
+    require_read(actor, job.project)
     found = next((f for f in list_files(store, actor, job=job) if f.area == area and f.name == name), None)
     if area not in AREAS or found is None:
         raise NotFound("No such file.")
     # The key comes from the listing, not the request: the URL can only point at a file the job really has.
-    return store.presign_download(_prefix(job, found.area) + found.name, expires=DOWNLOAD_EXPIRES_SECONDS)
+    return store.presign_download(prefix(job, found.area) + found.name, expires=DOWNLOAD_EXPIRES_SECONDS)
 
 
 def list_downloads(store: ObjectStore, actor: Actor, *, job: ComputeJob) -> list[tuple[JobFile, str]]:
     """Every file the job left with a short-lived download URL, from one listing (`krater download`)."""
     return [
-        (f, store.presign_download(_prefix(job, f.area) + f.name, expires=DOWNLOAD_EXPIRES_SECONDS))
+        (f, store.presign_download(prefix(job, f.area) + f.name, expires=DOWNLOAD_EXPIRES_SECONDS))
         for f in list_files(store, actor, job=job)
     ]
+
+
+def log_attempts(files: list[JobFile]) -> list[int]:
+    """The attempts that have an output log, oldest first."""
+    return sorted(int(match[1]) for f in files if f.area == "logs" and (match := _LOG_NAME.match(f.name)))
 
 
 def log_tail(
     store: ObjectStore, actor: Actor, *, job: ComputeJob, attempt: int | None = None, max_bytes: int = LOG_TAIL_BYTES
 ) -> LogTail | None:
     """The end of the job's output log: `attempt`'s, or the latest attempt that has one. `None` if there's none yet."""
-    _require(actor, job.project)
+    require_read(actor, job.project)
     logs = {}
-    for item in store.list_prefix(_prefix(job, "logs")):
+    for item in store.list_prefix(prefix(job, "logs")):
         match = _LOG_NAME.match(item.key.rsplit("/", 1)[-1])
         if match:
             logs[int(match[1])] = item

@@ -132,7 +132,7 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
         if name.endswith("/") or "/" not in name:
             raise _refuse(
                 f"{name} is no folder of the project's inputs. For a model on Hugging Face give its owner too, such as "
-                "Qwen/Qwen3-8B. For your own, upload the folder with `krater inputs upload` first."
+                "Qwen/Qwen3-8B. For your own, upload the folder to the project's inputs first."
             )
         return None
     names = model_layout.wanted((each, item.size_bytes) for each, item in items.items())
@@ -186,7 +186,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     settings = get_settings()
     limit = model_fetch.limit_bytes(settings)
     if limit <= 0:
-        raise _refuse("This Krater fetches no models. Upload it with `krater inputs upload` and name its folder here.")
+        raise _refuse("This Krater fetches no models. Upload it to the project's inputs and name its folder here.")
     repo, only = match["repo"], match["file"]
     try:
         found = _ask(repo, match["revision"] or "main")
@@ -198,7 +198,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     except NeedsLicense:
         raise _refuse(
             f"{repo} asks people to accept its licence on Hugging Face first, which Krater can't do for you. Accept it "
-            "there, download the model, upload the folder with `krater inputs upload`, and name the folder here."
+            "there, download the model, upload the folder to the project's inputs, and name the folder here."
         ) from None
     except HubError:
         raise _refuse("Hugging Face didn't answer Krater. Try again in a minute.") from None

@@ -181,7 +181,7 @@ def refusal(scan: ImageScan) -> str | None:
         return (
             f"The image holds {'a private key' if len(paths) == 1 else 'private keys'}: {_named(paths)}. A later build "
             "step that deletes the file isn't enough, since the layer before it still has it: build the image without "
-            "the key. Make a new key, and give it to the job as a project secret (krater secrets set)."
+            "the key. Make a new key, and give it to the job as a project secret."
         )
     if blocked == BLOCKED_VULNERABILITY:
         # One line for each package, since one update often fixes many.
