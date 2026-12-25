@@ -132,6 +132,7 @@
             ? " Check the image: this code builds CUDA code on the machine (" + builds.slice(0, 3).join(", ") +
               "), which needs the CUDA toolkit. Use a -devel image, or a prebuilt wheel."
             : ""));
+        part("allow-keys").checked = false;
         keys.hidden = true;
       }).catch(function (error) {
         say(error.message, true);
@@ -147,6 +148,8 @@
     folder.addEventListener("click", function () { folder.value = ""; });
     folder.addEventListener("change", function (event) {
       event.stopPropagation(); // the form's own scripts have no use for it
+      part("allow-keys").checked = false; // that was about the folder before
+      keys.hidden = true;
       send();
     });
     part("allow-keys").addEventListener("change", function (event) {

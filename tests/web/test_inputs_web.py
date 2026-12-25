@@ -77,10 +77,27 @@ def test_a_folder_uploads_in_one_call(client: TestClient, project, store) -> Non
     assert client.get(f"{base}/stored").json() == {"files": {"d/a": 1}}
     done = client.post(
         f"{base}/complete",
-        data={"name": "d/big", "upload_id": big["upload_id"], "etag": ["e1", "e2"], "csrf_token": _token(client, "/")},
+        data={
+            "name": "d/big",
+            "upload_id": big["upload_id"],
+            "etags": '["e1", "e2"]',
+            "csrf_token": _token(client, "/"),
+        },
     )
     assert done.json() == {"ok": True}
     assert client.get(f"{base}/stored").json()["files"].keys() == {"d/a", "d/big"}
+
+
+def test_a_file_of_thousands_of_parts(client: TestClient, project, store) -> None:
+    base = f"/projects/{project.id}/inputs"
+    [big] = _begin(client, base, [{"name": "big", "size": 100 * 1024**2}]).json()["uploads"]
+    data = {"name": "big", "upload_id": big["upload_id"], "csrf_token": _token(client, "/")}
+
+    for wrong in ("", "{}", "[1]", "[]"):
+        assert client.post(f"{base}/complete", data={**data, "etags": wrong}).status_code == 422
+    done = client.post(f"{base}/complete", data={**data, "etags": json.dumps(["e"] * 8000)})
+
+    assert done.json() == {"ok": True}
 
 
 @pytest.mark.parametrize("files", ["", "{", "[" * 100_000, "3", "[]", "[3]", '[{"name": 3, "size": "x"}]'])

@@ -28,10 +28,11 @@ globalThis.fetch = async (url, options = {}) => {
   const what = url.startsWith("/put/") ? "put" : url.split("/").pop();
   const fields = what === "put" ? null : options.body;
   calls.push(what === "begin" ? ["begin", JSON.parse(fields.get("files")).length] : what === "complete"
-    ? ["complete", fields.get("name"), fields.get("upload_id"), fields.getAll("etag")] : [what]);
+    ? ["complete", fields.get("name"), fields.get("upload_id"), JSON.parse(fields.get("etags"))] : [what]);
   if (fields && fields.get("csrf_token") !== "t") throw new Error("no token");
   const status = ((given.answers || {})[what] || []).shift();
   if (status === 0) throw new TypeError("Failed to fetch");
+  if (status === 302) return new Response(null, { status, headers: { Location: "https://weave.example.org/" } });
   if (status && status !== 200) return respond(status, { error: "said no" }, { "Retry-After": "7" });
   if (what === "stored") return respond(200, { files: given.stored || {} });
   if (what === "complete") return respond(200, { ok: true });
@@ -142,6 +143,26 @@ def test_an_address_that_ran_out_is_asked_for_again_once() -> None:
     assert page["saved"] == {"a": "a", "b": "b"} and _calls(page).count("begin") == 2
     page = _run([["a", "a"]], answers={"put": [403, 403]})
     assert "refused the file (403)" in page["error"] and _calls(page).count("begin") == 2
+
+
+def test_a_big_file_whose_addresses_ran_out_is_sent_again() -> None:
+    # Several of its parts are under way when that happens, and each is refused.
+    page = _run([["big", "0123456789"], ["b", "b"]], partBytes=2, answers={"put": [200, 403, 403, 403]})
+    assert page["saved"] == {"big": "0123456789", "b": "b"} and _calls(page).count("begin") == 2
+    assert page["done"]["sent"] == 2 and _calls(page).count("complete") == 1
+    assert "100% of" in page["said"][-1] and not any("-" in text for text in page["said"])
+
+
+def test_nothing_is_said_after_an_error() -> None:
+    page = _run([[f"d/{n}", "x"] for n in range(20)], answers={"put": [400]})
+    # What was under way when it failed counts, and is through by then.
+    assert "refused the file (400). 3 files of 20 arrived" in page["error"] and len(page["saved"]) == 3
+
+
+@pytest.mark.parametrize("what", ["stored", "begin"])
+def test_signed_out(what) -> None:
+    page = _run([["a", "a"]], answers={what: [302]})
+    assert "You're signed out" in page["error"] and page["waits"] == []
 
 
 def test_an_interruption_says_how_to_go_on() -> None:

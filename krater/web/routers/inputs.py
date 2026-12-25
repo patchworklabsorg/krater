@@ -134,12 +134,20 @@ def complete(
     actor: Fresh,
     name: Annotated[str, Form()] = "",
     upload_id: Annotated[str, Form()] = "",
-    etag: Annotated[list[str] | None, Form()] = None,
+    etags: Annotated[str, Form()] = "",
 ):
+    """All parts of a file are stored. `etags`: what the storage said of each, a JSON list. In one field because a form
+    has at most 1,000, and a file up to 10,000 parts."""
     project = _project(db_session, actor, project_id)
     try:
+        parts = json.loads(etags)
+    except (ValueError, RecursionError):
+        parts = []
+    if not isinstance(parts, list) or not all(isinstance(each, str) for each in parts):
+        parts = []
+    try:
         compute_inputs.complete_upload(
-            get_compute_store(), actor, project=project, name=name, upload_id=upload_id, etags=etag or []
+            get_compute_store(), actor, project=project, name=name, upload_id=upload_id, etags=parts
         )
     except (ValidationFailed, NotAllowed, StorageError) as exc:
         return _refused(exc)

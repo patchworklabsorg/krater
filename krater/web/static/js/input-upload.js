@@ -39,10 +39,14 @@
 
   function json(url, options) {
     return again(function () {
-      return fetch(url, options).then(function (response) {
+      // Signed out, the answer is a redirect to Weave, which a script can't follow.
+      return fetch(url, Object.assign({ redirect: "manual" }, options)).then(function (response) {
+        if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+          throw failure("You're signed out. Load the page again, sign in, and choose the same files.", "final");
+        }
         return response.json().catch(function () { return {}; }).then(function (data) {
           if (response.ok) return data;
-          var message = data.error || "Krater didn't answer (" + response.status + "). Load the page again.";
+          var message = data.error || (typeof data.detail === "string" && data.detail) || "Krater didn't answer (" + response.status + "). Load the page again.";
           var error = response.status >= 500 || response.status === 429 ? new Error(message) : failure(message, "final");
           if (response.status === 429) error.wait = 1000 * (Number(response.headers.get("Retry-After")) || 5) + 1000;
           throw error;
@@ -66,20 +70,18 @@
     }, TRIES);
   }
 
-  // `action` on each of `items`, a few at a time. Stops at the first that fails.
+  // `action` on each of `items`, a few at a time. Stops at the first that fails, once those under way are through: what
+  // they say must not come after the error.
   function pool(items, action) {
     var next = 0;
-    var stopped = false;
+    var failed = null;
     function worker() {
-      if (stopped || next >= items.length) return Promise.resolve();
-      return action(items[next++]).then(worker, function (error) {
-        stopped = true;
-        throw error;
-      });
+      if (failed || next >= items.length) return Promise.resolve();
+      return action(items[next++]).then(worker, function (error) { failed = failed || error; });
     }
     var workers = [];
     for (var i = 0; i < AT_ONCE; i++) workers.push(worker());
-    return Promise.all(workers);
+    return Promise.all(workers).then(function () { if (failed) throw failed; });
   }
 
   function size(bytes) {
@@ -174,6 +176,7 @@
           var bytes = state.given.part_bytes || file.size;
           var blob = file.slice(piece.part * bytes, Math.min(file.size, (piece.part + 1) * bytes));
           return put(piece.url, blob).then(function (etag) {
+            if (state.expired) return; // sent again with the rest of its file
             state.etags[piece.part] = etag;
             state.left -= 1;
             state.bytes += blob.size;
@@ -185,15 +188,16 @@
               if (state.etags.some(function (one) { return !one; })) {
                 throw failure("The storage's answer has no ETag that the browser may read. Tell a Krater admin.", "final");
               }
-              finish = post("/complete", [["name", state.each.name], ["upload_id", state.given.upload_id]].concat(
-                state.etags.map(function (one) { return ["etag", one]; })
-              ));
+              finish = post("/complete", {
+                name: state.each.name, upload_id: state.given.upload_id, etags: JSON.stringify(state.etags)
+              });
             }
             return finish.then(function () {
               sent += 1;
               show();
             });
           }).catch(function (error) {
+            if (error.kind === "expired" && state.expired) return; // another part of it found out first
             if (error.kind !== "expired" || state.each.again) throw error;
             state.expired = true;
             state.each.again = true;

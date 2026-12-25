@@ -99,3 +99,52 @@ def test_its_limits_are_the_clis(tmp_path) -> None:
     with open(tmp_path / "two" / "data.bin", "wb") as handle:
         os.truncate(handle.fileno(), CLI.MAX_BYTES + 1)
     assert "that's data, not code" in _read(tmp_path / "two")["error"]
+
+
+#: The widget, of plain objects: a folder with a key is refused, sent anyway, and then another folder is chosen.
+WIDGET = """
+const listen = (fields) => ({ hidden: true, value: "", files: [], textContent: "", handlers: {},
+  classList: { toggle() {} }, dispatchEvent() {},
+  addEventListener(what, run) { this.handlers[what] = run; }, ...fields });
+const parts = Object.fromEntries(["code", "folder", "status", "keys", "clear"].map((role) => [role, listen({})]));
+parts["allow-keys"] = listen({ checked: false });
+const form = { elements: {}, addEventListener() {} };
+const widget = { querySelector: (role) => parts[role.match(/"(.+)"/)[1]], getAttribute: () => "", closest: () => form };
+globalThis.window = globalThis;
+globalThis.addEventListener = () => {};
+globalThis.document = { querySelectorAll: () => [widget] };
+const allowed = [];
+globalThis.kraterInputs = { count: (n) => `${n} files`, upload: async ({ allowKeys }) => {
+  allowed.push(allowKeys);
+  if (!allowKeys) throw new Error("there's a private key in it");
+} };
+require(process.argv[1]);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+const choose = async (name) => {
+  const file = new Blob([name]);
+  file.webkitRelativePath = `${name}/a.py`;
+  parts.folder.files = [file];
+  parts.folder.handlers.change({ stopPropagation() {} });
+  await settle();
+};
+(async () => {
+  await choose("one");
+  const shown = !parts.keys.hidden;
+  parts["allow-keys"].checked = true;
+  parts["allow-keys"].handlers.change({ target: parts["allow-keys"] });
+  await settle();
+  const after = [parts["allow-keys"].checked, parts.keys.hidden];
+  parts["allow-keys"].checked = true; // even if it stayed
+  await choose("two");
+  console.log(JSON.stringify({ allowed, shown, after }));
+})();
+"""
+
+
+def test_a_yes_to_a_private_key_is_for_that_folder_alone() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no Node here")
+    done = subprocess.run([node, "-e", WIDGET, str(SCRIPT)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"allowed": [False, True, False], "shown": True, "after": [False, True]}

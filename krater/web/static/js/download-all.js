@@ -281,7 +281,10 @@
   }
 
   function list(url) {
-    return fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (answer) {
+    // Signed out, the answer is a redirect to Weave, which a script can't follow.
+    var options = { credentials: "same-origin", redirect: "manual", headers: { Accept: "application/json" } };
+    return fetch(url, options).then(function (answer) {
+      if (answer.type === "opaqueredirect") throw new Error("You're signed out. Load the page again and sign in.");
       return answer.json().catch(function () { return {}; }).then(function (data) {
         if (!answer.ok || !data.files) throw new Error(data.error || "Krater didn't answer. Load the page again.");
         return data.files;
