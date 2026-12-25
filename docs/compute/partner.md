@@ -224,6 +224,7 @@ The request:
 - `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
   ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
   images that are whole on its disk.
+- `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
@@ -248,7 +249,8 @@ The answer:
   "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "cluster": null, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
   "stop": ["<assignment id>"],
   "forget_clusters": ["<cluster id>"],
-  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}]
+  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}],
+  "prefetch_model": {"id": "<model id>", "project": "<project id>", "manifest": "https://...", "files": {"model.safetensors": "https://..."}}
 }
 ```
 
@@ -265,6 +267,8 @@ The answer:
 - `forget_clusters` are those of the reported `clusters` that are over, or that Krater doesn't know. Their copies can
   go.
 - `prefetch` are images that a job may soon need here (["The job's image"](#the-jobs-image)).
+- `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
+  large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -440,7 +444,7 @@ For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krate
 runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
 and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
-([clusters.md](clusters.md#the-image-in-advance)). Neither has a setting.
+([clusters.md](clusters.md#the-image-in-advance)) and, from 1.3.0, the model in `prefetch_model`. None has a setting.
 
 ### The machine's own use
 
