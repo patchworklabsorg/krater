@@ -91,7 +91,17 @@ def _psycopg_conninfo(database_url: str) -> str:
 #: last task has ended no new worker starts, so in every deploy a long task holds up every job's start.
 STOP_GRACE_SECONDS = 5.0
 
-app = procrastinate.App(
+
+class KraterApp(procrastinate.App):
+    async def run_worker_async(self, **kwargs) -> None:
+        """One job more at a time than `--concurrency` says, where the worker serves the `images` queue: `model_fetch`
+        can take that long, and must not keep a place from the scheduler."""
+        if kwargs.get("concurrency") and (not kwargs.get("queues") or "images" in kwargs["queues"]):
+            kwargs["concurrency"] += 1
+        await super().run_worker_async(**kwargs)
+
+
+app = KraterApp(
     worker_defaults={"shutdown_graceful_timeout": STOP_GRACE_SECONDS},
     # `min_size`/`max_size`: the web app also opens this same connector (see `krater.web.app`'s
     # lifespan) purely to defer jobs, which needs far fewer connections than a worker actually running
