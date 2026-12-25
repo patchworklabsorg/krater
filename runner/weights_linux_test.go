@@ -124,11 +124,21 @@ func TestTheHeartbeatsSayHowFarTheModelIs(t *testing.T) {
 	quickFiles(t)
 	f := newFakeKrater(t)
 	f.tinyModel(3)
-	f.storageGetFails, f.command = 200, "true" // /start says a heartbeat each second
+	says := func(b map[string]any) bool { return b["phase"] == "restoring" && b["files_total"] == 305.0 }
+	f.unreadable, f.command = "model/layer-1.bin", "true" // until a heartbeat has it; /start says one each second
+	go func() {
+		for done := false; !done; time.Sleep(10 * time.Millisecond) {
+			f.mu.Lock()
+			if done = slices.ContainsFunc(f.heartbeats, says) || t.Context().Err() != nil; done {
+				f.unreadable = ""
+			}
+			f.mu.Unlock()
+		}
+	}()
 	if code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU); code != 0 || err != nil {
 		t.Fatalf("Run = %d, %v", code, err)
 	}
-	if !slices.ContainsFunc(f.heartbeats, func(b map[string]any) bool { return b["phase"] == "restoring" && b["files_total"] == 305.0 }) {
+	if !slices.ContainsFunc(f.heartbeats, says) {
 		t.Errorf("heartbeats: %v", f.heartbeats)
 	}
 	if _, still := f.heartbeats[len(f.heartbeats)-1]["files_total"]; still {
