@@ -43,6 +43,7 @@ from krater.services import (
     box_access,
     boxes,
     clearance,
+    code_folders,
     compute_files,
     compute_inputs,
     compute_jobs,
@@ -405,6 +406,7 @@ def _form_page(
             "sif_kept": _sif_kept(db_session, project, (posted or {}).get("sif", "")),
             "smoke_minutes": smoke.DEFAULT_SMOKE_MINUTES,
             "max_sweep_jobs": sweeps.MAX_JOBS,
+            **input_pages.upload_widget(project),  # for the folder of code
             "estimate_jobs": estimate_jobs,
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoint_upload_max": compute_jobs.MAX_CHECKPOINT_UPLOAD_MINUTES,
@@ -555,6 +557,7 @@ def new_job(
         # The smoke test of a sweep: again, or without the tick all of it.
         own = [{"machine": number, "command": text} for number, text in whole["machine_commands"].items()]
         posted.update({key: str(whole[key]) for key in ("name", "command", "copies", "sweep")}, commands=own)
+    posted = code_folders.as_posted(posted)
     if checkpoints:  # "Go on from its checkpoints"
         posted["checkpoints_from"] = str(source.id)
     return _form_page(request, db_session, project, weave_client, posted=posted, source=source, live_table=live_table)
@@ -742,7 +745,10 @@ def submit_job(
         # As for the model: a box's form hides the fields.
         is_job = kind is ComputeJobKind.JOB
         sweep = sweeps.parse(posted.get("sweep", ""), posted.get("copies", "")) if is_job else sweeps.Sweep()
-        store = get_compute_store() if spec.needs_store else None
+        code = posted.get("code", "").strip() if is_job else ""
+        store = get_compute_store() if spec.needs_store or code else None
+        if code:
+            spec = code_folders.apply(store, project, spec, code)
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
             spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)

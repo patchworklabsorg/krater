@@ -138,6 +138,7 @@
         ["Definition file", chosen("definition")],
         ["SIF", chosen("sif")],
         ["Runs", box ? "" : value("command")],
+        ["In the folder", box || !value("code") ? "" : value("code") === "not-uploaded" ? "not uploaded yet" : "code/" + value("code") + "/"],
         ["Queues", box || jobs() < 2 ? "" : (smoke ? "the first of " : "") + jobs() + " jobs" +
           (value("sweep") ? ": " + value("sweep").split(/\s*\n\s*/).join("; ") : "")],
         ["Runs another command", own.length ? "machine " + own.join(", ") : ""],

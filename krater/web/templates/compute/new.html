@@ -172,6 +172,7 @@
       </div>
       {% if sifs_on %}<div data-kind="job" data-needs="own-software">{% include "compute/_sif_upload.html" %}</div>{% endif %}
       {% endif %}
+      {% include "compute/_code_folder.html" %}
       <div class="field" data-kind="job">
         <label for="job-command">Command (jobs)</label>
         <textarea id="job-command" data-needed="Enter the command to run." name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
@@ -502,5 +503,8 @@
 {% block scripts %}
 <script src="/static/js/compute-form.js"></script>
 {% if sifs_on %}<script src="/static/js/sif-upload.js" defer></script>{% endif %}
+<script src="/static/js/private-keys.js" defer></script>
+<script src="/static/js/input-upload.js" defer></script>
+<script src="/static/js/code-folder.js" defer></script>
 <script src="/static/js/job-steps.js"></script>
 {% endblock %}

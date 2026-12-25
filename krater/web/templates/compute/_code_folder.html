@@ -1,0 +1,15 @@
+{# A folder of code from the member's computer (krater/services/code_folders.py, static/js/code-folder.js). #}
+<div class="field file-upload" data-kind="job" data-needs="image">
+  <div data-code-folder data-url="{{ input_url }}" data-csrf-token="{{ csrf_token() }}" data-name-pattern="{{ input_name_pattern }}">
+    <label for="job-code">A folder of code to run it in (optional)</label>
+    {# Not one of the folder's own fields: static/js/code-folder.js fills it in once the last file is stored. #}
+    <input type="hidden" name="code" value="{{ posted.code or '' }}" data-role="code">
+    <input type="file" id="job-code" webkitdirectory data-role="folder" hidden>
+    <p class="field-hint">Krater uploads it and runs the command inside it, so you need no image of your own. It installs a <code>requirements.txt</code> first. Up to 100 MB: put data in the project's <a href="/projects/{{ project.id }}/inputs">inputs</a>.</p>
+    <p class="field-hint" data-role="status" role="status">{% if posted.code and not errors.code %}The job runs in the folder <code>code/{{ posted.code }}/</code>, which is uploaded.{% endif %}</p>
+    <label class="choice" data-role="keys" hidden><input type="checkbox" data-role="allow-keys"> <span>Upload even if a file holds a private key. The whole team can download it.</span></label>
+    <button type="button" class="link-button" data-role="clear" hidden>Don't use a folder</button>
+    {% if errors.code %}<p class="field-error">{{ errors.code }}</p>{% endif %}
+    <noscript><p class="field-hint">An upload from the browser needs JavaScript.</p></noscript>
+  </div>
+</div>
