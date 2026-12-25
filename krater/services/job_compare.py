@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from krater.compute import job_refs
 from krater.models import ComputeJob, ComputeJobKind, Project
@@ -75,6 +75,7 @@ def comparable(session: Session, project: Project) -> list[ComputeJob]:
         session.scalars(
             sa.select(ComputeJob)
             .where(ComputeJob.project_id == project.id, ComputeJob.kind == ComputeJobKind.JOB, one_row_each())
+            .options(selectinload(ComputeJob.instances))
             .order_by(ComputeJob.created_at.desc(), ComputeJob.queued_at.desc())
         )
     )
@@ -103,7 +104,7 @@ def _read(store: ObjectStore, key: str) -> tuple[dict[str, Any], str | None]:
         data = json.loads(raw)
         if not isinstance(data, dict):
             return {}, "Its metrics.json isn't a JSON object."
-        return _flat(data), None
+        return {_shown(name): value for name, value in _flat(data).items()}, None
     except (ValueError, RecursionError):
         return {}, "Its metrics.json isn't valid JSON."
 
@@ -124,8 +125,13 @@ def cell(value: Any) -> str:
         return "-"
     if isinstance(value, float):
         return f"{value:.6g}"
-    text = value if isinstance(value, str) else json.dumps(value)
+    text = _shown(value) if isinstance(value, str) else json.dumps(value)
     return text if len(text) <= MAX_CELL else text[: MAX_CELL - 1] + "…"
+
+
+def _shown(text: str) -> str:
+    """JSON can hold half of a surrogate pair, from a text cut inside an emoji. No page can."""
+    return text.encode("utf-8", "replace").decode()
 
 
 def runtime(job: ComputeJob, *, now: datetime) -> str:

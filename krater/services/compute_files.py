@@ -12,6 +12,7 @@ Framework-free; the job page, the API and the `krater` CLI call it.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -101,8 +102,21 @@ def log_tail(
 ) -> LogTail | None:
     """The end of the job's output log: `attempt`'s, or the latest attempt that has one. `None` if there's none yet."""
     require_read(actor, job.project)
+    return _tail(store, prefix(job, "logs"), attempt, max_bytes)
+
+
+def log_tails(store: ObjectStore, actor: Actor, jobs: list[ComputeJob], *, max_bytes: int) -> list[LogTail | None]:
+    """`log_tail` of each of `jobs`, several at once: a job can have many machines."""
+    for job in jobs:
+        require_read(actor, job.project)
+    where = [prefix(job, "logs") for job in jobs]  # here, since the threads must not use the database session
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(lambda each: _tail(store, each, None, max_bytes), where))
+
+
+def _tail(store: ObjectStore, where: str, attempt: int | None, max_bytes: int) -> LogTail | None:
     logs = {}
-    for item in store.list_prefix(prefix(job, "logs")):
+    for item in store.list_prefix(where):
         match = _LOG_NAME.match(item.key.rsplit("/", 1)[-1])
         if match:
             logs[int(match[1])] = item

@@ -155,11 +155,13 @@
 
   // Folders, then files, then symlinks, so that no symlink stands where a file goes through.
   function inOrder(files) {
-    var links = files.filter(function (each) { return each.type === "link"; });
+    var links = new Set(files.filter(function (each) { return each.type === "link"; }).map(function (each) { return each.path; }));
     var kept = files.filter(function (each) {
-      return safe(each.path) && !links.some(function (link) {
-        return link !== each && (each.path + "/").indexOf(link.path + "/") === 0;
-      });
+      if (!safe(each.path)) return false;
+      for (var at = each.path.indexOf("/"); at > 0; at = each.path.indexOf("/", at + 1)) {
+        if (links.has(each.path.slice(0, at))) return false;
+      }
+      return true;
     });
     var rank = { dir: 0, file: 1, link: 2 };
     return kept.filter(function (each) { return each.type in rank; }).sort(function (a, b) {
@@ -206,16 +208,19 @@
       });
     }
 
-    function fetchFile(each, entry, start, tries) {
+    // `isNew`: its address has just been asked for, so a refusal isn't for its age.
+    function fetchFile(each, entry, start, tries, isNew) {
       return fetchInto(each, entry, start).catch(function (error) {
-        if (tries <= 1 || (error.status && error.status < 500 && error.status !== 403)) throw error;
-        return wait(error.status === 403 ? 0 : 2000 * (TRIES - tries + 1)).then(function () {
-          return error.status === 403 ? options.refresh() : null;
-        }).then(function (fresh) {
-          (fresh || []).forEach(function (one) {
-            options.files.forEach(function (old) { if (old.path === one.path) old.url = one.url; });
+        if (error.status === 403 && !isNew) {
+          return options.refresh().then(function (fresh) {
+            var urls = new Map(fresh.map(function (one) { return [one.path, one.url]; }));
+            options.files.forEach(function (old) { old.url = urls.get(old.path) || old.url; });
+            return fetchFile(each, entry, start, tries, true);
           });
-          return fetchFile(each, entry, start, error.status === 403 ? 1 : tries - 1);
+        }
+        if (tries <= 1 || (error.status && error.status < 500)) throw error;
+        return wait(2000 * (TRIES - tries + 1)).then(function () {
+          return fetchFile(each, entry, start, tries - 1, false);
         });
       });
     }
@@ -242,7 +247,7 @@
       return out.write(at, localHeader(entry)).then(function () {
         if (target) return out.write(body, target);
         if (isFolder) return null;
-        return fetchFile(each, entry, body, TRIES).then(function () {
+        return fetchFile(each, entry, body, TRIES, false).then(function () {
           return out.write(entry.offset, localHeader(entry), true);
         });
       }).then(function () {
@@ -331,7 +336,10 @@
 
     // The question where to save comes first: a browser only allows it right after the click.
     var place = root.showSaveFilePicker
-      ? root.showSaveFilePicker({ suggestedName: name }).then(function (file) { return file.createWritable(); })
+      ? root.showSaveFilePicker({ suggestedName: name }).catch(function (error) {
+        error.closed = error.name === "AbortError"; // they closed the question
+        throw error;
+      }).then(function (file) { return file.createWritable(); })
       : Promise.resolve(null);
     place.then(function (stream) {
       busy = true;
@@ -364,7 +372,7 @@
       show(url, "Saved " + did.files + (did.files === 1 ? " file" : " files") + " (" + size(did.bytes) + ") as " + name + "." +
         (did.left ? " Left out " + did.left + " with a path that isn't safe to unpack." : ""));
     }, function (error) {
-      if (error.name === "AbortError") return; // they closed the question
+      if (error.closed) return;
       show(url, error instanceof TypeError ? "The connection to the storage failed. Try again." : error.message, true);
     }).then(function () { busy = false; });
   }

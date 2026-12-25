@@ -99,6 +99,13 @@ def test_metrics_that_cant_be_read_are_said(client, project, queue, store, conte
     assert page.status_code == 200 and says in page.text.replace("isn't", "isn&#39;t")
 
 
+def test_text_that_no_page_can_hold(client, project, queue, store) -> None:  # noqa: F811
+    job = queue("train")
+    _put(store, job, "outputs/metrics.json", r'{"note": "cut \ud83d", "\ud83d": 1, "list": ["\ud83d"]}')
+    page = client.get(f"/projects/{project.id}/compute/compare?job={job.id}")
+    assert page.status_code == 200 and _rows(page.text)["note"] == ["cut ?"] and _rows(page.text)["?"] == ["1"]
+
+
 def test_comparing_at_most_a_hundred_and_only_what_exists(client, project, queue, store, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setattr(job_compare, "MAX_JOBS", 1)
     jobs = [queue("a"), queue("b")]
@@ -138,7 +145,9 @@ def test_only_the_team_and_admins(client, login_as, project, queue, db_session, 
 
 def test_the_addresses_of_everything_a_job_left(client, project, queue, store) -> None:  # noqa: F811
     job = queue("Train: big/one")
-    assert "data-download-all" not in client.get(f"/projects/{project.id}/compute/{job.id}").text
+    empty = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    # live.js brings the button once there are files, and it brings no scripts.
+    assert "data-download-all" not in empty and "/static/js/download-all.js" in empty
     for name in ("outputs/a/model.pt", "checkpoints/1", "logs/attempt-1.log"):
         _put(store, job, name, "xy")
 

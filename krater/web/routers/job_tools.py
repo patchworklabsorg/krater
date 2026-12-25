@@ -92,7 +92,7 @@ def cluster_logs(request: Request, project_id: uuid.UUID, job_id: uuid.UUID, db_
     members: list[ComputeJob] = job.cluster.members if job.cluster is not None else [job]
     store = get_compute_store()
     try:
-        tails = [compute_files.log_tail(store, actor, job=row, max_bytes=MACHINE_LOG_BYTES) for row in members]
+        tails = compute_files.log_tails(store, actor, members, max_bytes=MACHINE_LOG_BYTES)
     except StorageError:
         tails = None
     over = job.cluster.is_final if job.cluster is not None else not job.is_active

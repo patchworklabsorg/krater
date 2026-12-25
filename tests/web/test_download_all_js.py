@@ -126,6 +126,14 @@ def test_addresses_that_ran_out_are_asked_for_again(tmp_path) -> None:
     assert page["done"]["files"] == 2 and page["refreshed"] == 1
 
 
+def test_a_break_right_after_the_addresses_ran_out_is_waited_out(tmp_path) -> None:
+    answers = {"b": [403, 0, "cut", 403, 503]}
+    page = _zip(tmp_path / "a.zip", [_file("a", "a"), _file("b", "bbbb")], to="file", answers=answers)
+    assert page["done"]["files"] == 2 and page["refreshed"] == 2
+    with zipfile.ZipFile(tmp_path / "a.zip") as archive:
+        assert archive.read("job-1/b") == b"bbbb" and archive.testzip() is None
+
+
 @pytest.mark.parametrize("to", ["file", "memory"])
 @pytest.mark.parametrize("answers", [[404], [0, 0, 0, 0], [403, 403]])
 def test_a_file_that_cant_be_had_leaves_no_zip(tmp_path, answers, to) -> None:

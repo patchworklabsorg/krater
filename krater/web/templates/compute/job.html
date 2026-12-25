@@ -600,4 +600,4 @@
 </div>
 {% endblock %}
 
-{% block scripts %}{% if files %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{# Also while there are no files: live.js brings the card with the button later, and no scripts. #}{% if can_read_files %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}
