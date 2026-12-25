@@ -473,6 +473,69 @@ def _never_started(setup_error: str | None) -> str | None:
     return f"it never started: {why}"
 
 
+#: So many attempts in a row that end because the project's shared folder is over its limit end the job. A job that
+#: fills the folder by itself does so on every machine, and would otherwise be started again without an end.
+SHARED_FULL_MOST = 3
+SHARED_FULL = "shared_full"
+
+
+def _shared_full_reason(times: int) -> str:
+    # Not "the job filled it": another job of the project on the same machine may have.
+    return (
+        f"The project's shared folder was over its limit {times} times in a row while this job ran, so Krater doesn't "
+        "start it again. All jobs of the project on a machine share that folder. $KRATER_SHARED_GB says how much fits. "
+        "The job's checkpoints are kept: see its files."
+    )
+
+
+def shared_full(session: Session, instance: ComputeInstance, *, now: datetime) -> str | None:
+    """This attempt was stopped because the project's shared folder on the machine was over its limit, or its files
+    couldn't be counted. Returns why the job ends for that, or None: Krater then starts it on another machine. Asked
+    again (its answer got lost), it says the same."""
+    job = instance.job
+    if job.state not in ACTIVE_JOB_STATES:
+        return None
+    times = 1 + _shared_full_before(session, instance)
+    ends = times >= SHARED_FULL_MOST
+    if _shared_full_event(session, instance) is None:
+        _event(
+            session,
+            instance,
+            SHARED_FULL,
+            "The project's shared folder on the machine was over its limit, or its files couldn't be counted "
+            f"({times} of {SHARED_FULL_MOST} in a row).",
+            now=now,
+            times=times,
+            ends=ends,
+        )
+        session.flush()
+    return _shared_full_reason(times) if ends else None
+
+
+def _shared_full_event(session: Session, instance: ComputeInstance) -> ComputeEvent | None:
+    return session.scalars(
+        sa.select(ComputeEvent)
+        .where(ComputeEvent.instance_id == instance.id, ComputeEvent.kind == SHARED_FULL)
+        .limit(1)
+    ).first()
+
+
+def _shared_full_before(session: Session, instance: ComputeInstance) -> int:
+    """How many attempts just before this one ended that way. One that never started says nothing either way."""
+    earlier = [row for row in instance.job.instances if row.attempt < instance.attempt and row.runner_starts > 0]
+    times = 0
+    for row in sorted(earlier, key=lambda row: row.attempt, reverse=True):
+        if _shared_full_event(session, row) is None:
+            break
+        times += 1
+    return times
+
+
+def _ended_for_shared(session: Session, instance: ComputeInstance) -> str | None:
+    event = _shared_full_event(session, instance)
+    return _shared_full_reason(event.payload["times"]) if event is not None and event.payload.get("ends") else None
+
+
 def report_exit(
     session: Session,
     instance: ComputeInstance,
@@ -487,12 +550,18 @@ def report_exit(
     being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
     `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine."""
     job = instance.job
+    full = _ended_for_shared(session, instance)
     if job.cluster_id is not None:
-        clusters.machine_exited(session, instance, exit_code, now=now, never_started=_never_started(setup_error))
+        why = full[0].lower() + full[1:].rstrip(".") if full else _never_started(setup_error)
+        clusters.machine_exited(session, instance, exit_code, now=now, why=why)
         return job
     if job.state in ACTIVE_JOB_STATES:
-        stopped = smoke_stopped and bool(job.smoke_minutes)
-        if stopped:
+        stopped = smoke_stopped and bool(job.smoke_minutes) and not full
+        if full:
+            # Whatever the command answered to being stopped: also a 0 is not its own end.
+            job.exit_code = exit_code
+            job.state, job.state_reason = ComputeJobState.FAILED, full
+        elif stopped:
             job.exit_code = None  # the stop's signal, not the command's own answer: kept in the event
             job.state = ComputeJobState.SUCCEEDED
             job.state_reason = smoke.passed_reason(job.smoke_minutes, stopped=True)

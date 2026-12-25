@@ -180,6 +180,19 @@ def workspace_save_failed(request: Request, db_session: Annotated[Session, Depen
     return {"ok": True}
 
 
+@router.post("/shared-full")
+def shared_full(request: Request, db_session: Annotated[Session, Depends(get_session)]):
+    """The project's shared folder on the machine was over its limit, so the job was stopped there. `end` says why the
+    job ends for that, or is null: it goes on elsewhere."""
+    try:
+        why = runner_api.shared_full(db_session, _instance(request, db_session), now=_now())
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    db_session.commit()
+    return {"end": why}
+
+
 @router.post("/exit")
 def report_exit(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     code = body.get("exit_code")

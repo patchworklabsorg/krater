@@ -487,7 +487,8 @@ An agent before 1.1.0 sends no `use`.
 
 With `shared_gb`, each project has a folder on the machine that outlives its jobs, at `/krater-shared` in the sandbox. A
 job sees the folder of its own project only. The limit holds for all jobs of the project together. When the folder is full
-or can't be counted, the runner gives the jobs back. The agent measures the folder after each job. If it is over the
+or can't be counted, the runner gives the jobs back. The third time in a row ends a job as failed
+([runner.md](runner.md#shared-files)). `$KRATER_SHARED_GB` tells jobs the limit. The agent measures the folder after each job. If it is over the
 limit, the agent empties it when no job of the project has it. Until then, the project's next job on this machine waits
 as `starting`, with its GPUs. It is not given back, because Krater would count that as an attempt that didn't start. A
 folder that no job used for `shared_keep_days` days is removed too, and the log says so. That also goes for old folders

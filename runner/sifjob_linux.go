@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -102,7 +103,8 @@ func sifJob(folder string) int {
 		Limits: spec.Limits, Site: spec.SiteNetworks, Resolvers: spec.Resolvers,
 	}
 	if spec.Shared != "" {
-		box.SharedEnv = []string{"KRATER_SHARED_DIR=" + sharedPath, "KRATER_SHARED_SCOPE=" + spec.SharedScope}
+		box.SharedEnv = []string{"KRATER_SHARED_DIR=" + sharedPath, "KRATER_SHARED_SCOPE=" + spec.SharedScope,
+			"KRATER_SHARED_GB=" + strconv.FormatInt(spec.Limits.SharedBytes>>30, 10)}
 	}
 	box.Check = func() error { return checkImage(spec, box.isAborted) }
 	cfg.Sandbox = box

@@ -52,6 +52,11 @@ type fakeKrater struct {
 	deleteFails int
 	// Storage answers 503 to this many GETs before working.
 	storageGetFails int
+	// What Krater answers to a full shared folder: why the job ends, or blank (it goes on elsewhere). sharedStatus: another
+	// status than 200, such as an older Krater's 404. sharedAsked counts the calls.
+	sharedEnd    string
+	sharedStatus int
+	sharedAsked  int
 	// The setup errors the runner reported with its exit.
 	setupErrors []string
 	// The job asked for project inputs; inputsGone: Krater refuses the list, as when they were deleted.
@@ -215,6 +220,15 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		records, _ := body["records"].([]any)
 		f.calls = append(f.calls, fmt.Sprintf("metrics:%d", len(records)))
 		f.writeJSON(w, map[string]any{"stored": len(records)})
+	case path == "/runner/v1/shared-full":
+		f.sharedAsked++
+		if f.sharedStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(f.sharedStatus)
+			f.writeJSON(w, map[string]string{"detail": "Not Found"})
+			return
+		}
+		f.writeJSON(w, map[string]any{"end": f.sharedEnd})
 	case path == "/runner/v1/exit":
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))

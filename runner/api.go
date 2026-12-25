@@ -256,6 +256,30 @@ func (a *API) ExitSmokeStopped(ctx context.Context, code int) error {
 	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "smoke_stopped": true}, nil)
 }
 
+// SharedFull tells Krater that this attempt ended because the project's shared folder was over its limit. It answers why
+// the job must end now, or blank: then it goes on elsewhere, as it does when Krater can't be asked or doesn't know this.
+func (a *API) SharedFull(ctx context.Context) string {
+	var answer struct {
+		End string `json:"end"`
+	}
+	var err error
+	for range 2 { // the machine may be needed: no longer wait than this
+		try, cancel := context.WithTimeout(ctx, sharedFullTry)
+		err = a.post(try, "/shared-full", nil, &answer)
+		cancel()
+		if err == nil {
+			return answer.End
+		}
+		if errors.Is(err, errUnknownEndpoint) {
+			break
+		}
+	}
+	logf("can't ask Krater about the full shared folder, so the job goes on elsewhere: %v", err)
+	return ""
+}
+
+var sharedFullTry = 10 * time.Second
+
 // ExitSetupFailed reports that the job couldn't start on this machine, with why, for its team to read.
 func (a *API) ExitSetupFailed(ctx context.Context, why string) error {
 	return a.post(ctx, "/exit", map[string]any{"exit_code": SetupFailed, "setup_error": truncate(why, 500)}, nil)

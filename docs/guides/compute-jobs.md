@@ -202,7 +202,10 @@ Rules for the file:
   can download when the job runs, into `$KRATER_SHARED_DIR` (`/krater-shared`) on machines that have shared storage. The
   next job on that machine can then find them there. **That folder is a cache.** Krater may empty it at any time between your project's jobs, for example when it is
   full, and a file that is only there is lost. So always check for the file, keep results in `$KRATER_OUTPUT_DIR`, and
-  save progress in `$KRATER_CHECKPOINT_DIR`.
+  save progress in `$KRATER_CHECKPOINT_DIR`. `$KRATER_SHARED_GB` says how many GB fit in it, for all jobs of your project
+  on that machine and the models that Krater keeps there. When it's over that, Krater stops the job and starts it on
+  another machine from its checkpoints. The third time in a row, the job fails. Put large temporary files in the job's
+  own folders, which `--disk` covers.
 - The image is read-only when the job runs. `%runscript` and `%startscript` aren't run: your command is.
 - `%environment` runs before Krater sets the job's own variables, such as `$KRATER_OUTPUT_DIR`. Use those in your
   command.

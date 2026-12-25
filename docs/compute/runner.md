@@ -235,9 +235,16 @@ therefore sets `NCCL_CUMEM_HOST_ENABLE=0`, unless the image or the job sets it: 
 ### Shared files
 
 Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and
-`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. Otherwise neither variable is set.
+`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. `$KRATER_SHARED_GB` is how much fits
+in it, for all jobs of the project there together. Otherwise none of the three is set.
 **It is a cache**: Krater may empty it at any time when no job of the project uses it. Results belong in
 `$KRATER_OUTPUT_DIR` and checkpoints in `$KRATER_CHECKPOINT_DIR`.
+
+While a job runs, the runner counts the folder about every 20 seconds. Over the limit, or when it can't be counted, the
+runner stops the job, saves its checkpoints, and asks Krater (`POST /runner/v1/shared-full`). The job goes on elsewhere,
+because another job may have filled the folder. When that ended three attempts of the job in a row, Krater answers why
+the job ends, and it fails with that reason. An attempt that ended in another way starts the count again. Without an
+answer the job goes on elsewhere.
 
 The folder is on a disk of the machine's own. A folder on a network (a scope `site`) isn't supported: the kernel shows
 every program the server's name, and nothing would count or limit what jobs write there.
@@ -330,7 +337,8 @@ if something of the job is left, or came to the host.
 - **Fast writes.** A job can pass its disk limit before the next count, down to the free space that is kept.
 - **A file in a message.** A deleted file can be on its way between two programs, in a message of a Unix socket. It takes
   space, and no list of the kernel's shows it to a normal user. The free space still ends the job in time.
-- **The shared folder.** A job that fills it is given back, and can do so again. No other project loses anything.
+- **The shared folder.** A job that fills it is given back, and can do so on two more machines. No other project loses
+  anything.
 
 A project quota for each folder would close the second and the third. It needs root on the machine, and a file system
 with quotas.

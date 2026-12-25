@@ -534,8 +534,14 @@ P`); code != ExitInterrupted || len(f.exitCodes) != 0 || !strings.Contains(j.log
 	if code := j.run(`dd if=/dev/zero of=$KRATER_SHARED_DIR/big bs=1M count=200 2>/dev/null; sleep 60`); code != ExitInterrupted || len(f.exitCodes) != 0 {
 		t.Errorf("over the shared limit: %d, %v\n%s", code, f.exitCodes, j.log())
 	}
-	if code := j.run("true"); code != ExitShared || f.starts != 1 {
-		t.Errorf("with a full folder: %d after %d starts", code, f.starts)
+	if code := j.run("true"); code != ExitShared || f.starts != 1 || f.sharedAsked != 1 {
+		t.Errorf("with a full folder: %d after %d starts, asked %d times", code, f.starts, f.sharedAsked)
+	}
+	// Krater counted it a third time: the job ends there.
+	f, j = job()
+	f.sharedEnd = "The project's shared folder was over its limit 3 times in a row."
+	if code := j.run(`dd if=/dev/zero of=$KRATER_SHARED_DIR/big bs=1M count=200 2>/dev/null; sleep 60`); code != 0 || len(f.exitCodes) != 1 || !strings.Contains(j.log(), f.sharedEnd) {
+		t.Errorf("over the shared limit for the last time: %d, %v\n%s", code, f.exitCodes, j.log())
 	}
 	f, j = job()
 	j.spec.Limits.DiskBytes = 32 << 20
@@ -1086,5 +1092,30 @@ func TestOnlyTheGuardsOwnVerdictCounts(t *testing.T) {
 		if got := out.String(); (got == "out") != fine || (!fine && got != "") {
 			t.Errorf("%.40q: the job's log got %.40q", said, got)
 		}
+	}
+}
+
+// The watch says that the folder was the reason, so that Krater counts it.
+func TestASharedFolderOverItsLimitIsSaidToBeTheReason(t *testing.T) {
+	folder, shared := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"data", "work"} {
+		_ = os.Mkdir(filepath.Join(folder, dir), 0o700)
+	}
+	if err := errors.Join(os.WriteFile(filepath.Join(folder, "cgroup.procs"), nil, 0o600),
+		os.WriteFile(filepath.Join(shared, "big"), make([]byte, 2<<20), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	stopped, done := make(chan StopRequest, 1), make(chan struct{})
+	defer close(done)
+	watch := &diskWatch{limits: Limits{DiskBytes: 1 << 40, SharedBytes: 1 << 20}, folder: folder, shared: shared,
+		box: cgroup(folder), stop: func(req StopRequest) { stopped <- req }, kill: func() {}}
+	go watch.run(done)
+	select {
+	case req := <-stopped:
+		if !req.Interrupted || !req.Shared || !strings.Contains(req.Why, errShared.Error()) {
+			t.Errorf("%+v", req)
+		}
+	case <-time.After(40 * time.Second):
+		t.Error("it went on")
 	}
 }
