@@ -286,7 +286,17 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
         )
         .distinct()
     )
-    return set(found)
+    kept = set(found)
+    if job.model_id is not None:  # or got the model for one that waited
+        ahead = sa.select(ComputeJob.model_ahead_on).where(
+            ComputeJob.project_id == job.project_id,
+            ComputeJob.model_id == job.model_id,
+            ComputeJob.provider == job.provider,
+            ComputeJob.model_ahead_on.is_not(None),
+            ComputeJob.created_at >= now - KEPT_ON_MACHINES,
+        )
+        kept.update(session.scalars(ahead))
+    return kept
 
 
 def split_before(session: Session, cluster: ComputeCluster, *, now: datetime) -> ComputeCluster | None:
@@ -317,6 +327,10 @@ def for_runner(store: ObjectStore, instance: ComputeInstance) -> dict[str, Any]:
     model = instance.job.model
     if model is None or not model.ready:
         raise ValidationFailed({"model": "The job's model isn't stored any more."})
+    return links(store, model)
+
+
+def links(store: ObjectStore, model: StoredModel) -> dict[str, Any]:
     if model.repo is not None:
         prefix = f"{model.prefix}files/"
     else:
@@ -352,4 +366,4 @@ def clean_up(session: Session, store: ObjectStore, *, now: datetime) -> int:
     return len(old)
 
 
-__all__ = ["choose", "clean", "clean_up", "failed", "for_runner", "start", "waiting"]
+__all__ = ["choose", "clean", "clean_up", "failed", "for_runner", "links", "start", "waiting"]

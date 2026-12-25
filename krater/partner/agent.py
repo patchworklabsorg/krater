@@ -43,7 +43,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens
+from krater.partner import machine_tokens, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
@@ -110,6 +110,8 @@ class Poll:
     clusters: tuple[uuid.UUID, ...] = ()
     #: The images on its disk. `None`: an older agent, which also gets none in advance.
     images: tuple[str, ...] | None = None
+    #: Its agent can download a model before the job that needs it comes.
+    fetches_models: bool = False
     #: The machine's own use. `None`: not said, or nothing usable.
     use: machine_use.Reading | None = None
 
@@ -199,6 +201,7 @@ def parse(body: dict[str, Any]) -> Poll:
         jobs=tuple(reports),
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
+        fetches_models=body.get("fetches_models") is True,
         use=machine_use.parse(body.get("use")),
     )
 
@@ -355,6 +358,11 @@ def poll(
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
     ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
+    model = (
+        models_ahead.for_machine(session, store, machine, now=now)
+        if report.fetches_models and takes_jobs and closes
+        else None
+    )
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
     free = takes_jobs and closes is not None and len(used) < machine.num_gpus
@@ -368,6 +376,7 @@ def poll(
         "jobs": jobs,
         "stop": stop,
         "prefetch": ahead,
+        "prefetch_model": model,
         "forget_clusters": sorted(str(each) for each in over),
     }
 

@@ -2,34 +2,68 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 )
 
-// aheadImages are the images that Krater wants here before a job needs them: a running cluster's, on the machines that
-// would replace one that it loses. Under Agent.mu.
-type aheadImages struct {
-	wanted map[string][]SIF // by machine, from Krater's latest answer to it
-	coming string           // the one that is on its way
+// aheadFiles are what Krater wants here before a job needs it: images, and one model for each machine. Under Agent.mu.
+type aheadFiles struct {
+	wanted map[string][]aheadItem // by machine, from Krater's latest answer to it
+	coming string                 // the key of the one that is on its way
 	stop   context.CancelFunc
 	failed map[string]time.Time // no new try before
+	models map[string]time.Time // when they were all here
 }
 
-// aheadAgain is the wait after an image that didn't come or had no room.
-var aheadAgain = 10 * time.Minute
+type aheadItem struct {
+	key   string
+	what  string // for the log
+	sif   *SIF
+	model *aheadModel
+}
+
+// aheadModel is a model that a waiting job of the project needs. The addresses last an hour, and each answer has new ones.
+type aheadModel struct {
+	ID       string            `json:"id"`
+	Project  string            `json:"project"`
+	Manifest string            `json:"manifest"`
+	Files    map[string]string `json:"files"`
+}
+
+type closingKeeper interface {
+	fileKeeper
+	Close()
+}
+
+var (
+	// aheadAgain is the wait after one that didn't come or had no room.
+	aheadAgain = 10 * time.Minute
+	// aheadModelAgain is when a model that was here is looked at again. That reads all of it.
+	aheadModelAgain = 6 * time.Hour
+)
 
 // fetchAhead takes what Krater's answer to the machine wants. Without a machine, all is off.
-func (a *Agent) fetchAhead(m *machine, wanted []SIF) {
+func (a *Agent) fetchAhead(m *machine, images []SIF, model *aheadModel) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if m == nil {
 		a.ahead.wanted = nil
 	} else {
 		if a.ahead.wanted == nil {
-			a.ahead.wanted = map[string][]SIF{}
+			a.ahead.wanted = map[string][]aheadItem{}
 		}
-		a.ahead.wanted[m.ID] = wanted[:min(len(wanted), maxImages)]
+		var items []aheadItem
+		for _, sif := range images[:min(len(images), maxImages)] {
+			if sha256Hex.MatchString(sif.SHA256) && sif.Bytes > 0 && sif.Bytes <= biggestImage {
+				items = append(items, aheadItem{key: sif.SHA256, what: "an image", sif: &sif})
+			}
+		}
+		if model != nil && uuidPattern.MatchString(model.ID) && uuidPattern.MatchString(model.Project) && a.Config.SharedGB > 0 {
+			items = append(items, aheadItem{key: model.Project + "/" + model.ID, what: "a model", model: model})
+		}
+		a.ahead.wanted[m.ID] = items
 	}
 	a.lookAhead()
 }
@@ -42,52 +76,134 @@ func (a *Agent) lookAhead() {
 	for _, j := range a.jobs {
 		getsReady = getsReady || (!j.gone && j.phase == phaseStarting)
 	}
-	var wanted []SIF
+	var wanted []aheadItem
 	if a.busy == "" && !getsReady {
 		for _, m := range a.machines {
 			wanted = append(wanted, a.ahead.wanted[m.ID]...)
 		}
 	}
 	if a.ahead.coming != "" {
-		if !slices.ContainsFunc(wanted, func(s SIF) bool { return s.SHA256 == a.ahead.coming }) {
+		if !slices.ContainsFunc(wanted, func(each aheadItem) bool { return each.key == a.ahead.coming }) {
 			a.ahead.stop()
 		}
 		return
 	}
 	here := a.images.Names(1 << 20)
-	for _, sif := range wanted {
-		if !sha256Hex.MatchString(sif.SHA256) || sif.Bytes <= 0 || sif.Bytes > biggestImage || slices.Contains(here, sif.SHA256) ||
-			time.Now().Before(a.ahead.failed[sif.SHA256]) {
+	for _, item := range wanted {
+		if time.Now().Before(a.ahead.failed[item.key]) || (item.sif != nil && slices.Contains(here, item.key)) ||
+			(item.model != nil && (a.full[item.model.Project] || time.Since(a.ahead.models[item.key]) < aheadModelAgain)) {
 			continue
 		}
 		ctx, stop := context.WithCancel(context.Background())
-		a.ahead.coming, a.ahead.stop = sif.SHA256, stop
-		go a.getAhead(ctx, sif)
+		a.ahead.coming, a.ahead.stop = item.key, stop
+		go a.getAhead(ctx, item)
 		return
 	}
 }
 
-func (a *Agent) getAhead(ctx context.Context, sif SIF) {
+func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	began := time.Now()
-	err := a.images.Ahead(ctx, sif)
+	var bytes int64
+	var err error
+	if item.sif != nil {
+		bytes, err = item.sif.Bytes, a.images.Ahead(ctx, *item.sif)
+	} else {
+		bytes, err = a.modelAhead(ctx, item)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	remember := func(in *map[string]time.Time, at time.Time) {
+		if *in == nil || len(*in) > 1000 {
+			*in = map[string]time.Time{}
+		}
+		(*in)[item.key] = at
+	}
 	switch {
 	case err == nil:
-		logf("an image that a job may need soon is here (%d MB in %s)", sif.Bytes>>20, time.Since(began).Round(time.Second))
+		logf("%s that a job may need soon is here (%d MB in %s)", item.what, bytes>>20, time.Since(began).Round(time.Second))
+		if item.model != nil {
+			remember(&a.ahead.models, time.Now())
+		}
 	case ctx.Err() != nil: // it goes on from there
 	default:
-		if errors.Is(err, errNoRoom) {
-			logf("no room for an image that a job may need soon")
+		if errors.Is(err, errNoRoom) || errors.Is(err, errNotKept) {
+			logf("no room for %s that a job may need soon", item.what)
 		} else {
-			logf("an image that a job may need soon didn't come: %v", withoutURL(err))
+			logf("%s that a job may need soon didn't come: %v", item.what, withoutURL(err))
 		}
-		if a.ahead.failed == nil || len(a.ahead.failed) > 1000 {
-			a.ahead.failed = map[string]time.Time{}
-		}
-		a.ahead.failed[sif.SHA256] = time.Now().Add(aheadAgain)
+		remember(&a.ahead.failed, time.Now().Add(aheadAgain))
 	}
 	a.ahead.stop()
 	a.ahead.coming = ""
 	a.lookAhead()
+}
+
+// modelAhead brings the model's large files to the project's shared folder, where the job's runner looks for them
+// (keep_linux.go), and returns their size. The small ones come with the job.
+func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
+	latest := func() *aheadModel {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, items := range a.ahead.wanted {
+			for _, each := range items {
+				if each.key == item.key {
+					return each.model
+				}
+			}
+		}
+		return item.model
+	}
+	data, err := (&Syncer{Storage: a.HTTP, Area: "models"}).fetch(ctx, item.model.Manifest)
+	if err != nil {
+		return 0, err
+	}
+	var said modelManifest
+	if err := json.Unmarshal(data, &said); err != nil {
+		return 0, errors.New("the model's list of files can't be read")
+	}
+	folder, err := a.shared.Folder(item.model.Project)
+	if err != nil {
+		return 0, err
+	}
+	spare := func() int64 {
+		free, err := a.Host.Free(folder)
+		if err != nil {
+			return 0
+		}
+		return free - a.keepFree()
+	}
+	keep, err := openKeep(folder, a.Config.SharedGB<<30/10*8, spare)
+	if err != nil {
+		return 0, err
+	}
+	defer keep.Close()
+	urls := &storedURLs{ask: func(context.Context) (map[string]string, error) { return latest().Files, nil }}
+	l := newLoader(a.HTTP, nil, keep, urls, "models")
+	var files []largeFile
+	var ids []string
+	var total int64
+	for _, p := range said.Files {
+		f, err := p.in("")
+		if err != nil {
+			return 0, err
+		}
+		if f.size() >= keepFrom {
+			files, ids, total = append(files, f), append(ids, f.ID), total+f.size()
+		}
+	}
+	if err := keep.Use(ids); err != nil {
+		return 0, err
+	}
+	for _, f := range files { // one after the other: the machine's jobs use the network too
+		fill := l.fill(ctx, f, l.fromStorage(f), fileWindow, &l.stats.stored)
+		_, err := keep.Get(ctx, f, fill)
+		if errors.Is(err, errDamagedFile) {
+			keep.Drop(f.ID)
+			_, err = keep.Get(ctx, f, fill)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
 }

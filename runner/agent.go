@@ -28,7 +28,7 @@ import (
 
 // agentVersion goes with each poll, for Krater's own staff. Krater compares nothing with it: an agent that is too old for
 // Krater's runner finds that out when the runner doesn't take its job (Agent.misfit).
-const agentVersion = "1.2.0"
+const agentVersion = "1.3.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -102,7 +102,7 @@ type Agent struct {
 	// Projects whose shared folder is full. Their next job waits until it is emptied.
 	full map[string]bool
 
-	ahead aheadImages
+	ahead aheadFiles
 	use   *useSampler // the machine's own use, while it is free for jobs
 }
 
@@ -157,6 +157,8 @@ type pollRequest struct {
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
 	Images   []string `json:"images"` // the whole ones, by their sums
+	// It can download a model before the job comes (pollAnswer.PrefetchModel).
+	FetchesModels bool `json:"fetches_models"`
 	// The machine's own use. Not there without a figure from now, and never while the partner uses the machine
 	// or outside the site's hours.
 	Use *useReport `json:"use,omitempty"`
@@ -184,6 +186,8 @@ type pollAnswer struct {
 	Forget []string `json:"forget_clusters"`
 	// Images that a job may soon need here (Agent.fetchAhead).
 	Prefetch []SIF `json:"prefetch"`
+	// The same for one model.
+	PrefetchModel *aheadModel `json:"prefetch_model"`
 }
 
 const (
@@ -422,7 +426,7 @@ func (a *Agent) setBusy(why string) {
 	a.use.pause(why != "" || !a.open(time.Now()))
 	a.mu.Unlock()
 	if why != "" {
-		a.fetchAhead(nil, nil)
+		a.fetchAhead(nil, nil, nil)
 		for _, j := range a.held(nil) {
 			a.stop(j.ID, why)
 		}
@@ -573,7 +577,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
-		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages)}
+		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0}
 	for _, g := range m.GPUs { // the whole list, also when the driver lost one: positions in a shorter one would mean other GPUs
 		r.GPUs = append(r.GPUs, pollGPU{g.Name, g.MemoryMB})
 	}
@@ -711,7 +715,7 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 			a.assign(m, job)
 		}
 	}
-	a.fetchAhead(m, answer.Prefetch)
+	a.fetchAhead(m, answer.Prefetch, answer.PrefetchModel)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
 }
 

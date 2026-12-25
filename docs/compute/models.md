@@ -42,6 +42,14 @@ A job starts on a free machine that had the same model or the same large inputs 
 there is one (`job_models.machines_that_kept`). A split model's machines get the numbers that they had. Nobody waits for
 such a machine.
 
+### While a job waits
+
+While a job waits for a partner machine, one machine downloads its model in advance (`krater/partner/models_ahead.py`,
+`runner/ahead.go`, agents from 1.3.0): the one that has enough free GPUs first, if its jobs run as long as they may. The
+scheduler prefers that machine, but the job takes another one that is free earlier. Nothing is downloaded when a machine
+that could run the job probably has the model, nor for a split model, since a machine's layers aren't known before the
+cluster has its machines. The agent leaves the disk that running jobs may still need, and stops while a job gets ready.
+
 On rented machines nothing outlives the job. A job that goes on after a pause finds its files, and they are checked again.
 
 ## The machines of one job
