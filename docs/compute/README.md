@@ -1,10 +1,18 @@
 # Krater Compute
 
-Krater rents Vast.ai and Lambda machines for Ganymede members itself, replacing SkyPilot, and can run their jobs on a
-partner's idle machines ([partner.md](partner.md): running on real machines on staging, with parts of it still
-untested there). This branch (`claude/krater-compute`, on
-top of PR #1's `claude/compute-off`) is the Compute PR. Design: "Krater Compute v1: design" (a Claude Doc Adam shared).
-Its first paid round ran on staging on 2026-10-11: see [Paid checks](#paid-checks).
+Krater rents machines for Ganymede members itself, on Vast.ai, Lambda and (for jobs with no GPU) Azure, and can run their
+jobs on a partner's idle machines. It replaced SkyPilot on 2026-10-11. A deployment uses only the providers its settings
+name:
+
+| Provider | Where it's on |
+| --- | --- |
+| Vast ([vast-api.md](vast-api.md)) | production, since 2026-11-12, and staging |
+| Lambda ([lambda.md](lambda.md)) | staging |
+| Partner compute ([partner.md](partner.md)) | staging, with parts of it still untested on real machines |
+| Azure ([azure.md](azure.md)) | nowhere yet: it hasn't run on a live account |
+
+Design: "Krater Compute v1: design" (a Claude Doc Adam shared). The first paid round ran on staging on 2026-10-11: see
+[Paid checks](#paid-checks).
 
 ## The pieces
 
@@ -92,12 +100,11 @@ still read their old `KRATER_SKYPILOT_*` names for one release.
 **Staging helpers**. `python -m krater.compute.submit` (queue, list, cancel from a shell) and
 `scripts/dev/compute_watchdog.py` (the independent backstop for a paid test).
 
-## Still to do on this branch
+## Also built
 
-- **Project secrets** (such as `HF_TOKEN`) are built as decided on 2026-10-11: stored encrypted, fetched by the
-  runner at start (see [runner.md](runner.md#project-secrets)). The key is its own file,
-  `KRATER_PROJECT_SECRETS_KEY_FILE`, mounted into the portal only (an agenix secret in infra), separate from the
-  database and `KRATER_SECRET_KEY`; Adam to confirm. Checked against FakeVast and the Go tests, not on a rented machine.
+- **Project secrets** (such as `HF_TOKEN`): stored encrypted, fetched by the runner at start (see
+  [runner.md](runner.md#project-secrets)). The key is its own file, `KRATER_PROJECT_SECRETS_KEY_FILE`, mounted into the
+  portal only (an agenix secret in infra), separate from the database and `KRATER_SECRET_KEY`.
 - **Boxes are SSH-only in v1** (decided 2026-10-11): members run Jupyter through an SSH tunnel.
 - **The `krater` command** ([cli.md](cli.md)): jobs, boxes, SSH and secrets from a terminal, signed in with
   Weave (a public OAuth app, PKCE, copy-paste code), against Krater's `/api/v1/`.
@@ -133,14 +140,15 @@ byte-exact, $0.065 with an SSH box), and the runner's self-stop on a rented mach
 
 ## Deploying
 
-Production stays `KRATER_COMPUTE_MODE=off` until Adam turns it on: the staging rounds passed, and what they couldn't
-cover (the Cloudflare checks below) is still open. Turning it on needs, in infra: the Vast key mounted
-into the worker only (`KRATER_VAST_API_KEY_FILE`), `KRATER_VAST_MODE=live`, a production `KRATER_COMPUTE_LABEL_PREFIX`,
-`KRATER_COMPUTE_MODE=vast`, the `krater-compute` bucket (created by the deploy's `ensure_bucket`), and for project
-secrets a Fernet key file mounted into the portal only (`KRATER_PROJECT_SECRETS_KEY_FILE`, an agenix secret).
+Production has rented on Vast since 2026-11-12. How it's set up, and how to stop it, is in
+[production.md](../dev/production.md#01-on-weft-nixos).
 
-Before turning it on in production, check what the staging round (through Tailscale Funnel) can't: production sits
-behind Cloudflare. From a cloud VM (a datacenter IP, like a Vast host):
+Turning compute on in a new deployment needs: the Vast key mounted into the worker only (`KRATER_VAST_API_KEY_FILE`),
+`KRATER_VAST_MODE=live`, a `KRATER_COMPUTE_LABEL_PREFIX` that no other deployment uses, `KRATER_COMPUTE_MODE=vast`, the
+`krater-compute` bucket (created by the deploy's `ensure_bucket`), and for project secrets a Fernet key file mounted into
+the portal only (`KRATER_PROJECT_SECRETS_KEY_FILE`).
+
+If it sits behind Cloudflare, first check from a cloud VM (a datacenter IP, like a Vast host):
 
 - `curl -fsSL https://<krater host>/runner/v1/krater-runner -o /tmp/r` gets the binary, not a Cloudflare challenge
   page (bot fight mode or browser checks would block every rented machine);

@@ -46,7 +46,10 @@ all its CI checks passed. The deploy then does these steps:
 
 1. It dumps the `krater` schema to `/var/lib/krater-prod/backups` on weft (`krater-prod-backup`, the last 14 dumps).
    If the dump fails, nothing deploys.
-2. It pulls (or builds) the image, then restarts the portal, which runs the migrations. The worker restarts with it.
+2. It pulls (or builds) the image and runs the migrations while the old portal keeps serving. The new portal starts
+   beside the old one (`blueGreen.enable` in infra's `modules/krater`). Once the new one's `/healthz` answers 200, nginx
+   switches to it, the old one finishes its requests and stops, and the worker restarts on the new release. A new portal
+   that never gets healthy is removed, and the old one goes on.
 3. It waits up to 2 minutes for `/healthz` and `/healthz/worker` to return 200. If they do not, it starts the
    previous version again. The previous version does not migrate: the database is at a newer revision than its
    code knows, so it starts on the newer schema as it is (section 0.3).
@@ -103,22 +106,25 @@ its own schema on hem). Backups are skein's nightly dump of the whole database (
 before each production deploy (on weft, section 0.2). A restore is of the schema `krater` and goes through whoever
 runs skein.
 
-**Compute off (the first deploy).** Krater ships to production with `KRATER_COMPUTE_MODE=off`: proposals, review,
-budgets, Slack, the gallery and Quilt events, but no rented machines, until the paid checks in
-[compute/README.md](../compute/README.md) pass. Staging has done all but the Cloudflare checks (the runner's self-stop last, on
-2026-10-14); the Vast key must also be rotated first. With nothing launched, the 80%, 95% and 100% budget alerts never fire.
-`KRATER_PRICING_MODE=live` (or its old name, `KRATER_SKYPILOT_MODE`) fetches the public GPU catalog the budget estimator
-reads; it needs no server or credentials.
+**Compute is on** in production since 2026-11-12, on Vast only, with a Vast key of its own. In infra's `modules/krater`
+that is `compute.enable = true` and `compute.vastKeyFile` (an agenix secret; the module puts the key in the worker's env
+alone, as `KRATER_VAST_API_KEY`), which also sets `KRATER_VAST_MODE=live`, `KRATER_COMPUTE_MODE=vast` and
+`KRATER_COMPUTE_LABEL_PREFIX` (`compute.labelPrefix`, `krater-prod-` in production; production refuses Krater's own
+default, and every deployment refuses a prefix shorter than 7 characters, without a trailing `-`, or plain `krater-`,
+since the scheduler destroys unknown instances with its prefix). How to stop renting, and what
+that does to running machines, is in [compute-runbook.md](../guides/compute-runbook.md).
 
-**Turning compute on** later is, in infra's `modules/krater`: `compute.enable = true` and `compute.vastKeyFile` (an
-agenix secret; the module puts the key in the worker's env alone, as `KRATER_VAST_API_KEY`), which also sets
-`KRATER_VAST_MODE=live`, `KRATER_COMPUTE_MODE=vast` and a production `KRATER_COMPUTE_LABEL_PREFIX` (`compute.labelPrefix`,
-`krater-prod-` by default; production refuses Krater's own default, and every deployment refuses a prefix shorter
-than 7 characters, without a trailing `-`, or plain `krater-`, since the scheduler destroys unknown instances with its
-prefix). `projectSecretsKeyFile` turns project secrets on (the portal's env alone; to rotate its key, put a new first line in
-the file, restart, run `python -m krater.rotate_project_secrets` in the portal container, then drop the old line), and
-`weave.cliClientId` the `krater` CLI's API. With Compose instead, mount the key into the worker only and set
-`KRATER_VAST_API_KEY_FILE`. The deploy's `ensure_bucket` creates the `krater-compute` bucket for checkpoints. Project secrets also need
+**A new deployment** can start with `KRATER_COMPUTE_MODE=off`: proposals, review, budgets, Slack, the gallery and Quilt
+events work, but no machines are rented, and the 80%, 95% and 100% budget alerts never fire. Before turning compute on
+there, do the checks in [compute/README.md](../compute/README.md#deploying). `KRATER_PRICING_MODE=live` (or its old name,
+`KRATER_SKYPILOT_MODE`) fetches the public GPU catalog the budget estimator reads; it needs no server or credentials.
+
+**Project secrets and the CLI.** `projectSecretsKeyFile` turns project secrets on (the portal's env alone; to rotate its
+key, put a new first line in the file, restart, run `python -m krater.rotate_project_secrets` in the portal container,
+then drop the old line), and `weave.cliClientId` the `krater` CLI's API.
+
+**With Compose instead**, mount the Vast key into the worker only and set `KRATER_VAST_API_KEY_FILE`. The deploy's
+`ensure_bucket` creates the `krater-compute` bucket for checkpoints. Project secrets need
 `KRATER_PROJECT_SECRETS_KEY_FILE`: a Fernet key file (an agenix secret) mounted into the portal only. Without it the
 feature is off. Losing the key loses every stored secret, so back it up with the other agenix secrets.
 
@@ -127,8 +133,8 @@ egress proxy (`docker-compose.yml`, and [images.md](../compute/images.md#running
 worker serves every queue, and with imports on it builds nothing and alerts. CI pushes the import worker's image as
 `ghcr.io/patchworklabsorg/krater:<full sha>-import`; if that fails, the run on GitHub shows an error, and the deploy goes
 on without it. Start the import worker before giving the main worker `--queues=default`, so that the `images` queue
-always has one. weft's work folder shares a 100 GB disk with the database dumps and both stores: give it a file system of
-its own first. A deployment that already has imports on needs new settings before it upgrades:
+always has one. weft's work folder shares a 500 GB disk with the database dumps and both stores, which may fill 400 GB of
+it: give it a file system of its own first. A deployment that already has imports on needs new settings before it upgrades:
 [images.md](../compute/images.md#upgrading-with-imports-already-on).
 
 **Image scans** (`KRATER_COMPUTE_IMAGE_SCANS`, the same for the portal and both workers) need imports, 4 GB more of work
@@ -179,8 +185,7 @@ Allow uploaded SIFs for a project only when that release has uploaded SIFs too.
 
 ### 0.4 Open decisions
 
-Production runs `hosts/weft/krater-production.nix` with compute off, and ships by the `production` branch (section
-0.2). These are still open:
+Production runs with compute on, and ships by the `production` branch (section 0.2). These are still open:
 
 - **Large requests.** Krater has no ceiling on one grant. The default policy is one approval from any reviewer, and
   the hourly cap limits only how fast a budget is spent. Add an approval policy on `/admin` with a `min_budget_cents`
@@ -190,8 +195,6 @@ Production runs `hosts/weft/krater-production.nix` with compute off, and ships b
   from the code of conduct alone still has `slack_required: true`, and Weave keeps them a Slack guest until they
   accept the code of conduct in Slack, so Krater blocks their submissions until a Slack admin makes them a full
   member.
-- **Compute.** Production turns compute on only after the paid checks in [compute/README.md](../compute/README.md)
-  pass on staging, with its own Vast key, label prefix and runner URL (see "Compute off" above).
 
 ## 1. Before the first deploy
 

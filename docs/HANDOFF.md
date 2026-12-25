@@ -1,12 +1,11 @@
 # Krater handoff
 
 > **Historical.** Written for v1, when Krater ran on SkyPilot. On 2026-10-11 SkyPilot was replaced by Krater Compute
-> (`docs/compute/README.md`); the SkyPilot sections below describe code that no longer exists.
+> (`docs/compute/README.md`); the SkyPilot sections below describe code that no longer exists. The branch, the pull
+> request and the instructions here are out of date too: don't follow them. Start with the [README](../README.md).
 
-Everything a fresh Claude Code session (or a human) needs to pick up Krater. Written 2026-09-27 at the end of the
-cloud session that built v1.
-
-**If you're a Claude session: read this file, then `CLAUDE.md`, then `docs/SPEC.md`, before changing anything.**
+What a fresh Claude Code session (or a human) needed to pick up Krater. Written 2026-09-27 at the end of the cloud
+session that built v1, and kept as a record.
 
 ---
 

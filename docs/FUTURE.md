@@ -1,93 +1,56 @@
 # Future work
 
-Things we've decided to do later, with enough context to pick each one up cold. v1 scope is in [SPEC.md](SPEC.md);
-this list covers what comes after, plus loose ends from building v1.
+Things we've decided to do later, with enough context to pick each one up cold. What Krater does today is in
+[SPEC.md](SPEC.md). Krater has run in production since November 2026.
 
-## Before v1 goes live
+## Loose ends
 
-- **Staging run on the maintainer's machine** ([dev/staging.md](dev/staging.md)). The Compose stack itself has now
-  been run with stub credentials (HANDOFF section 4), so what's left needs real accounts:
-  - a real Vast launch;
-  - the 80% warning, the final 95% warning and the 100% stop with real spend;
-  - how far `cost_report` drifts from the Vast bill. That sets the safety margin, if any, to take off the ceiling.
-- **Production deployment** ([dev/production.md](dev/production.md)). Compose now has opt-in `proxy` (Caddy, TLS)
-  and `backup` (nightly `pg_dump`) profiles, restart policies and a bind address. For alastor, a NixOS module in
-  `patchworklabsorg/infra` (`modules/krater`) builds the image on the host. Still open: merging that module, its
-  secrets and DNS, off-machine backup copies, a screenshot volume backup, and alerting when the reconcile job fails.
-  None of it has run on a real host yet.
-- **Set up Krater's roles in Weave** on each real deployment: a Weave superadmin creates `reviewer` and `admin` on
-  the Krater app page (members need no role), an admin adds the `directory` scope to the app, and admins give people the roles
-  (see [weave-integration.md](weave-integration.md)).
-- **Create Krater's Slack app** in the Patchwork workspace ([dev/slack-setup.md](dev/slack-setup.md)), and a tunnel
-  for local testing.
-- **Pick a long-term screenshot storage provider.** Today it's a temporary self-hosted SeaweedFS container. The options
-  are R2/B2/S3, or keeping SeaweedFS with backups (a reminder was set for early October 2026).
-
-## Weave follow-ups
-
-- **[weave#118](https://github.com/patchworklabsorg/weave/issues/118): require joining Slack as part of membership.**
-  Krater's gate uses Weave's `slack_member` when Weave sends it, and asks Slack otherwise. *Requiring* Slack as part
-  of signing up is still a Weave product decision.
-- **Weave admin loose ends** (found while fixing Weave's admin users privilege bug, see HANDOFF section 3): there's no
-  `admin/users/new` view in Weave, so creating a user from Weave's admin panel errors.
-- **Reviewer tiers need Weave role keys.** `ganymede:reviewer:<tier>` has no Weave role key yet. Add one to the
-  Krater app in Weave and to `krater.weave.roles` before using tiered approval policies.
+- **Backups off the machine.** Screenshots, checkpoints and outputs sit in SeaweedFS on weft's own disk, with no backup.
+  The database's nightly dump stays on skein beside the database, and the one before each production deploy on weft
+  ([dev/production.md](dev/production.md#4-backups)). Where the copies should go isn't decided.
+- **A long-term storage provider.** SeaweedFS was meant to be temporary. The options are R2, B2 or S3, or keeping SeaweedFS
+  with backups.
+- **Large requests.** By default, one reviewer's approval is enough for a grant of any size
+  ([dev/production.md](dev/production.md#04-open-decisions)).
+- **Partner compute in production.** It runs on staging only, and some checks on real machines are still open
+  ([compute/partner.md](compute/partner.md#turning-it-on)).
+- **Azure's first paid run.** The code has only met a fake Azure ([compute/azure.md](compute/azure.md)).
+- **Old setting names.** Krater still reads the `KRATER_SKYPILOT_*` names of a few settings (`krater/config.py`), which was
+  meant for one release only.
 
 ## Product features parked in the spec
 
 - **In-progress project visibility:** let members see active, not-yet-completed projects, to avoid duplicate work.
-- **Multi-approval and reviewer tiers by budget size.** Already supported by `ApprovalPolicy` rows; this is a policy
-  decision plus a small admin UI to edit the rows (today they're read-only in `/admin`).
+- **Multi-approval and reviewer tiers by budget size.** `ApprovalPolicy` rows already support both. What's missing is the
+  policy decision, a small admin page to edit the rows (today they're read-only in `/admin`), and for tiers
+  (`ganymede:reviewer:<tier>`) a role key in Weave and in `krater.weave.roles`.
 - **Mirroring Slack comments into Krater,** if linking to the channel turns out not to be enough.
 
-> SkyPilot was replaced by Krater Compute on 2026-10-11 (see [compute/README.md](compute/README.md)). The notes
-> below are from when Krater ran on SkyPilot; the donated-GPU idea would now need Krater Compute to rent from more than
-> Vast.
+## Ideas
 
-## SkyPilot
-
-- **Untested with 0.13.0's CLI:** `sky exec`, `sky jobs launch` and `sky serve up` going through the launch gate for
-  real. They have no `--dryrun`, so they need a real Vast key. Resource labels on Vast are also untested. See
-  `docs/dev/skypilot-spike.md` (removed with SkyPilot; see git history).
-- **Image allowlist in the launch gate,** to stop crypto mining or other abuse. It becomes more important if donated
-  compute happens (below).
-- **Shared rate limiting.** The limiter is per-process in memory, so limits multiply with the number of web workers. Move
-  it to Postgres if abuse shows up.
+- **Shared rate limiting.** The limiter is per process and in memory (`krater/web/rate_limit.py`), so limits multiply with
+  the number of web processes. Move it to Postgres if abuse shows up.
+- **Image allowlist,** to stop crypto mining or other abuse. It becomes more important with donated compute (below).
 
 ## Donated idle compute (idea, parked)
 
-Let members donate idle GPU time on their own machines to Ganymede through SkyPilot.
+Let members donate idle GPU time on their own machines to Ganymede.
 
-**Feasible with SkyPilot's existing pieces.** SkyPilot treats a Kubernetes cluster as another infrastructure. Its SSH
-Node Pools feature (`sky ssh up`) turns existing machines into one using **k3s** (confirmed in SkyPilot's source).
-Project workspaces could allow a "donated" Kubernetes pool alongside Vast. Donated nodes cost $0 to the optimizer by
-default, so SkyPilot would prefer them and fall back to Vast.
-
-**Proposed shape**
-- **One Krater-run k3s cluster; donors join as worker nodes** over a private mesh such as Tailscale or Headscale. Home
-  machines sit behind NAT, and k3s needs the server and agents to reach each other.
-- **Pause and resume rather than boot and kill.** The k3s agent stays installed. A small donor-side agent (a systemd
-  service) watches for idleness: no input for N minutes, GPU unused, optionally on AC power, within donor-set hours.
-  When idle, it **uncordons** the node. When the owner returns, it **cordons and drains** it. This is more reliable than
-  joining and leaving the cluster repeatedly.
-- **Treat donated nodes like spot instances.** Drains evict jobs, so only SkyPilot **managed jobs** (which auto-recover,
-  including onto Vast) should run there, and they must checkpoint, for example to the S3 storage. The launch gate can
-  enforce "donated pool ⇒ managed jobs only".
-- **Credit donors.** Track donated GPU-hours per donor through node labels; that's a good line in gallery credits.
+The first plan built this on SkyPilot and k3s, and went with SkyPilot in October 2026 (it's in this file's git history).
+Partner compute ([compute/partner.md](compute/partner.md)) has since built much of what it needs, for an organization's
+machines: an agent that asks Krater for work, a sandbox, windows in which jobs may run, a relay for the jobs' internet,
+and jobs that go on from their checkpoints elsewhere. A pilot would start from that.
 
 **Open problems to decide first**
-1. **Trust runs both ways.** Donors run other members' code (containers aren't a strong boundary on a GPU box), and
-   donors with root can see a job's data and models. Only viable among vetted members. It helps that completed
-   projects are meant to be open source anyway.
-2. **Windows donors are hard.** k3s is Linux. GPU access in WSL2 exists, but k3s plus the NVIDIA device plugin inside
-   WSL2 is fiddly. A pilot should be Linux-only.
-3. **Heterogeneous hardware and home bandwidth.** Mixed GPUs and drivers, and slow downloads of images and datasets.
-   Suited to small, single-node jobs; no multi-node training.
-4. **Budget accounting.** Donated compute is $0 to SkyPilot, so Krater's dollar budgets wouldn't count it. Either
-   donated compute is free (budgets cover Vast only), or it's charged at an internal rate.
-5. **Abuse and donor cost.** Crypto mining, and electricity. Needs an image allowlist in the launch gate and donor-set
-   caps and hours.
 
-**Suggested first step:** a pilot with 2–3 trusted Linux GPU machines on Tailscale, the cordon/uncordon agent, and
-managed jobs with checkpointing. Before that, do a quick local check that SkyPilot's Kubernetes support handles
-cordon/drain and managed-job recovery the way this needs.
+1. **Trust runs both ways.** Donors run other members' code, and donors with root can see a job's data and models. Only
+   viable among vetted members. It helps that completed projects are meant to be open source anyway.
+2. **Windows donors are hard.** The agent and its sandbox are for Linux. A pilot should be Linux-only.
+3. **Mixed hardware and home bandwidth.** Different GPUs and drivers, and slow downloads of images and datasets. Suited to
+   small jobs on one machine.
+4. **Budget accounting.** Either donated compute is free, or it's charged at an internal rate, as partner compute is.
+5. **Abuse and donor cost.** Crypto mining, and electricity. Needs an image allowlist, and caps and hours that the donor
+   sets.
+6. **Credit.** Donated GPU-hours per donor would make a good line in gallery credits.
+
+**Suggested first step:** a pilot with 2 or 3 trusted Linux GPU machines.

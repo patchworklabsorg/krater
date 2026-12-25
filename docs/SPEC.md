@@ -927,4 +927,3 @@ Designed for, not built now:
 - **Multi-approval policy:** new `ApprovalPolicy` rows with `min_approvals > 1`.
 - **Reviewer tiers by budget size:** `ApprovalPolicy.min_budget_cents` plus `required_group`.
 - **Comment mirroring from Slack,** if the channel link turns out not to be enough.
-- **Project secrets** (such as a Hugging Face token) stored encrypted for jobs, and a member CLI.
