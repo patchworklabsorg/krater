@@ -77,6 +77,7 @@ from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
+from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
 from krater.worker.app import kick_compute, kick_model_fetch
@@ -267,6 +268,7 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
             "can_manage_secrets": actor.is_member and (_is_team(actor, project) or actor.is_admin),
             "max_secrets": project_secrets.MAX_SECRETS_PER_PROJECT,
             "inputs": _inputs_or_none(project),
+            "can_change_inputs": input_pages.can_change(actor, project),
             "can_see_files": compute_files.can_read(actor, project),
             "errors": errors or {},
             "posted": posted or {},
@@ -275,10 +277,10 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
     )
 
 
-def _inputs_or_none(project: Project) -> list | None:
-    """The project's inputs, or None when storage didn't answer (the page still renders)."""
+def _inputs_or_none(project: Project) -> list[compute_inputs.Row] | None:
+    """The project's inputs, folders in one line each, or None when storage didn't answer (the page still renders)."""
     try:
-        return compute_inputs.list_inputs(get_compute_store(), project.id)
+        return compute_inputs.in_folder(compute_inputs.list_inputs(get_compute_store(), project.id))
     except StorageError:
         return None
 
