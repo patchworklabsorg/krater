@@ -305,12 +305,23 @@ func (l *loader) some(ctx context.Context, f largeFile, from source, at int64, o
 		return 0, transferError(ctx, err)
 	}
 	defer body.Close()
-	n, err := io.Copy(out, io.LimitReader(progressReader{r: body, p: moved}, f.End-f.Start-at))
-	count.Add(n)
+	n, err := io.Copy(countWriter{out, count}, io.LimitReader(progressReader{r: body, p: moved}, f.End-f.Start-at))
 	if count == &l.stats.stored {
 		transfers.counter(l.area, false).Add(uint64(n))
 	}
 	return n, transferError(ctx, err)
+}
+
+// countWriter counts as the bytes come: a model may be one file, and the job's page shows how far it is.
+type countWriter struct {
+	io.Writer
+	count *atomic.Int64
+}
+
+func (w countWriter) Write(b []byte) (int, error) {
+	n, err := w.Writer.Write(b)
+	w.count.Add(int64(n))
+	return n, err
 }
 
 // get brings one file to its place: from what is kept, or with `from`.
