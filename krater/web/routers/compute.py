@@ -60,6 +60,7 @@ from krater.services import (
     result_archive,
     smoke,
     ssh_keys,
+    sweeps,
     teams,
     workspaces,
 )
@@ -242,7 +243,7 @@ def _index_page(request: Request, db_session: Session, actor: Actor, project: Pr
         db_session.scalars(
             sa.select(ComputeJob)
             .where(ComputeJob.project_id == project.id, one_row_each())
-            .order_by(ComputeJob.created_at.desc())
+            .order_by(ComputeJob.created_at.desc(), ComputeJob.queued_at.desc())  # a sweep's jobs share the first
         )
     )
     return templates.TemplateResponse(
@@ -345,6 +346,7 @@ def _form_page(
     live_table: dict | None = None,
     starter: bool = False,
     image_warnings: list[str] | None = None,
+    estimate_jobs: int = 1,
 ):
     settings = get_settings()
     policy = compute_settings.effective_policy(db_session, project)
@@ -402,6 +404,8 @@ def _form_page(
             **_sif_choices(db_session, project),
             "sif_kept": _sif_kept(db_session, project, (posted or {}).get("sif", "")),
             "smoke_minutes": smoke.DEFAULT_SMOKE_MINUTES,
+            "max_sweep_jobs": sweeps.MAX_JOBS,
+            "estimate_jobs": estimate_jobs,
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoint_upload_max": compute_jobs.MAX_CHECKPOINT_UPLOAD_MINUTES,
             "workspaces": workspace_choices,
@@ -547,6 +551,10 @@ def new_job(
         return _form_page(request, db_session, project, weave_client, posted=posted, live_table=live_table)
     # "Run again": the same job's fields, to queue as they are or change first. Only a job of this project.
     posted = _posted_from(source)
+    if (whole := sweeps.kept(db_session, source)) is not None:
+        # The smoke test of a sweep: again, or without the tick all of it.
+        own = [{"machine": number, "command": text} for number, text in whole["machine_commands"].items()]
+        posted.update({key: str(whole[key]) for key in ("name", "command", "copies", "sweep")}, commands=own)
     if checkpoints:  # "Go on from its checkpoints"
         posted["checkpoints_from"] = str(source.id)
     return _form_page(request, db_session, project, weave_client, posted=posted, source=source, live_table=live_table)
@@ -731,12 +739,15 @@ def submit_job(
             sif_id=_sif_id(posted),
             **_workspace_fields(posted, kind),
         )
+        # As for the model: a box's form hides the fields.
+        is_job = kind is ComputeJobKind.JOB
+        sweep = sweeps.parse(posted.get("sweep", ""), posted.get("copies", "")) if is_job else sweeps.Sweep()
         store = get_compute_store() if spec.needs_store else None
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
             spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)
             report = compute_jobs.validate_spec(
-                spec,
+                max(sweeps.expand(spec, sweep), key=lambda run: len(run.command or "")),
                 cap_cents=hourly_cap_cents(project, get_settings()),
                 registry=registry,
                 session=db_session,
@@ -763,12 +774,14 @@ def submit_job(
                 quote=quote,
                 live_table=live_table,
                 image_warnings=report.warnings,
+                estimate_jobs=1 if spec.smoke_minutes else sweep.jobs,
             )
-        job = compute_jobs.submit_job(
+        jobs = compute_jobs.submit_jobs(
             db_session,
             actor,
             project=project,
             spec=spec,
+            sweep=sweep,
             cap_cents=hourly_cap_cents(project, get_settings()),
             now=datetime.now(UTC),
             weave_client=weave_client,
@@ -802,6 +815,7 @@ def submit_job(
             request, db_session, project, weave_client, errors={"form": exc.message}, posted=posted, status_code=409
         )
     db_session.commit()
+    job = jobs[0]
     if job.provider == "partner":
         kick_compute()
     if job.model is not None and not job.model.ready:
@@ -814,6 +828,18 @@ def submit_job(
         if fixed
         else "an offer at or under your price appears"
     )
+    if len(jobs) > 1:
+        names = f"{job.whole.name} to {jobs[-1].whole.name}"
+        flash(request, f"Queued {len(jobs)} jobs, {names}. Each starts when {waits_for}.", "success")
+        return RedirectResponse(f"/projects/{project.id}/compute", status_code=303)
+    if spec.smoke_minutes and sweep.jobs > 1:
+        flash(
+            request,
+            f"Queued the first of the {sweep.jobs} jobs, as a smoke test for all of them. When it has passed, choose "
+            "Run again on this page and untick the smoke test: that queues them all.",
+            "success",
+        )
+        return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
     flash(request, f"Queued. It starts when {waits_for}.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
@@ -1035,6 +1061,7 @@ def job_page(
             "box": box,
             "transfer_charged_cents": -(-sum(charged) // compute_jobs.MICROUSD_PER_CENT) if charged else None,
             "estimate": estimate,
+            "smoke_of_sweep": sweeps.kept(db_session, job) if job.smoke_minutes else None,
             "costs": job_costs.breakdown(job),
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
             "checkpoints": _checkpoint_freshness(files, job, now=datetime.now(UTC)),

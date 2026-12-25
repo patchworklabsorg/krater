@@ -106,6 +106,21 @@
       return count % 60 ? count + " min" : count / 60 + " h";
     }
 
+    // Copies and a sweep: how many jobs the form queues (krater/services/sweeps.py counts them again).
+    function jobs() {
+      var count = Number(value("copies")) || 1;
+      value("sweep").split("\n").forEach(function (line) {
+        var values = line.slice(line.indexOf("=") + 1);
+        try {
+          values = JSON.parse(values);
+        } catch (err) {
+          values = values.split(",").filter(function (each) { return each.trim(); });
+        }
+        if (line.trim()) count *= values.length || 1;
+      });
+      return count;
+    }
+
     function summary() {
       var list = form.querySelector('[data-role="job-summary"]');
       var box = value("kind") === "box";
@@ -123,6 +138,8 @@
         ["Definition file", chosen("definition")],
         ["SIF", chosen("sif")],
         ["Runs", box ? "" : value("command")],
+        ["Queues", box || jobs() < 2 ? "" : (smoke ? "the first of " : "") + jobs() + " jobs" +
+          (value("sweep") ? ": " + value("sweep").split(/\s*\n\s*/).join("; ") : "")],
         ["Runs another command", own.length ? "machine " + own.join(", ") : ""],
         ["Where", provider()],
         [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +

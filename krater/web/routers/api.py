@@ -575,7 +575,7 @@ def project_jobs(project_id: uuid.UUID, actor: Me, db_session: Db):
     jobs = db_session.scalars(
         sa.select(ComputeJob)
         .where(ComputeJob.project_id == project.id, one_row_each())
-        .order_by(ComputeJob.created_at.desc())
+        .order_by(ComputeJob.created_at.desc(), ComputeJob.queued_at.desc())
     )
     return {"jobs": [_job_json(job) for job in jobs]}
 

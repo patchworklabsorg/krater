@@ -1,0 +1,20 @@
+{# Copies of a job and a sweep over values (krater/services/sweeps.py). #}
+<div class="field" data-kind="job">
+  <details class="estimator__more" id="several-jobs"{% if posted.sweep or (posted.copies or "1") != "1" or errors.sweep or errors.copies %} open{% endif %}>
+    <summary>Several jobs at once: copies, or a sweep over values</summary>
+    <div class="form">
+      <div class="field">
+        <label for="job-copies">Copies</label>
+        <input type="text" inputmode="numeric" id="job-copies" name="copies" value="{{ posted.copies or '1' }}">
+        <p class="field-hint">Each copy is a job of its own, with its number in <code>$KRATER_SWEEP_INDEX</code>, from 0: a random seed, say, or which part of the data it takes.</p>
+        {% if errors.copies %}<p class="field-error">{{ errors.copies }}</p>{% endif %}
+      </div>
+      <div class="field">
+        <label for="job-sweep">Values to try</label>
+        <textarea id="job-sweep" name="sweep" rows="2" placeholder="LR=0.001,0.0003" spellcheck="false">{{ posted.sweep or '' }}</textarea>
+        <p class="field-hint">One variable on each line, with commas between its values. Krater queues a job for each combination, and the command reads its own values: <code>python train.py --lr $LR</code>. With copies, that many of each. At most {{ max_sweep_jobs }} jobs in all.</p>
+        {% if errors.sweep %}<p class="field-error">{{ errors.sweep }}</p>{% endif %}
+      </div>
+    </div>
+  </details>
+</div>

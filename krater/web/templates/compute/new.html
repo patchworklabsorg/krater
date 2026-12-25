@@ -178,6 +178,7 @@
         <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
         {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
       </div>
+      {% include "compute/_sweep_fields.html" %}
       <div class="field" data-kind="job">
         <label for="job-model">Model (optional)</label>
         <input type="text" id="job-model" name="model" value="{{ posted.model or '' }}" placeholder="Qwen/Qwen3-8B" autocomplete="off" spellcheck="false">
@@ -397,12 +398,13 @@
     {% if transfer_warning %}
       <div class="notice notice--warn" role="alert" id="transfer-warning">
         <p><strong>Check the data transfer cost.</strong> {{ transfer_warning }}</p>
-        <label class="choice"><input type="checkbox" name="confirm_transfer_cost"> I've checked it: queue the job anyway</label>
+        <label class="choice"><input type="checkbox" name="confirm_transfer_cost"> I've checked it: queue {{ "them" if posted.sweep or (posted.copies or "1") != "1" else "the job" }} anyway</label>
       </div>
     {% endif %}
 
     {% if estimate %}
       <div class="notice" role="status" id="estimate">
+        {% if estimate_jobs > 1 %}<p><strong>All {{ estimate_jobs }} jobs: up to {{ (estimate.total_up_to_cents * estimate_jobs) | dollars }}.</strong> The rest is for each of them.</p>{% endif %}
         <p><strong>What it may cost.</strong>
           {% if estimate.fixed %}{{ estimate.summary() }}{% else %}
           Up to {{ estimate.up_to_cents | dollars }} if it runs its full {{ "%g" | format(estimate.runtime_hours | float) }} hours
