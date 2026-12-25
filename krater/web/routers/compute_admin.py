@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import search_quota, sif_upload
+from krater.compute import relays, search_quota, sif_upload
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.config import get_settings
 from krater.db import get_session
@@ -34,7 +34,6 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
-from krater.partner import relays
 from krater.partner.machine_tokens import approve as approve_machine
 from krater.partner.machine_tokens import cancel as cancel_machine_token
 from krater.partner.machine_tokens import remove as remove_machine

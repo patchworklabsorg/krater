@@ -239,7 +239,7 @@ class ProviderInfo:
     #: until an admin sets how many machines a cluster may have (`provider_settings.max_cluster_machines`).
     clusters: bool = False
     #: Its jobs reach the internet through a relay of Krater's operator, which may have several servers
-    #: (`krater.partner.relays`).
+    #: (`krater.compute.relays`).
     relay: bool = False
     #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
     #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.

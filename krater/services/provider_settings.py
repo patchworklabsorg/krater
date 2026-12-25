@@ -27,10 +27,10 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute import relays
 from krater.config import Settings, get_settings
 from krater.models import ComputeProviderSettings, Project, ProjectComputeSettings
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
-from krater.partner import relays
 from krater.providers.pricing import multiply_microusd
 from krater.services import audit
 from krater.services.actor import Actor

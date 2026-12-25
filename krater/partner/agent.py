@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, machine_use, sif
+from krater.compute import clusters, machine_use, relays, sif
 from krater.models import (
     ComputeCluster,
     ComputeInstance,
@@ -43,7 +43,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens, models_ahead, relays
+from krater.partner import machine_tokens, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus

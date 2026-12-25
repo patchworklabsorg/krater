@@ -1,10 +1,10 @@
-"""A relay with more than one server: each job's order of them (`krater.partner.relays`)."""
+"""A relay with more than one server: each job's order of them (`krater.compute.relays`)."""
 
 import uuid
 
 import pytest
 
-from krater.partner import relays
+from krater.compute import relays
 
 
 def test_without_shares_or_a_second_server_every_job_uses_the_first() -> None:

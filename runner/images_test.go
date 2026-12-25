@@ -181,6 +181,10 @@ func TestAnImageComesOnlyFromItsOwnHTTPSAddress(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
+	f.serve = func(w http.ResponseWriter, r *http.Request, _ int) bool {
+		http.Redirect(w, r, elsewhere.URL+"/x?X-Signature=secret", http.StatusFound)
+		return true
+	}
 	for name, change := range map[string]func(*SIF){
 		"a redirect":       func(*SIF) {},
 		"plain http":       func(s *SIF) { s.URL = plain.URL + "/x?X-Signature=secret" },
@@ -188,10 +192,6 @@ func TestAnImageComesOnlyFromItsOwnHTTPSAddress(t *testing.T) {
 		"no such host":     func(s *SIF) { s.URL = "https://nowhere.invalid/x?X-Signature=secret" },
 		"a broken address": func(s *SIF) { s.URL = "https://a b/x?X-Signature=secret" },
 	} {
-		f.serve = func(w http.ResponseWriter, r *http.Request, _ int) bool {
-			http.Redirect(w, r, elsewhere.URL+"/x?X-Signature=secret", http.StatusFound)
-			return true
-		}
 		c := f.cache(t)
 		s := f.sif()
 		change(&s)
