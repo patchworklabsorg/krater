@@ -54,13 +54,17 @@ def _whole(key: str, value: Any) -> str:
     return text
 
 
-def _amount(key: str, value: Any) -> str:
-    text = _text(key, value).strip().lstrip("$").strip()
+def _decimal(text: str) -> Decimal | None:
+    """The number, unless it is so large or so small that only writing it out would take minutes."""
     try:
-        amount = Decimal(text)
+        number = Decimal(text)
     except InvalidOperation:
-        amount = Decimal("nan")
-    if not amount.is_finite():
+        return None
+    return number if number.is_finite() and abs(number.adjusted()) <= 12 and len(text) <= 40 else None
+
+
+def _amount(key: str, value: Any) -> str:
+    if (amount := _decimal(_text(key, value).strip().lstrip("$").strip())) is None:
         raise _wrong(f"{key} must be an amount in dollars, such as 0.12.")
     return format(amount, "f")
 
@@ -69,10 +73,9 @@ def _minutes(key: str, value: Any) -> str:
     text = _text(key, value).strip().lower()
     units = {"m": 1, "h": 60, "d": 24 * 60}
     number, unit = (text[:-1], units[text[-1]]) if text[-1:] in units else (text, 1)
-    try:
-        return str(int(Decimal(number) * unit))
-    except (InvalidOperation, ValueError, OverflowError):
-        raise _wrong(f"{key} must be a time such as 90m, 12h or 2d.") from None
+    if (count := _decimal(number)) is None:
+        raise _wrong(f"{key} must be a time such as 90m, 12h or 2d.")
+    return str(int(count * unit))
 
 
 def _flag(key: str, value: Any) -> bool:
@@ -86,6 +89,10 @@ def _names(key: str, value: Any) -> list[str]:
     if not all(isinstance(each, str) for each in values):
         raise _wrong(f"{key} must be a name or a list of names.")
     return values
+
+
+def _provider(key: str, value: Any) -> str:
+    return _text(key, value).strip().lower()
 
 
 def _one_of(choices: type[ComputeEscalation] | type[ComputeOutbid]) -> Callable[[str, Any], str]:
@@ -116,7 +123,7 @@ FIELDS: dict[str, tuple[str, Callable[[str, Any], Any]]] = {
     "on_max_wait": ("on_max_wait", _one_of(ComputeEscalation)),
     "on_outbid": ("on_outbid", _one_of(ComputeOutbid)),
     "max_runtime": ("max_runtime_minutes", _minutes),
-    "provider": ("provider", _text),
+    "provider": ("provider", _provider),
     "max_spend": ("max_spend", _amount),
     "data_in": ("data_in_gb", _whole),
     "data_out": ("data_out_gb", _whole),
@@ -172,6 +179,8 @@ def load(session: Session, project: Project, text: str) -> Loaded:
             posted[form_field] = read(name.replace("_", "-"), data[name])
     if "limit" in data and ("target" in data or "max" in data):
         raise _wrong("Give limit, or target with max, not both.")
+    if "max" in posted:
+        posted["limit"] = posted["max"]  # the one price that the form has where nobody bids
     posted["order"] = "range" if "target" in data or "max" in data else "limit"
     loaded = Loaded(posted)
     _rest(session, project, data, loaded)

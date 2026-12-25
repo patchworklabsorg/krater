@@ -110,12 +110,12 @@
     function jobs() {
       var count = Number(value("copies")) || 1;
       value("sweep").split("\n").forEach(function (line) {
-        var values = line.slice(line.indexOf("=") + 1);
+        var text = line.slice(line.indexOf("=") + 1);
+        var values = null;
         try {
-          values = JSON.parse(values);
-        } catch (err) {
-          values = values.split(",").filter(function (each) { return each.trim(); });
-        }
+          values = JSON.parse(text);
+        } catch (err) { /* no list */ }
+        if (!Array.isArray(values)) values = text.split(",").filter(function (each) { return each.trim(); });
         if (line.trim()) count *= values.length || 1;
       });
       return count;

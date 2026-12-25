@@ -99,6 +99,13 @@ def test_a_smoke_test_runs_the_first_job_and_run_again_has_the_whole_sweep(
     assert ">LR=0.001,0.0003\nSEED=1,2</textarea>" in again
 
 
+def test_going_on_from_a_smoke_tests_checkpoints_is_for_that_job(client: TestClient, project, db_session) -> None:  # noqa: F811
+    _post(client, project, smoke="on", **SWEEP)
+    [job] = _jobs(db_session)
+    page = client.get(f"/projects/{project.id}/compute/new?from={job.id}&checkpoints=1").text
+    assert 'value="train-0"' in page and ">LR=0.001,0.0003" not in page and str(job.id) in page
+
+
 def test_a_box_ignores_the_hidden_fields(client: TestClient, project, db_session) -> None:  # noqa: F811
     page = _post(client, project, kind="box", command="", **SWEEP)
     assert "sweep" not in page.text and all(job.name == "train" for job in _jobs(db_session))

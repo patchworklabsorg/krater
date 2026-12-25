@@ -119,6 +119,19 @@ def test_a_file_fills_in_the_form_and_queues_nothing(client: TestClient, project
     assert db_session.scalars(sa.select(ComputeJob)).first() is None
 
 
+def test_a_provider_that_isnt_here_is_said(client: TestClient, project) -> None:  # noqa: F811
+    path = f"/projects/{project.id}/compute/new"
+    assert (
+        "provider “nowhere”, which Krater doesn&#39;t have" in _post(client, path, job_file='provider = "Nowhere"').text
+    )
+    assert "which Krater doesn" not in _post(client, path, job_file='provider = " VAST"').text
+
+
+def test_two_prices_fill_in_the_one_too(client: TestClient, project) -> None:  # noqa: F811
+    page = _post(client, f"/projects/{project.id}/compute/new", job_file="target = 0.1\nmax = 0.25").text
+    assert page.count('value="0.25"') == 2
+
+
 def test_a_wrong_file_comes_back(client: TestClient, project) -> None:  # noqa: F811
     page = _post(client, f"/projects/{project.id}/compute/new", job_file='nmae = "<x>"')
     assert page.status_code == 422 and "&#39;nmae&#39;, which isn&#39;t an option" in page.text

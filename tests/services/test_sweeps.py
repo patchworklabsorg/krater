@@ -70,6 +70,12 @@ def test_its_limits_are_the_clis() -> None:
         ("lr=1\nlr=2", "", "sweep"),
         ("a=" + ",".join("x" * 11) + "\nb=" + ",".join("y" * 10), "", "sweep"),
         ("a=1,2", "51", "sweep"),
+        ("a=[true, false]", "", "sweep"),
+        ("a=[1,2,]", "", "sweep"),
+        ("a=['a','b']", "", "sweep"),
+        ('a=["a,b","c]', "", "sweep"),
+        ("a=[NaN]", "", "sweep"),
+        ("a=[]", "", "sweep"),
         ("", "0", "copies"),
         ("", "101", "copies"),
         ("", "-1", "copies"),
@@ -87,6 +93,23 @@ def test_a_value_with_a_comma_goes_in_a_list() -> None:
     text = sweeps.as_text(values)
     assert text.splitlines()[1] == "N=1,2"
     assert sweeps.parse(text).values == values
+
+
+def test_a_value_with_a_line_break_stays_one_value() -> None:
+    values = {"P": ("1\nSEED=2", "c"), "Q": ("a\r\nb",), "R": ("a\u2028b", "x\x85y"), "S": ("a\rb", "é,")}
+    text = sweeps.as_text(values)
+    assert text.count("\n") == 3 and "\r" not in text and sweeps.parse(text).values == values
+
+
+def test_numbers_in_a_list_stay_as_typed() -> None:
+    assert sweeps.parse("lr=[1e-4, 10, 0.10]").values == {"lr": ("1e-4", "10", "0.10")}
+
+
+def test_a_machine_without_a_command_is_refused_with_a_sweep_too() -> None:
+    spec = replace(SPEC, machine_commands={1: "bash main.sh", 2: " "})
+    assert _refused(lambda: sweeps.expand(spec, sweeps.Sweep(count=2))) == {
+        "machine_commands": "Enter the command of machine 2."
+    }
 
 
 def test_a_box_or_a_job_without_a_command_cant_be_swept() -> None:

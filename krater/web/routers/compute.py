@@ -574,8 +574,9 @@ def new_job(
             posted = {"kind": "box", "workspace": str(workspace), "order": "limit", "interruptible": "on"}
         return _form_page(request, db_session, project, weave_client, posted=posted, live_table=live_table)
     # "Run again": the same job's fields, to queue as they are or change first. Only a job of this project.
-    posted = code_folders.as_posted(_queued_as(db_session, source))
-    if checkpoints:  # "Go on from its checkpoints"
+    # To go on from its checkpoints is for that job alone, and not for each job of the sweep it was the test of.
+    posted = code_folders.as_posted(_posted_from(source) if checkpoints else _queued_as(db_session, source))
+    if checkpoints:
         posted["checkpoints_from"] = str(source.id)
     return _form_page(request, db_session, project, weave_client, posted=posted, source=source, live_table=live_table)
 
@@ -611,6 +612,12 @@ def new_job_from_file(
         shown["error"] = " ".join(exc.errors.values())
     else:
         posted, shown["notes"] = code_folders.as_posted(loaded.posted), loaded.notes
+        wanted = posted.get("provider")
+        if wanted and wanted not in {
+            each.name for each in provider_settings.choices(db_session, weave_client, project)
+        }:
+            del posted["provider"]
+            shown["notes"].append(f"The file asks for the provider “{wanted}”, which Krater doesn't have here.")
     return _form_page(
         request,
         db_session,

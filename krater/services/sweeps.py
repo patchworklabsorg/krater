@@ -57,11 +57,14 @@ def parse(text: str, count: str = "") -> Sweep:
     """The form's fields: `NAME=value1,value2` on each line of `text`, and how many copies ("" for one). A value with a
     comma in it needs a JSON list: `NAME=["a,b", "c"]`. Raises `ValidationFailed`."""
     values: dict[str, tuple[str, ...]] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         name, sep, raw = line.partition("=")
-        items = _items(raw)
+        if (items := _items(raw)) is None:
+            raise ValidationFailed(
+                {"sweep": f'{name.strip()}: a list in [ ] needs its texts in double quotes, as in ["a,b", "c"].'}
+            )
         if not sep or not items:
             raise ValidationFailed({"sweep": f"Write '{line.strip()}' as NAME=value1,value2."})
         name = check_name(name.strip())
@@ -77,16 +80,14 @@ def parse(text: str, count: str = "") -> Sweep:
     return sweep
 
 
-def _items(raw: str) -> tuple[str, ...]:
+def _items(raw: str) -> tuple[str, ...] | None:
+    """The values, or None for a list that isn't one: read as text, `[true, false]` would queue a job with `[true`."""
     if raw.strip().startswith("["):
         try:
-            items = json.loads(raw)
+            items = json.loads(raw, parse_int=str, parse_float=str)  # as they were typed
         except (ValueError, RecursionError):
-            items = None
-        if isinstance(items, list) and all(
-            isinstance(each, str | int | float) and not isinstance(each, bool) for each in items
-        ):
-            return tuple(str(each) for each in items)
+            return None
+        return tuple(items) if isinstance(items, list) and all(isinstance(each, str) for each in items) else None
     return tuple(each.strip() for each in raw.split(",") if each.strip())
 
 
@@ -103,9 +104,9 @@ def as_text(values: Mapping[str, tuple[str, ...]]) -> str:
     lines = []
     for name, items in values.items():
         plain = ",".join(items)
-        lines.append(
-            f"{name}={plain if _items(plain) == tuple(items) else json.dumps(list(items), ensure_ascii=False)}"
-        )
+        # A field of a page has lines, so a value with a line break goes in a list too, which escapes it.
+        fits = _items(plain) == tuple(items) and "\n" not in plain and "\r" not in plain
+        lines.append(f"{name}={plain if fits else json.dumps(list(items), ensure_ascii=False)}")
     return "\n".join(lines)
 
 
@@ -117,6 +118,9 @@ def expand(spec: JobSpec, sweep: Sweep) -> list[JobSpec]:
         raise ValidationFailed({"copies": "Copies and sweeps are for jobs, not boxes."})
     if not (spec.command and spec.command.strip()):
         raise ValidationFailed({"command": "Enter the command to run: a sweep's values reach it as variables."})
+    for number, command in spec.machine_commands.items():
+        if not command.strip():  # here, before the values go in front of it
+            raise ValidationFailed({"machine_commands": f"Enter the command of machine {number}."})
     if any(text.lstrip().startswith(_EXPORTS) for text in (spec.command, *spec.machine_commands.values())):
         # "Run again" on one job of a sweep: its own values would win over the new ones, in every copy.
         raise ValidationFailed(
@@ -159,7 +163,9 @@ def keep(spec: JobSpec, sweep: Sweep) -> dict[str, Any]:
 
 
 def kept(session: Session, job: ComputeJob) -> dict[str, Any] | None:
-    """What `keep` wrote for `job`, or None for any other job."""
+    """What `keep` wrote for `job`, or None for any other job. On several machines, the first one has it."""
+    if job.cluster is not None:
+        job = job.cluster.members[0]
     payloads = session.scalars(
         sa.select(ComputeEvent.payload).where(ComputeEvent.job_id == job.id, ComputeEvent.kind == "queued")
     )

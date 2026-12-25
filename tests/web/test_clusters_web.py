@@ -468,3 +468,16 @@ def test_a_machines_command_of_several_lines_has_no_carriage_returns(client, log
     data["csrf_token"] = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
     client.post(f"/projects/{project.id}/compute", data=data)
     assert _clusters(db_session)[0].members[0].command == "cd /app\nbash main.sh"
+
+
+def test_each_machine_of_a_smoke_test_knows_the_sweep(client, login_as, project, db_session, on) -> None:
+    login_as(MEMBER_SUB)
+    data = {**PARTNER_FORM, "machines": "2", "smoke": "on", "copies": "3", "command": "python train.py"}
+    data["csrf_token"] = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+    client.post(f"/projects/{project.id}/compute", data=data)
+    for machine in _clusters(db_session)[0].members:
+        again = client.get(f"/projects/{project.id}/compute/new?from={machine.id}").text
+        assert ">python train.py</textarea>" in again and 'name="copies" value="3"' in again.replace(
+            ' inputmode="numeric"', ""
+        )
+        assert "count = 3" in client.get(f"/projects/{project.id}/compute/{machine.id}/job.toml").text

@@ -229,3 +229,9 @@ def test_the_summary_says_whose_checkpoints_it_starts_from_and_not_for_a_box(aft
     pages = after(("checkpoints_from", "0f8fad5b"), ("kind", "box"))
     assert "Starts from | the checkpoints of job 0f8fad5b" in pages[0]["summary"]
     assert "Starts from" not in pages[1]["summary"]
+
+
+def test_the_summary_counts_the_jobs_that_the_server_queues(after) -> None:
+    pages = after(("sweep", 'X="abc"'), ("sweep", "X=null"), ("sweep", 'X=["a,b", "c"]\nN=1,2,3'), ("copies", "2"))
+    assert "Queues" not in pages[0]["summary"] and "Queues" not in pages[1]["summary"]
+    assert "6 jobs" in pages[2]["summary"] and "12 jobs" in pages[3]["summary"]
