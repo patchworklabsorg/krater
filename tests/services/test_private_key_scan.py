@@ -216,6 +216,7 @@ UNITS = (
 
 
 @pytest.mark.parametrize("unit", UNITS, ids=[repr(u[:40]) + f"x{len(u)}" for u in UNITS])
+@pytest.mark.timed
 def test_time_and_memory_dont_depend_on_what_repeats(unit) -> None:
     for start in STARTS:
         text = start + unit * (1_000_000 // len(unit))
@@ -232,6 +233,7 @@ def test_time_and_memory_dont_depend_on_what_repeats(unit) -> None:
 @pytest.mark.parametrize(
     "unit", ["\n", " ", "Comment: a\n", f"{HEADER}\n", FILLED, "A"], ids=["n", "s", "c", "h", "f", "A"]
 )
+@pytest.mark.timed
 def test_ten_megabytes(unit) -> None:
     text = f"{HEADER}\n" + unit * (10_000_000 // len(unit))
     started = time.process_time()
