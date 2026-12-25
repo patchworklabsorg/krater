@@ -1,14 +1,16 @@
 {# One ZIP file of everything (static/js/download-all.js). `download_url`, `download_name`, and `download_kinds` when
    the member can choose one kind of file. #}
-<div class="action-row" data-download-all="{{ download_url }}" data-name="{{ download_name }}">
+<div class="filter-bar" data-download-all="{{ download_url }}" data-name="{{ download_name }}">
   {% if download_kinds %}
-    <label class="visually-hidden" for="download-kind">What to download</label>
-    <select id="download-kind">
-      <option value="">Everything</option>
-      {% for kind in download_kinds %}<option value="{{ kind }}">Only the {{ kind }}</option>{% endfor %}
-    </select>
+    <div class="field">
+      <label for="download-kind">What to download</label>
+      <select id="download-kind">
+        <option value="">Everything</option>
+        {% for kind in download_kinds %}<option value="{{ kind }}">Only the {{ kind }}</option>{% endfor %}
+      </select>
+    </div>
   {% endif %}
-  <button type="button" class="button button--small">Download as a ZIP file</button>
+  <button type="button" class="button">Download as a ZIP file</button>
   <span class="field-hint" data-role="status" role="status"></span>
   <noscript><span class="muted">It needs JavaScript.</span></noscript>
 </div>

@@ -2024,6 +2024,11 @@ h1 .badge {
   white-space: nowrap;
 }
 
+.table--compare thead th {
+  text-transform: none; /* a job's name as it was given */
+}
+
+.table--compare tbody tr + tr th,
 .table tbody tr + tr td {
   border-top: 1px solid var(--border);
 }

@@ -71,6 +71,8 @@ def test_a_sweep_side_by_side(client: TestClient, project, queue, store) -> None
     assert rows["tags"][0] == "[&#34;a&#34;]" and rows["State"] == ["Queued"] * 3 and rows["GPU"] == ["RTX 3060"] * 3
     assert "<b>x" not in page and "lr-10: It has no outputs/metrics.json." in page
     assert _rows(picked)["loss"] == ["2", "0.123457"]
+    assert 'href="/help/compute-jobs#comparing-jobs"' in page
+    assert 'id="comparing-jobs"' in client.get("/help/compute-jobs").text
 
 
 @pytest.mark.parametrize("value", [None, 0.1234567, 3, True, "text", ["a", 1], {"a": {"b": 1}, "c": 2}])

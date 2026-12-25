@@ -109,7 +109,7 @@ def test_a_workspaces_folders_modes_and_symlinks(tmp_path) -> None:
     ]
     page = _zip(tmp_path / "w.zip", entries, to="file")
 
-    assert page["done"]["files"] == 4 and page["done"]["left"] == 4
+    assert page["done"]["files"] == 1 and page["done"]["left"] == 4
     with zipfile.ZipFile(tmp_path / "w.zip") as archive:
         modes = {each.filename: each.external_attr >> 16 for each in archive.infolist()}
         assert modes == {

@@ -174,6 +174,7 @@
     var out = options.out;
     var at = 0;
     var done = 0;
+    var count = 0; // of files, without folders and symlinks
     var central = [];
 
     function fetchInto(each, entry, start) {
@@ -197,7 +198,7 @@
             var place = start + size;
             size += piece.value.length;
             if (size >= BIG && !entry.big) throw new Error(each.path + " has grown. Start again.");
-            options.progress(done + size, central.length);
+            options.progress(done + size, count);
             return out.write(place, piece.value).then(next);
           });
         }
@@ -248,7 +249,8 @@
         at = body + entry.size;
         done += entry.size;
         central.push(entry);
-        options.progress(done, central.length);
+        if (each.type === "file") count += 1;
+        options.progress(done, count);
       });
     }
 
@@ -262,7 +264,7 @@
         return out.finish(at + headers.length + end.length);
       });
     }).then(function () {
-      return { files: files.length, bytes: done, left: options.files.length - files.length };
+      return { files: count, bytes: done, left: options.files.length - files.length };
     }).catch(function (error) {
       return Promise.resolve(out.abort()).catch(function () {}).then(function () { throw error; });
     });
@@ -332,6 +334,7 @@
       busy = true;
       show(url, "Looking at what there is…");
       return list(url).then(wanted).then(function (files) {
+        var all = files.filter(function (each) { return each.type === "file"; }).length;
         var total = files.reduce(function (sum, each) { return sum + (each.size || 0); }, 0);
         if (!files.length) throw new Error("There is nothing to download.");
         if (!stream && total > IN_MEMORY) {
@@ -346,7 +349,7 @@
           progress: function (bytes, count) {
             if (Date.now() - shown < 250) return;
             shown = Date.now();
-            show(url, "Downloading: " + count + " of " + files.length + " files, " + size(bytes) + " of " + size(total) +
+            show(url, "Downloading: " + count + " of " + all + " files, " + size(bytes) + " of " + size(total) +
               ". Keep this page open.");
           }
         });

@@ -812,11 +812,16 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
   `results/logs/`. `--only outputs` fetches just one kind, and `--skip-existing` leaves alone files you already have
   (handy for logs, which only grow). `krater submit ... --follow` queues the job, prints its output as it runs, and
   downloads its outputs into the current folder if it succeeds.
-- <a id="comparing-jobs"></a>**Comparing runs:** if your job writes a JSON object to `$KRATER_OUTPUT_DIR/metrics.json` (such as
-  `{"loss": 0.41, "eval": {"acc": 0.88}}`), **Compare jobs** on the Compute page, or `krater compare <job> <job> ...`,
-  shows each job's metrics side by side.
 
 Who can see them: everyone on the team, and admins. Reviewers see the job but not its files or output.
+
+### Comparing jobs
+
+If your job writes a JSON object to `$KRATER_OUTPUT_DIR/metrics.json` (such as `{"loss": 0.41, "eval": {"acc": 0.88}}`),
+**Compare jobs** on the project's Compute page, or `krater compare <job> <job> ...`, shows each job's metrics side by side,
+with what it cost and how long it ran.
+
+### How long files are kept
 
 <a id="files"></a>
 Files stay in Krater's storage and count against the project's storage quota (`krater files <project>` shows it).
