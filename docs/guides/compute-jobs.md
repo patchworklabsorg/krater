@@ -703,7 +703,7 @@ there. The job gets a copy, so it can change its inputs.
 A finished job's files can be inputs of the next one, without downloading and uploading them again:
 
 ```bash
-krater submit --project vision --input job:0f8fad5b/outputs/ --command 'python eval.py' ...
+krater submit vision --input job:0f8fad5b/outputs/ --command 'python eval.py' ...
 ```
 
 `job:`, the job's id (or its first 8 characters or more), and `/outputs/` or `/checkpoints/`: all of them, a folder in
@@ -719,7 +719,7 @@ To go on where a finished job stopped, with another command, more time or anothe
 checkpoints** on its page, or give the new job its id:
 
 ```bash
-krater submit --project vision --checkpoints-from 0f8fad5b --command 'python train.py --lr 1e-5' ...
+krater submit vision --checkpoints-from 0f8fad5b --command 'python train.py --lr 1e-5' ...
 ```
 
 The stored checkpoints of that job are in `$KRATER_CHECKPOINT_DIR` when your command starts, and `KRATER_RESUMED` is `1`,
@@ -1057,7 +1057,8 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--data-in GB`, `--data-out GB` | Your data transfer estimate |
 | `--confirm-transfer-cost` | Queue without asking, even if transfer could cost a large share of the budget |
 | `--estimate` | Say what the job may cost and queue nothing |
-| `--input NAME` | Copy a project [input](#inputs) (a folder ends in /) into `$KRATER_INPUT_DIR` first; repeatable |
+| `--input NAME` | Copy a project [input](#inputs) (a folder ends in /), or [another job's files](#files-of-another-job) (`job:ID/outputs/`), into `$KRATER_INPUT_DIR` first; repeatable |
+| `--checkpoints-from JOB` | Start from the stored checkpoints of a finished job ([how](#starting-from-another-jobs-checkpoints)) |
 | `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, some of its files (`owner/name:a.gguf,b.gguf`), or a folder of the inputs ending in / |
 | `--split-model` | With `--model` and `--machines`: each machine gets only [its own layers](#several-machines) |
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
