@@ -111,6 +111,9 @@ class Settings(BaseSettings):
     # With scans on, start no job on an image with a high or critical vulnerability that an update fixes either, until
     # an admin allows it. Off: these only warn. A change counts at once for every image that was scanned already.
     compute_image_scans_block_fixable: bool = False
+    # Let the projects that an admin allows it run SIFs their team uploaded (krater.compute.sif_upload) while image
+    # scans are off. Nobody looks in those files then. With scans on it changes nothing: every upload is scanned.
+    compute_sif_uploads_unscanned: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.

@@ -52,7 +52,7 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
         try:
             images = get_job_image_store()
             images.ensure_exists()
-            if settings.compute_image_scans:
+            if settings.compute_image_scans or settings.compute_sif_uploads_unscanned:
                 # Only then can a team upload a SIF from its browser (`krater.compute.sif_upload`).
                 portal = urlsplit(settings.base_url)
                 images.allow_uploads_from(f"{portal.scheme}://{portal.netloc}")

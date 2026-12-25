@@ -406,6 +406,30 @@ def test_without_leave_or_scans_nothing_offers_an_upload(
     assert client.post(_api(allowed), headers=_as(MEMBER_SUB), json={"name": "x", "size": 5}).status_code == 409
 
 
+def test_without_scans_the_pages_say_that_a_file_isnt_scanned(
+    client, login_as, allowed, store, registry, db_session, monkeypatch
+) -> None:
+    upload = _by_api(client, db_session, store, allowed)
+    login_as(MEMBER_SUB)
+    page = client.get(_url(allowed)).text
+    assert "checks and scans each one" in page and "Not scanned" not in page
+
+    monkeypatch.setattr(get_settings(), "compute_image_scans", False)
+    monkeypatch.setattr(get_settings(), "compute_sif_uploads_unscanned", True)
+    page = client.get(_url(allowed)).text
+    assert "scan it for secrets" in page and "Not scanned" in page and "data-sif-upload" in page
+    assert client.get(_api(allowed), headers=_as(MEMBER_SUB)).json()["off"] is None
+    form = client.get(f"/projects/{allowed.id}/compute/new").text
+    assert "job-sif" in form and "sif-upload.js" in form
+
+    body = {**JOB, "provider": "cloud", "sif": str(upload.id)}
+    body.pop("image", None)
+    sent = client.post(f"/api/v1/projects/{allowed.id}/jobs", headers=_as(MEMBER_SUB), json=body)
+    assert sent.status_code in (200, 201), sent.text
+    job = client.get(f"/projects/{allowed.id}/compute/{_job(db_session).id}").text
+    assert "scanned this SIF" in job
+
+
 def test_with_compute_off_there_is_no_page(client, login_as, allowed, monkeypatch) -> None:
     login_as(MEMBER_SUB)
     monkeypatch.setattr(get_settings(), "compute_providers", [])
@@ -468,7 +492,16 @@ def test_the_switch_needs_the_csrf_token(client, login_as, project, db_session) 
 def test_the_switch_says_when_scans_are_off(client, login_as, project, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_scans", False)
     login_as(ADMIN_SUB)
-    assert "no uploaded SIF can run" in client.get(f"/admin/compute/projects/{project.id}").text
+    page = client.get(f"/admin/compute/projects/{project.id}").text
+    assert "no uploaded SIF can run" in page and "Krater scans each file first" not in page
+
+    monkeypatch.setattr(get_settings(), "compute_sif_uploads_unscanned", True)
+    page = client.get(f"/admin/compute/projects/{project.id}").text
+    assert "no uploaded SIF can run" not in page and "nobody looks in them" in page
+
+    monkeypatch.setattr(get_settings(), "compute_image_scans", True)
+    page = client.get(f"/admin/compute/projects/{project.id}").text
+    assert "nobody looks in them" not in page and "Krater scans each file first" in page
 
 
 def test_an_uploaded_sif_is_no_image_to_inspect(client, login_as, allowed, store, registry, db_session) -> None:

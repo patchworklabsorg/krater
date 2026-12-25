@@ -1010,6 +1010,9 @@ def job_page(
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
             "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,
+            "sif_not_scanned": sif_upload.NOT_SCANNED
+            if job.sif_upload is not None and sif_upload.unscanned(db_session, job.sif_upload, get_settings())
+            else None,
             # Said only when it isn't Normal: most projects never hear of it.
             "priority": queue_priority.LEVELS[priority] if priority != queue_priority.NORMAL else None,
             "longest_runtime": provider_settings.max_runtime(db_session, job.provider),
