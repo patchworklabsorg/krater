@@ -312,8 +312,9 @@ fingerprint`). Compare the two before you approve it. If they differ, somebody e
 
 **To cancel one machine's token**, use the same page. The machine gets no more jobs, and its running ones move. Its
 agent asks with a new token, which waits for an admin, also on a machine that got its first one by itself. "Site's token
-refused" on the page says when somebody last used the site's token for a machine that has its own. Each decision needs a
-reason and writes an `AuditEvent`. No token or sha256 is in an audit event or a log line.
+refused" on the page says when somebody last used the site's token for a machine that has its own. It leaves out the
+first minute after an approval, when the machine's agent may not have heard of it yet. Each decision needs a reason and
+writes an `AuditEvent`. No token or sha256 is in an audit event or a log line.
 
 **Deploy Krater first, then update the agents.** Each works with the older other one. If Krater goes back to a release
 without machine tokens, the agents go back to the site's by themselves, and to their own when Krater is updated again.
