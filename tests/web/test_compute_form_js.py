@@ -223,3 +223,9 @@ def test_the_summary_says_the_price_that_the_form_shows(after) -> None:
     pages = after(*steps)
     assert "from $0.10, never more than $0.30 per hour" in pages[2]["summary"]
     assert "at most $0.55 per hour" in pages[-1]["summary"]
+
+
+def test_the_summary_says_whose_checkpoints_it_starts_from_and_not_for_a_box(after) -> None:
+    pages = after(("checkpoints_from", "0f8fad5b"), ("kind", "box"))
+    assert "Starts from | the checkpoints of job 0f8fad5b" in pages[0]["summary"]
+    assert "Starts from" not in pages[1]["summary"]
