@@ -88,6 +88,7 @@
         <a href="/projects/{{ project.id }}/sifs">Uploaded SIF</a> <span class="break">{{ job.sif_upload.name }}</span>
         <div class="muted">sha256 <code class="break">{{ job.sif_upload.sif_sha256 }}</code></div>
         <div class="muted">{{ sif_checks_skipped }}</div>
+        {% if sif_not_scanned %}<div class="muted">{{ sif_not_scanned }}</div>{% endif %}
       {% else %}
         <code class="break">{{ job.image }}</code>
       {% endif %}

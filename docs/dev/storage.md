@@ -80,7 +80,8 @@ what this app relies on).
 A team that may upload a SIF ([sif-uploads.md](../compute/sif-uploads.md)) sends its parts from the browser straight to
 the store for job images. If that is a bucket on the main storage, the rule above covers it. If it is a service of its
 own (`KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`), `krater.storage.ensure_bucket` sets a narrower rule on its bucket at each
-deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` is on (`upload_cors_rules`). It replaces the bucket's earlier rules:
+deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED` is on
+(`upload_cors_rules`). It replaces the bucket's earlier rules:
 
 | Rule | Value |
 | --- | --- |
@@ -89,7 +90,7 @@ deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` is on (`upload_cors_rules`).
 | Request headers | All |
 | Header that the page may read | `ETag` |
 
-With scans on, the portal's `Content-Security-Policy` also names the origin of
+With either on, the portal's `Content-Security-Policy` also names the origin of
 `KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL` in `connect-src`.
 
 **The proxy in front of the store that holds the images** must let this through:

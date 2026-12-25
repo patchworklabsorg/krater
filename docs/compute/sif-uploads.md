@@ -1,15 +1,16 @@
 # Uploaded SIFs
 
 A team can upload an Apptainer SIF that it built itself, and run it in place of a Docker image (issue #147). It is for
-providers that run only SIF files (`ProviderInfo.runs_sif`). Nobody at Patchwork reviews the file, so Krater checks and
-scans it, and it runs in the same sandbox as every other job.
+providers that run only SIF files (`ProviderInfo.runs_sif`). Nobody at Patchwork reviews the file, so Krater checks it,
+scans it unless this Krater [takes uploads without scans](#without-scans), and runs it in the same sandbox as every
+other job.
 
 A job names exactly one of: an image, a [definition file](definition-files.md), an uploaded SIF.
 
 ## What must be on
 
-- `KRATER_COMPUTE_IMAGE_SCANS=true` (and imports, which it needs). With scans off, nobody can upload a SIF, and queued
-  jobs on one fail: Krater runs none that it can't scan. There is no other setting.
+- `KRATER_COMPUTE_IMAGE_SCANS=true` (and imports, which it needs), or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true`
+  ([Without scans](#without-scans)). With both off, nobody can upload a SIF, and queued jobs on one fail.
 - An admin's yes, for each project, with a reason. It is off by default. An admin on the project's team can only stop
   it. Each change is an `AuditEvent` (`sif_uploads_allowed`, `sif_uploads_stopped`).
 
@@ -20,6 +21,24 @@ When uploads are stopped, queued jobs on an uploaded SIF fail on the next pass, 
 for a funding hold, or for its team's verification, fails only when that wait is over. A job that has a machine goes on,
 but doesn't move to another. The files stay, count in the quota, and can still be deleted.
 
+### Without scans
+
+`KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true` (off by default, the same for the portal and the workers) lets the projects
+that an admin allows it run uploads while image scans are off. It needs no image imports and no import worker: the main
+worker checks the files, and jobs on other providers keep pulling their images as before. With scans on it changes
+nothing, and every upload is scanned.
+
+What stays: the admin's yes for each project, the check in step 3 below, the sha256 that the machine compares, and the
+sandbox. What is missing:
+
+- Nobody hears of a private key, a token or a known vulnerability in the file. Whoever runs the machine can read a key.
+- The check reads the file's header, descriptors and text, and not its file system. So a damaged or hostile file system
+  is first opened by Apptainer on the machine that runs the job, and not by the scan.
+- As for every image, Krater looks at no earlier scan result while scans are off. So a file that a scan blocked runs.
+
+The project's page marks such a file "Not scanned", and the submit and the job's page say so too. When scans go on
+later, a job on such a file waits for its first scan.
+
 ## The flow
 
 1. A team member starts an upload with a name and a size. Krater checks the project (approved, not on hold), the
@@ -27,12 +46,12 @@ but doesn't move to another. The files stay, count in the quota, and can still b
    64 MB. They work for 6 hours.
 2. The client sends the parts straight to the store for job images, and then their ETags to Krater. It can send the
    file's sha256 too.
-3. The import worker looks every minute. It reads the whole stored file and computes its sha256 and size. It fails the
+3. The worker for the `images` queue looks every minute. It reads the whole stored file and computes its sha256 and size. It fails the
    upload if the file isn't a SIF, isn't for amd64, holds anything but one squashfs partition, has more than 8 MB of
    text beside it, or doesn't have the sha256 that the client sent. The reason is on the project's page.
 4. A job of the same project names the upload, by its id, or by its name if only one ready upload has it.
-5. The job waits for the first scan ([images.md](images.md#scanning)), and fails if the scan blocks the file. Then the
-   runner gets the file by the same route as every other SIF, with its sha256.
+5. With scans on, the job waits for the first scan ([images.md](images.md#scanning)), and fails if the scan blocks the
+   file. Then the runner gets the file by the same route as every other SIF, with its sha256.
 
 | Limit | Value |
 | --- | --- |
@@ -108,7 +127,8 @@ hour. A bad file opens no alert: its team sees the reason.
 
 ## Turning it off
 
-Stop it for one project on its admin page. For all of Krater, turn image scans off.
+Stop it for one project on its admin page. For all of Krater, turn image scans off, and
+`KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED` too.
 
 Before a rollback to a release without uploads, follow
 [production.md](../dev/production.md#turning-image-imports-off-or-rolling-back). Cancel the queued jobs on an uploaded

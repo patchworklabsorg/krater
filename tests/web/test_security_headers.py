@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
@@ -41,14 +42,17 @@ def test_csp_includes_the_s3_public_origin(client: TestClient, monkeypatch) -> N
     assert "form-action 'self' http://storage.example.com:8333" in csp
 
 
-def test_csp_lets_the_browser_upload_to_the_image_store_only_with_scans_on(client: TestClient, monkeypatch) -> None:
+@pytest.mark.parametrize("on", ["compute_image_scans", "compute_sif_uploads_unscanned"])
+def test_csp_lets_the_browser_upload_to_the_image_store_only_with_uploads_on(
+    client: TestClient, monkeypatch, on
+) -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "compute_mode", "vast")
     monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
     monkeypatch.setattr(settings, "compute_image_s3_public_endpoint_url", "https://images.example.com/")
     assert "images.example.com" not in client.get("/").headers["Content-Security-Policy"]
 
-    monkeypatch.setattr(settings, "compute_image_scans", True)
+    monkeypatch.setattr(settings, on, True)
     csp = client.get("/").headers["Content-Security-Policy"]
     # The command bar's peers follow on the same directive, so match the start of it rather than the whole.
     assert "connect-src 'self' https://files.example.com https://images.example.com " in csp

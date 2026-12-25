@@ -351,14 +351,16 @@ runs. The reasons are in [definition-files.md](../compute/definition-files.md).
 ## Allow uploaded SIFs
 
 A team can ask to run a [SIF file that it built itself](compute-jobs.md#uploaded-sifs). Nobody reviews that file, unlike a
-definition file. Krater checks its format and scans it for private keys and known vulnerabilities, and the job runs in
-the same sandbox as every other job. It is off for every project until an admin allows it.
+definition file. Krater checks its format and, with image scans on, scans it for private keys and known
+vulnerabilities. The job runs in the same sandbox as every other job. It is off for every project until an admin allows
+it.
 
 **Don't allow it for any project until the proxy in front of the storage for images is set up for it.** The steps and a
 check are in [storage.md](../dev/storage.md#the-store-for-job-images).
 
 1. Open **Compute settings for this project** on the project's Admin card, and go to **Uploaded SIFs**. If it says that
-   image scans are off, no uploaded SIF can run, whatever you choose.
+   no uploaded SIF can run, that holds whatever you choose. It can also say that Krater runs these files without a scan.
+   Then nobody looks in them for a key or a known vulnerability, so allow it only for a team you trust.
 2. Ask yourself if you trust this team to run software that nobody read, and if a definition file would do.
 3. Give a reason and press **Allow uploaded SIFs**. It is audited. An admin on the project's team can't allow it.
 

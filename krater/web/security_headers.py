@@ -21,7 +21,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import Response
 
-from krater.compute.sif_upload import scans_on
+from krater.compute.sif_upload import possible as sif_uploads_possible
 from krater.config import Settings
 from krater.web import command_bar
 
@@ -46,7 +46,7 @@ def build_csp(settings: Settings) -> str:
     s3_origin = _origin(settings.s3_public_endpoint_url)
     img_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
     connect_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
-    if scans_on(settings):
+    if sif_uploads_possible(settings):
         images = settings.compute_image_s3_public_endpoint_url or settings.compute_image_s3_endpoint_url
         images_origin = _origin(images or "")
         if images_origin and images_origin != s3_origin:
