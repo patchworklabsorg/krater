@@ -36,6 +36,10 @@ definition file instead: [definition-files.md](definition-files.md). Or upload a
 **Models** (`krater/hub.py`, `krater/compute/model_*.py`, `runner/weights.go`). A job can name a Hugging Face model, which
 Krater fetches once, keeps on the machines, and shares out between a job's machines. See [models.md](models.md).
 
+**Files of another job** (`krater/compute/job_refs.py`). A finished job's outputs or checkpoints can be a later job's
+inputs, and a job on one machine can start from another one's checkpoints. See [runner.md](runner.md) and
+[cli.md](cli.md).
+
 **Settings** (`/admin/compute`). Every policy number is a global default with per-project overrides, changed with a
 reason and an audit event: reliability floor, bid margin, pause grace, move after, box idle, destroy after, data
 transfer price cap, data transfer warning, reconcile alert, runner start deadline, heartbeat timeout, storage quota,

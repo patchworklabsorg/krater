@@ -621,6 +621,9 @@ served publicly.
   or a folder of its project's inputs, and finds it on the machine before its command starts. Krater checks each download,
   and refuses a model that asks for a licence, because it can't accept one for a member. Partner machines keep models
   for the next job. On a cluster job, each machine can get only its own layers.
+- **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
+  checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
+  within one project. The earlier job's files stay as they are, and use no storage quota a second time.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how

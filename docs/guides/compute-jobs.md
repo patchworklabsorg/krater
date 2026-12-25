@@ -347,6 +347,7 @@ Krater sets these environment variables for your command:
 | `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
 | `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
+| `KRATER_SHARED_DIR`, `KRATER_SHARED_GB` | Only on machines that keep files between jobs: a folder that your project's jobs on that machine share, and how many GB fit in it. Krater may empty it, so [keep nothing there that you can't lose](#definition-files) |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | The job's id and which attempt this is (1, 2, ...), for your own logs |
 | `KRATER_SMOKE` | `1` in a [smoke test](#trying-it-before-paying): the command is stopped after a few minutes, so take a few steps only |
 | `KRATER_LOCAL` | `1` when the job runs on your own computer with [`krater run`](#trying-it-before-paying) |
@@ -492,6 +493,14 @@ runs** is the first question.
 | **Disk (GB)** | 8 to 2,000; 32 by default. It has to hold the image, your data, checkpoints and outputs. Disk is billed by the hour, so don't ask for far more than you need |
 
 Choose GPU models or a minimum memory: one of the two is required.
+
+Open **Inputs, checkpoints and data transfer** for these. All are optional:
+
+| Field | What to enter |
+| --- | --- |
+| **Upload checkpoints every** | In minutes. A job that moves to another machine loses at most this much work |
+| **Start from the checkpoints of** | A finished job's id, to [go on where it stopped](#starting-from-another-jobs-checkpoints). For a job on one machine |
+| **Inputs from this project** | One per line: your [inputs](#inputs), or [another job's files](#files-of-another-job), such as `job:<its id>/outputs/` |
 
 ### Price
 
@@ -1405,7 +1414,9 @@ Don't keep checkpoints only in `$KRATER_SHARED_DIR`: a new machine doesn't have 
 | It's slow | See *Compare the speed* in step 4 |
 
 The job's page has a table of its machines. Choose one to see its output, use and files. The example's result is on machine
-1: `krater download two-test results/ --only outputs`.
+1: `krater download two-test results/ --only outputs`. When the whole job has ended, your next job can also use the result
+without a download: machine 1's page shows the name to give to `--input`, `job:<its id>/outputs/`
+([more about this](#files-of-another-job)).
 
 #### Several machines: the details
 
@@ -1447,6 +1458,13 @@ dist.barrier()  # wait until every copy has saved its part
 if local_rank == 0:
     open(f"{folder}/DONE", "w").close()
 ```
+
+**Going on from an earlier job.** `--checkpoints-from` works only from a one-machine job to a one-machine job. With
+several machines on either side, name the checkpoint as an input, and load it when `KRATER_RESUME_STEP` isn't set. Each
+machine's files are under that machine's own id, which its page shows. In the example every machine saves the same file, so
+machine 1's is enough: `--input job:<its id>/checkpoints/step-2000/` puts it in
+`$KRATER_INPUT_DIR/jobs/<its id>/checkpoints/step-2000/` on every machine. If each copy saved its own part, name the
+checkpoint of every machine.
 
 **Another command on some machines.** For example a server on machine 1 and workers on the others: on the form, open
 *Connecting the machines*. In the CLI, add `--command-for 1 "bash server.sh"`; in a job file, add a table:
