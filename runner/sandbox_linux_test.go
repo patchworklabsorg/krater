@@ -397,10 +397,10 @@ func TestSandboxProjectsDontSeeEachOthersSharedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	j.spec.Shared, j.spec.SharedScope = filepath.Join(root, "mine"), "machine"
-	j.run(`echo "$KRATER_SHARED_DIR $KRATER_SHARED_SCOPE"; echo weights > $KRATER_SHARED_DIR/model
+	j.run(`echo "$KRATER_SHARED_DIR $KRATER_SHARED_SCOPE $KRATER_SHARED_GB"; echo weights > $KRATER_SHARED_DIR/model
 ls -a $KRATER_SHARED_DIR/..; cat $KRATER_SHARED_DIR/../theirs/model /krater-shared/../../theirs/model
 ln -s ../theirs/model $KRATER_SHARED_DIR/link; cat $KRATER_SHARED_DIR/link; exit 0`)
-	if !strings.Contains(j.log(), "/krater-shared machine\n") || strings.Contains(j.log(), "\ntheirs\n") {
+	if !strings.Contains(j.log(), "/krater-shared machine 1\n") || strings.Contains(j.log(), "\ntheirs\n") {
 		t.Errorf("log:\n%s", j.log())
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "mine", "model")); string(data) != "weights\n" {

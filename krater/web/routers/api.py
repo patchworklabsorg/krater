@@ -176,6 +176,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "state": "running" if saving else whole.state.value,
         "state_reason": "Its machines store their results." if saving else whole.state_reason,
         "image": job.image,
+        "checkpoints_from": job.checkpoints_from,
         "model": job.model_name,
         "split_model": job.model_split,
         "gpu_names": list(job.gpu_names),
@@ -228,7 +229,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         data["max_wait_minutes"] = job.max_wait_minutes
         data["on_max_wait"] = job.on_max_wait.value
         data["inputs"] = list(job.input_names or [])
-        data["inputs_bytes"] = job.inputs_bytes - (job.model_share_bytes or 0)
+        data["inputs_bytes"] = job.named_inputs_bytes
         # What it was queued with, as a submit body: `krater rerun` posts it again (with a new name, if given).
         data["spec"] = submit_body(job)
         if provider_settings.machine_rate(session, job.provider) is not None:
@@ -309,6 +310,8 @@ def submit_body(job: ComputeJob) -> dict[str, Any]:
         "inputs": list(job.input_names or []),
         "provider": job.provider,
     }
+    if job.checkpoints_from:
+        body["checkpoints_from"] = job.checkpoints_from
     if job.model_name:
         body["model"] = job.model_name
         if job.model_split:
@@ -409,10 +412,18 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
         provider=_provider(body),
+        checkpoints_from=_checkpoints_from(body),
         model=_model(body),
         split_model=body.get("split_model") is True,
         **_workspace_spec(body, session, project),
     )
+
+
+def _checkpoints_from(body: dict) -> str | None:
+    job = body.get("checkpoints_from")
+    if job is not None and not isinstance(job, str):
+        raise ValidationFailed({"checkpoints_from": "Give the job's id as a string."})
+    return job or None
 
 
 def _model(body: dict) -> str | None:
@@ -646,7 +657,7 @@ def submit(
             now=datetime.now(UTC),
             weave_client=weave_client,
             confirm_transfer_cost=body.get("confirm_transfer_cost") is True,
-            store=get_compute_store() if spec.inputs or spec.model else None,
+            store=get_compute_store() if spec.needs_store else None,
             registry=registry,
         )
     except ConfirmationRequired as exc:
@@ -693,7 +704,7 @@ def estimate(
         return _error(400, "Send a JSON object.")
     try:
         spec = _spec(body, session=db_session, project=project, weave_client=weave_client)
-        store = get_compute_store() if spec.inputs or spec.model else None
+        store = get_compute_store() if spec.needs_store else None
         spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)
         report = compute_jobs.validate_spec(
             spec,

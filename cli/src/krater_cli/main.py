@@ -245,13 +245,20 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="NAME",
-        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable)",
+        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable). "
+        "A finished job's files too: job:ID/outputs/ or job:ID/checkpoints/, found there in jobs/ID/",
+    )
+    parser.add_argument(
+        "--checkpoints-from",
+        metavar="JOB",
+        help="start from the stored checkpoints of this finished job of the project (its id, or the first 8 characters "
+        "or more of it): they are in $KRATER_CHECKPOINT_DIR, and KRATER_RESUMED is 1",
     )
     parser.add_argument(
         "--model",
         metavar="NAME",
-        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B, or "
-        "a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
+        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B "
+        "(some of its files: owner/name:a.gguf,b.gguf), or a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
     )
     parser.add_argument(
         "--split-model",
@@ -944,6 +951,14 @@ def _queue(
                 "it started.",
                 status=1,
             )
+        if body.get("checkpoints_from") and not job.get("checkpoints_from"):
+            # A Krater from before this ignores the field: the job would start from nothing, and pay for it.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --checkpoints-from yet, so it queued the job without the checkpoints; it was "
+                "cancelled before it started.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -1038,6 +1053,11 @@ def _smoke_minutes(args: argparse.Namespace) -> int | None:
     return DEFAULT_SMOKE_MINUTES if args.smoke else None
 
 
+def _landing(name: str) -> str:
+    """Where an input is in $KRATER_INPUT_DIR: another job's files, `job:ID/outputs/`, are in `jobs/ID/outputs`."""
+    return (f"jobs/{name.removeprefix('job:')}" if name.startswith("job:") else name).rstrip("/")
+
+
 def _job_body(args: argparse.Namespace, prices: dict) -> dict:
     """What `krater submit` posts for the options given (after `_fill_defaults`); `krater run` reads the same."""
     body = {
@@ -1083,6 +1103,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
+    if getattr(args, "checkpoints_from", None):
+        body["checkpoints_from"] = args.checkpoints_from
     if getattr(args, "model", None):
         body["model"] = args.model
         if getattr(args, "split_model", False):
@@ -1256,13 +1278,18 @@ def _run_here(
         if not os.path.isdir(args.input_dir):
             say(f"No folder {args.input_dir}.")
             return 2
-        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, name.rstrip("/")))]
+        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, _landing(name)))]
         if absent:
             say(
                 f"Not in {args.input_dir}, so the job won't find them: {', '.join(absent)}. The folder stands for "
                 "all of the project's inputs: an input data/x.csv is read from "
                 f"{os.path.join(args.input_dir, 'data', 'x.csv')}."
             )
+    if "checkpoints_from" in body:
+        say(
+            "--checkpoints-from is for Krater's own machines. Here, download that job's checkpoints with `krater "
+            "download` into the checkpoints folder, and give --resumed."
+        )
     if "model" in body:
         say(
             f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
@@ -2575,6 +2602,7 @@ FIELD_OPTIONS = {
     "data_in_gb": "--data-in",
     "data_out_gb": "--data-out",
     "inputs": "--input",
+    "checkpoints_from": "--checkpoints-from",
     "model": "--model",
 }
 

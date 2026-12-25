@@ -202,7 +202,10 @@ Rules for the file:
   can download when the job runs, into `$KRATER_SHARED_DIR` (`/krater-shared`) on machines that have shared storage. The
   next job on that machine can then find them there. **That folder is a cache.** Krater may empty it at any time between your project's jobs, for example when it is
   full, and a file that is only there is lost. So always check for the file, keep results in `$KRATER_OUTPUT_DIR`, and
-  save progress in `$KRATER_CHECKPOINT_DIR`.
+  save progress in `$KRATER_CHECKPOINT_DIR`. `$KRATER_SHARED_GB` says how many GB fit in it, for all jobs of your project
+  on that machine and the models that Krater keeps there. When it's over that, Krater stops the job and starts it on
+  another machine from its checkpoints. The third time in a row, the job fails. Put large temporary files in the job's
+  own folders, which `--disk` covers.
 - The image is read-only when the job runs. `%runscript` and `%startscript` aren't run: your command is.
 - `%environment` runs before Krater sets the job's own variables, such as `$KRATER_OUTPUT_DIR`. Use those in your
   command.
@@ -340,7 +343,7 @@ Krater sets these environment variables for your command:
 | Variable | What it's for |
 | --- | --- |
 | `KRATER_CHECKPOINT_DIR` | Save checkpoints here. Krater restores the latest ones here before your command starts, and uploads changed files every 10 minutes (or the job's own **Upload checkpoints every**) and when the command exits |
-| `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, or a restart after a pause. Load your latest checkpoint |
+| `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, a restart after a pause, or a job that [starts from another job's checkpoints](#starting-from-another-jobs-checkpoints). Load your latest checkpoint |
 | `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
 | `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
@@ -648,6 +651,7 @@ Partner machines also keep the model for your project's next job there, which th
 | `Qwen/Qwen3-8B` | A public model on Hugging Face, or its web address, copied from your browser |
 | `Qwen/Qwen3-8B@<version>` | One version: a branch, a tag or a commit. Without it, the newest one when you queue the job |
 | `owner/name-GGUF:name-Q4_K_M.gguf` | One file of it, with the small files beside it. For models in other formats than `.safetensors` |
+| `owner/name-GGUF:name-Q4_K_M.gguf,mmproj-F16.gguf` | Several files of it, with commas between: such as the part of a model that sees, or all parts of a model in several files |
 | `my-model/` | Your own: a folder of the project's [inputs](#inputs) |
 
 **A model that asks you to accept a licence** (Llama, Gemma) can't be named, because Krater can't accept it for you.
@@ -693,6 +697,38 @@ Inputs count toward the project's storage quota. Their size counts as data into 
 choosing a host, and in the budget hold, without adding it to `--data-in`. They come from Krater's storage, so the
 download is as fast as the host's link allows. Partner machines keep files of 64 MB and more for your project's next job
 there. The job gets a copy, so it can change its inputs.
+
+### Files of another job
+
+A finished job's files can be inputs of the next one, without downloading and uploading them again:
+
+```bash
+krater submit vision --input job:0f8fad5b/outputs/ --command 'python eval.py' ...
+```
+
+`job:`, the job's id (or its first 8 characters or more), and `/outputs/` or `/checkpoints/`: all of them, a folder in
+there ending in /, or one file, such as `job:0f8fad5b/outputs/model.gguf`. The job's page shows the names. On the
+machine they are in `$KRATER_INPUT_DIR/jobs/<the whole id>/outputs/`. The other job must be of the same project and have
+finished, also failed or cancelled, so queue the steps of a pipeline one after another. A machine of a job on
+[several machines](#several-machines) has files of its own, under its own id. Such files take no room of the
+project's quota a second time, and their size counts as data into the machine like any input's.
+
+### Starting from another job's checkpoints
+
+To go on where a finished job stopped, with another command, more time or another image, choose **Go on from its
+checkpoints** on its page, or give the new job its id:
+
+```bash
+krater submit vision --checkpoints-from 0f8fad5b --command 'python train.py --lr 1e-5' ...
+```
+
+The stored checkpoints of that job are in `$KRATER_CHECKPOINT_DIR` when your command starts, and `KRATER_RESUMED` is `1`,
+so code that resumes after a move needs no change. The new job saves its own checkpoints; the other job's stay as they
+are. If they can't be brought to the machine, the job fails to start instead of beginning from nothing. It works for
+jobs on one machine, and again from a job that itself started this way.
+
+A job's page, `krater download` and `job:<id>/checkpoints/` have only the files that this job wrote. Checkpoint files
+that it got from the other job and didn't change are still with that one.
 
 ## After you queue it
 
@@ -1021,8 +1057,9 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | `--data-in GB`, `--data-out GB` | Your data transfer estimate |
 | `--confirm-transfer-cost` | Queue without asking, even if transfer could cost a large share of the budget |
 | `--estimate` | Say what the job may cost and queue nothing |
-| `--input NAME` | Copy a project [input](#inputs) (a folder ends in /) into `$KRATER_INPUT_DIR` first; repeatable |
-| `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, or a folder of the inputs ending in / |
+| `--input NAME` | Copy a project [input](#inputs) (a folder ends in /), or [another job's files](#files-of-another-job) (`job:ID/outputs/`), into `$KRATER_INPUT_DIR` first; repeatable |
+| `--checkpoints-from JOB` | Start from the stored checkpoints of a finished job ([how](#starting-from-another-jobs-checkpoints)) |
+| `--model NAME` | Download a [model](#models) first: `Qwen/Qwen3-8B`, some of its files (`owner/name:a.gguf,b.gguf`), or a folder of the inputs ending in / |
 | `--split-model` | With `--model` and `--machines`: each machine gets only [its own layers](#several-machines) |
 | `-f job.toml` | Read the options from a file; the project and options typed here win ([how](#keep-a-jobs-options-in-a-file)) |
 | `--sweep NAME=V1,V2`, `--count N` | Queue one job per value (and N of each), with `$NAME` and `$KRATER_SWEEP_INDEX` set ([how](#a-hyperparameter-sweep)) |

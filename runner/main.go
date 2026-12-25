@@ -364,6 +364,11 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 			return 0, nil
 		}
 		if req.Interrupted {
+			if req.Shared {
+				if why := api.SharedFull(uploads); why != "" {
+					return giveUp(errors.New(why))
+				}
+			}
 			return ExitInterrupted, errInterrupted
 		}
 		return giveUp(errors.New(req.Why))
@@ -768,6 +773,12 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	interrupted := stops.interrupted()
 	if interrupted && stops.request().Fault != nil {
 		if why := stops.request().Fault(); why != "" {
+			logf("%s", why)
+			interrupted = false
+		}
+	}
+	if interrupted && stops.request().Shared {
+		if why := api.SharedFull(uploads); why != "" {
 			logf("%s", why)
 			interrupted = false
 		}

@@ -160,6 +160,12 @@ def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *
     )
 
 
+def _can_go_on(job: ComputeJob, files: list[compute_files.JobFile]) -> bool:
+    """Whether a new job can start from this one's checkpoints (`compute_inputs.start_from`)."""
+    ended = job.kind is ComputeJobKind.JOB and job.cluster_id is None and job.state in FINISHED_JOB_STATES
+    return ended and (bool(job.checkpoint_sources) or any(file.area == "checkpoints" for file in files))
+
+
 def _spend_cap(raw: str) -> int:
     """The form's "Stop once it has cost ($)": dollars, to cents (rounded down, so the cap never grows)."""
     try:
@@ -509,6 +515,7 @@ def new_job(
     from_job: Annotated[uuid.UUID | None, Query(alias="from")] = None,
     workspace: uuid.UUID | None = None,
     starter: bool = False,
+    checkpoints: bool = False,
 ):
     _require_compute()
     project = _project(db_session, actor, project_id)
@@ -537,9 +544,10 @@ def new_job(
             posted = {"kind": "box", "workspace": str(workspace), "order": "limit", "interruptible": "on"}
         return _form_page(request, db_session, project, weave_client, posted=posted, live_table=live_table)
     # "Run again": the same job's fields, to queue as they are or change first. Only a job of this project.
-    return _form_page(
-        request, db_session, project, weave_client, posted=_posted_from(source), source=source, live_table=live_table
-    )
+    posted = _posted_from(source)
+    if checkpoints:  # "Go on from its checkpoints"
+        posted["checkpoints_from"] = str(source.id)
+    return _form_page(request, db_session, project, weave_client, posted=posted, source=source, live_table=live_table)
 
 
 def _verification(session: Session, weave_client: WeaveClient, project: Project) -> dict:
@@ -595,6 +603,7 @@ def _posted_from(job: ComputeJob) -> dict:
         "on_max_wait": job.on_max_wait.value,
         "max_runtime_minutes": str(job.max_runtime_minutes),
         "inputs": "\n".join(job.input_names or []),
+        "checkpoints_from": job.checkpoints_from or "",
         "provider": job.provider,
         "model": job.model_name or "",
         "split_model": "on" if job.model_split else "",
@@ -705,6 +714,8 @@ def submit_job(
             data_in_gb=_int(data_in, "data_in_gb", "data into the machine") if data_in else None,
             data_out_gb=_int(data_out, "data_out_gb", "data out of the machine") if data_out else None,
             inputs=tuple(compute_inputs.check_names(inputs)),
+            # As for the model: a box's form hides the field.
+            checkpoints_from=posted.get("checkpoints_from", "").strip() or None if kind is ComputeJobKind.JOB else None,
             model=posted.get("model", "").strip() or None if kind is ComputeJobKind.JOB else None,
             split_model=posted.get("split_model") == "on",
             smoke_minutes=smoke.DEFAULT_SMOKE_MINUTES if posted.get("smoke") == "on" else None,
@@ -718,7 +729,7 @@ def submit_job(
             sif_id=_sif_id(posted),
             **_workspace_fields(posted, kind),
         )
-        store = get_compute_store() if spec.inputs or spec.model else None
+        store = get_compute_store() if spec.needs_store else None
         if posted.get("action") == "estimate":
             # Only the price: nothing is queued, and the form comes back as it was.
             spec = compute_jobs.prepare(db_session, weave_client, project, spec, store=store)
@@ -1037,6 +1048,7 @@ def job_page(
             and job.state is ComputeJobState.RUNNING
             and job.end_requested_at is None,
             "can_rerun": is_team and actor.is_member,
+            "can_go_on": is_team and actor.is_member and _can_go_on(job, files),
             "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
             and result_archive.can_mark(db_session, actor, job),
             "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,

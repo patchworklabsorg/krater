@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import hub as hub_module
-from krater.compute import model_fetch, model_layout, runner_api
+from krater.compute import job_refs, model_fetch, model_layout, runner_api
 from krater.compute.model_layout import Unusable
 from krater.config import get_settings
 from krater.hub import HubError, HubModel, NeedsLicense, NoSuchModel
@@ -76,6 +76,11 @@ def choose(session: Session, project: Project, spec: JobSpec, store: ObjectStore
         raise _refuse("Krater brings models to jobs, not boxes. In a box, download it into /workspace.")
     if store is None:
         raise _refuse("Krater's storage isn't set up, so a job can't name a model.")
+    if job_refs.is_ref(spec.model.strip()):
+        raise _refuse(
+            "Another job's files can't be the model. Name them as an input, and have your command load them from "
+            "$KRATER_INPUT_DIR."
+        )
     name = clean(spec.model)
     if len(name) > 300:
         raise _refuse("That's too long for a model's name.")
@@ -205,6 +210,8 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
             f"{repo} has {total / GB:.0f} GB, and Krater stores models of up to {limit / GB:.0f} GB. Take a smaller or "
             "a quantized one, or have the job download it itself."
         )
+    if only:
+        only = ",".join(model_layout.named_files(names, only))
     source = f"hf:{found.repo}@{found.revision}" + (f":{only}" if only else "")
     values = dict(
         id=uuid.uuid4(),
@@ -270,7 +277,7 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
     same = []
     if job.model_id is not None:
         same.append(ComputeJob.model_id == job.model_id)
-    if job.input_names and job.inputs_bytes - (job.model_share_bytes or 0) >= KEPT_INPUT_BYTES:
+    if job.input_names and job.named_inputs_bytes >= KEPT_INPUT_BYTES:
         same.append(ComputeJob.input_names == job.input_names)
     if not same:
         return set()

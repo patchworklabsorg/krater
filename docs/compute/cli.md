@@ -113,6 +113,9 @@ submit.
   PUT up to 64 MB, else 64 MB parts finished with `/inputs/complete`), the same quota check a machine's uploads get,
   and skips files already stored at the same size. `list` and `rm` (a folder ends in /) complete it; `submit --input`
   names them.
+- `submit --input job:ID/outputs/` names another job's files, and `--checkpoints-from ID` starts from its checkpoints.
+  Krater looks the ids up. An older Krater refuses the first, and ignores the second, so the CLI then cancels the job.
+  `krater run` finds the first in `jobs/ID/outputs/` of `--input-dir`.
 - `--code FOLDER` (`krater_cli.code`) uploads the folder as the input `code/<hash>/` (the first 16 hex of a SHA-256
   over each file's path and bytes, so a same-size edit is a new folder) through the same upload calls, skipping it
   when every file is already stored, and then submits an ordinary job: `inputs` gets the folder, `command` becomes

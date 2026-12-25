@@ -133,6 +133,7 @@
           (checked("interruptible").length ? "interruptible" : "on demand")],
         ["Stops", smoke && !box ? "as a smoke test, after a few minutes" : "after " + minutes("max_runtime_minutes") +
           " of running" + (value("max_spend") ? ", or once it has cost $" + value("max_spend") : "")],
+        ["Starts from", value("checkpoints_from") && "the checkpoints of job " + value("checkpoints_from")],
         ["Inputs", value("inputs").split(/\s*\n\s*/).join(", ")]
       ];
       list.textContent = "";

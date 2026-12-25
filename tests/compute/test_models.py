@@ -205,6 +205,35 @@ def test_which_files_come_along() -> None:
     ]  # fmt: skip
 
 
+def test_several_files_can_be_named() -> None:
+    files = {"a.gguf": 9 * 10**9, "mmproj.gguf": 10**9, "sub/c.gguf": 1, "x,y.gguf": 1, "x": 1, "config.json": 1}
+    assert model_layout.wanted(files.items(), "mmproj.gguf, a.gguf,") == ["a.gguf", "config.json", "mmproj.gguf", "x"]
+    assert "sub/c.gguf" in model_layout.wanted(files.items(), "sub/c.gguf,a.gguf")
+    assert model_layout.named_files(files, "x,y.gguf") == ["x,y.gguf"]  # one file, whose name has a comma
+    assert model_layout.named_files(files, "a.gguf,a.gguf") == ["a.gguf"]
+    for only, missing in (("a.gguf,none.gguf", "no file none.gguf"), (",", "no file ,")):
+        with pytest.raises(model_layout.Unusable, match=missing):
+            model_layout.wanted(files.items(), only)
+
+
+def test_a_job_gets_the_files_it_named_and_shares_them(db_session, submit, fetch, store, hub) -> None:
+    files = {"main.gguf": b"M" * 900, "mmproj.gguf": b"P" * 90, "other.gguf": b"O", "a.json": b"{}"}
+    hub.models["acme/sees-GGUF"] = files
+    one = submit("acme/sees-GGUF:mmproj.gguf,main.gguf")
+    two = submit("https://huggingface.co/acme/sees-GGUF/blob/main/main.gguf, mmproj.gguf")
+    alone = submit("acme/sees-GGUF:main.gguf")
+
+    assert one.model_id == two.model_id != alone.model_id
+    assert one.model.name == "acme/sees-GGUF:main.gguf,mmproj.gguf"
+    assert alone.model.source.endswith(":main.gguf")  # as before, so that what is stored already is found
+    assert one.model_share_bytes == 900 + 90 + 2
+    fetch()
+    db_session.refresh(one.model)
+    manifest = _manifest(store, one.model)
+    assert sorted(file["name"] for file in manifest["files"]) == ["a.json", "main.gguf", "mmproj.gguf"]
+    assert manifest["layers"] is None  # it isn't split: each machine of a cluster gets all of it
+
+
 # -- Naming one ------------------------------------------------------------------------------------------------------
 
 
@@ -231,6 +260,7 @@ def test_a_web_address_works_too(typed, meant) -> None:
         ("tiny", "give its owner too, such as Qwen/Qwen3-8B"),
         ("my-model/", "no folder of the project's inputs"),
         ("acme/tiny:none.gguf", "It has no file none.gguf"),
+        ("acme/tiny:config.json,none.gguf", "It has no file none.gguf"),
         ("a b/c?", "as owner/name"),
         ("x" * 301, "too long"),
     ],
