@@ -943,6 +943,86 @@ func TestTheJobsLogSaysWhenTheInternetIsAway(t *testing.T) {
 	}
 }
 
+func TestALinkGoesToTheRelaysOtherServerWhenOneIsAway(t *testing.T) {
+	was, wasServer := relayPatience, serverPatience
+	relayPatience, serverPatience = 20*time.Second, 300*time.Millisecond
+	defer func() { relayPatience, serverPatience = was, wasServer }()
+	pair := func() (int, int) {
+		p, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = syscall.SetsockoptTimeval(p[1], syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5})
+		return p[0], p[1]
+	}
+	inner, job := pair()
+	defer syscall.Close(job)
+	var servers, relays []int
+	for range 3 {
+		ours, theirs := pair()
+		defer syscall.Close(theirs)
+		servers, relays = append(servers, ours), append(relays, theirs)
+	}
+	said := make(chan string, 10)
+	link, err := startRelayTunnel(inner, servers, func(s string) { said <- s }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	for word, fine := range map[string]bool{useServerWord + " 3": false, useServerWord: false, useServerWord + " x": false,
+		goodServersWord + " 0 9": false, useServerWord + " 0": true, goodServersWord + " 0 2": true} { // 1 refused the job
+		if ok, err := link.heardOfServers(word); !ok || (err == nil) != fine {
+			t.Errorf("%q: %v, %v", word, ok, err)
+		}
+	}
+	if ok, err := link.heardOfServers(noRelayWord); ok || err != nil {
+		t.Errorf("another word of the stage was taken for one about servers: %v", err)
+	}
+	link.mayUse([]int{0, 2})
+	buf := make([]byte, 2000)
+	arrives := func(at int, what byte) {
+		t.Helper()
+		if n, err := syscall.Read(relays[at], buf); err != nil || n != 4 || buf[0] != what {
+			t.Fatalf("server %d got %v, %v", at, buf[:max(n, 0)], err)
+		}
+	}
+	_, _ = syscall.Write(job, []byte{4, 0, 0, 0})
+	arrives(0, 4)
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(0, handshakeAsked)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		link.using.Lock()
+		now := link.current
+		link.using.Unlock()
+		if now == 2 {
+			break
+		}
+		if now == 1 || time.Now().After(end) {
+			t.Fatalf("the link goes to server %d", now)
+		}
+	}
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(2, handshakeAsked)
+	_, _ = syscall.Write(relays[2], []byte{handshakeAnswered, 0, 0, 0})
+	select {
+	case s := <-said:
+		if !strings.Contains(s, "by another way") {
+			t.Errorf("the log says %q", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the job's log doesn't say that connections ended")
+	}
+	// The relay asked for a handshake itself, and data comes: the server is there, though nobody answered the job's.
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(2, handshakeAsked)
+	_, _ = syscall.Write(relays[2], []byte{linkData, 0, 0, 0})
+	time.Sleep(1500 * time.Millisecond)
+	if link.using.Lock(); link.current != 2 {
+		t.Errorf("the link left a server that works for server %d", link.current)
+	}
+	link.using.Unlock()
+}
+
 func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
 	inner, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
 	if err != nil {

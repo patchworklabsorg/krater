@@ -248,7 +248,7 @@ func TestSandboxTheAgentEndsOneOldJobOnly(t *testing.T) {
 	const old, fresh = "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777"
 	var running []*hostProcess
 	for _, id := range []string{old, fresh} {
-		p, err := host.start(jobCgroupPrefix+id, t.TempDir(), r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30), exec.Command("sleep", "1000"))
+		p, err := host.start(jobCgroupPrefix+id, t.TempDir(), r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil), exec.Command("sleep", "1000"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +303,7 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 			if err := os.Mkdir(folder, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30)); got != c.want {
+			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil)); got != c.want {
 				t.Fatalf("the escape test ended with %d, not %d", got, c.want)
 			}
 			_ = os.RemoveAll(folder)

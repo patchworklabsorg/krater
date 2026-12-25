@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -15,6 +16,10 @@ func hostCommand(name string, _ []string) int {
 
 func moveFolder(from *os.Root, fromDir string, to *os.Root, toDir, name string) error {
 	return os.Rename(filepath.Join(from.Name(), fromDir, name), filepath.Join(to.Name(), toDir, name))
+}
+
+func openKeep(string, int64, func() int64) (closingKeeper, error) {
+	return nil, errors.New("files are kept on Linux only")
 }
 
 func freeBytes(string) int64 { return 1 << 40 }

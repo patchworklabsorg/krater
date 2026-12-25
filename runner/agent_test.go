@@ -1450,7 +1450,7 @@ func TestATestThatSaysNothingAboutTheSandboxEndsNoJob(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	a.relayAway, a.proving = true, true
-	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0)
+	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0, 0, false)
 	if !a.proven || !a.relayAway || time.Until(a.proveAt).Round(time.Minute) != testAgain {
 		t.Errorf("after the limit: proven %v, again in %s", a.proven, time.Until(a.proveAt))
 	}
@@ -1629,6 +1629,112 @@ func TestARelayThatIsAwayGivesNoNewJobAndEndsNone(t *testing.T) {
 		if k.last().Available != (code == 0) {
 			t.Errorf("available %v after %d", k.last().Available, code)
 		}
+	}
+}
+
+// A relay with two servers: the machine tests each one, and only those that hold carry jobs.
+func TestAJobUsesOnlyServersOfTheRelayThatPassedTheEscapeTest(t *testing.T) {
+	const job3, second = "33333333-3333-4333-8333-333333333333", "relay2.test:51820"
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	a.Config.Relay.More = []string{second}
+	state := func(look func() bool) func() bool {
+		return func() bool { a.mu.Lock(); defer a.mu.Unlock(); return look() }
+	}
+	over := func(id string) []string {
+		until(t, "the job runs", func() bool { return h.process(id) != nil })
+		r := h.process(id).spec.Relay
+		return append([]string{r.Endpoint}, r.More...)
+	}
+	rest := state(func() bool { return !a.proving })
+	round := func() {
+		a.pollAll()
+		a.prove(context.Background())
+		until(t, "no test runs", rest)
+	}
+	give := func(id string, gpu int, relays []int) {
+		job := k.job(id, gpu)
+		job.Relays = relays
+		k.set(func() { k.answer.Jobs = append(k.answer.Jobs, job) })
+		a.pollAll()
+	}
+	a.mu.Lock()
+	a.proven, a.proveAt = false, time.Time{}
+	a.mu.Unlock()
+	for range 4 { // nothing is turned on: only the first server is ever used
+		round()
+	}
+	if len(h.proofs) != 1 || h.proofs[0].Relay.Endpoint != "relay.test:51820" || len(h.proofs[0].Relay.More) != 0 || k.last().Relays != 2 {
+		t.Fatalf("%d tests, %+v", len(h.proofs), k.last())
+	}
+	give(job1, 0, nil)
+	if got := over(job1); !slices.Equal(got, []string{"relay.test:51820"}) {
+		t.Errorf("without a word from Krater the job uses %v", got)
+	}
+
+	// Turned on, with a second server that doesn't refuse the site. Krater hears of no room before the test begins, the
+	// job that runs goes on, and the first server is shown to hold again.
+	k.set(func() { k.answer.Relays = []int{1, 0} })
+	h.set(func() { h.proofs, h.proof = nil, ExitUnsafe })
+	a.pollAll()
+	a.prove(context.Background())
+	if a.pollAll(); k.last().DiskFreeGB != 0 || !k.last().Available || len(h.proofs) != 0 {
+		t.Errorf("before the test: %+v, %d tests", k.last(), len(h.proofs))
+	}
+	a.prove(context.Background())
+	until(t, "the test ended", rest)
+	if len(h.proofs) != 1 || h.proofs[0].Relay.Endpoint != second || len(h.proofs[0].Relay.More) != 0 {
+		t.Fatalf("%+v", h.proofs)
+	}
+	h.set(func() { h.proof = 0 })
+	round()
+	if len(h.proofs) != 2 || h.proofs[1].Relay.Endpoint != "relay.test:51820" || h.process(job1).stopped || !a.proven {
+		t.Errorf("after the hole: %+v", h.proofs)
+	}
+	round()
+	if round(); k.last().DiskFreeGB == 0 || len(h.proofs) != 2 {
+		t.Errorf("%+v, %d tests", k.last(), len(h.proofs))
+	}
+	give(job2, 1, []int{1, 0})
+	if got := over(job2); !slices.Equal(got, []string{"relay.test:51820"}) {
+		t.Errorf("a job uses a server that failed: %v", got)
+	}
+
+	// It is set right: at the next test it holds, and jobs use it first.
+	h.process(job1).exit <- 0
+	until(t, "the first is gone", state(func() bool { return a.jobs[job1].gone }))
+	a.mu.Lock()
+	a.relays.notBefore = nil
+	a.mu.Unlock()
+	for range 3 {
+		round()
+	}
+	give(job3, 0, []int{1, 0})
+	if got := over(job3); !slices.Equal(got, []string{second, "relay.test:51820"}) {
+		t.Errorf("the job uses %v", got)
+	}
+}
+
+func TestWhenTheRelaysFirstServerIsAwayTheOtherIsTried(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{proof: ExitNoRelay}
+	a := newAgent(t, k, h)
+	a.Config.Relay.More = []string{"relay2.test:51820"}
+	a.proven, a.relays.order = false, []int{0, 1}
+	for n, want := range []string{"relay.test:51820", "relay2.test:51820", "relay.test:51820"} {
+		a.mu.Lock()
+		a.proveAt = time.Time{}
+		a.mu.Unlock()
+		if n == 2 {
+			h.set(func() { h.proof = 0 })
+		}
+		a.prove(context.Background())
+		until(t, "the test ended", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return !a.proving })
+		if got := h.proofs[len(h.proofs)-1].Relay.Endpoint; len(h.proofs) != n+1 || got != want {
+			t.Errorf("test %d went over %s", n, got)
+		}
+	}
+	if !a.proven || a.relayAway {
+		t.Error("the machine takes no job, and the relay answers")
 	}
 }
 
@@ -1825,6 +1931,10 @@ func TestAWrongAgentConfigurationIsRefused(t *testing.T) {
 		{"relay", strings.Replace(relay, "198.18.0.2", "198.19.0.2", 1), "which the machines of a cluster use"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, `"198.18.0.2", "198.18.0.2"`, 1), "relay.addresses"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, "", 1), "relay.addresses"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["r:1"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s:1", "s:1"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s:1", "s:2", "s:3", "s:4"]`, 1), "relay.more_endpoints"},
 		{"reserve_disk_gb", "0", "too small"},
 		{"reserve_disc_gb", "50", "unknown field"},
 		{"shared_gb", "-1", "shared_gb"},

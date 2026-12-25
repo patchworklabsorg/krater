@@ -167,6 +167,12 @@ func findHosts(c *AgentConfig) error {
 			return fmt.Errorf("the host in %s has no address here: %w", field, err)
 		}
 	}
+	for _, each := range c.Relay.More { // jobs can do without
+		host, _, _ := net.SplitHostPort(each)
+		if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
+			logf("a host in relay.more_endpoints has no address here: %v", err)
+		}
+	}
 	return nil
 }
 

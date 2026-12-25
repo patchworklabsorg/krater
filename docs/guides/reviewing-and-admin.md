@@ -283,6 +283,9 @@ a job with a higher priority. **Queue and priorities** shows what is kept free a
 in 6 hours gets no more of them: `/admin/compute/partner` shows it, with a button to use it again. "Machines at once" doesn't count
 their machines. How it works: `docs/compute/clusters.md` in the repository.
 
+**Share of jobs per relay server** is for a relay that runs on more than one server; leave it blank otherwise. How it
+works: `docs/compute/partner.md`, "More than one server for the relay".
+
 Below the defaults are the **organization limits**, one value for all of Krater:
 
 | Limit | Default | What it does |

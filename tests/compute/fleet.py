@@ -201,6 +201,8 @@ class Machine:
         self.copies: dict[str, dict[int, dict[int, tuple[int, int]]]] = {}  # cluster -> what its folder holds
         self._clusters: dict[str, str] = {}
         self.images: list[str] | None = None  # whole ones on its disk; None: an agent from before it says so
+        self.fetches_models = False
+        self.model: dict | None = None  # the model that Krater's last answer wants it to download
         self.ahead: list[dict] = []  # what Krater's last answer wants it to download
         self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
 
@@ -239,8 +241,9 @@ class Fleet:
             jobs=reports,
             clusters=list(machine.copies),
             images=machine.images,
+            fetches_models=machine.fetches_models,
         )
-        machine.ahead = answer["prefetch"]
+        machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
         for cluster in answer["forget_clusters"]:
             del machine.copies[cluster]
         for key, phase in list(machine.jobs.items()):

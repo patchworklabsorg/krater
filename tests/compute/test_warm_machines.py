@@ -108,3 +108,81 @@ def test_a_split_models_layers_are_where_they_were(project, submit, site) -> Non
     _only(site)
     lead = submit(project, machines=3, split_model=True)
     assert _runs_on(site, lead.cluster.members) == first
+
+
+# -- While a job waits (`krater.partner.models_ahead`) ----------------------------------------------------------------
+
+
+def _fetching(site: Fleet) -> dict[str, str]:
+    """What each machine was told to download at its last poll."""
+    return {name: machine.model["id"] for name, machine in site.machines.items() if machine.model}
+
+
+@pytest.fixture
+def busy(project, submit, site) -> tuple[Fleet, str, str]:
+    """Two machines, each with a job, and which of them has the longer and the shorter one."""
+    _only(site, "m-01", "m-02")
+    longer = submit(project, model=None, max_runtime_minutes=600)
+    site.run(2)
+    shorter = submit(project, model=None, max_runtime_minutes=120)
+    site.run(2)
+    for machine in site.machines.values():
+        machine.fetches_models = True
+    return site, site.where(longer), site.where(shorter)
+
+
+def _all_end(site: Fleet) -> None:
+    for runner in site.runners():
+        runner.end(0)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_one_machine_downloads_a_waiting_jobs_model_and_gets_the_job(db_session, project, submit, busy, swap) -> None:
+    site, last, first = busy
+    if swap:  # not by its name
+        for job in db_session.query(ComputeJob):
+            job.max_runtime_minutes = 720 - job.max_runtime_minutes
+        db_session.commit()
+        last, first = first, last
+    job = submit(project)
+    site.run(1)
+    assert _fetching(site) == {first: str(job.model_id)} and job.model_ahead_on == f"PTN-4821/{first}"
+    links = site.machines[first].model
+    assert links["project"] == str(project.id) and "config.json" in links["files"] and links["manifest"]
+    _all_end(site)  # both are free at once
+    site.run(3)
+    assert site.where(job) == first and _fetching(site) == {}
+
+
+def test_nothing_is_downloaded_where_a_machine_has_the_model(project, submit, busy) -> None:
+    site, _, _ = busy
+    _all_end(site)
+    site.run(1)
+    _runs_on(site, [submit(project)])
+    for _ in range(2):
+        submit(project, model=None)
+    site.run(2)
+    waits = submit(project)
+    site.run(1)
+    assert site.where(waits) is None and _fetching(site) == {}
+
+
+def test_another_machine_downloads_it_when_the_first_is_gone(project, submit, busy) -> None:
+    site, last, first = busy
+    job = submit(project)
+    site.run(1)
+    site.machines[first].on = False
+    site.run(4)
+    assert _fetching(site)[last] == str(job.model_id) and job.model_ahead_on == f"PTN-4821/{last}"
+
+
+def test_older_agents_and_split_models_get_nothing(project, submit, busy) -> None:
+    site, _, _ = busy
+    submit(project, machines=2, split_model=True)
+    site.run(1)
+    assert _fetching(site) == {}
+    for machine in site.machines.values():
+        machine.fetches_models = False
+    submit(project)
+    site.run(1)
+    assert _fetching(site) == {}

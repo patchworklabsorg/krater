@@ -56,6 +56,22 @@ type modelPiece struct {
 	Layer  *int    `json:"layer"`
 }
 
+// in is the file in the folder `dir`.
+func (p modelPiece) in(dir string) (largeFile, error) {
+	if !filepath.IsLocal(filepath.FromSlash(p.Name)) || !sha256Hex.MatchString(p.ID) || p.Start < 0 || p.End < p.Start {
+		return largeFile{}, fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
+	}
+	f := largeFile{ID: p.ID, Path: filepath.Join(dir, filepath.FromSlash(p.Name)), Stored: p.File, Start: p.Start, End: p.End,
+		SHA256: p.SHA256}
+	if f.Stored == "" {
+		f.Stored = p.Name
+	}
+	if p.Header != nil {
+		f.Prefix = append(littleEndian(uint64(len(*p.Header))), *p.Header...)
+	}
+	return f, nil
+}
+
 // largeFile is one of the files to get.
 type largeFile struct {
 	ID         string // the same one is the same content
@@ -837,17 +853,11 @@ func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files 
 	everyone := upTo(machines)
 	job := &jobFiles{loader: l, what: "the model " + info.Model.Name, began: time.Now()}
 	add := func(p modelPiece, needs []int) error {
-		if !filepath.IsLocal(filepath.FromSlash(p.Name)) || !sha256Hex.MatchString(p.ID) || p.Start < 0 || p.End < p.Start {
-			return fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
+		f, err := p.in(dir)
+		if err != nil {
+			return err
 		}
-		f := largeFile{ID: p.ID, Path: filepath.Join(dir, filepath.FromSlash(p.Name)), Stored: p.File, Start: p.Start, End: p.End,
-			SHA256: p.SHA256, Needs: needs}
-		if f.Stored == "" {
-			f.Stored = p.Name
-		}
-		if p.Header != nil {
-			f.Prefix = append(littleEndian(uint64(len(*p.Header))), *p.Header...)
-		}
+		f.Needs = needs
 		job.list = append(job.list, f)
 		return nil
 	}

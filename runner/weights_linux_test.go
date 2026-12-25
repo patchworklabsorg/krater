@@ -125,7 +125,7 @@ func TestTheHeartbeatsSayHowFarTheModelIs(t *testing.T) {
 	f := newFakeKrater(t)
 	f.tinyModel(3)
 	says := func(b map[string]any) bool { return b["phase"] == "restoring" && b["files_total"] == 305.0 }
-	f.unreadable, f.command = "model/layer-1.bin", "true" // until a heartbeat has it; /start says one each second
+	f.unreadable, f.command = "model/layer-1.bin", "sleep 1.5" // until a heartbeat has it; /start says one each second
 	go func() {
 		for done := false; !done; time.Sleep(10 * time.Millisecond) {
 			f.mu.Lock()
@@ -141,8 +141,14 @@ func TestTheHeartbeatsSayHowFarTheModelIs(t *testing.T) {
 	if !slices.ContainsFunc(f.heartbeats, says) {
 		t.Errorf("heartbeats: %v", f.heartbeats)
 	}
-	if _, still := f.heartbeats[len(f.heartbeats)-1]["files_total"]; still {
-		t.Error("they still say so once all is there")
+	running := slices.DeleteFunc(f.heartbeats, func(b map[string]any) bool { return b["phase"] == "restoring" })
+	for _, b := range running {
+		if _, still := b["files_total"]; still {
+			t.Errorf("they still say so once all is there: %v", b)
+		}
+	}
+	if len(running) == 0 {
+		t.Error("no heartbeat while the command ran")
 	}
 }
 

@@ -39,6 +39,14 @@ type fileKeep struct {
 
 const keepFolder = ".krater"
 
+func openKeep(shared string, most int64, spare func() int64) (closingKeeper, error) {
+	k, err := newFileKeep(shared, most, spare)
+	if err != nil {
+		return nil, err
+	}
+	return k, nil
+}
+
 var (
 	roomPatience = 30 * time.Second
 	partPatience = time.Minute

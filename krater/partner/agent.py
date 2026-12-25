@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, machine_use, sif
+from krater.compute import clusters, machine_use, relays, sif
 from krater.models import (
     ComputeCluster,
     ComputeInstance,
@@ -43,7 +43,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens
+from krater.partner import machine_tokens, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
@@ -110,6 +110,10 @@ class Poll:
     clusters: tuple[uuid.UUID, ...] = ()
     #: The images on its disk. `None`: an older agent, which also gets none in advance.
     images: tuple[str, ...] | None = None
+    #: Its agent can download a model before the job that needs it comes.
+    fetches_models: bool = False
+    #: How many servers of the relay its settings name.
+    relays: int = 1
     #: The machine's own use. `None`: not said, or nothing usable.
     use: machine_use.Reading | None = None
 
@@ -199,6 +203,8 @@ def parse(body: dict[str, Any]) -> Poll:
         jobs=tuple(reports),
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
+        fetches_models=body.get("fetches_models") is True,
+        relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
         use=machine_use.parse(body.get("use")),
     )
 
@@ -329,6 +335,7 @@ def poll(
             row.agent_phase = LOST if takes_jobs else "interrupted"
             logger.warning("krater.partner: %s: the agent no longer reports %s", site.code, row.label)
     jobs = []
+    shares = provider_settings.get(session, "partner").relay_shares
     for row in live.values():
         if not takes_jobs or row.agent_phase in ENDING_PHASES:
             # Ended on the machine, or the machine takes no jobs now: the next pass ends it in Krater too.
@@ -349,12 +356,18 @@ def poll(
             **{key: value for key, value in row.launch.items() if not key.startswith("sif_")},
             "runner_sha256": row.launch.get("runner_sha256"),
             "sif": _sif(row, store, now, link=not ran),
+            "relays": relays.for_job(shares, report.relays, row.id),
         }
         if row.launch_env is not None:
             job["env"] = row.launch_env
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
     ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
+    model = (
+        models_ahead.for_machine(session, store, machine, now=now)
+        if report.fetches_models and takes_jobs and closes
+        else None
+    )
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
     free = takes_jobs and closes is not None and len(used) < machine.num_gpus
@@ -368,6 +381,8 @@ def poll(
         "jobs": jobs,
         "stop": stop,
         "prefetch": ahead,
+        "prefetch_model": model,
+        "relays": relays.order(shares, report.relays),
         "forget_clusters": sorted(str(each) for each in over),
     }
 

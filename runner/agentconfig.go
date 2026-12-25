@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -44,14 +45,42 @@ type AgentConfig struct {
 // RelayConfig is the relay and this machine's places there: an address for each GPU that Krater may use. The relay's
 // operator gives the addresses, and gets the keys that `krater-runner agent --keys` prints.
 type RelayConfig struct {
-	Endpoint  string   `json:"endpoint"` // host:port
+	Endpoint string `json:"endpoint"` // host:port
+	// Other servers that are the same relay: with its key, its places and its blocked networks. They are used only when
+	// Krater says so (pollAnswer.Relays).
+	More      []string `json:"more_endpoints"`
 	PublicKey string   `json:"public_key"`
 	Addresses []string `json:"addresses"`
+}
+
+const maxRelays = 4
+
+// order makes a list of server numbers out of what Krater said: 0 is Endpoint, and the others are those in More. Without
+// one that this machine has, it is server 0 alone.
+func (r RelayConfig) order(numbers []int) []int {
+	var got []int
+	for _, n := range numbers {
+		if n >= 0 && n <= len(r.More) && !slices.Contains(got, n) {
+			got = append(got, n)
+		}
+	}
+	if len(got) == 0 {
+		return []int{0}
+	}
+	return got
 }
 
 func (r RelayConfig) check() error {
 	if _, port, err := net.SplitHostPort(r.Endpoint); err != nil || port == "" {
 		return errors.New("relay.endpoint must be the relay's host:port: jobs need the relay, so none runs without it")
+	}
+	if len(r.More) >= maxRelays {
+		return fmt.Errorf("relay.more_endpoints has more than %d", maxRelays-1)
+	}
+	for i, each := range r.More {
+		if _, port, err := net.SplitHostPort(each); err != nil || port == "" || each == r.Endpoint || slices.Contains(r.More[:i], each) {
+			return errors.New("relay.more_endpoints must be other servers of the same relay, each as host:port and once")
+		}
 	}
 	if _, err := wireguardKey(r.PublicKey); err != nil {
 		return errors.New("relay.public_key isn't a WireGuard key")

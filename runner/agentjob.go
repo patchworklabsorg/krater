@@ -478,7 +478,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if err := a.images.makeRoom("", 0); err != nil {
 		return notStarted("the machine's disk is almost full", err)
 	}
-	spec := a.spec(j.gpus, job.DiskGB<<30)
+	spec := a.spec(j.gpus, job.DiskGB<<30, a.usableRelays(job.Relays))
 	spec.SIF, spec.SIFBytes, spec.SIFSHA256 = image, job.SIF.Bytes, job.SIF.SHA256
 	if sharedFolder != "" {
 		spec.Shared, spec.SharedScope, spec.Limits.SharedBytes = sharedFolder, "machine", a.Config.SharedGB<<30
@@ -557,14 +557,24 @@ func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, s
 }
 
 // spec is what every job on these GPUs gets, and what the escape test gets.
-func (a *Agent) spec(gpus []GPUDevice, disk int64) JobSpec {
+func (a *Agent) usableRelays(named []int) []int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.relays.usable(a.Config.Relay, named)
+}
+
+func (a *Agent) spec(gpus []GPUDevice, disk int64, relays []int) JobSpec {
 	limits := a.Host.Limits(float64(len(gpus)) / float64(a.places()))
 	limits.Processes = a.Config.ProcessesPerGPU * int64(len(gpus))
 	limits.DiskBytes, limits.DiskReserve = disk, a.Config.ReserveDiskGB<<30
 	place := a.place(gpus[0].UUID)
 	relay := a.Config.Relay
+	all, endpoints := append([]string{relay.Endpoint}, relay.More...), []string{}
+	for _, n := range relay.order(relays) {
+		endpoints = append(endpoints, all[n])
+	}
 	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
-		Relay: RelaySpec{Endpoint: relay.Endpoint, PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
+		Relay: RelaySpec{Endpoint: endpoints[0], More: endpoints[1:], PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
 }
 
 // place is a GPU's number among all that Krater may use. A job has the place of its first GPU at the relay.
@@ -594,7 +604,7 @@ const (
 func (a *Agent) doubt() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.proven, a.proveAt = false, time.Now()
+	a.proven, a.proveAt, a.relays.passed = false, time.Now(), nil
 	a.doubts++
 	logf("a job's sandbox failed its check: this machine takes no job until the escape test passes")
 }
@@ -674,21 +684,38 @@ func (a *Agent) askForRunner(ctx context.Context) (done chan struct{}) {
 func (a *Agent) prove(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if (a.proven && !a.relayAway) || a.proving || a.busy != "" || time.Now().Before(a.proveAt) || (!a.proven && !a.idle()) {
+	if a.proving || a.busy != "" {
 		return
+	}
+	server, more := 0, false
+	if a.proven && !a.relayAway && !a.relays.recheck {
+		if server, more = a.relays.untested(a.Config.Relay); !more {
+			a.relays.trying = false
+			return
+		}
+		if !a.quiet() {
+			return
+		}
+	} else {
+		if time.Now().Before(a.proveAt) || (!a.proven && !a.idle()) {
+			return
+		}
+		server = a.relays.next(a.Config.Relay)
+		more = a.proven && len(a.Config.Relay.More) > 0 && !a.relays.passed[server]
 	}
 	taken := a.taken()
 	for _, m := range a.machines {
 		for _, g := range m.GPUs {
 			if !a.proving && !taken[g.UUID] && m.absent == 0 { // a GPU that doesn't answer fails the test for nothing
 				a.proving = true
-				go a.runProof(ctx, g.GPUDevice, a.doubts)
+				go a.runProof(ctx, g.GPUDevice, a.doubts, server, more)
 			}
 		}
 	}
 }
 
-func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
+// runProof runs the escape test over one server of the relay. more: the sandbox itself passed before, over another one.
+func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more bool) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
 	defer cancel()
 	go func() { // the partner's own use comes first
@@ -707,7 +734,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
 	if err := os.Mkdir(folder, 0o700); err != nil {
 		logf("the escape test has no folder: %v", err)
 	} else {
-		spec := a.spec([]GPUDevice{gpu}, 1<<30)
+		spec := a.spec([]GPUDevice{gpu}, 1<<30, []int{server}) // only over this one
 		spec.Limits.MemoryBytes, spec.Limits.CPUs, spec.Limits.Processes = min(spec.Limits.MemoryBytes, 2<<30), 1, 512
 		logf("running the escape test")
 		code = a.Host.Prove(ctx, folder, spec)
@@ -716,23 +743,32 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proving = false
+	if more && doubts == a.doubts {
+		a.serverTested(server, code, code == ExitInterrupted && ctx.Err() == context.Canceled)
+		go a.wake()
+		return
+	}
 	// Only what says nothing about the sandbox is named here. All else is a hole, and ends the jobs that run.
 	switch {
 	case code == 0 && doubts != a.doubts:
 		a.proveAt = time.Now() // a job found something after this test began
 	case code == 0:
 		a.proven, a.relayAway = true, false
+		a.relays.pass(server)
+		a.relays.failed, a.relays.recheck = 0, false
 		logf("the sandbox holds: this machine takes jobs")
 	case code == ExitInterrupted && ctx.Err() == context.Canceled:
 		a.proveAt = time.Now()
 	case code == ExitNoRelay, code == ExitNoInternet:
 		a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
+		a.relays.failed++
 		logf("the relay, or the address that says who asks, doesn't answer: this machine takes no job until it does")
 	case code == ExitNotReady, code == ExitInterrupted && ctx.Err() == context.DeadlineExceeded:
 		a.proveAt = time.Now().Add(testAgain)
 		logf("the escape test got to no answer. The next one is in %s", testAgain)
 	default:
 		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
+		a.relays.passed, a.relays.recheck = nil, false
 		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
 	}
 	go a.wake()

@@ -224,6 +224,8 @@ The request:
 - `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
   ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
   images that are whole on its disk.
+- `relays` (optional) is how many servers of the relay the machine's configuration names. Left out: one.
+- `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
@@ -248,7 +250,8 @@ The answer:
   "jobs": [{"id": "...", "label": "krater-prod-...", "project": "<project id>", "gpu_indexes": [0], "disk_gb": 32, "image": "...", "bootstrap": "...", "box": false, "cluster": null, "env": {"KRATER_JOB_TOKEN": "..."}, "runner_sha256": "<sha256>", "sif": {"sha256": "<sha256>", "bytes": 7340032000, "url": "https://...", "url_expires_at": "2027-01-05T04:05:00+00:00"}}],
   "stop": ["<assignment id>"],
   "forget_clusters": ["<cluster id>"],
-  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}]
+  "prefetch": [{"sha256": "<sha256>", "bytes": 7340032000, "url": "https://..."}],
+  "prefetch_model": {"id": "<model id>", "project": "<project id>", "manifest": "https://...", "files": {"model.safetensors": "https://..."}}
 }
 ```
 
@@ -265,6 +268,10 @@ The answer:
 - `forget_clusters` are those of the reported `clusters` that are over, or that Krater doesn't know. Their copies can
   go.
 - `prefetch` are images that a job may soon need here (["The job's image"](#the-jobs-image)).
+- `relays`, here and in each job, is the order of the relay's servers by number, the first being 0. `null`, or left out:
+  only the first ("More than one server for the relay" below).
+- `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
+  large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -389,6 +396,23 @@ reports no free disk, so it gets no new ones, and those that run go on. Only a p
 ends this. The agent
 tries one each minute, with a GPU that is free and that GPU's place at the relay. While every GPU has a job, it waits.
 
+**More than one server for the relay.** The relay may run on up to four servers, so that one that stops doesn't take the
+internet from the jobs, or so that jobs share more than one line. All are the same relay: the same private key, places
+(`peers`) and blocked networks. An agent from 1.3.0 can use them, and only when both of these are done:
+
+- the machine's configuration names the others in `relay.more_endpoints`. Update the agent first: an older one doesn't
+  know that field, and doesn't start with it;
+- an admin enters a share for each server under "Share of jobs per relay server" on `/admin/compute`, in the order of
+  the configuration. `70, 30` sends 70% of the new jobs over the first server. With `0, 100` all jobs use the second and
+  the first is the backup. Blank, the default: every job uses the first server and no other.
+
+A server gets jobs from a machine only after the escape test has passed over that server alone. The machine takes no new
+jobs during that test, and those that run go on. If one fails, no job there uses it, and the machine tests it again
+after 10 minutes (no answer) or an hour (a hole). A job says hello to every server before it starts, and leaves out one
+that doesn't answer or doesn't refuse the site's networks. If its server stops answering later, the job goes over to
+the next after about half a minute. Its address on the internet changes then, so connections that were open end, and
+the job's log says so.
+
 **When the agent is too old.** Krater stores and shows `agent_version`, and compares it with nothing. If Krater's
 runner can't read what this agent writes for it, the runner ends before anything starts (exit code 74). The agent
 gives that job back with "the machine's agent and Krater's runner don't fit together" and says so in the journal. The
@@ -413,7 +437,7 @@ at once. Before a job starts, the agent removes images that no job needs until a
 | --- | --- | --- |
 | `krater_url` | | Krater's https address (`KRATER_COMPUTE_RUNNER_URL`) |
 | `site_networks` | | networks of the site that jobs must not reach, and that the machine has no route to: first the public address that the internet sees. The field must be there; `[]` says that there are none. The relay must refuse the public ones, and those that the machine has routes to, else the machine takes no job ([relay.md](relay.md)). Private networks are blocked in any case |
-| `relay` | | `endpoint` (host:port) and `public_key` of the relay, and `addresses`: this machine's places there, one for each GPU. From the relay's operator ([relay.md](relay.md)). The agent doesn't start with one in 198.19.0.0/24: the machines of a [cluster](clusters.md#the-network) use those |
+| `relay` | | `endpoint` (host:port) and `public_key` of the relay, and `addresses`: this machine's places there, one for each GPU. `more_endpoints`: other servers of the same relay, normally none ("More than one server for the relay" above). From the relay's operator ([relay.md](relay.md)). The agent doesn't start with one in 198.19.0.0/24: the machines of a [cluster](clusters.md#the-network) use those |
 | `echo_url` | | an https address that answers with the caller's address. The escape test uses it to see that the internet doesn't see the site's address |
 | `resolvers` | 1.1.1.1, 8.8.8.8 | name servers for jobs |
 | `gpus` | all | UUIDs of the GPUs that Krater may use (`nvidia-smi -L`) |
@@ -440,7 +464,7 @@ For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krate
 runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
 and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
-([clusters.md](clusters.md#the-image-in-advance)). Neither has a setting.
+([clusters.md](clusters.md#the-image-in-advance)) and, from 1.3.0, the model in `prefetch_model`. None has a setting.
 
 ### The machine's own use
 

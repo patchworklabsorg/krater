@@ -209,6 +209,14 @@
               {% if row.errors.max_cluster_machines %}<p class="field-error">{{ row.errors.max_cluster_machines }}</p>{% endif %}
             </div>
           {% endif %}
+          {% if row.relay %}
+            <div class="field">
+              <label for="{{ row.name }}-relay-shares">Share of jobs per relay server</label>
+              <input type="text" id="{{ row.name }}-relay-shares" name="relay_shares" value="{{ row.relay_shares }}" placeholder="Only the first server">
+              <p class="field-hint">For a relay with a second server. 70, 30 sends 70% of new jobs through the first and 30% through the second. With 0, 100 the first is only the backup. Blank: every job uses the first.</p>
+              {% if row.errors.relay_shares %}<p class="field-error">{{ row.errors.relay_shares }}</p>{% endif %}
+            </div>
+          {% endif %}
           {% if row.free %}
             <div class="field">
               <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>
