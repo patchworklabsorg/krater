@@ -546,8 +546,10 @@ func (l *loader) withOthers(ctx context.Context, port *runnersPort, number, mach
 		}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go s.look(ctx)
+	var looks sync.WaitGroup
+	looks.Go(func() { s.look(ctx) })
+	defer looks.Wait()
+	defer cancel(nil) // before the wait
 	var wg sync.WaitGroup
 	for range min(filesAtOnce, len(s.queue)) {
 		wg.Add(1)
@@ -744,7 +746,7 @@ func (j *jobFiles) finish() error {
 		text string
 	}{{j.stats.stored.Load(), "from Krater's storage"}, {j.stats.machines.Load(), "from the job's other machines"},
 		{j.stats.kept.Load(), "were on this machine already"}} {
-		if part.n >= 1e6 || part.n == j.all() {
+		if part.n > 0 && part.n >= j.all()/100 {
 			from = append(from, megabytes(part.n)+" "+part.text)
 		}
 	}
