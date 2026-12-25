@@ -727,6 +727,9 @@ so code that resumes after a move needs no change. The new job saves its own che
 are. If they can't be brought to the machine, the job fails to start instead of beginning from nothing. It works for
 jobs on one machine, and again from a job that itself started this way.
 
+A job's page, `krater download` and `job:<id>/checkpoints/` have only the files that this job wrote. Checkpoint files
+that it got from the other job and didn't change are still with that one.
+
 ## After you queue it
 
 ### States

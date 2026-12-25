@@ -475,6 +475,36 @@ def test_keeping_only_final_runs_never_archives_nothing(db_session, member, admi
     assert compute_watch.delete_due_files(db_session, store, store, now=project.files_delete_on) == []
 
 
+def test_the_checkpoints_that_a_kept_run_started_from_are_kept_with_it(
+    db_session, member, admin, approved, complete
+) -> None:
+    """The run stored only what it wrote itself. The others here are no results: a smoke test, and an unmarked run."""
+    smoke = make_job(db_session, approved, member, smoke_minutes=5)
+    unmarked = make_job(db_session, approved, member, checkpoint_sources=[str(smoke.id)])
+    sources = [str(unmarked.id), str(smoke.id)]
+    final = make_job(db_session, approved, member, final_run_at=NOW, checkpoint_sources=sources)
+    project = complete(approved)
+    store = FakeObjectStore()
+    put(store, project, f"jobs/{smoke.id}/checkpoints/frozen.pt", b"1")
+    put(store, project, f"jobs/{smoke.id}/outputs/x", b"2")
+    put(store, project, f"jobs/{unmarked.id}/checkpoints/last.pt", b"3")
+    put(store, project, f"jobs/{unmarked.id}/outputs/x", b"4")
+    put(store, project, f"jobs/{final.id}/checkpoints/last.pt", b"5")
+    run(db_session, store, project, cap=1)
+    archive = result_archive.for_project(db_session, project)
+    result_archive.decide(db_session, admin, archive=archive, final_only=True, reason="space")
+
+    assert run(db_session, store, project) == (1, [])
+
+    target = result_archive.archive_prefix(project.id)
+    kept = [
+        f"jobs/{job.id}/checkpoints/{name}.pt" for job, name in ((smoke, "frozen"), (unmarked, "last"), (final, "last"))
+    ]
+    assert names(store, target) == sorted([*kept, "manifest.json"])
+    manifest = json.loads(store.read_prefix(target + "manifest.json", CAP))
+    assert [job["checkpoint_sources"] for job in manifest["jobs"]] == [sources]
+
+
 def test_switching_it_off_keeps_the_code_already_promised(db_session, member, approved, complete, monkeypatch) -> None:
     long_ago = NOW - timedelta(days=90)
     make_job(db_session, approved, member, input_names=["code/ran/t.py"], queued_at=long_ago)

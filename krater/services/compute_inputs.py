@@ -154,8 +154,8 @@ def start_from(session: Session, store: ObjectStore, project: Project, typed: st
     sources = (str(job.id), *(job.checkpoint_sources or ()))
     if len(sources) > MAX_SOURCES:
         raise refuse(
-            f"That job goes back over {MAX_SOURCES - 1} others already. Name its files as an input instead: "
-            f"job:{job.id}/checkpoints/."
+            f"That job goes back over {MAX_SOURCES - 1} others already, the most there can be. Start from an earlier "
+            "one, or have a job write a whole checkpoint to its outputs, and name that as an input."
         )
     files = runner_api.source_checkpoints(store, project.id, list(sources))
     if not files:

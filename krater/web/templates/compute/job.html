@@ -379,7 +379,7 @@
       </table>
     </div>
     {% if job.state.value in ("succeeded", "failed", "cancelled") and job.kind.value == "job" %}
-      <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.</p>
+      <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
   {% elif not files_error %}
     <p class="muted">None yet.</p>

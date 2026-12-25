@@ -106,3 +106,11 @@ def test_a_job_without_checkpoints_or_still_running_offers_nothing(client, proje
     db_session.flush()
     store.delete(f"projects/{project.id}/jobs/{first.id}/checkpoints/step-9.pt")
     assert "checkpoints=1" not in client.get(f"/projects/{project.id}/compute/{first.id}").text
+
+
+def test_the_page_says_that_a_jobs_own_checkpoints_may_not_be_all(client, project, first, store, db_session) -> None:
+    note = "only the files that this job wrote"
+    assert note not in client.get(f"/projects/{project.id}/compute/{first.id}").text
+    first.checkpoint_sources, first.checkpoint_source_bytes = [str(first.id)], 5
+    db_session.flush()
+    assert note in client.get(f"/projects/{project.id}/compute/{first.id}").text
