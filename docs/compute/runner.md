@@ -38,7 +38,11 @@ The runner then:
    job's checkpoints can't, it reports exit code 125 with the reason (`setup_error`) and runs nothing: a job without its
    data would bill for nothing, and one that started from zero would write over its good checkpoints. A first run has no
    checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when
-   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403);
+   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403). Files of another job
+   (`job:<id>/outputs/`, `krater.compute.job_refs`) are in that list too, as `jobs/<id>/outputs/...`. A job that starts
+   from another one's checkpoints (`checkpoint_sources`) is told `resumed` on its first attempt, and its checkpoints'
+   list always has the other jobs' files under its own: the runner uploads only what changed since the restore, so
+   the job's own files alone are not a whole checkpoint;
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the

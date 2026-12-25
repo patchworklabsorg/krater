@@ -97,6 +97,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # command: names, and folders ending in "/". Their total size when queued, counted as data in.
     input_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     inputs_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
+    # The finished jobs whose stored checkpoints this one starts from, by id: the one that was named, then the ones it
+    # started from itself, nearest first (`compute_inputs.start_from`). A job stores only what it wrote, so all of them
+    # are needed. Null for a job that starts with none. Their total size when queued, which `inputs_bytes` has too.
+    checkpoint_sources: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    checkpoint_source_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
     # The model whose weights the runner puts on the machine before the command (`krater.services.job_models`), as the
     # team named it. `model_split`: each machine of a cluster gets only its own layers.
     model_name: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
@@ -215,6 +220,16 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         """What people see as the job: the cluster of a machine's row, else the row itself. Both have a name, a state,
         a reason and what it costs."""
         return self.cluster or self
+
+    @property
+    def named_inputs_bytes(self) -> int:
+        """The size of `input_names` alone: `inputs_bytes` without the model and another job's checkpoints."""
+        return (self.inputs_bytes or 0) - (self.model_share_bytes or 0) - (self.checkpoint_source_bytes or 0)
+
+    @property
+    def checkpoints_from(self) -> str | None:
+        """The id of the job whose checkpoints it starts from."""
+        return self.checkpoint_sources[0] if self.checkpoint_sources else None
 
     @property
     def cpu_only(self) -> bool:

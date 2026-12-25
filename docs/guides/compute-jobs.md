@@ -340,7 +340,7 @@ Krater sets these environment variables for your command:
 | Variable | What it's for |
 | --- | --- |
 | `KRATER_CHECKPOINT_DIR` | Save checkpoints here. Krater restores the latest ones here before your command starts, and uploads changed files every 10 minutes (or the job's own **Upload checkpoints every**) and when the command exits |
-| `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, or a restart after a pause. Load your latest checkpoint |
+| `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, a restart after a pause, or a job that [starts from another job's checkpoints](#starting-from-another-jobs-checkpoints). Load your latest checkpoint |
 | `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
 | `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
@@ -693,6 +693,35 @@ Inputs count toward the project's storage quota. Their size counts as data into 
 choosing a host, and in the budget hold, without adding it to `--data-in`. They come from Krater's storage, so the
 download is as fast as the host's link allows. Partner machines keep files of 64 MB and more for your project's next job
 there. The job gets a copy, so it can change its inputs.
+
+### Files of another job
+
+A finished job's files can be inputs of the next one, without downloading and uploading them again:
+
+```bash
+krater submit --project vision --input job:0f8fad5b/outputs/ --command 'python eval.py' ...
+```
+
+`job:`, the job's id (or its first 8 characters or more), and `/outputs/` or `/checkpoints/`: all of them, a folder in
+there ending in /, or one file, such as `job:0f8fad5b/outputs/model.gguf`. The job's page shows the names. On the
+machine they are in `$KRATER_INPUT_DIR/jobs/<the whole id>/outputs/`. The other job must be of the same project and have
+finished, also failed or cancelled, so queue the steps of a pipeline one after another. A machine of a job on
+[several machines](#several-machines) has files of its own, under its own id. Such files take no room of the
+project's quota a second time, and their size counts as data into the machine like any input's.
+
+### Starting from another job's checkpoints
+
+To go on where a finished job stopped, with another command, more time or another image, choose **Go on from its
+checkpoints** on its page, or give the new job its id:
+
+```bash
+krater submit --project vision --checkpoints-from 0f8fad5b --command 'python train.py --lr 1e-5' ...
+```
+
+The stored checkpoints of that job are in `$KRATER_CHECKPOINT_DIR` when your command starts, and `KRATER_RESUMED` is `1`,
+so code that resumes after a move needs no change. The new job saves its own checkpoints; the other job's stay as they
+are. If they can't be brought to the machine, the job fails to start instead of beginning from nothing. It works for
+jobs on one machine, and again from a job that itself started this way.
 
 ## After you queue it
 

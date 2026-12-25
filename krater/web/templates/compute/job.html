@@ -111,7 +111,8 @@
     {% if job.kind.value == "job" %}<dt>Checkpoint uploads</dt><dd>changed files in <code>$KRATER_CHECKPOINT_DIR</code> go up every {% if job.checkpoint_upload_minutes == 1 %}minute{% else %}{{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes{% endif %}{% if not job.checkpoint_upload_minutes %} (the default){% endif %}, and when the command ends</dd>{% endif %}
     {% if checkpoints %}<dt>Last checkpoint stored</dt><dd>{% if checkpoints.newest %}{{ checkpoints.newest | clock }} ({{ checkpoints.minutes_ago }} min ago){% else %}none yet{% endif %}{% if checkpoints.overdue %} <span class="badge badge--bad">overdue</span><br><span class="muted">If the machine moved now, the work since then would be lost. Is your program saving into <code>$KRATER_CHECKPOINT_DIR</code>?</span>{% endif %}</dd>{% endif %}
     {% if job.model_name %}<dt>Model</dt><dd>{% if job.model and job.model.repo %}<a href="https://huggingface.co/{{ job.model.repo }}/tree/{{ job.model.revision }}">{{ job.model_name }}</a>{% else %}<code>{{ job.model_name }}</code>{% endif %}{% if job.model %} ({{ job.model.total_bytes | filesize }}{% if job.model.license %}, licence {{ job.model.license }}{% endif %}){% endif %}, in <code>$KRATER_MODEL_DIR</code>{% if job.model_split %}. Each machine gets only its own layers{% endif %}</dd>{% endif %}
-    {% if job.input_names %}<dt>Inputs</dt><dd>{% for name in job.input_names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %} ({{ (job.inputs_bytes - (job.model_share_bytes or 0)) | filesize }}), in <code>$KRATER_INPUT_DIR</code></dd>{% endif %}
+    {% if job.checkpoints_from %}<dt>Starts from</dt><dd>the checkpoints of <a href="/projects/{{ project.id }}/compute/{{ job.checkpoints_from }}">job <span class="break">{{ job.checkpoints_from }}</span></a> ({{ job.checkpoint_source_bytes | filesize }}), in <code>$KRATER_CHECKPOINT_DIR</code></dd>{% endif %}
+    {% if job.input_names %}<dt>Inputs</dt><dd>{% for name in job.input_names %}<code class="break">{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %} ({{ job.named_inputs_bytes | filesize }}), in <code>$KRATER_INPUT_DIR</code></dd>{% endif %}
     {% if job.cpu_only %}
       <dt>Machine</dt>
       <dd>
@@ -377,6 +378,9 @@
         </tbody>
       </table>
     </div>
+    {% if job.state.value in ("succeeded", "failed", "cancelled") and job.kind.value == "job" %}
+      <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.</p>
+    {% endif %}
   {% elif not files_error %}
     <p class="muted">None yet.</p>
   {% endif %}
@@ -497,6 +501,9 @@
       <div class="action-row">
         {% if can_rerun %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
+        {% endif %}
+        {% if can_go_on %}
+          <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">Go on from its checkpoints</a>
         {% endif %}
         {% if can_mark_final %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/{{ 'unmark-final' if job.final_run_at else 'mark-final' }}">

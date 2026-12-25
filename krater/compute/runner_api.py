@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, sif
+from krater.compute import clusters, job_refs, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -236,7 +236,9 @@ def start(
     ran_before = instance.runner_starts > 1 or any(
         other.runner_starts > 0 for other in job.instances if other.attempt < instance.attempt
     )
-    if not resumed:
+    if job.checkpoint_sources and not ran_before:
+        words = "The runner started, from the checkpoints of another job."
+    elif not resumed:
         words = "The runner started."
     elif ran_before:
         words = "The runner started. Resuming."
@@ -252,6 +254,9 @@ def start(
         **before,
     )
     session.flush()
+    # Another job's checkpoints are there to go on from, so the first attempt is a resume too. The runner then also
+    # fails the job when it can't restore them, rather than start it from nothing.
+    resumed = resumed or bool(job.checkpoint_sources)
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else ()
     secrets_env = project_secrets.environment(session, job.project_id, settings)
     # The provider this machine was rented from, whichever providers are enabled now.
@@ -553,27 +558,66 @@ def selected(names: list[str], wanted: list[str]) -> list[str]:
 
 
 def list_files(store: ObjectStore, instance: ComputeInstance, area: str) -> list[dict[str, Any]]:
-    prefix = _prefix(instance, area)
-    items = store.list_prefix(prefix)
+    job = instance.job
     if area == INPUTS:
         # Only what the job asked for; a job that asked for none gets none.
-        stored = [item.key[len(prefix) :] for item in items]
-        wanted = list(instance.job.input_names or [])
-        missing = [w for w in wanted if not selected(stored, [w])]
+        files, missing = asked_for(store, job.project_id, list(job.input_names or []))
         if missing:
             # Deleted since the job was queued: the runner fails the job rather than run it without them.
             raise ValidationFailed({"inputs": f"The job's inputs {', '.join(missing)} are no longer stored."})
-        chosen = set(selected(stored, wanted))
-        items = [item for item in items if item.key[len(prefix) :] in chosen]
+    else:
+        prefix = _prefix(instance, area)
+        files = {item.key[len(prefix) :]: item for item in store.list_prefix(prefix)}
+        if area == "checkpoints" and job.checkpoint_sources:
+            # Always with the other jobs' files, not only while this one has none: the runner uploads only what
+            # changed since it restored them, so an attempt on another machine needs both. Its own go first.
+            files = {**source_checkpoints(store, job.project_id, job.checkpoint_sources), **files}
     return [
         {
-            "name": item.key[len(prefix) :],
+            "name": name,
             "size": item.size_bytes,
             "url": store.presign_download(item.key, expires=URL_EXPIRES_SECONDS),
             **({"version": _version(item)} if area == INPUTS else {}),
         }
-        for item in items
+        for name, item in files.items()
     ]
+
+
+def asked_for(
+    store: ObjectStore, project_id: uuid.UUID, wanted: list[str]
+) -> tuple[dict[str, ListedObject], list[str]]:
+    """The stored files that a job's `wanted` inputs pick, by their name in `$KRATER_INPUT_DIR`, and which of `wanted`
+    pick none: the project's own inputs, and other jobs' files (`job_refs`)."""
+    found: dict[str, ListedObject] = {}
+    missing: list[str] = []
+    listed: dict[str, dict[str, ListedObject]] = {}
+
+    def under(prefix: str) -> dict[str, ListedObject]:
+        if prefix not in listed:
+            listed[prefix] = {item.key[len(prefix) :]: item for item in store.list_prefix(prefix)}
+        return listed[prefix]
+
+    for name in wanted:
+        ref = job_refs.parse(name)
+        if ref is None:
+            stored = under(inputs_prefix(project_id))
+            picked = {each: stored[each] for each in selected(list(stored), [name])}
+        else:
+            stored = under(job_refs.area_prefix(project_id, ref.job, ref.area))
+            picked = {ref.folder + each: item for each, item in stored.items() if ref.picks(each)}
+        found.update(picked)
+        if not picked:
+            missing.append(name)
+    return found, missing
+
+
+def source_checkpoints(store: ObjectStore, project_id: uuid.UUID, sources: list[str]) -> dict[str, ListedObject]:
+    """The checkpoints that a job starts from, by name: of `sources`, nearest first, the first that has a file."""
+    found: dict[str, ListedObject] = {}
+    for source in reversed(sources):
+        prefix = job_refs.area_prefix(project_id, source, "checkpoints")
+        found.update({item.key[len(prefix) :]: item for item in store.list_prefix(prefix)})
+    return found
 
 
 def _version(item: ListedObject) -> str:

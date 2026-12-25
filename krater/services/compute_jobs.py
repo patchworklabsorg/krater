@@ -239,6 +239,11 @@ class JobSpec:
     data_out_gb: int | None = None
     # Names (or folders ending in /) from the project's inputs to copy onto the machine (`compute_inputs`).
     inputs: tuple[str, ...] = ()
+    # Start from the stored checkpoints of this finished job of the project: its id, or the first characters of it.
+    checkpoints_from: str | None = None
+    # Set by `prepare`, not by the member (`compute_inputs.start_from`).
+    checkpoint_sources: tuple[str, ...] = ()
+    checkpoint_bytes: int = 0
     # The model whose weights the machines get before the command (`krater.services.job_models`): `owner/name` on
     # Hugging Face, or a folder of the inputs. `split_model`: each machine of a cluster gets only its own layers.
     model: str | None = None
@@ -273,6 +278,11 @@ class JobSpec:
     machines: int = 1
     # The commands of the machines, by number from 1, that run another one than `command`.
     machine_commands: Mapping[int, str] = field(default_factory=dict)
+
+    @property
+    def needs_store(self) -> bool:
+        """Whether checking it takes a look at the project's stored files."""
+        return bool(self.inputs or self.model or self.checkpoints_from)
 
 
 @dataclass(frozen=True)
@@ -336,13 +346,14 @@ def transfer_estimate(
 
 
 def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> int:
-    """The total size of the inputs and the model that a machine gets for `spec`; raises `ValidationFailed` for an input
-    that isn't stored."""
+    """The total size of the inputs, the model and another job's checkpoints that a machine gets for `spec`; raises
+    `ValidationFailed` for an input that isn't stored."""
+    given = spec.model_bytes + spec.checkpoint_bytes
     if not spec.inputs:
-        return spec.model_bytes
+        return given
     if store is None:
         raise ValidationFailed({"inputs": "Krater's storage isn't set up, so a job can't take inputs."})
-    return spec.model_bytes + compute_inputs.resolve(store, project.id, spec.inputs)
+    return given + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
 def _can_launch_for(actor: Actor, project: Project) -> bool:
@@ -351,12 +362,31 @@ def _can_launch_for(actor: Actor, project: Project) -> bool:
     return teams.on_team(project, actor.user.id)
 
 
+def _start_from(session: Session, project: Project, spec: JobSpec, store: ObjectStore | None) -> JobSpec:
+    if not (spec.checkpoints_from or "").strip():
+        return replace(spec, checkpoints_from=None, checkpoint_sources=(), checkpoint_bytes=0)
+    why = None
+    if spec.kind is ComputeJobKind.BOX:
+        why = "A box continues a workspace, not a job's checkpoints. Name them as an input instead."
+    elif spec.machines != 1:
+        why = "A job on several machines can't start from another job's checkpoints. Name them as an input instead."
+    elif store is None:
+        why = "Krater's storage isn't set up, so a job can't take another one's checkpoints."
+    if why is not None:
+        raise ValidationFailed({"checkpoints_from": why})
+    sources, size = compute_inputs.start_from(session, store, project, spec.checkpoints_from)
+    return replace(spec, checkpoints_from=sources[0], checkpoint_sources=sources, checkpoint_bytes=size)
+
+
 def prepare(
     session: Session, weave_client: object, project: Project, spec: JobSpec, *, store: ObjectStore | None = None
 ) -> JobSpec:
     """`spec` with what its provider decides: the provider itself when `project` may use only one, and the price where
     it is fixed (`provider_settings.machine_rate`). A member who gives no price there, or a max at or above it, pays the
-    fixed one. Finds the model it names too (`job_models.choose`), which needs the `store`."""
+    fixed one. Finds the model it names too (`job_models.choose`), and the jobs whose files it takes, which need the
+    `store`."""
+    spec = replace(spec, inputs=compute_inputs.resolve_jobs(session, project, spec.inputs))
+    spec = _start_from(session, project, spec, store)
     spec = job_models.choose(session, project, spec, store, now=datetime.now(UTC))
     chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
     if chosen is None:
@@ -638,6 +668,8 @@ def submit_job(
         data_out_gb=spec.data_out_gb,
         input_names=list(spec.inputs),
         inputs_bytes=inputs_bytes,
+        checkpoint_sources=list(spec.checkpoint_sources) or None,
+        checkpoint_source_bytes=spec.checkpoint_bytes if spec.checkpoint_sources else None,
         model_name=spec.model,
         model_id=spec.model_id,
         model_split=spec.split_model,
