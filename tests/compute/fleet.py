@@ -137,6 +137,8 @@ class Runner:
         if self.running and self.fleet.copying and reply.cluster["round"] == self.round:
             self._copy(reply.cluster)
         if self.number is None:
+            if self.ended is not None:
+                self._leave(self.ended)
             return
         if reply.cluster["state"] == "over":
             return self._leave(self.last_code if self.ended is not None else 143 if self.running else 0)

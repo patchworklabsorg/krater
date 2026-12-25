@@ -1731,7 +1731,8 @@ class Scheduler:
             ),
         )
         slow = set(self.session.scalars(stmt))
-        kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow if self.free else set()
+        one_price = self.provider.machine_hour_microusd is not None
+        kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow if one_price else set()
         warm = [[offer for offer in found if offer.machine_id in kept]] if kept else []
         if not slow:
             return [*warm, found]
