@@ -213,6 +213,7 @@ func (t *tunnel) count(from int, bytes uint64) {
 const (
 	handshakeAsked    = 1
 	handshakeAnswered = 2
+	linkData          = 4
 )
 
 // startRelayTunnel is for a relay with one server or more. The sockets are the tunnel's from here on.
@@ -241,7 +242,8 @@ func startTunnelOver(inner, outer int, servers []int, say func(string), carried 
 		}
 	})
 	go t.pump(outer, inner, 0, func(kind byte) {
-		if kind == handshakeAnswered {
+		// The relay may be the one that asks: then data comes and no answer.
+		if (kind == handshakeAnswered || kind == linkData) && t.asked.Load() != 0 {
 			t.asked.Store(0)
 		}
 	})

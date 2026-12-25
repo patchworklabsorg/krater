@@ -1012,6 +1012,15 @@ func TestALinkGoesToTheRelaysOtherServerWhenOneIsAway(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the job's log doesn't say that connections ended")
 	}
+	// The relay asked for a handshake itself, and data comes: the server is there, though nobody answered the job's.
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(2, handshakeAsked)
+	_, _ = syscall.Write(relays[2], []byte{linkData, 0, 0, 0})
+	time.Sleep(1500 * time.Millisecond)
+	if link.using.Lock(); link.current != 2 {
+		t.Errorf("the link left a server that works for server %d", link.current)
+	}
+	link.using.Unlock()
 }
 
 func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
