@@ -81,6 +81,13 @@ def test_an_image_bucket_of_its_own_is_set_up_wherever_it_is(monkeypatch: pytest
     images.allow_uploads_from.side_effect = StorageUnavailableError("no CORS here")
     ensure_bucket.main(delay_seconds=0)
 
+    # Also when uploads run without scans.
+    images.reset_mock(side_effect=True)
+    unscanned = {"compute_sif_uploads_unscanned": True, "base_url": "https://krater.example.org/"}
+    _patch(monkeypatch, apart.model_copy(update=unscanned), _FlakyStore(failures=0))
+    ensure_bucket.main(delay_seconds=0)
+    images.allow_uploads_from.assert_called_once_with("https://krater.example.org")
+
     # Its being down stops no deploy.
     images.ensure_exists.side_effect = StorageUnavailableError("down")
     ensure_bucket.main(delay_seconds=0)

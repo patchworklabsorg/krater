@@ -750,7 +750,12 @@ def _image_report(
     if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
         needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
         raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
-    return image_checks.ImageReport(warnings=[sif_upload.CHECKS_SKIPPED] if uploaded else [], size_bytes=own.sif_bytes)
+    warnings = []
+    if uploaded:
+        warnings.append(sif_upload.CHECKS_SKIPPED)
+        if sif_upload.unscanned(session, own, get_settings()):
+            warnings.append(sif_upload.NOT_SCANNED)
+    return image_checks.ImageReport(warnings=warnings, size_bytes=own.sif_bytes)
 
 
 def _own_image(

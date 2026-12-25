@@ -169,10 +169,12 @@ them. Such a release doesn't know that a job runs a definition file. It reads th
 4. Roll back. The older release leaves the built files (`definitions/` folders under `images/`) in the store, and
    deletes none of them with a finished project.
 
-**With uploaded SIFs** (they are on when image scans are on and an admin allowed them for a project), do this first when
-you go back to a release without them. Such a release reads the label of the SIF as an image name, too.
+**With uploaded SIFs** (they are on when image scans or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED` are on and an admin
+allowed them for a project), do this first when you go back to a release without them. Such a release reads the label of
+the SIF as an image name, too.
 
-1. Set `KRATER_COMPUTE_IMAGE_SCANS=false` for the portal and every worker, and restart them. Nobody can upload then.
+1. Set `KRATER_COMPUTE_IMAGE_SCANS=false` and `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=false` for the portal and every
+   worker, and restart them. Nobody can upload then.
 2. Leave every compute provider on, and wait for one pass of the scheduler. It fails each queued job on an uploaded SIF,
    except one that waits for a funding hold or for its team's verification: cancel each one that is left.
 3. Let the jobs on an uploaded SIF that have a machine end, or cancel them.

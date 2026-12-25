@@ -8,7 +8,8 @@
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
     <h1>Uploaded SIFs</h1>
     <p class="page-subtitle">
-      Apptainer files that the team built, for jobs on machines that run Apptainer. Krater checks and scans each one.
+      Apptainer files that the team built, for jobs on machines that run Apptainer.
+      {% if scans_on %}Krater checks and scans each one.{% else %}Krater checks the format of each one, but doesn't scan it for secrets or known vulnerabilities.{% endif %}
       It can't make the checks that read an image from its registry.
     </p>
   </div>
@@ -28,6 +29,7 @@
               <td class="cell-title">
                 <span class="break">{{ each.name }}</span>
                 <span class="badge badge--sif-{{ each.state }}">{{ ({"uploaded": "checking"}.get(each.state, each.state)) | capitalize }}</span>
+                {% if each.id in unscanned %}<span class="badge">Not scanned</span>{% endif %}
                 {% if each.sif_sha256 %}<span class="cell-sub">sha256 <code class="break">{{ each.sif_sha256 }}</code></span>{% endif %}
                 {% if each.error %}<span class="cell-sub break">{{ each.error }}</span>{% endif %}
               </td>
