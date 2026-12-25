@@ -105,16 +105,20 @@ class LiveHub:
             raise HubError("Hugging Face answered something that Krater can't read.") from exc
 
     @contextmanager
-    def read(self, repo: str, revision: str, name: str, start: int = 0) -> Iterator[Iterator[bytes]]:
+    def read(
+        self, repo: str, revision: str, name: str, start: int = 0, end: int | None = None
+    ) -> Iterator[Iterator[bytes]]:
         address = f"{HUB}/{quote(repo)}/resolve/{quote(revision, safe='')}/{quote(name)}"
-        headers = {"Accept-Encoding": "identity", **({"Range": f"bytes={start}-"} if start else {})}
+        headers = {"Accept-Encoding": "identity"}
+        if start or end is not None:
+            headers["Range"] = f"bytes={start}-{'' if end is None else end - 1}"
         try:
             with self._http.stream(
                 "GET", address, headers=headers, follow_redirects=True, timeout=_STALL_SECONDS
             ) as answer:
                 if answer.status_code in (401, 403, 404):
                     raise NoSuchModel(repo)
-                if answer.status_code != (206 if start else 200):
+                if answer.status_code != (206 if "Range" in headers else 200):
                     raise HubError(f"Hugging Face answered {answer.status_code}.")
                 yield answer.iter_raw(1 << 20)
         except httpx.HTTPError as exc:
@@ -147,11 +151,13 @@ class FakeHub:
         return HubModel(repo=repo, revision="c" * 40, files=files, license="mit")
 
     @contextmanager
-    def read(self, repo: str, revision: str, name: str, start: int = 0) -> Iterator[Iterator[bytes]]:
+    def read(
+        self, repo: str, revision: str, name: str, start: int = 0, end: int | None = None
+    ) -> Iterator[Iterator[bytes]]:
         self.reads.append((name, start))
         if self.down:
             raise HubError("Hugging Face didn't answer (ConnectError).")
-        content, cut = self.models[repo][name][start:], self.break_after
+        content, cut = self.models[repo][name][start:end], self.break_after
         if cut is not None and cut < len(content):
             self.break_after = None
         else:
