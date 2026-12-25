@@ -260,7 +260,9 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if _, err := api.HeartbeatReply(ctx, map[string]any{"phase": "restoring"}); err != nil {
+				beat := map[string]any{"phase": "restoring"}
+				addArriving(beat)
+				if _, err := api.HeartbeatReply(ctx, beat); err != nil {
 					logf("heartbeat while restoring failed: %v", err)
 				}
 			}
@@ -1013,6 +1015,7 @@ func heartbeatLoop(ctx context.Context, api *API, every time.Duration, gpu func(
 			beat["gpu_util"] = util
 		}
 		addNetUse(beat)
+		addArriving(beat)
 		reply, err := api.HeartbeatReply(ctx, beat)
 		shouldStop := err == nil && reply.Stop
 		var denied *ErrDenied

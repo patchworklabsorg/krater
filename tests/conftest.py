@@ -114,6 +114,16 @@ def compute_kicks(monkeypatch) -> list[str]:
     return asked
 
 
+@pytest.fixture(autouse=True)
+def model_kicks(monkeypatch) -> list[str]:
+    """As `compute_kicks`, for the task that fetches models."""
+    from krater.worker import app
+
+    asked: list[str] = []
+    monkeypatch.setattr(app.model_fetch, "defer", lambda **kwargs: asked.append("model"))
+    return asked
+
+
 @pytest.fixture
 def weave_stub() -> StubWeaveClient:
     """A fresh stub Weave (the bundled fixture users) for this test. The `client` app uses it, so a test

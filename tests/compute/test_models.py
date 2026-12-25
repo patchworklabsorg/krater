@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from krater import hub as hub_module
-from krater.compute import model_fetch, model_layout, runner_api
+from krater.compute import model_fetch, model_layout, preparing, runner_api
 from krater.config import get_settings
 from krater.db import get_session
 from krater.hub import FakeHub, HubError, LiveHub, NeedsLicense, NoSuchModel
@@ -448,6 +448,29 @@ def test_a_split_model_tells_each_machine_the_shares(db_session, submit, fetch) 
     assert start(3)["partition"] == [4, 4, 4]
     said = start(13)
     assert said["partition"] is None and "all of it" in said["note"]
+
+
+@pytest.mark.parametrize(
+    ("beat", "said"),
+    [
+        ({"files_bytes": 3_200_000_000, "files_total": 16_400_000_000}, "model and large inputs: 3.2 of 16.4 GB."),
+        ({"files_bytes": -1, "files_total": 5}, None),
+        ({"files_bytes": True, "files_total": "x"}, None),
+        ({}, None),
+    ],
+)
+def test_the_jobs_page_says_how_far_its_files_are(db_session, submit, fetch, client, fake, beat, said) -> None:
+    fake.add_offer(2001, 2001, "RTX 3060", dph_base=0.05, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=12288)
+    job = submit()
+    fetch()
+    _pass(db_session, client)
+    row = _instance(db_session, job)
+    fake.set_status(row.provider_instance_id, "running")
+    _pass(db_session, client, NOW + timedelta(minutes=1))
+    row.runner_starts, row.runner_started_at = row.runner_starts_needed, NOW
+    runner_api.heartbeat(db_session, row, {"phase": "running", **beat}, now=NOW + timedelta(minutes=2))
+    words = preparing.words(db_session, job)
+    assert (said in words) if said else words is None
 
 
 # -- Hugging Face itself --------------------------------------------------------------------------------------------

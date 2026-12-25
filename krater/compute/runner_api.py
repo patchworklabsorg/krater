@@ -303,6 +303,9 @@ _HEARTBEAT_FIELDS = {
     # Bytes the container received and sent since its job's first start on this machine (runner/netcount.go).
     "net_in_bytes": int,
     "net_out_bytes": int,
+    # How far the job's model and large inputs are, while they come (runner/weights.go).
+    "files_bytes": int,
+    "files_total": int,
 }
 
 #: The link speed assumed when the host's offer gave none, Mbps.

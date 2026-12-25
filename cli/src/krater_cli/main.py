@@ -1087,6 +1087,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["model"] = args.model
         if getattr(args, "split_model", False):
             body["split_model"] = True
+    elif getattr(args, "split_model", False):
+        raise KraterError("--split-model needs --model: the model to give each machine its layers of.", status=2)
     if (getattr(args, "machines", None) or 1) != 1:
         body["machines"] = args.machines
     if getattr(args, "command_for", None):

@@ -12,6 +12,7 @@ from krater.models.compute_job import ACTIVE_JOB_STATES
 
 IMAGE = "The machine gets the job's image and starts. The first time a machine gets a large image takes minutes."
 FILES = "The machine is up. It fetches the job's checkpoints and input files, then the command starts."
+THEN = "Then the command starts."
 #: What the runner calls its phase while it fetches them (`whileRestoring` in runner/main.go).
 RESTORING = "restoring"
 
@@ -26,6 +27,8 @@ def words(session: Session, job: ComputeJob) -> str | None:
     instance = live[-1]
     if instance.runner_starts < instance.runner_starts_needed:
         return IMAGE
+    if coming := _coming(instance):
+        return coming
     if _fetching(instance):
         return FILES
     if job.cluster is not None and job.cluster.state is ComputeClusterState.STARTING:
@@ -33,6 +36,14 @@ def words(session: Session, job: ComputeJob) -> str | None:
         if job.cluster_number in ready:
             return f"The machine is ready. It waits for the others: {len(ready)} of {job.cluster.machines} are ready."
     return None
+
+
+def _coming(instance: ComputeInstance) -> str | None:
+    beat = instance.last_heartbeat or {}
+    got, total = beat.get("files_bytes"), beat.get("files_total")
+    if not isinstance(got, int) or not isinstance(total, int) or not 0 <= got <= total or not total:
+        return None
+    return f"The machine gets the job's model and large inputs: {got / 1e9:.1f} of {total / 1e9:.1f} GB. " + THEN
 
 
 def _fetching(instance: ComputeInstance) -> bool:

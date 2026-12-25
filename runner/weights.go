@@ -696,6 +696,16 @@ func (j *jobFiles) all() (total int64) {
 	return total
 }
 
+// arriving is what is on its way now, for the heartbeats: the job's page shows how far it is.
+var arriving atomic.Pointer[jobFiles]
+
+func addArriving(beat map[string]any) {
+	if j := arriving.Load(); j != nil {
+		beat["files_bytes"] = min(j.stats.stored.Load()+j.stats.machines.Load()+j.stats.kept.Load(), j.all())
+		beat["files_total"] = j.all()
+	}
+}
+
 func megabytes(n int64) string {
 	if n < 10e9 {
 		return fmt.Sprintf("%d MB", n/1e6)
@@ -727,6 +737,8 @@ func (j *jobFiles) finish() error {
 }
 
 func (j *jobFiles) alone(ctx context.Context) error {
+	arriving.Store(j)
+	defer arriving.Store(nil)
 	if err := j.allFromStorage(ctx, j.list); err != nil {
 		return err
 	}
@@ -737,6 +749,8 @@ func (j *jobFiles) together(ctx context.Context, port *runnersPort, number, mach
 	if j.said != "" && len(j.missing(j.list)) == 0 {
 		return nil
 	}
+	arriving.Store(j)
+	defer arriving.Store(nil)
 	logf("getting %s: %s, shared out with the other machines", j.what, megabytes(j.all()))
 	j.use(j.list)
 	if err := j.withOthers(ctx, port, number, machines, j.list); err != nil {

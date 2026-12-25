@@ -120,6 +120,22 @@ func TestARentedMachineGetsTheModelAndAStoppedOneGoesOnWithIt(t *testing.T) {
 	}
 }
 
+func TestTheHeartbeatsSayHowFarTheModelIs(t *testing.T) {
+	quickFiles(t)
+	f := newFakeKrater(t)
+	f.tinyModel(3)
+	f.storageGetFails, f.command = 200, "true" // /start says a heartbeat each second
+	if code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU); code != 0 || err != nil {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	if !slices.ContainsFunc(f.heartbeats, func(b map[string]any) bool { return b["phase"] == "restoring" && b["files_total"] == 305.0 }) {
+		t.Errorf("heartbeats: %v", f.heartbeats)
+	}
+	if _, still := f.heartbeats[len(f.heartbeats)-1]["files_total"]; still {
+		t.Error("they still say so once all is there")
+	}
+}
+
 func TestTheNextJobFindsTheModelAndADamagedFileComesAgain(t *testing.T) {
 	quickFiles(t)
 	shared := t.TempDir()
