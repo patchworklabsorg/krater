@@ -154,17 +154,17 @@ def weave_stub() -> StubWeaveClient:
 
 
 @pytest.fixture(scope="session")
-def _one_app() -> FastAPI:
+def _one_app(engine: Engine) -> FastAPI:
     """FastAPI works out each route's parameters at an app's first request, which takes longer than most tests. So the
-    tests share one app."""
+    tests share one app. It comes after `engine`: Alembic's `fileConfig` disables loggers that already exist."""
     return create_app()
 
 
 @pytest.fixture
-def app(_one_app: FastAPI, engine: Engine) -> Generator[FastAPI, None, None]:
+def app(_one_app: FastAPI) -> Generator[FastAPI, None, None]:
     """The app, as `create_app` left it: no overrides, and its middleware made anew. A test of what `create_app` does
     with its settings calls it itself."""
-    configure_logging(get_settings())  # Alembic (`engine`) and tests of other settings replace the log handler
+    configure_logging(get_settings())  # a test of other settings replaces the log handler
     _one_app.dependency_overrides.clear()
     _one_app.middleware_stack = None
     yield _one_app
