@@ -9,7 +9,8 @@
 #   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o runner.test .
 #   cd ../relay && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o krater-relay .
 #
-# KRATER_TESTS is a pattern of the tests to run (default: all).
+# KRATER_TESTS is a pattern of the tests to run (default: all). KRATER_SHARD=2/4 runs the second quarter of them, so that
+# four machines can share the work.
 set -euo pipefail
 
 if [ "${KRATER_DISPOSABLE:-}" != 1 ]; then
@@ -268,5 +269,15 @@ run_tests() { # a pattern, then more settings for the service
     -p 'Environment="KRATER_TEST_PEERS=10.77.0.2:8099 44.10.2.2:8099 45.55.1.1:8099"' "$@" \
     "$images/runner.test" -test.v -test.run "$pattern" -test.timeout 20m
 }
-run_tests "${KRATER_TESTS:-Sandbox}"
+pattern=${KRATER_TESTS:-Sandbox}
+shard=${KRATER_SHARD:-1/1}
+if [ "$shard" != 1/1 ]; then
+  # Every fourth test (of four shards), from the program's own list: a new test is in exactly one shard.
+  mine=$("$tests" -test.list "$pattern" | awk -v shard="${shard%/*}" -v of="${shard#*/}" '/^Test/ && n++ % of == shard - 1')
+  [ -n "$mine" ] || { echo "shard $shard has no tests" >&2; exit 1; }
+  pattern="^($(paste -sd '|' <<<"$mine"))\$"
+  echo "shard $shard: $(wc -l <<<"$mine") tests"
+fi
+run_tests "$pattern"
+[ "${shard%/*}" = 1 ] || exit 0
 run_tests AServiceWithoutItsFilter -p RestrictSUIDSGID=no -p Environment=KRATER_TEST_WEAK_SERVICE=1

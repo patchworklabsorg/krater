@@ -139,6 +139,10 @@ jobs:
     # needs Docker Hub, and a deploy waits for every check of a commit on main.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4] # most of a test's time is waiting, and each needs the machine to itself
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -147,6 +151,7 @@ jobs:
       - name: Test the sandbox
         working-directory: runner
         env:
+          KRATER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           CGO_ENABLED: "0"
         run: |
           go test -c -o runner.test .
