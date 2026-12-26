@@ -89,9 +89,15 @@ class ScrubbingFilter(logging.Filter):
     be cleared too -- otherwise a scrubbed message that happens to contain a literal `%` (common in
     URL-encoded query strings) would blow up formatting a second time. `uvicorn.access` records are
     handled differently -- see `_UVICORN_ACCESS_ARGS_LENGTH` above.
+
+    An exception's traceback is scrubbed too: formatters use `record.exc_text` when it is set, and format
+    `record.exc_info` themselves only when it isn't.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info:
+            record.exc_text = scrub(record.exc_text or logging.Formatter().formatException(record.exc_info))
+
         if (
             record.name == "uvicorn.access"
             and isinstance(record.args, tuple)
@@ -128,7 +134,7 @@ class JsonFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", None),
         }
         if record.exc_info:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            payload["exc_info"] = record.exc_text or self.formatException(record.exc_info)
         return json.dumps(payload)
 
 

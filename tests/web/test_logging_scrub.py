@@ -10,6 +10,9 @@ from __future__ import annotations
 import io
 import json
 import logging
+import sys
+
+import pytest
 
 from krater.config import Settings
 from krater.web.logging_config import JsonFormatter, RequestIdFilter, ScrubbingFilter, request_id_var, scrub
@@ -93,6 +96,20 @@ def test_scrubbing_filter_mutates_the_record_and_clears_args_for_ordinary_logger
     # No exception formatting the record even though it now contains a raw literal that would otherwise
     # be interpreted as a `%`-format spec (it isn't, since `args` is empty).
     assert record.getMessage() == record.msg
+
+
+@pytest.mark.parametrize("formatter", [JsonFormatter(), logging.Formatter("%(message)s")])
+def test_a_traceback_is_scrubbed_and_keeps_its_place(formatter: logging.Formatter) -> None:
+    try:
+        raise RuntimeError("404 for https://x.test/cb?token=verysecrettoken123")
+    except RuntimeError:
+        record = logging.LogRecord("krater", logging.ERROR, __file__, 1, "call failed", (), sys.exc_info())
+
+    ScrubbingFilter().filter(record)
+    line = formatter.format(record)
+
+    assert "verysecrettoken123" not in line
+    assert "RuntimeError: 404 for https://x.test/cb?token=***" in line and "test_logging_scrub.py" in line
 
 
 def test_scrubbing_filter_preserves_uvicorns_access_log_args_shape() -> None:
