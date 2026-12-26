@@ -179,32 +179,6 @@
 </section>
 {% endif %}
 
-{% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}
-<section class="card" id="costs" aria-labelledby="costs-head">
-  <h2 id="costs-head">What it cost</h2>
-  <div class="table-scroll">
-    <table class="table">
-      <thead>
-        <tr><th scope="col">Part</th><th scope="col" class="num">Krater's estimate</th><th scope="col" class="num">Vast charged</th></tr>
-      </thead>
-      <tbody>
-        {% for line in costs.lines %}
-          <tr>
-            <td>{{ line.label }}</td>
-            <td class="num">${{ "%.3f" | format(line.estimate_microusd / 1000000) }}</td>
-            <td class="num">{% if line.charged_microusd is not none %}${{ "%.3f" | format(line.charged_microusd / 1000000) }}{% else %}<span class="muted">not yet</span>{% endif %}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <p class="muted">
-    Krater estimates as the job runs: data from what the machine reports every minute, the image pull from the image's
-    size. Every hour it checks Vast's charges, and Vast's figure is what the budget counts.
-  </p>
-</section>
-{% endif %}
-
 {% if box and box.trouble %}
 <section class="notice notice--warn" id="save-trouble" role="alert">
   <h2>/workspace isn't saving</h2>
@@ -396,8 +370,34 @@
       <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
   {% elif not files_error %}
-    <p class="muted">None yet.</p>
+    <p class="muted">{{ "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
+</section>
+{% endif %}
+
+{% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}
+<section class="card" id="costs" aria-labelledby="costs-head">
+  <h2 id="costs-head">What it cost</h2>
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr><th scope="col">Part</th><th scope="col" class="num">Krater's estimate</th><th scope="col" class="num">Vast charged</th></tr>
+      </thead>
+      <tbody>
+        {% for line in costs.lines %}
+          <tr>
+            <td>{{ line.label }}</td>
+            <td class="num">${{ "%.3f" | format(line.estimate_microusd / 1000000) }}</td>
+            <td class="num">{% if line.charged_microusd is not none %}${{ "%.3f" | format(line.charged_microusd / 1000000) }}{% else %}<span class="muted">not yet</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">
+    Krater estimates as the job runs: data from what the machine reports every minute, the image pull from the image's
+    size. Every hour it checks Vast's charges, and Vast's figure is what the budget counts.
+  </p>
 </section>
 {% endif %}
 

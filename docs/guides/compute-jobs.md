@@ -761,13 +761,13 @@ when Krater moves it to another machine.
 Open the job from your project's **Compute** page. It shows:
 
 - **Job**: the image (and the exact digest it ran), the command, GPU, price, what it **may cost** (the same estimate
-  as the form's), what it has spent so far, and its exit code once it has one;
-- **What it cost**: the spend split into GPU, disk, data in (with the image pull) and data out, Krater's own estimate
-  next to what Vast charged for each part at its last hourly check. Vast's figures are the ones the bill uses. Jobs
-  from before 12 November 2026 show only the total;
+  as the form's, until it is over), what it has spent so far, and its exit code once it has one;
 - **Output**: the end of what the command printed, scrolled to the last line and updated every minute,
   with a link to the whole log;
 - **Files**: checkpoints, outputs and logs, to download;
+- **What it cost**: the spend split into GPU, disk, data in (with the image pull) and data out, Krater's own estimate
+  next to what Vast charged for each part at its last hourly check. Vast's figures are the ones the bill uses. Jobs
+  from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
   work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
   interval: check that your code writes to `$KRATER_CHECKPOINT_DIR`;

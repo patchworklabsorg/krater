@@ -81,7 +81,8 @@ def test_the_job_page_shows_what_it_may_cost_and_what_it_cost(
     page = client.get(f"/projects/{project.id}/compute/{job.id}").text
 
     assert "May cost" not in page  # it is over: what it did cost is what counts
-    assert "What it cost" in page
+    assert page.index('id="output"') < page.index("What it cost")  # first what the job said, then the bill
+    assert "It left none." in page and "None yet." not in page
     assert "Data in (and image pulls)" in page and "$0.002" in page and "$0.001" in page
     assert "$0.041" in page  # Vast's GPU charge
 
