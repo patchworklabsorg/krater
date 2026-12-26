@@ -1431,6 +1431,16 @@ def test_one_answer_that_a_machine_is_gone_isnt_believed(db_session, member, pro
     assert _events(db_session, job).count("missing") == 1 and len(job.instances) == 1
 
 
+def test_a_machine_that_stays_gone_is_replaced(db_session, member, project, client, fake) -> None:
+    job, row = _running_job(db_session, member, project, client, fake)
+    fake.instances.pop(row.provider_instance_id)
+
+    _passes(db_session, client, 6, 9)
+
+    assert row.state is ComputeInstanceState.DESTROYED and "lost" in _events(db_session, job)
+    assert _instance(db_session, job).attempt == 2
+
+
 def test_a_missing_machine_whose_runner_reports_is_kept_longer(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.instances.pop(row.provider_instance_id)

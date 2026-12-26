@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import subprocess
+from pathlib import Path
+from shutil import which
 
 import pytest
 import sqlalchemy as sa
@@ -15,6 +18,7 @@ from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_
 from tests.web.conftest import actor_for
 
 HTML = {"Accept": "text/html"}
+SCRIPT = Path("krater/web/static/js/forms.js")
 
 
 def _version(page: str) -> str:
@@ -210,3 +214,8 @@ def test_text_postgres_cant_store_is_refused_not_an_error(client: TestClient, lo
 
 def test_every_page_loads_the_form_script(client: TestClient) -> None:
     assert "/static/js/forms.js" in client.get("/").text
+
+
+@pytest.mark.skipif(which("node") is None, reason="needs Node to parse the script")
+def test_the_form_script_parses() -> None:
+    subprocess.run(["node", "--check", str(SCRIPT)], check=True, capture_output=True)
