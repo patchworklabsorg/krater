@@ -2312,6 +2312,10 @@ class Scheduler:
         elif self.now >= destroy_at:
             if self._ended_meanwhile(row, job):
                 return
+            # A resume or a move that landed since this pass read the machine leaves the job's state as it was.
+            self.session.refresh(row, ["start_requested_at", "destroy_requested_at"])
+            if row.start_requested_at is not None or row.destroy_requested_at is not None:
+                return
             _finish(
                 job,
                 ComputeJobState.CANCELLED,

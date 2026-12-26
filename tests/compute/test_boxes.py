@@ -10,10 +10,11 @@ import sqlalchemy as sa
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from krater.compute import runner_api
+from krater.compute import runner_api, scheduler
 from krater.config import get_settings
 from krater.models import (
     ComputeEvent,
+    ComputeInstance,
     ComputeInstanceState,
     ComputeJob,
     ComputeJobKind,
@@ -393,6 +394,31 @@ def test_a_warning_does_not_come_back_when_a_longer_destroy_time_is_made_shorter
     assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 2
     _pass(db_session, client, again + timedelta(hours=1))
     assert row.state is ComputeInstanceState.DESTROYED
+
+
+@pytest.mark.parametrize("asked", ["start_requested_at", "destroy_requested_at"])
+def test_a_resume_or_move_that_lands_during_the_pass_wins_over_the_destroy(
+    db_session, member, project, client, fake, monkeypatch, asked: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    warned = NOW + timedelta(hours=23, minutes=5)
+    _pass(db_session, client, warned)
+    ended_meanwhile = scheduler.Scheduler._ended_meanwhile
+
+    def asked_just_before_the_lock(self, instance, its_job):
+        db_session.execute(
+            sa.update(ComputeInstance)
+            .where(ComputeInstance.id == instance.id)
+            .values({asked: warned + timedelta(hours=1)})
+            .execution_options(synchronize_session=False)
+        )
+        return ended_meanwhile(self, instance, its_job)
+
+    monkeypatch.setattr(scheduler.Scheduler, "_ended_meanwhile", asked_just_before_the_lock)
+    _pass(db_session, client, warned + timedelta(hours=1))
+
+    assert row.state is ComputeInstanceState.STOPPED and job.state is ComputeJobState.STOPPED
+    assert getattr(row, asked) is not None
 
 
 @pytest.mark.parametrize("why", ["cancelled", "project ended"])
