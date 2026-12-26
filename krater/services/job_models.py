@@ -248,7 +248,11 @@ def waiting(model: StoredModel) -> str:
     """Why a job doesn't start yet, for its team."""
     size = f"{model.fetched_bytes / GB:.1f} of {model.total_bytes / GB:.1f} GB"
     text = f"Waiting: Krater fetches the model {model.name} from Hugging Face, {size}."
-    return f"{text} {model.error} It tries again soon." if model.error else text
+    if model.error:
+        return f"{text} {model.error} It tries again soon."
+    if model.progress_at is None:
+        return f"{text} Not begun yet: Krater checks its storage first, and fetches one model at a time."
+    return text
 
 
 def failed(model: StoredModel) -> str:

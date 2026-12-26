@@ -14,6 +14,8 @@ site share it. And many jobs in a row use the same model.
 2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker
    may run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and
    each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One
+   that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20 and
+   60 minutes, from the start of that file. It ends when no job waits for the model any more; whole files stay. One
    model comes at a time, and other work on the queue gets its turn between two files after 8 minutes. A worker that
    serves the queue does one job more at a time than `--concurrency` says, so a model never holds up the scheduler.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
@@ -77,6 +79,9 @@ gap, or when it has fewer than the job has machines. Then all machines get all o
 | --- | --- | --- |
 | `KRATER_COMPUTE_MODEL_STORE_PERCENT` | 40 | how much of `KRATER_COMPUTE_STORE_CAPACITY_GB` fetched models may take. 0: Krater fetches none. A single model can't be larger |
 | `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND` | 40 | how fast one comes at most |
+
+Whether a model fits is decided by the hourly count of the storage and the models that came since. Only when that count is
+older than 3 hours, or says no, does the worker list the whole storage, which takes minutes on a slow disk.
 
 When there is no room, the models that no job used for longest are deleted, but never one that a waiting or running job
 names.
