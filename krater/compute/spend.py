@@ -20,6 +20,7 @@ that as `spend.corrected`.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 
 import sqlalchemy as sa
@@ -160,6 +161,18 @@ def accrue(session: Session, *, now: datetime) -> set[uuid.UUID]:
         projects.add(job.project_id)
     session.flush()
     return projects
+
+
+def over_cap(session: Session, jobs: Iterable[ComputeJob], cap_cents: int | None) -> bool:
+    """Whether `jobs` together have cost their spend cap. By the exact cost: `spend_cents` is rounded up, and one cent
+    is several minutes of a cheap machine."""
+    return cap_cents is not None and spent_microusd(session, jobs) >= cap_cents * MICROUSD_PER_CENT
+
+
+def spent_microusd(session: Session, jobs: Iterable[ComputeJob]) -> int:
+    """What `jobs` have cost on all their machines so far, as of the last `accrue`."""
+    total = sa.select(sa.func.sum(ComputeInstance.accrued_microusd))
+    return int(session.scalar(total.where(ComputeInstance.job_id.in_([job.id for job in jobs]))) or 0)
 
 
 def _free_waits(session: Session) -> set[uuid.UUID]:

@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import spend
@@ -57,10 +56,10 @@ def _since_accrued(row: ComputeInstance, now: datetime) -> float:
 
 
 def _spend_left(cap_cents: int, spent_microusd: int, hourly_microusd: int) -> float | None:
-    """Until the spend, in whole cents rounded up, is at the cap. None: at this price never."""
-    left = (cap_cents - 1) * spend.MICROUSD_PER_CENT - spent_microusd
+    """Until the spend is at the cap (as `spend.over_cap`). None: at this price never."""
+    left = cap_cents * spend.MICROUSD_PER_CENT - spent_microusd
     if hourly_microusd <= 0:
-        return None if left >= 0 else float("-inf")
+        return None if left > 0 else float("-inf")
     return left * spend.SECONDS_PER_HOUR / hourly_microusd
 
 
@@ -74,13 +73,10 @@ def left(session: Session, rows: Iterable[ComputeInstance], *, now: datetime) ->
     found = [Left(job.max_runtime_minutes * 60 - longest, f"max runtime of {job.max_runtime_minutes} minutes")]
     cap = job.whole.max_spend_cents
     if cap is not None:
-        jobs = [each.id for each in job.cluster.members] if job.cluster is not None else [job.id]
-        spent = session.scalar(
-            sa.select(sa.func.sum(ComputeInstance.accrued_microusd)).where(ComputeInstance.job_id.in_(jobs))
-        )
+        spent = spend.spent_microusd(session, job.cluster.members if job.cluster is not None else [job])
         rates = {row.id: spend.hourly_rate_microusd(row) for row in rows}
         since = sum(rates[row.id] * _since_accrued(row, now) / spend.SECONDS_PER_HOUR for row in rows)
-        seconds = _spend_left(cap, int(spent or 0) + round(since), sum(rates.values()))
+        seconds = _spend_left(cap, spent + round(since), sum(rates.values()))
         if seconds is not None:
             found.append(Left(seconds, f"spend cap of {_dollars(cap)}"))
     return min(found, key=lambda each: each.seconds)

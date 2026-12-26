@@ -2044,6 +2044,20 @@ def test_a_job_that_reaches_its_spend_cap_is_stopped(db_session, member, project
     assert fake.instances == {}
 
 
+def test_a_spend_cap_goes_by_the_exact_cost(db_session, member, project, client, fake) -> None:  # noqa: F811
+    """Staging, 2026-12-26: a job with a cap of $0.01 was stopped within a minute, having cost a tenth of a cent."""
+    job, row = _running_job(db_session, member, project, client, fake, max_spend_cents=3)
+    row.accrued_microusd = 25_000
+    db_session.commit()
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+    assert job.state is ComputeJobState.RUNNING and job.spend_cents == 3  # rounded up, and not yet at the cap
+
+    row.accrued_microusd = 29_999
+    db_session.commit()
+    _pass(db_session, client, NOW + timedelta(minutes=7))
+    assert job.state is ComputeJobState.FAILED and "spend cap" in job.state_reason
+
+
 def test_raising_a_running_jobs_runtime_raises_its_hold(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, _ = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
     before = job.hold_cents
