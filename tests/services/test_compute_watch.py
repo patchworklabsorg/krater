@@ -15,10 +15,7 @@ from krater.compute.image_import import project_prefix
 from krater.config import Settings, get_settings
 from krater.models import (
     AuditEvent,
-    ComputeEscalation,
     ComputeJob,
-    ComputeJobKind,
-    ComputeJobState,
     ComputeSettings,
     DefinitionBuild,
     DefinitionFile,
@@ -32,7 +29,7 @@ from krater.services.actor import Actor
 from krater.services.compute_jobs import AUDIT_JOB_ENDED, AUDIT_JOB_IDLE
 from krater.slack.fake import FakeSlackClient
 from krater.storage import FakeObjectStore, StorageUnavailableError
-from tests.factories import new_project
+from tests.factories import compute_job, new_project
 
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
 CHANNEL = "C_ALERTS"
@@ -43,28 +40,7 @@ def _put(store: FakeObjectStore, key: str, size: int) -> None:
 
 
 def _job(db_session: Session, project, member: Actor) -> ComputeJob:
-    job = ComputeJob(
-        project_id=project.id,
-        submitter_id=member.user.id,
-        kind=ComputeJobKind.JOB,
-        name="train",
-        image="ghcr.io/a/b:1",
-        command="python t.py",
-        gpu_names=["RTX 3060"],
-        num_gpus=1,
-        disk_gb=32,
-        target_microusd=50_000,
-        max_microusd=60_000,
-        interruptible=True,
-        max_wait_minutes=60,
-        on_max_wait=ComputeEscalation.KEEP_WAITING,
-        max_runtime_minutes=60,
-        state=ComputeJobState.SUCCEEDED,
-        queued_at=NOW,
-    )
-    db_session.add(job)
-    db_session.flush()
-    return job
+    return compute_job(db_session, project, member, queued_at=NOW)
 
 
 def _settings_row(db_session: Session) -> ComputeSettings:

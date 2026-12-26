@@ -11,10 +11,7 @@ from sqlalchemy.orm import Session
 from krater.models import (
     BudgetEntry,
     BudgetEntryKind,
-    ComputeEscalation,
     ComputeJob,
-    ComputeJobKind,
-    ComputeJobState,
     Project,
     ProjectStatus,
     ProjectUpdate,
@@ -26,33 +23,12 @@ from krater.models import (
 from krater.services import budget, project_updates, projects
 from krater.services.actor import GROUP_MEMBER, Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
-from tests.factories import new_project
+from tests.factories import compute_job, new_project
 from tests.services.conftest import add_to_team
 
 
 def _job(db_session: Session, project: Project, member: Actor) -> ComputeJob:
-    job = ComputeJob(
-        project_id=project.id,
-        submitter_id=member.user.id,
-        kind=ComputeJobKind.JOB,
-        name="train",
-        image="ghcr.io/a/b:1",
-        command="python t.py",
-        gpu_names=["RTX 3060"],
-        num_gpus=1,
-        disk_gb=32,
-        target_microusd=50_000,
-        max_microusd=60_000,
-        interruptible=True,
-        max_wait_minutes=60,
-        on_max_wait=ComputeEscalation.KEEP_WAITING,
-        max_runtime_minutes=60,
-        state=ComputeJobState.SUCCEEDED,
-        queued_at=datetime.now(UTC),
-    )
-    db_session.add(job)
-    db_session.flush()
-    return job
+    return compute_job(db_session, project, member, queued_at=datetime.now(UTC))
 
 
 def _approved(db_session: Session, member: Actor, reviewer: Actor, weave, *, cents: int = 5_000) -> Project:

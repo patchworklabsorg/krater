@@ -340,18 +340,23 @@ def test_a_page_asks_weave_about_a_limited_number_of_members(
     assert [row.members[0].checklist is None for row in found.rows] == [False, False, True, True]
 
 
+def count_queries(session: Session, call) -> int:
+    """How many statements `call` sends, with nothing loaded before it."""
+    session.flush()
+    session.expire_all()
+    count = []
+    listen = (session.connection(), "before_cursor_execute", lambda *args: count.append(args[2]))
+    sa.event.listen(*listen)
+    try:
+        call()
+    finally:
+        sa.event.remove(*listen)
+    return len(count)
+
+
 def test_more_drafts_take_no_more_queries(db_session, admin: Actor, lead: Actor, builder: Actor, weave) -> None:
     def queries() -> int:
-        db_session.flush()
-        db_session.expire_all()
-        count = []
-        listen = (db_session.connection(), "before_cursor_execute", lambda *args: count.append(args[2]))
-        sa.event.listen(*listen)
-        try:
-            drafts.overview(db_session, admin, weave)
-        finally:
-            sa.event.remove(*listen)
-        return len(count)
+        return count_queries(db_session, lambda: drafts.overview(db_session, admin, weave))
 
     draft_project(db_session, lead)
     draft_project(db_session, builder)

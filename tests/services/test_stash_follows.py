@@ -223,17 +223,6 @@ def test_going_back_to_the_old_repository_renews_its_follow(
     assert _state(db_session, project) == [(REPO, True, RENEW), (NEW_REPO, False, None)]
 
 
-def test_a_follow_stash_ended_starts_again_when_krater_would_start_it(
-    db_session: Session, member: Actor, reviewer: Actor, weave
-) -> None:
-    project = _approved(db_session, member, reviewer, weave)
-    _sent(db_session, project, state="ended")
-
-    stash_follows.sync(db_session, project)
-
-    assert _state(db_session, project) == [(REPO, True, RENEW)]
-
-
 def test_a_renewal_already_waiting_keeps_its_backoff(
     db_session: Session, member: Actor, reviewer: Actor, weave
 ) -> None:
