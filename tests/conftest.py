@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import event, select, text  # noqa: E402
 from sqlalchemy.engine import Engine  # noqa: E402
@@ -131,11 +132,27 @@ def weave_stub() -> StubWeaveClient:
     return StubWeaveClient()
 
 
+@pytest.fixture(scope="session")
+def _one_app() -> FastAPI:
+    """FastAPI works out each route's parameters at an app's first request, which takes longer than most tests. So the
+    tests share one app."""
+    return create_app()
+
+
 @pytest.fixture
-def client(db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestClient, None, None]:
+def app(_one_app: FastAPI) -> Generator[FastAPI, None, None]:
+    """The app, as `create_app` left it: no overrides, and its middleware made anew. A test of what `create_app` does
+    with its settings calls it itself."""
+    _one_app.dependency_overrides.clear()
+    _one_app.middleware_stack = None
+    yield _one_app
+    _one_app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(app: FastAPI, db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestClient, None, None]:
     """A FastAPI `TestClient` with `get_session` overridden to the per-test transactional session, and
     `get_weave_client` to this test's `weave_stub`."""
-    app = create_app()
     app.dependency_overrides[get_session] = lambda: db_session
     app.dependency_overrides[get_weave_client] = lambda: weave_stub
     # No test reaches a real registry. This one knows no image, so a submit goes ahead as when a registry can't say;
@@ -144,8 +161,6 @@ def client(db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestCl
 
     with TestClient(app) as test_client:
         yield test_client
-
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture

@@ -17,7 +17,6 @@ from krater.db import get_session
 from krater.models import ComputeEvent, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs
 from krater.storage import FakeObjectStore
-from krater.web.app import create_app
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
 
@@ -29,12 +28,10 @@ def store(monkeypatch) -> FakeObjectStore:
 
 
 @pytest.fixture
-def http(db_session):
-    app = create_app()
+def http(app, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture
