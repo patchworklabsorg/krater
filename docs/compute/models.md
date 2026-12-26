@@ -80,5 +80,8 @@ gap, or when it has fewer than the job has machines. Then all machines get all o
 | `KRATER_COMPUTE_MODEL_STORE_PERCENT` | 40 | how much of `KRATER_COMPUTE_STORE_CAPACITY_GB` fetched models may take. 0: Krater fetches none. A single model can't be larger |
 | `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND` | 40 | how fast one comes at most |
 
+Whether a model fits is decided by the hourly count of the storage and the models that came since. Only when that count is
+older than 3 hours, or says no, does the worker list the whole storage, which takes minutes on a slow disk.
+
 When there is no room, the models that no job used for longest are deleted, but never one that a waiting or running job
 names.

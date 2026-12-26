@@ -2,8 +2,8 @@
 
 Images share the store with checkpoints and outputs, and one CUDA image can be tens of GB. A full store fails every
 running job's uploads, so an image may never take the last `KRATER_COMPUTE_IMAGE_RESERVE_PERCENT` of it. The use is
-counted from the buckets at that moment, not from the hourly count. When Krater can't tell how big or how full the
-store is, no image goes in.
+counted from the buckets at that moment, not from the hourly count (models ask that one first: `last_count`). When
+Krater can't tell how big or how full the store is, no image goes in.
 
 The files that build machines and members are uploading are in no listing yet. `require` counts them too, whole.
 """
@@ -13,18 +13,21 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.config import Settings
-from krater.models import DefinitionBuild, SifUpload
+from krater.models import DefinitionBuild, SifUpload, StorageUsage
 from krater.models.sif_upload import SIF_UPLOADING
 from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store
 
 GB = 1024**3
 #: The transaction lock of `require`. Two numbers, so it is never `image_copy._lock_blobs`' one.
 _LOCK = (144, 1)
+#: How old the hourly count may be for `last_count`. On a slow disk the count itself can take a quarter of an hour.
+COUNT_LASTS = timedelta(hours=3)
 
 
 class NoRoom(Exception):
@@ -58,8 +61,23 @@ class Room:
         return allowed
 
 
+def last_count(session: Session, settings: Settings, *, now: datetime) -> tuple[int, datetime] | None:
+    """The bytes in the buckets by the hourly count (`compute_watch.record_storage`), and when that was. `None` without
+    a recent one, or where the images have a service of their own, which that count doesn't tell apart."""
+    size, at = session.execute(sa.select(sa.func.sum(StorageUsage.bytes), sa.func.min(StorageUsage.observed_at))).one()
+    if at is None or at < now - COUNT_LASTS or settings.compute_image_s3_endpoint_url:
+        return None
+    return int(size), at
+
+
 def require(
-    session: Session, room: Room, more_bytes: int, *, besides: DefinitionBuild | None = None, lock: bool = True
+    session: Session,
+    room: Room,
+    more_bytes: int,
+    *,
+    besides: DefinitionBuild | None = None,
+    lock: bool = True,
+    used: int | None = None,
 ) -> None:
     """Raise unless `more_bytes` fit beside what is stored and what is being uploaded (without the upload of
     `besides`). `StorageError` when the buckets can't be counted.
@@ -67,10 +85,11 @@ def require(
     It returns with a lock that lasts until the caller commits, so of two uploads that ask at once the second counts the
     first. So a caller writes its `upload_bytes` and commits, or only commits, and calls no storage before that. The
     storage is listed before the lock. An upload that ends during the listing may not be in it, so the uploads are read
-    before it too. `lock` is off for a first look that promises nothing."""
+    before it too. `lock` is off for a first look that promises nothing. With `used`, the caller's own count, nothing is
+    listed."""
     allowed = room.allowed(more_bytes)
     before = _coming(session, besides)
-    used = room.used()
+    used = room.used() if used is None else used
     if lock:
         session.execute(sa.select(sa.func.pg_advisory_xact_lock(*_LOCK)))
     used += sum((before | _coming(session, besides)).values())

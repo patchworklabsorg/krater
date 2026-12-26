@@ -16,14 +16,15 @@ from fastapi.testclient import TestClient
 
 from krater import hub as hub_module
 from krater.compute import model_fetch, model_layout, preparing, runner_api
+from krater.compute.image_room import Room
 from krater.config import get_settings
 from krater.db import get_session
 from krater.hub import FakeHub, HubError, LiveHub, NeedsLicense, NoSuchModel
-from krater.models import ComputeJobKind, ComputeJobState
+from krater.models import ComputeJobKind, ComputeJobState, StorageUsage
 from krater.services import compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
-from krater.storage import FakeObjectStore
+from krater.storage import FakeObjectStore, StorageError
 from tests.compute import tiny_model
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _token
@@ -310,12 +311,91 @@ def test_a_job_waits_for_its_model_and_then_starts(db_session, submit, fetch, cl
     _pass(db_session, client)
     assert job.state is ComputeJobState.QUEUED
     assert job.state_reason.startswith(f"Waiting: Krater fetches the model {TINY} from Hugging Face, 0.0 of")
+    assert "Not begun yet: Krater checks its storage first" in job.state_reason
 
     fetch(NOW + timedelta(minutes=9))
     db_session.refresh(job)
     assert job.queued_at == NOW + timedelta(minutes=9)  # its wait for a machine begins now
     _pass(db_session, client, NOW + timedelta(minutes=10))
     assert len(job.instances) == 1
+
+
+@pytest.fixture
+def listings(store, monkeypatch) -> list[str]:
+    """When the whole storage is listed ("all"), and when the unfinished uploads are ("uploads")."""
+    seen, objects, uploads = [], store.list_prefix, store.list_multipart_uploads
+
+    def list_prefix(prefix: str):
+        if not prefix:
+            seen.append("all")
+        return objects(prefix)
+
+    monkeypatch.setattr(store, "list_prefix", list_prefix)
+    monkeypatch.setattr(store, "list_multipart_uploads", lambda prefix: seen.append("uploads") or uploads(prefix))
+    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: Room([store], 10_000_000, 40))
+    monkeypatch.setitem(model_fetch._leftovers, "possible", True)
+    return seen
+
+
+def _count(db_session, size: int, at) -> None:
+    db_session.query(StorageUsage).delete()
+    db_session.add(StorageUsage(scope="other", project_id=None, bytes=size, objects=1, observed_at=at))
+    db_session.commit()
+
+
+def test_the_hourly_count_says_if_a_model_fits_without_a_listing(db_session, submit, fetch, hub, listings) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    _count(db_session, 1_000, NOW - timedelta(minutes=70))
+    submit()
+    assert fetch().ready and listings == ["uploads"]
+    submit("acme/b")
+    assert fetch().ready and listings == ["uploads"]  # once for each worker
+
+
+def test_an_old_count_or_one_that_says_no_is_checked_in_the_storage(db_session, submit, fetch, hub, listings) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    submit()
+    assert fetch().ready and listings == ["uploads", "all"]  # no count at all
+    submit("acme/b")
+    _count(db_session, 6_000_000, NOW)  # full, but most of it was deleted since
+    assert fetch().ready and listings == ["uploads", "all", "all"]
+
+
+def test_what_came_since_the_count_is_in_it_too(db_session, submit, fetch, hub, store, listings, monkeypatch) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    first = submit().model
+    _count(db_session, 0, NOW - timedelta(minutes=5))
+    fetch()
+    room = Room([store], (first.total_bytes * 3 // 2) * 100 // 60, 40)
+    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: room)
+    submit("acme/b")
+    assert "storage for models is full" in fetch().error and listings[-1] == "all"
+
+
+def test_uploads_are_looked_for_again_after_the_storage_failed(submit, fetch, store, listings, monkeypatch) -> None:
+    submit()
+    put = store.put_stream
+
+    def broken(*_args, **_rest):
+        raise StorageError("down")
+
+    monkeypatch.setattr(store, "put_stream", broken)
+    model = fetch()
+    assert model.error == "Krater couldn't store it."
+    monkeypatch.setattr(store, "put_stream", put)
+    assert fetch(model.next_try_at).ready and listings.count("uploads") == 2
+
+
+def test_a_slow_look_at_the_storage_takes_no_time_from_a_run(submit, store, db_session, hub, monkeypatch) -> None:
+    submit()
+    now = [NOW]
+
+    def slow(*_args) -> None:
+        now[0] += timedelta(minutes=18)
+
+    monkeypatch.setattr(model_fetch, "make_room", slow)
+    model = model_fetch.run_next(db_session, store, hub, get_settings(), clock=lambda: now[0])
+    assert model.ready
 
 
 def test_two_projects_jobs_share_one_model(db_session, submit, fetch, hub) -> None:

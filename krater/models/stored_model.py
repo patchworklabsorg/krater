@@ -45,7 +45,8 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
     done: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     total_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
     fetched_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
-    # When some of it last came: a fetch that runs without this moving has hung (`krater.services.ops_alerts`).
+    # When some of it last came, or its fetch began: one that runs without this moving has hung
+    # (`krater.services.ops_alerts`). Null: none began.
     progress_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # How many layers it has, once known. Null: it can't be split by layers.
     layers: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)

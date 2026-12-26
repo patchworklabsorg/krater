@@ -60,6 +60,11 @@ PROGRESS_SECONDS = 3.0
 LOG_SECONDS = 60.0
 
 
+#: Whether a download that was cut off may have left an unfinished upload: one of a worker before this one, or one that
+#: the storage was too broken to end. Listing them can take minutes, so it isn't done for each run.
+_leftovers = {"possible": True}
+
+
 class Stopped(Exception):
     """The worker is stopping."""
 
@@ -261,7 +266,25 @@ def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
         store.delete(item.key)
 
 
-def make_room(session: Session, store: ObjectStore, settings: Settings, model: StoredModel) -> None:
+def _require_room(session: Session, settings: Settings, model: StoredModel, now: datetime) -> None:
+    """Raises `NoRoom`. Listing the whole storage takes long when its disk is slow (up to 18 minutes before each run, in
+    production), so the hourly count is asked first. Checkpoints that came since aren't in it: the reserve for them
+    (`compute_image_reserve_percent`) is much more than an hour brings."""
+    room, more = image_room.room_for(settings), model.total_bytes - model.fetched_bytes
+    if (count := image_room.last_count(session, settings, now=now)) is not None:
+        size, at = count
+        since = sa.select(sa.func.sum(StoredModel.fetched_bytes)).where(StoredModel.progress_at >= at)
+        try:
+            image_room.require(session, room, more, lock=False, used=size + int(session.scalar(since) or 0))
+            return
+        except NoRoom:
+            pass  # what was deleted since is still in the count
+    began = time.monotonic()
+    image_room.require(session, room, more, lock=False)
+    logger.info("krater.model_fetch: %s, listing the storage took %.0f s", model.id, time.monotonic() - began)
+
+
+def make_room(session: Session, store: ObjectStore, settings: Settings, model: StoredModel, now: datetime) -> None:
     """Remove the models that no job used for longest until this one fits. Raises `NoRoom`."""
     limit = limit_bytes(settings)
     others = list(
@@ -283,7 +306,7 @@ def make_room(session: Session, store: ObjectStore, settings: Settings, model: S
         raise NoRoom(
             f"it needs {model.total_bytes / 1e9:.1f} GB, and waiting and running jobs use the models that are stored"
         )
-    image_room.require(session, image_room.room_for(settings), model.total_bytes - model.fetched_bytes, lock=False)
+    _require_room(session, settings, model, now)
     session.commit()
 
 
@@ -313,8 +336,10 @@ def run_next(
     if model is None:
         return None
     try:
-        for upload in store.list_multipart_uploads("models/"):  # of a run that was cut off
-            store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+        if _leftovers["possible"]:
+            for upload in store.list_multipart_uploads("models/"):
+                store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+            _leftovers["possible"] = False
         if not _fetch(session, store, hub, settings, model, clock, should_stop, sleep):
             return model  # it goes on in the next run
     except Stopped:
@@ -337,6 +362,7 @@ def run_next(
         return model
     except Exception as exc:
         session.rollback()
+        _leftovers["possible"] = _leftovers["possible"] or isinstance(exc, StorageError)
         logger.warning(
             "krater.model_fetch: %s, try %d failed at %.1f of %.1f GB: %s",
             model.id,
@@ -387,15 +413,17 @@ def _fetch(
     sleep: Callable[[float], None],
 ) -> bool:
     """True when all of it is stored."""
-    until, fetched = clock() + SLICE, False
-    model.fetched_bytes, model.progress_at = _stored_bytes(model), clock()  # a worker that died left them as they were
+    model.fetched_bytes = _stored_bytes(model)  # a worker that died left it as it was
     logger.info(
         "krater.model_fetch: %s begins, %.1f of %.1f GB stored",
         model.id,
         model.fetched_bytes / 1e9,
         model.total_bytes / 1e9,
     )
-    make_room(session, store, settings, model)
+    make_room(session, store, settings, model, clock())
+    until, fetched = clock() + SLICE, False  # from here: else a slow look at the storage left time for one file a run
+    model.progress_at = clock()
+    session.commit()
     for file in model.files:
         if file["name"] in model.done:
             continue
