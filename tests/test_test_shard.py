@@ -17,4 +17,5 @@ def _shard(index: int, total: int) -> list[str]:
 def test_each_test_file_runs_on_exactly_one_machine() -> None:
     given = [name for index in range(1, 5) for name in _shard(index, 4)]
     assert len(given) == len(set(given))
-    assert set(given) == {path.relative_to(ROOT).as_posix() for path in ROOT.glob("tests/**/test_*.py")}
+    files = {*ROOT.glob("tests/**/test_*.py"), *ROOT.glob("tests/**/*_test.py")}
+    assert set(given) == {path.relative_to(ROOT).as_posix() for path in files}
