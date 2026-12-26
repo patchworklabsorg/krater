@@ -215,10 +215,13 @@ def _stop_by_url(
     a 200 (with the last follow stopped, if any) when done, else the answer that failed."""
     listed = client.list_follows(url, token=token)
     run.requests += 1
-    if listed.status != 200 or listed.follow is None:
+    if listed.status != 200:
         return listed
+    follows = listed.follow.get("follows") if listed.follow is not None else None
+    if not isinstance(follows, list):
+        # Not Stash's answer (a proxy's page): an active follow may still run, so the stop is tried again.
+        return StashResponse(status=None, error="no list of follows in Stash's answer")
     stopped: dict | None = None
-    follows = listed.follow.get("follows", [])
     matched = False
     for follow in follows:
         if not isinstance(follow, dict) or not isinstance(follow.get("id"), str):

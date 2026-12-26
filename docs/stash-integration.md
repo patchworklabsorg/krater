@@ -340,7 +340,8 @@ next `sync`. If Krater gets a program end date one day,
 **A stop without a follow id.** When Krater asked for a follow but never heard back (a lost answer, a request still
 on its way when the project stopped, or `200`s without a follow), the stop looks the follow up with
 `GET /api/v1/follows?url=<url>` and deletes each active follow whose `reference.project` is this project. A
-`403 not_owner` is another caller's follow: Krater skips it. The deletes count towards the run's budget; when it runs
+`403 not_owner` is another caller's follow: Krater skips it. A `200` without a list of follows is not Stash's answer,
+and Krater retries with backoff, as after no answer. The deletes count towards the run's budget; when it runs
 out, the next run carries on. Stash lists at most 50 follows of a URL, newest first: when 50 come back and none is
 this project's, the worker logs a warning, because an older one may be missing from the list. A request that comes back after `sync` stopped the row leaves its follow id on the row, and the row
 gets a `stop`.

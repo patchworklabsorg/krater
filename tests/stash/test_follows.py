@@ -646,6 +646,22 @@ def test_a_lookup_skips_a_follow_that_is_not_kraters(
     assert (result.follows_sent, row.action, row.follow_id) == (1, None, None)
 
 
+def test_a_lookup_answered_without_a_list_of_follows_is_tried_again(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, monkeypatch
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    stash.follows["fol_1"] = {**follow_body("fol_1"), "reference": {"project": str(row.project_id)}}
+    proxy_page = StashClient._parse(httpx.Response(200, text="<html>Sign in</html>"), follow=True)
+    monkeypatch.setattr(client, "list_follows", lambda url, *, token: proxy_page)
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert (result.follows_sent, result.follows_retried) == (0, 1)
+    assert (row.wanted, row.action, row.attempts) == (False, StashFollowAction.STOP, 1)
+    assert row.next_attempt_at is not None and row.last_error == "no list of follows in Stash's answer"
+    assert stash.of("POST") == []  # no last archive for a follow that may still run
+
+
 # --------------------------------------------------------------------------------------------------
 # The archive limit
 # --------------------------------------------------------------------------------------------------
