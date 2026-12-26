@@ -748,11 +748,15 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 			}()
 		}
 		if team == nil && api.Limit != nil {
-			go api.Limit.watch(done, func() {
-				try, cancel := context.WithTimeout(loops, limitAsk)
-				defer cancel()
-				_, _ = api.HeartbeatReply(try, map[string]any{"phase": "running"})
-			}, stop)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				api.Limit.watch(done, func() {
+					try, cancel := context.WithTimeout(loops, limitAsk)
+					defer cancel()
+					_, _ = api.HeartbeatReply(try, map[string]any{"phase": "running"})
+				}, stop)
+			}()
 		}
 		begun(stop)
 
