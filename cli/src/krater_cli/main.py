@@ -1297,6 +1297,8 @@ def _run_here(
             f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
             "fall back to a folder or a name of yours."
         )
+    if found and (left_out := found.left_out()) is not None:
+        say(left_out)
     names = _project_env_names(http, args.project, say) if args.project else []
     passed = [name for name in names if name in os.environ]
     unset = len(names) - len(passed)
@@ -1524,6 +1526,8 @@ def run(
         if getattr(args, "code_warning", None):
             say(args.code_warning)
         if found is not None:
+            if (left_out := found.left_out()) is not None:
+                say(left_out)
             try:
                 _upload_code(krater, http, project_id, found, say, allow_keys=args.allow_private_keys)
             except private_keys.PrivateKeyFound as exc:

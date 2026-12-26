@@ -34,7 +34,7 @@ const top = process.argv[2], files = [];
   try {
     const found = kraterCode.collect(files);
     const [digest, builds] = [await kraterCode.digest(found), await kraterCode.buildsCuda(found)];
-    console.log(JSON.stringify({ files: found.map((each) => each.name), digest, builds }));
+    console.log(JSON.stringify({ files: found.map((each) => each.name), digest, builds, env: found.envFiles }));
   } catch (error) { console.log(JSON.stringify({ error: error.message })); }
 })();
 """
@@ -70,6 +70,11 @@ def test_a_folder_has_the_same_files_and_hash_as_with_the_cli(tmp_path) -> None:
             "a/a.py": "é",
             "a/_.py": "_",
             ".env.example": "X=1",
+            ".env": "TOKEN=no",
+            "a/.env.local": "TOKEN=no",
+            "a/Prod.env": "TOKEN=no",
+            "a/environment.py": "yes",
+            "a/.envrc": "yes",
             "kernel.cu": "",
             "requirements.txt": "torch\n  DeepSpeed==1\nxformers2\n",
             ".git/config": "no",
@@ -84,6 +89,8 @@ def test_a_folder_has_the_same_files_and_hash_as_with_the_cli(tmp_path) -> None:
     ours = _read(tmp_path)
     assert ours["files"] == [rel for _, rel in theirs.files]
     assert ours["digest"] == theirs.digest
+    assert ".env.example" in ours["files"] and "a/.envrc" in ours["files"]
+    assert ours["env"] == sorted(theirs.env_files) == [".env", "a/.env.local", "a/Prod.env"]
     assert ours["builds"] == theirs.builds_cuda() and len(ours["builds"]) == 3
 
 

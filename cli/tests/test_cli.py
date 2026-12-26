@@ -2572,6 +2572,23 @@ def test_submit_with_code_uploads_the_folder_and_runs_the_command_inside_it(http
     assert f"Code: uploaded {folder} (2 files, 0 KB) as the input {prefix}" in said
 
 
+def test_code_leaves_env_files_out_and_says_so(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "", ".env": "TOKEN=x\n", ".env.example": "TOKEN=\n"})
+    said: list[str] = []
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4"], http=http, say=said.append) == 0
+
+    assert [name.rsplit("/", 1)[-1] for name in sorted(fake.inputs)] == [".env.example", "train.py"]
+    told = next(line for line in said if line.startswith("Not sent: .env."))
+    assert "krater secrets set" in told
+
+    said.clear()
+    options = ["--code", folder, "--command", "python train.py", "--name", "t", "--dir", str(tmp_path / "out")]
+    assert _run_local(options, http, Docker(), said) == 0
+    assert told in said
+
+
 def test_an_unchanged_code_folder_is_not_sent_again(http, fake, tmp_path) -> None:
     _login(http, [])
     folder = _code_folder(tmp_path, {"train.py": "print(1)\n"})

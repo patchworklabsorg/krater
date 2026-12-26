@@ -101,6 +101,8 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
   100 MB is refused: that's data, which you upload once as an input instead.
 - In a job file, `code = "."` is relative to the file. `krater run` mounts the folder in the same place, so a local
   try runs the same command. `krater init` writes a starter job set up this way.
+- `.env` files stay on your computer, because everyone on the team could read them. Set the values that the job needs as
+  [project secrets](#secrets): the job gets them as environment variables. A template such as `.env.example` is sent.
 - A folder that holds a private key (an SSH key, a `.pem` file) isn't sent, because everyone on the team could download
   it. Move the key out of the folder, and use [project secrets](#secrets) if the job needs one. For a key that only your
   tests use, tick the box that then appears, or add `--allow-private-keys`.
