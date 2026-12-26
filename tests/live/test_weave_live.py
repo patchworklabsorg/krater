@@ -26,7 +26,6 @@ import os
 import re
 import subprocess
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -191,12 +190,7 @@ def _authorize_form_fields(html: str) -> dict[str, str]:
     return fields
 
 
-@dataclass
-class SignInResult:
-    final_response: httpx.Response
-
-
-def _sign_in(client: httpx.Client, fixture: dict[str, Any], email: str) -> SignInResult:
+def _sign_in(client: httpx.Client, fixture: dict[str, Any], email: str) -> httpx.Response:
     """Drives the real Authorization Code + PKCE flow: Krater `/login` -> Weave's magic-link
     confirmation (using a freshly minted token in place of "the user clicked the emailed link") ->
     the OAuth consent screen (submitted for real, when Weave shows one) -> back to Krater's
@@ -239,8 +233,7 @@ def _sign_in(client: httpx.Client, fixture: dict[str, Any], email: str) -> SignI
         next_url = resp.headers["location"]
 
     assert next_url.startswith(f"{KRATER_BASE_URL}/auth/callback"), next_url
-    final = client.get(next_url)
-    return SignInResult(final_response=final)
+    return client.get(next_url)
 
 
 @pytest.fixture
@@ -255,7 +248,7 @@ def test_signin_persists_a_member_and_their_weave_roles(fixture: dict[str, Any],
 
     result = _sign_in(http_client, fixture, email)
 
-    assert result.final_response.status_code == 302, "sign-in should end with Krater redirecting home"
+    assert result.status_code == 302, "sign-in should end with Krater redirecting home"
     row = _krater_user(email)
     assert row is not None, "Krater never created/updated the user row"
     assert row["weave_sub"] == fixture["users"]["member"]["sub"]
@@ -270,7 +263,7 @@ def test_signin_maps_the_admin_role(fixture: dict[str, Any], http_client: httpx.
 
     result = _sign_in(http_client, fixture, admin["email"])
 
-    assert result.final_response.status_code == 302
+    assert result.status_code == 302
     row = _krater_user(admin["email"])
     assert row is not None
     assert {"ganymede:member", "ganymede:admin"} <= row["roles"]
@@ -282,7 +275,7 @@ def test_signin_lets_in_a_user_with_no_krater_role(fixture: dict[str, Any], http
 
     result = _sign_in(http_client, fixture, email)
 
-    assert result.final_response.status_code == 302
+    assert result.status_code == 302
     row = _krater_user(email)
     assert row is not None
     assert row["roles"] == {"ganymede:member"}

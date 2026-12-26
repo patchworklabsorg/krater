@@ -373,8 +373,6 @@ def test_a_missing_or_malformed_id_is_none(fake: FakeLambda, client: LambdaClien
 
 
 def test_a_lost_launch_answer_is_unavailable(fake: FakeLambda, monkeypatch) -> None:
-    import httpx
-
     def handle(request: httpx.Request) -> httpx.Response:
         response = fake.handle(request)
         if request.url.path.endswith("/launch"):

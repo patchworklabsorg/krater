@@ -4,7 +4,7 @@ Tests drive the real `VastClient` against it, so it behaves like the live API in
 wrong (checked in the 2026-10-11 spike):
 
 - a path without its trailing slash gets a 308 and **changes nothing**, DELETE included;
-- the v0 instance list answers 410; the v1 list pages 25 at a time;
+- the v1 instance list pages 25 at a time;
 - showing an unknown id answers `{"instances": null}`;
 - any request without the right `Authorization: Bearer` header gets a 401;
 - a create response carries an `instance_api_key`, which the client must drop;
@@ -265,8 +265,6 @@ class FakeVast:
                 return self._search(body)
             case ("PUT", ["api", "v0", "asks", offer_id]):
                 return self._create(int(offer_id), body)
-            case ("GET", ["api", "v0", "instances"]):
-                return httpx.Response(410, json={"success": False, "error": "gone", "msg": "use /api/v1/instances/"})
             case ("GET", ["api", "v1", "instances"]):
                 return self._list(request)
             case ("GET", ["api", "v0", "instances", instance_id]):
