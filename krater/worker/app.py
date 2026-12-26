@@ -10,7 +10,7 @@ import contextlib
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import procrastinate
 
@@ -1097,11 +1097,29 @@ def slack_past_project(kind: str, target_id: str) -> None:
         session.close()
 
 
+#: How long to wait before each new try at telling a team its decision. Nothing else sends it later, and an outage of
+#: Slack or Weave can last some hours.
+DECISION_NOTICE_RETRIES = tuple(timedelta(minutes=m) for m in (2, 10, 60, 360))
+
+
+def _retry_decision_notice(revision_id: str, attempt: int = 0) -> None:
+    """Try `slack_notify_decision` again after a while. Never raises: the failure it follows is already reported."""
+    if attempt >= len(DECISION_NOTICE_RETRIES):
+        return
+    wait = int(DECISION_NOTICE_RETRIES[attempt].total_seconds())
+    try:
+        slack_notify_decision.configure(schedule_in={"seconds": wait}).defer(
+            revision_id=revision_id, attempt=attempt + 1
+        )
+    except Exception:
+        logger.exception("krater: could not defer another try at the decision notice of revision %s", revision_id)
+
+
 @app.task(name="slack_notify_decision")
-def slack_notify_decision(revision_id: str) -> None:
+def slack_notify_decision(revision_id: str, attempt: int = 0) -> None:
     """Update the review message to show a revision's decided outcome. A no-op if the revision is
     still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
-    unconditionally after any decision (web, Slack, or admin override)."""
+    unconditionally after any decision (web, Slack, or admin override). Tried again later if Slack or Weave is down."""
     session = get_sessionmaker()()
     try:
         revision = session.get(ProjectRevision, uuid.UUID(revision_id))
@@ -1109,9 +1127,10 @@ def slack_notify_decision(revision_id: str) -> None:
             return
         slack_notify.notify_decision(session, get_slack_client(), get_weave_client(), revision=revision)
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_notify_decision failed")
         session.rollback()
+        _retry_decision_notice(revision_id, attempt)
         _report_failure("slack", f"slack_notify_decision: {_failure(exc)}")
     finally:
         session.close()
@@ -1249,9 +1268,10 @@ def slack_process_approve(revision_id: str, slack_user_id: str, response_url: st
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_approve failed")
         session.rollback()
+        _retry_decision_notice(revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_approve: {_failure(exc)}")
     finally:
         session.close()
@@ -1272,9 +1292,10 @@ def slack_process_reject(revision_id: str, slack_user_id: str, reason: str, resp
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_reject failed")
         session.rollback()
+        _retry_decision_notice(revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_reject: {_failure(exc)}")
     finally:
         session.close()
@@ -1286,8 +1307,12 @@ def _slack_reconcile_cron() -> str:
     return f"*/{get_settings().slack_reconcile_interval_minutes} * * * *"
 
 
+SLACK_RECONCILE_LOCK = "slack_reconcile"
+
+
+# One at a time: two runs that overlap, as when Slack is slow, would each post the same notices.
 @app.periodic(cron=_slack_reconcile_cron())
-@app.task(name="slack_reconcile")
+@app.task(name="slack_reconcile", lock=SLACK_RECONCILE_LOCK, queueing_lock=SLACK_RECONCILE_LOCK)
 def slack_reconcile(timestamp: int) -> None:
     """Invite newly-added reviewers to open project channels, post any missed budget warning/teardown
     notifications, archive any finished project's channel that was missed, and post any missed review message.
