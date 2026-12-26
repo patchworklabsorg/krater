@@ -71,7 +71,9 @@ def test_the_vast_clients_unreachable_error_carries_the_cause() -> None:
         except socket.gaierror as exc:
             raise httpx.ConnectError(str(exc), request=request) from exc
 
-    client = VastClient("k" * 64, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    client = VastClient(
+        "k" * 64, http_client=httpx.Client(transport=httpx.MockTransport(handler)), sleep=lambda seconds: None
+    )
     try:
         client.list_instances()
     except VastUnavailableError as exc:

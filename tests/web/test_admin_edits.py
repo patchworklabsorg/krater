@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -91,32 +90,27 @@ def test_an_admin_makes_a_gpu_estimate_cpu_only_from_the_project_page(
     assert "An admin changed it to CPU only, 500 instances of 1 core, 2 GB RAM each for 10 hours" in page.text
 
 
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
+def test_a_bad_compute_value_shows_the_error_by_the_field(client: TestClient, login_as, approved_project) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB))
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(client.get(f"/projects/{project.id}").text)
+
+    for field, value, message in [
         ("poc_hours", "lots", "Enter a number"),
         ("poc_hours", "nan", "Enter a number"),
         ("poc_gpu_count", "1.5", "Enter a whole number"),
         ("poc_hours", "0", "Enter hours above 0"),
         ("poc_gpu_count", "1e2000000", "too large"),
         ("poc_hours", "1e2000000", "too large"),
-    ],
-)
-def test_a_bad_compute_value_shows_the_error_by_the_field(
-    client: TestClient, login_as, approved_project, field: str, value: str, message: str
-) -> None:
-    member = login_as(MEMBER_SUB)
-    project = approved_project(member, login_as(REVIEWER_SUB))
-    login_as(ADMIN_SUB)
-    csrf = get_csrf_token(client.get(f"/projects/{project.id}").text)
+    ]:
+        response = client.post(
+            f"/projects/{project.id}/admin-compute",
+            data={"csrf_token": csrf, **COMPUTE_BLANK, field: value, "reason": "Partner ask."},
+        )
 
-    response = client.post(
-        f"/projects/{project.id}/admin-compute",
-        data={"csrf_token": csrf, **COMPUTE_BLANK, field: value, "reason": "Partner ask."},
-    )
-
-    assert response.status_code == 422
-    assert message in response.text
+        assert response.status_code == 422, (field, value)
+        assert message in response.text, (field, value)
 
 
 def test_a_compute_change_without_a_reason_is_refused(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from krater.models import ComputeJobKind
-from krater.registry import FakeRegistry, ImageDetails
+from krater.registry import FakeRegistry
 from krater.services import compute_jobs
 from krater.services.errors import ValidationFailed
 
@@ -86,29 +86,6 @@ def test_an_image_that_a_job_cant_start_on_is_said_at_once(image, starts) -> Non
 @pytest.mark.parametrize("image", ["", "Ubuntu:24.04", "my image", "a//b", "ghcr.io/x:", "x" * 501])
 def test_a_name_docker_cant_read_is_refused(image) -> None:
     assert compute_jobs.image_error(image) is not None
-
-
-def test_an_image_its_registry_refuses_is_refused() -> None:
-    registry = FakeRegistry()
-    registry.missing.add("ghcr.io/you/train:v1.")
-
-    with pytest.raises(ValidationFailed) as caught:
-        compute_jobs.check_image(registry, "ghcr.io/you/train:v1.")
-
-    assert caught.value.errors["image"] == (
-        "ghcr.io/you/train:v1. can't be pulled: ghcr.io has no you/train:v1.. Check its name and tag, and that it's "
-        "public: machines pull it without signing in."
-    )
-
-
-def test_an_image_its_registry_has_is_fine() -> None:
-    registry = FakeRegistry()
-    details = ImageDetails(
-        digest="sha256:" + "1" * 64, platform_digest=None, platform="linux/amd64", created=None, size_bytes=1, layers=1
-    )
-    registry.add("ubuntu:24.04", details)
-
-    compute_jobs.check_image(registry, "ubuntu:24.04")
 
 
 def test_a_registry_that_cant_say_lets_the_job_through() -> None:

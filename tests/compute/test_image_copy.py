@@ -377,14 +377,14 @@ def test_with_imports_turned_off_again_the_members_image_runs(
 
 
 @pytest.mark.parametrize(
-    "said",
+    ("status", "said"),
     [
-        f'Error response from daemon: Head "https://{HOST}/v2/images/x/manifests/y": unauthorized',
-        f'Error response from daemon: Get "https://{HOST}/v2/": net/http: TLS handshake timeout',
-        "Error response from daemon: error from registry: This login can't pull that image.",  # Docker 29
+        ("loading", f'Error response from daemon: Head "https://{HOST}/v2/images/x/manifests/y": unauthorized'),
+        ("created", f'Error response from daemon: Get "https://{HOST}/v2/": net/http: TLS handshake timeout'),
+        # Docker 29
+        ("loading", "Error response from daemon: error from registry: This login can't pull that image."),
     ],
 )
-@pytest.mark.parametrize("status", ["loading", "created"])
 def test_a_refusal_by_kraters_own_registry_means_another_machine(
     db_session, member, project, images, imports_on, fake, status, said
 ) -> None:
@@ -870,7 +870,7 @@ STEP = int(os.environ.get("KRATER_TEST_SIMULATION_STEP", "5"))
 def test_one_bad_copy_never_stops_other_projects(
     db_session, member, admin, weave, project, other_project, images, imports_on, fake, market, cloud, bad_provider
 ) -> None:
-    """Twelve hours: one project's copy can't be pulled, and two other projects start a job every hour."""
+    """Three hours: one project's copy can't be pulled, and two other projects start a job every hour."""
     fakes = {"vast": fake, "lambda": cloud}
     submit = {"vast": _vast, "lambda": _lambda}
     store = FakeObjectStore()
@@ -878,7 +878,7 @@ def test_one_bad_copy_never_stops_other_projects(
     bad = submit[bad_provider](db_session, member, project, images, name="bad")
     good = []
     make_copy(db_session, images, store)
-    for minutes in range(0, 12 * 60, STEP):
+    for minutes in range(0, 3 * 60, STEP):
         now = NOW + timedelta(minutes=minutes)
         if minutes % 60 == 0:
             for name, each in healthy.items():

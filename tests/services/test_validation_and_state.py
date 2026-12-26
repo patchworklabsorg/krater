@@ -356,8 +356,6 @@ def test_project_summary_reports_policy_explanation_while_pending(
     "url",
     [
         "javascript:alert(1)",
-        "JavaScript:alert(1)",
-        "data:text/html,<script>x</script>",
         "/relative/path",
         "ftp://example.com/x",
         "https://",

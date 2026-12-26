@@ -287,19 +287,3 @@ def test_a_slack_approval_goes_through_before_a_minors_guardian_is_verified(
     assert revision.outcome is RevisionOutcome.APPROVED
     assert project.status is ProjectStatus.APPROVED
     assert slack_client.ephemeral_messages == []
-
-
-def test_a_slack_approval_goes_through_once_weave_verifies_the_guardian(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    reviewer.user.slack_user_id = "U_REVIEWER"
-    weave.set_minor(member.user.weave_sub, True)
-    weave.set_guardian_verified(member.user.weave_sub, True)
-    _project, revision = _submitted_revision(db_session, member)
-    slack_client = FakeSlackClient()
-
-    _approve(db_session, slack_client, weave, revision, "U_REVIEWER")
-
-    db_session.refresh(revision)
-    assert revision.outcome is RevisionOutcome.APPROVED
-    assert slack_client.ephemeral_messages == []

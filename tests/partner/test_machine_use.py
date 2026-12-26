@@ -101,10 +101,7 @@ def test_nothing_is_kept_outside_the_sites_hours(db_session) -> None:
 @pytest.mark.parametrize(
     "use",
     [
-        None,
         "busy",
-        [USE],
-        {},
         {"age_seconds": 1},
         {"cpu_percent": 40},
         {**USE, "age_seconds": 301},

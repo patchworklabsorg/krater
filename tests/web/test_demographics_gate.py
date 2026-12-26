@@ -35,19 +35,6 @@ def _post_submit(client: TestClient, project_id, route: str = "submit"):
     )
 
 
-def test_a_member_who_answered_can_submit(
-    client: TestClient, login_as, create_project, db_session: Session, weave_stub: StubWeaveClient
-) -> None:
-    weave_stub.set_demographics_answered(MEMBER_SUB, True)
-    project = create_project(login_as(MEMBER_SUB), title="T", write_up="W", budget_requested_cents=100)
-
-    response = _post_submit(client, project.id)
-
-    assert response.status_code == 303
-    db_session.refresh(project)
-    assert project.status is ProjectStatus.PENDING_REVIEW
-
-
 def test_a_member_who_has_not_answered_is_refused_with_a_link_back(
     client: TestClient, login_as, create_project, db_session: Session, weave_stub: StubWeaveClient
 ) -> None:

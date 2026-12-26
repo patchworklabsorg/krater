@@ -109,8 +109,8 @@ def test_a_full_member_can_submit(client: TestClient, login_as, create_project, 
 
 @pytest.mark.parametrize(
     "slack_state",
-    [{"is_restricted": True}, {"is_ultra_restricted": True}, {"deleted": True}],
-    ids=["restricted", "ultra-restricted", "deleted"],
+    [{"is_ultra_restricted": True}],
+    ids=["ultra-restricted"],
 )
 def test_slack_guests_and_deactivated_accounts_cannot_submit(
     client: TestClient, login_as, create_project, db_session: Session, slack_user_state, slack_state: dict

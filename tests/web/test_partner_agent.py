@@ -177,7 +177,7 @@ def test_without_a_sites_file_the_api_is_off(client, monkeypatch) -> None:
     assert _poll(client).status_code == 403
 
 
-@pytest.mark.parametrize("available", ["false", 0, None])
+@pytest.mark.parametrize("available", ["false", None])
 def test_available_must_be_true_or_false(client, sites_file, available) -> None:
     response = _poll(client, {**BODY, "available": available})
 

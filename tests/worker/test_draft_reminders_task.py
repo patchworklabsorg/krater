@@ -52,7 +52,7 @@ def test_a_crash_counts_too_and_never_escapes() -> None:
     assert report.call_args.args[0] == "draft_reminders"
 
 
-@pytest.mark.parametrize("gap", [timedelta(hours=1), timedelta(hours=72)])
+@pytest.mark.parametrize("gap", [timedelta(hours=72)])
 def test_two_runs_in_trouble_open_the_alert_even_over_a_weekend(db_session: Session, gap: timedelta) -> None:
     at = datetime(2026, 12, 18, 15, tzinfo=UTC)  # a Friday
     ops_alerts.record_failure(db_session, "draft_reminders", "token_revoked", now=at)

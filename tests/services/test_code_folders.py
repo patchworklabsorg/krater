@@ -89,7 +89,8 @@ def test_nothing_of_the_command_runs_when_its_setup_fails(tmp_path, command) -> 
     missing = run()
     assert missing.returncode != 0 and missing.stdout == ""
     folder.mkdir(parents=True)
-    assert run().returncode == 0 and run().stdout.split() == ["one", "two"]
+    ran = run()
+    assert ran.returncode == 0 and ran.stdout.split() == ["one", "two"]
 
 
 def test_a_command_that_an_older_cli_wrote_is_still_read() -> None:

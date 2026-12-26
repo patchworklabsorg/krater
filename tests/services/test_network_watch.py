@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -58,7 +59,36 @@ def test_a_stale_ping_is_a_problem_without_running_the_outbound_test(db_session:
     assert calls == []
 
 
-def test_the_real_outbound_test_runs() -> None:
-    """Either answer is fine here (CI may have no internet); it must return, not raise."""
-    result = network_watch.probe_outbound()
-    assert result is None or result.startswith(("no connection", "connections work"))
+def test_the_real_outbound_test_runs(monkeypatch) -> None:
+    """The real probe, with the network faked: each of its three answers."""
+    calls: list = []
+    refused: set = set()
+    dns_down = False
+
+    def connect(address, timeout):
+        calls.append((address, timeout))
+        if address in refused:
+            raise OSError("timed out")
+        return nullcontext()
+
+    def look_up(*args):
+        if dns_down:
+            raise OSError("no name server")
+        return []
+
+    monkeypatch.setattr(network_watch.socket, "create_connection", connect)
+    monkeypatch.setattr(network_watch.socket, "getaddrinfo", look_up)
+
+    refused = {network_watch.PROBE_TARGETS[0]}
+    assert network_watch.probe_outbound() is None
+    assert calls == [(target, network_watch.PROBE_TIMEOUT_SECONDS) for target in network_watch.PROBE_TARGETS[:2]]
+
+    refused = set(network_watch.PROBE_TARGETS)
+    assert network_watch.probe_outbound() == (
+        "no connection to 1.1.1.1:443 (timed out), 8.8.8.8:443 (timed out), 8.8.8.8:53 (timed out)"
+    )
+
+    refused, dns_down = set(), True
+    assert network_watch.probe_outbound() == (
+        "connections work but DNS doesn't: looking up one.one.one.one failed (no name server)"
+    )

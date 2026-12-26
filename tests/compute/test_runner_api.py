@@ -325,24 +325,36 @@ def test_storage_is_asked_without_a_lock_or_a_connection(http, machine, store, d
     assert not [name for name, in_transaction in asked if in_transaction]
 
 
-@pytest.mark.parametrize(
-    "name", ["../x", "a/../../x", "/abs", "a//b", "dir/", "", ".", "a/./b", "x/.", "a\b", " lead", "tab	x", "é.pt"]
-)
-def test_upload_names_must_stay_inside_the_jobs_prefix(http, machine, store, name) -> None:
+def test_upload_names_must_stay_inside_the_jobs_prefix(http, machine, store) -> None:
     _, _, token = machine
 
-    response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json={"name": name, "size": 1})
+    for name in [
+        "../x",
+        "a/../../x",
+        "/abs",
+        "a//b",
+        "dir/",
+        "",
+        ".",
+        "a/./b",
+        "x/.",
+        "a\b",
+        " lead",
+        "tab	x",
+        "é.pt",
+    ]:
+        body = {"name": name, "size": 1}
+        response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json=body)
+        assert response.status_code == 422, name
 
-    assert response.status_code == 422
 
-
-@pytest.mark.parametrize("name", ["epoch=3-step=100.ckpt", "run 2/model.pt", "a+b,c@d~e.bin"])
-def test_names_ml_tools_write_are_accepted(http, machine, store, name) -> None:
+def test_names_ml_tools_write_are_accepted(http, machine, store) -> None:
     _, _, token = machine
 
-    response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json={"name": name, "size": 1})
-
-    assert response.status_code == 200, response.text
+    for name in ["epoch=3-step=100.ckpt", "run 2/model.pt", "a+b,c@d~e.bin"]:
+        body = {"name": name, "size": 1}
+        response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json=body)
+        assert response.status_code == 200, (name, response.text)
 
 
 def test_unknown_areas_are_refused(http, machine, store) -> None:
@@ -471,21 +483,18 @@ def test_a_batch_refuses_files_one_by_one(http, machine, store, db_session, admi
     assert [upload.get("full", False) for upload in uploads[1:4]] == [False, False, True]
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
+def test_a_batch_must_be_a_list_of_names_and_sizes(http, machine, store) -> None:
+    _, _, token = machine
+    for body in (
         {"files": []},
         {"files": [{"name": "x", "size": 1}] * 501},
         {"files": [{"name": "x", "size": "1"}]},
         {"files": [{"name": "x", "size": True}]},
         {"files": "x"},
         {},
-    ],
-)
-def test_a_batch_must_be_a_list_of_names_and_sizes(http, machine, store, body) -> None:
-    _, _, token = machine
-    response = http.post("/runner/v1/files/checkpoints/upload-batch", headers=_auth(token), json=body)
-    assert response.status_code == 422
+    ):
+        response = http.post("/runner/v1/files/checkpoints/upload-batch", headers=_auth(token), json=body)
+        assert response.status_code == 422, body
 
 
 def test_a_batch_cant_touch_inputs_or_go_without_a_token(http, machine, store) -> None:

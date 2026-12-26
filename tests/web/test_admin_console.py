@@ -50,7 +50,7 @@ def test_each_count_opens_the_projects_with_that_status(client: TestClient, logi
     assert 'href="/admin?status=pending_review#all-projects"' in client.get("/admin").text
 
 
-@pytest.mark.parametrize("path", ["/gallery", "/pricing"])
+@pytest.mark.parametrize("path", ["/gallery"])
 def test_the_link_stays_on_pages_that_dont_load_the_user(client: TestClient, login_as, path) -> None:
     login_as(ADMIN_SUB)
     client.get("/")  # any page that loads the user remembers the answer

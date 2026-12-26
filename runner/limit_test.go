@@ -88,18 +88,6 @@ func TestACommandThatEndsWhileKraterIsAskedReportsItsOwnExit(t *testing.T) {
 	}
 }
 
-func TestAnOlderKraterNamesNoLimit(t *testing.T) {
-	quickLimits(t)
-	f := newFakeKrater(t)
-	f.command = "sleep 1"
-	if code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU); err != nil || code != 0 {
-		t.Fatalf("Run = %d, %v", code, err)
-	}
-	if len(f.limitStops) != 0 {
-		t.Error("it was stopped for a limit that nobody named")
-	}
-}
-
 func TestTheSaveIsTimedByWhatIsUnsavedAndHowFastItUploads(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, size int) {

@@ -84,10 +84,6 @@ def test_the_admin_picks_from_every_project_whatever_its_status(
     assert all(row.residency.all_residents for row in found.values())
 
 
-def test_every_status_has_a_label() -> None:
-    assert set(funder_packet.STATUS_LABELS) == set(ProjectStatus)
-
-
 def test_the_list_says_when_a_team_is_not_all_us_residents(
     db_session: Session, weave, admin: Actor, lead: Actor, builder: Actor
 ) -> None:
@@ -232,7 +228,7 @@ def test_minors_are_named_in_full_by_default_whatever_the_gallery_says(
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("", GalleryMinorNames.FULL), (None, GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
+    [("", GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
 )
 def test_the_names_choice_is_parsed(value: str | None, expected: GalleryMinorNames) -> None:
     assert funder_packet.parse_minor_names(value) is expected

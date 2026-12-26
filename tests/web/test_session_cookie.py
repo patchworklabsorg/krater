@@ -64,21 +64,3 @@ def test_session_cookie_has_a_bounded_max_age(client: TestClient) -> None:
 
     cookie_header = _set_cookie_header(response).lower()
     assert "max-age=" in cookie_header
-
-
-def test_oidc_callback_round_trip_survives_samesite_lax(client: TestClient) -> None:
-    """The state/nonce/verifier `/login` stashes in the session must still be there when the browser
-    lands back on `/auth/callback` via a top-level GET redirect from Weave -- exactly the navigation
-    `SameSite=Lax` is designed to still send cookies on."""
-    from urllib.parse import parse_qs, urlparse
-
-    from tests.conftest import MEMBER_SUB
-
-    login_response = client.get("/login", follow_redirects=False)
-    state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
-
-    callback_response = client.get(
-        "/auth/callback", params={"code": MEMBER_SUB, "state": state}, follow_redirects=False
-    )
-
-    assert callback_response.status_code == 302

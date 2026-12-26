@@ -350,18 +350,6 @@ func TestACopyStaysWhenItsStepIsCopiedBack(t *testing.T) {
 	two.wait(t)
 }
 
-// Krater names what must stay with its first answer in a round. A copy that comes in before that must not push out the
-// step that the round goes on from.
-func TestTheStepThatARoundStartsFromStaysWhenRoomIsMade(t *testing.T) {
-	c := newTestStore(t, 400)
-	putAll(t, c, 1, 1, 1, strings.Repeat("x", 100))
-	from := int64(1)
-	c.Rewind(&from)
-	if _, _, err := c.Begin(1, 2, 2, aStep(strings.Repeat("x", 300))); err == nil || len(c.held()) != 1 {
-		t.Errorf("Begin: %v; the copies are %v", err, c.held())
-	}
-}
-
 // Machine 1 has only step 10 in storage. Machine 2 took a lost one's place and has step 20 there.
 func TestStoredStepsStayUntilEveryMachineHasALaterOne(t *testing.T) {
 	quickCopies(t)

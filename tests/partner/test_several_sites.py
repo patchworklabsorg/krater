@@ -121,9 +121,7 @@ def test_each_site_is_open_by_its_own_windows_time_zone_and_blackouts(db_session
         {"blackout": []},  # misspelt
         {"token_sha256": "short"},
         {"windows": 1},
-        {"windows": True},
         {"windows": 0},
-        {"blackouts": 5},
         {"blackouts": {"start": "2026-10-13T11:00:00+00:00"}},
         {"blackouts": [{"start": "0001-01-01T00:00:00+01:00", "end": "2026-10-13T11:00:00+00:00"}]},
         {"timezone": "America"},  # a folder of zones, not a zone

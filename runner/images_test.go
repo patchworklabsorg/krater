@@ -45,6 +45,13 @@ func newFakeImages(t *testing.T, data []byte) *fakeImages {
 	return f
 }
 
+// answer sets what it serves. A late request of an earlier test can still read it.
+func (f *fakeImages) answer(serve func(w http.ResponseWriter, r *http.Request, n int) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.serve = serve
+}
+
 func sumOf(data []byte) string { s := sha256.Sum256(data); return hex.EncodeToString(s[:]) }
 
 func (f *fakeImages) cache(t *testing.T) *imageCache {
@@ -111,7 +118,7 @@ func TestAnImageIsFetchedOnceAndCheckedEachTime(t *testing.T) {
 
 func TestABrokenDownloadGoesOnWithTheLatestLink(t *testing.T) {
 	f := newFakeImages(t, testBytes(300_000))
-	f.serve = func(w http.ResponseWriter, r *http.Request, n int) bool {
+	f.answer(func(w http.ResponseWriter, r *http.Request, n int) bool {
 		if n == 1 {
 			w.Header().Set("Content-Length", "300000")
 			_, _ = w.Write(f.data[:100_000])
@@ -119,7 +126,7 @@ func TestABrokenDownloadGoesOnWithTheLatestLink(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		}
 		return false
-	}
+	})
 	c, links := f.cache(t), 0
 	c.hold(f.sif().SHA256, 1)
 	path, err := c.Get(context.Background(), func() SIF {
@@ -152,12 +159,12 @@ func TestAnImageThatIsntWhatKraterSaidNeverRuns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeImages(t, good)
 			always := false
-			f.serve = func(w http.ResponseWriter, _ *http.Request, n int) bool {
+			f.answer(func(w http.ResponseWriter, _ *http.Request, n int) bool {
 				if n == 1 || always {
 					_, _ = w.Write(served)
 				}
 				return n == 1 || always
-			}
+			})
 			c := f.cache(t)
 			if _, err := f.get(t, c); err != nil || len(f.asked) != 2 {
 				t.Errorf("wrong once: %v after %d downloads", err, len(f.asked))
@@ -181,10 +188,10 @@ func TestAnImageComesOnlyFromItsOwnHTTPSAddress(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
-	f.serve = func(w http.ResponseWriter, r *http.Request, _ int) bool {
+	f.answer(func(w http.ResponseWriter, r *http.Request, _ int) bool {
 		http.Redirect(w, r, elsewhere.URL+"/x?X-Signature=secret", http.StatusFound)
 		return true
-	}
+	})
 	for name, change := range map[string]func(*SIF){
 		"a redirect":       func(*SIF) {},
 		"plain http":       func(s *SIF) { s.URL = plain.URL + "/x?X-Signature=secret" },
@@ -221,7 +228,7 @@ func TestADownloadThatStandsStillIsTriedAgain(t *testing.T) {
 	stallTimeout = 100 * time.Millisecond
 	defer func() { stallTimeout = old }()
 	f := newFakeImages(t, testBytes(1000))
-	f.serve = func(w http.ResponseWriter, r *http.Request, n int) bool {
+	f.answer(func(w http.ResponseWriter, r *http.Request, n int) bool {
 		if n == 1 {
 			w.Header().Set("Content-Length", "1000")
 			w.WriteHeader(200)
@@ -229,7 +236,7 @@ func TestADownloadThatStandsStillIsTriedAgain(t *testing.T) {
 			<-r.Context().Done()
 		}
 		return n == 1
-	}
+	})
 	if _, err := f.get(t, f.cache(t)); err != nil {
 		t.Error(err)
 	}
@@ -237,14 +244,14 @@ func TestADownloadThatStandsStillIsTriedAgain(t *testing.T) {
 
 func TestAnEndlessImageDoesntFillTheDisk(t *testing.T) {
 	f := newFakeImages(t, testBytes(1000))
-	f.serve = func(w http.ResponseWriter, r *http.Request, _ int) bool {
+	f.answer(func(w http.ResponseWriter, r *http.Request, _ int) bool {
 		for sent := 0; sent < 100<<20 && r.Context().Err() == nil; sent += 1 << 20 {
 			if _, err := w.Write(make([]byte, 1<<20)); err != nil {
 				break
 			}
 		}
 		return true
-	}
+	})
 	c := f.cache(t)
 	part := filepath.Join(c.Dir, "x.part")
 	if err := c.download(context.Background(), f.sif(), part); !errors.Is(err, errMismatch) {
@@ -258,7 +265,7 @@ func TestAnEndlessImageDoesntFillTheDisk(t *testing.T) {
 func TestTwoJobsWithOneImageFetchItOnce(t *testing.T) {
 	f := newFakeImages(t, testBytes(300_000))
 	release := make(chan struct{})
-	f.serve = func(http.ResponseWriter, *http.Request, int) bool { <-release; return false }
+	f.answer(func(http.ResponseWriter, *http.Request, int) bool { <-release; return false })
 	c := f.cache(t)
 	c.hold(f.sif().SHA256, 2)
 	results := make(chan error, 2)
@@ -327,7 +334,7 @@ func TestTheCacheMakesRoomButNotFromLiveJobs(t *testing.T) {
 func TestTwoImagesAtOnceDontShareTheSameRoom(t *testing.T) {
 	f, g := newFakeImages(t, testBytes(1000)), newFakeImages(t, testBytes(1001))
 	halfway, release := make(chan struct{}), make(chan struct{})
-	f.serve = func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+	f.answer(func(w http.ResponseWriter, _ *http.Request, _ int) bool {
 		w.Header().Set("Content-Length", "1000")
 		_, _ = w.Write(f.data[:400])
 		w.(http.Flusher).Flush()
@@ -335,7 +342,7 @@ func TestTwoImagesAtOnceDontShareTheSameRoom(t *testing.T) {
 		<-release
 		_, _ = w.Write(f.data[400:])
 		return true
-	}
+	})
 	c := f.cache(t)
 	c.Free = func(dir string) (int64, error) { // a disk of 1,701 bytes
 		free, files := int64(1701), []os.DirEntry{}
@@ -393,12 +400,12 @@ func TestARunnerThatStandsStillIsGivenUp(t *testing.T) {
 	stallTimeout = 100 * time.Millisecond
 	defer func() { stallTimeout = old }()
 	f := newFakeImages(t, testBytes(1000))
-	f.serve = func(w http.ResponseWriter, r *http.Request, _ int) bool {
+	f.answer(func(w http.ResponseWriter, r *http.Request, _ int) bool {
 		w.Header().Set("Content-Length", "1000")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		return true
-	}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := fetchRunner(ctx, f.Client(), t.TempDir(), f.URL, sumOf(f.data)); err == nil || ctx.Err() != nil {

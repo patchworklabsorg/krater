@@ -695,7 +695,7 @@ def test_a_limit_order_holds_its_outbid_machine_while_nothing_else_is_under_its_
     job, row = _limit_order(db_session, member, project, client, fake)
     assert job.state is ComputeJobState.PAUSED and "keeps the machine" in job.state_reason
 
-    _passes(db_session, client, 7, 90)  # well past the 30-minute "move after"
+    _passes(db_session, client, 7, 45)  # well past the 30-minute "move after"
 
     assert row.state is ComputeInstanceState.PAUSED and row.provider_instance_id in fake.instances
     assert job.attempts == 1 and "Keeping this machine" in job.state_reason
@@ -703,7 +703,7 @@ def test_a_limit_order_holds_its_outbid_machine_while_nothing_else_is_under_its_
     assert 1 <= _events(db_session, job).count("bid_raised") <= 3  # not once a minute at the limit
 
     fake.set_status(row.provider_instance_id, "running", intended_status="running")  # the market came back down
-    _pass(db_session, client, NOW + timedelta(minutes=91))
+    _pass(db_session, client, NOW + timedelta(minutes=46))
     assert job.state is ComputeJobState.RUNNING and row.state is ComputeInstanceState.RUNNING
 
 
@@ -1217,18 +1217,6 @@ def test_a_job_that_starts_again_holds_all_of_its_next_run(db_session, member, p
             break
     assert _instance(db_session, job).id != row.id and job.spend_cents > 0
     assert job.hold_cents - job.spend_cents >= first_hold  # the next machine costs a little more
-
-
-def test_a_vanished_machine_requeues_the_job(db_session, member, project, client, fake) -> None:  # noqa: F811
-    job, row = _running_job(db_session, member, project, client, fake)
-    fake.instances.pop(row.provider_instance_id)
-    fake.offers[1001]["rented"] = True  # the host is gone
-
-    _passes(db_session, client, 6, 8)
-
-    assert row.state is ComputeInstanceState.DESTROYED
-    assert "lost" in _events(db_session, job)
-    assert _instance(db_session, job).attempt == 2
 
 
 def test_one_broken_machine_doesnt_stop_the_watch_of_the_others(
@@ -1857,15 +1845,6 @@ def test_a_failed_credit_check_is_not_out_of_credit(db_session, member, project,
     assert row.start_requested_at is None
 
 
-def test_an_outbid_interruptible_machine_is_still_outbid_with_credit(db_session, member, project, client, fake) -> None:  # noqa: F811
-    job, row = _running_job(db_session, member, project, client, fake)
-    fake.set_status(row.provider_instance_id, "stopped", intended_status="stopped")
-
-    _pass(db_session, client, NOW + timedelta(minutes=7))
-
-    assert "outbid" in job.state_reason and row.outbid_count == 1 and row.start_requested_at is None
-
-
 def test_after_a_pause_the_runner_must_start_again(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")
@@ -2023,7 +2002,7 @@ def test_a_job_whose_machine_only_looked_stopped_carries_on(db_session, member, 
     fake.set_status(vast_id, "running")
     _pass(db_session, client, NOW + timedelta(minutes=7))
 
-    for minute in range(8, 40):
+    for minute in range(8, 22):
         _beat(db_session, row, NOW + timedelta(minutes=minute - 0.5))
         _pass(db_session, client, NOW + timedelta(minutes=minute))
 

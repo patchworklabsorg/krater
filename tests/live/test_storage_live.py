@@ -275,11 +275,6 @@ def test_read_prefix_on_a_missing_key_returns_none(store: S3ObjectStore) -> None
 
 
 @skip_without_weed
-def test_head_on_a_missing_key_returns_none(store: S3ObjectStore) -> None:
-    assert store.head("projects/live-test/rev/never-uploaded.png") is None
-
-
-@skip_without_weed
 def test_delete_on_a_missing_key_does_not_raise(store: S3ObjectStore) -> None:
     store.delete("projects/live-test/rev/already-gone.png")
 

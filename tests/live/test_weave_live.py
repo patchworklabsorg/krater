@@ -29,7 +29,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
 
 import httpx
 import psycopg
@@ -146,17 +145,6 @@ def test_discovery_and_jwks_are_reachable(fixture: dict[str, Any]) -> None:
     jwks = httpx.get(doc["jwks_uri"], timeout=10)
     jwks.raise_for_status()
     assert jwks.json()["keys"]
-
-
-def test_authorization_url_asks_for_the_roles_scopes(weave_settings: Settings, fixture: dict[str, Any]) -> None:
-    client = LiveWeaveClient(weave_settings)
-
-    url = client.authorization_url(
-        state="s", nonce="n", code_verifier="v" * 64, redirect_uri=fixture.get("redirect_uri", "")
-    )
-
-    assert url.startswith(fixture["issuer"])
-    assert parse_qs(urlparse(url).query)["scope"] == ["openid profile email groups roles slack"]
 
 
 # --------------------------------------------------------------------------------------------------

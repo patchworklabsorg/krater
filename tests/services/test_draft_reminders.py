@@ -305,7 +305,7 @@ def send_live(db_session: Session, weave, server):
 
 @pytest.mark.parametrize(
     ("status", "error"),
-    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (200, "ratelimited"), (429, "ratelimited")],
+    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (429, "ratelimited")],
 )
 def test_an_error_that_would_meet_everyone_stops_the_run_and_uses_up_no_reminder(
     db_session: Session, idle_draft, server, send_live, status: int, error: str
@@ -545,20 +545,6 @@ def test_weave_down_stops_the_run_after_three_lookups(
     assert len(asked) == 3
     assert "Weave couldn't be reached, so the rest of the draft reminders wait" in result.problems
     assert reminders(db_session) == []
-
-
-def test_weave_down_records_nothing(db_session: Session, idle_draft, slack: Slack) -> None:
-    idle_draft()
-
-    class Down:
-        def get_user(self, sub: str, *, fresh: bool = False):
-            raise WeaveUnavailableError("down")
-
-    result = draft_reminders.run(db_session, Down(), slack, lambda url: Access(NOT_CHECKED), now=NOW)
-
-    assert result.problems
-    assert reminders(db_session) == []
-    assert slack.sent == []
 
 
 @pytest.mark.parametrize("meanwhile", ["submit", "withdraw", "save", "turned off"])

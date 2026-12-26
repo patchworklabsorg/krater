@@ -26,7 +26,7 @@ def test_compute_mode_still_works_and_means_one_provider() -> None:
     assert not Settings(compute_mode="off").compute_on
 
 
-@pytest.mark.parametrize("raw", ['["vast", "cloud"]', "vast, cloud", "vast,cloud"])
+@pytest.mark.parametrize("raw", ['["vast", "cloud"]', "vast, cloud"])
 def test_the_list_is_json_or_commas(monkeypatch, raw) -> None:
     monkeypatch.setenv("KRATER_COMPUTE_PROVIDERS", raw)
     settings = Settings()

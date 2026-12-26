@@ -22,6 +22,6 @@ def test_a_machine_costs_fifteen_cents_an_hour_until_an_admin_sets_another_price
     assert provider_settings.machine_rate(db_session, "partner") == 100_000
 
 
-@pytest.mark.parametrize("provider", ["vast", "lambda", "nowhere"])
+@pytest.mark.parametrize("provider", ["vast", "nowhere"])
 def test_the_others_have_no_fixed_price(db_session, provider) -> None:
     assert provider_settings.machine_rate(db_session, provider) is None

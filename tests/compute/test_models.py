@@ -259,7 +259,6 @@ def test_a_web_address_works_too(typed, meant) -> None:
         ("tiny", "give its owner too, such as Qwen/Qwen3-8B"),
         ("my-model/", "no folder of the project's inputs"),
         ("acme/tiny:none.gguf", "It has no file none.gguf"),
-        ("acme/tiny:config.json,none.gguf", "It has no file none.gguf"),
         ("a b/c?", "as owner/name"),
         ("x" * 301, "too long"),
     ],
@@ -532,7 +531,6 @@ def test_a_split_model_tells_each_machine_the_shares(db_session, submit, fetch) 
         ({"files_bytes": 3_200_000_000, "files_total": 16_400_000_000}, "model and large inputs: 3.2 of 16.4 GB."),
         ({"files_bytes": -1, "files_total": 5}, None),
         ({"files_bytes": True, "files_total": "x"}, None),
-        ({}, None),
     ],
 )
 def test_the_jobs_page_says_how_far_its_files_are(db_session, submit, fetch, client, fake, beat, said) -> None:

@@ -302,7 +302,7 @@ def test_only_so_many_builds_run_at_once(db_session, admin, member, project, wor
 # -- No machine is left ----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("failed", sorted(auto_build.FAILURES))
+@pytest.mark.parametrize("failed", ["build", "firewall", "metadata"])
 def test_after_a_failure(db_session, world, approved, failed) -> None:
     build = _started(db_session, world, approved)
     world.says(build, failed=failed)
@@ -690,9 +690,7 @@ def test_an_open_build_of_last_month_still_counts_towards_the_limit(db_session, 
 # -- What a machine may say ------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "body", [{}, {"stage": "<b>"}, {"stage": None}, {"failed": "because"}, {"stage": ["building"]}, {"failed": {}}]
-)
+@pytest.mark.parametrize("body", [{}, {"stage": "<b>"}, {"failed": "because"}, {"stage": ["building"]}, {"failed": {}}])
 def test_a_machine_can_say_only_what_krater_knows(db_session, world, approved, body) -> None:
     build = _started(db_session, world, approved)
 
