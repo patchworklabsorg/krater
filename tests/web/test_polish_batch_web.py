@@ -117,6 +117,12 @@ def test_the_starter_puts_its_script_in_the_inputs_and_fills_in_the_form(
     client.get(f"/projects/{project.id}/compute/new?starter=1")
     assert len(store.list_prefix(f"projects/{project.id}/inputs/")) == 1
 
+    # A script from an older release goes, also when it has the same length.
+    script = compute_inputs.STARTER_SCRIPT.read_bytes()
+    store.put_bytes(key, b"x" * len(script))
+    client.get(f"/projects/{project.id}/compute/new?starter=1")
+    assert store.read_prefix(key, 1 << 20) == script
+
 
 def test_only_the_team_gets_the_starter(client: TestClient, login_as, project, store) -> None:
     login_as(REVIEWER_SUB)
