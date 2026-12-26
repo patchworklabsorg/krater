@@ -2421,6 +2421,8 @@ class Scheduler:
             self._requeue_moved(job)
 
     def _raise_bid(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
+        if not self.provider.capabilities.bids:
+            return
         max_gpu = job.max_microusd - row.disk_microusd
         if row.gpu_microusd >= max_gpu:
             return
