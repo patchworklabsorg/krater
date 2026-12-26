@@ -27,6 +27,8 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+from krater_cli.resolve import ResolveError
+
 #: Where Krater's machines put the job's folders (runner/main.go's defaults).
 OUTPUT_DIR = "/krater/outputs"
 CHECKPOINT_DIR = "/krater/checkpoints"
@@ -135,7 +137,14 @@ def execute(
     if run.input_dir:
         # Docker can't create a mount point inside a read-only mount: the folder must be there already.
         for _, there in run.mounts:
-            os.makedirs(os.path.join(run.input_dir, os.path.relpath(there, INPUT_DIR)), exist_ok=True)
+            folder = os.path.join(run.input_dir, os.path.relpath(there, INPUT_DIR))
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError as exc:  # a file has the name, or the folder can't be written
+                raise ResolveError(
+                    f"The code goes in {folder}, and Krater can't make that folder ({exc.strerror}). Move what is in "
+                    "the way, make the folder writable, or give another --input-dir."
+                ) from exc
     container = run.container_name()
     stopped_by_smoke = threading.Event()
 

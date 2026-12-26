@@ -2722,6 +2722,31 @@ def test_a_local_run_makes_the_mount_point_for_the_code_in_the_input_folder(tmp_
     assert there == [True]
 
 
+@pytest.mark.parametrize("trouble", ["a file", "read-only"])
+def test_a_local_run_says_when_it_cannot_make_the_folder_for_the_code(tmp_path, trouble) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    if trouble == "a file":
+        (inputs / "code").write_text("mine", encoding="utf-8")
+    else:
+        inputs.chmod(0o500)
+        if os.access(inputs, os.W_OK):
+            pytest.skip("this user may write anywhere")
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(tmp_path), "/krater/inputs/code/abc123")],
+    )
+    try:
+        with pytest.raises(main.ResolveError, match="can't make that folder"):
+            main.local.execute(spec, popen=lambda args: pytest.fail("the container started"))
+    finally:
+        inputs.chmod(0o700)
+
+
 def test_init_writes_the_starter_with_the_project(http, fake, tmp_path) -> None:
     target = tmp_path / "my-job"
     said: list[str] = []
