@@ -1,7 +1,8 @@
 """A SIF that a team uploads for its jobs, in place of an image name (docs/compute/sif-uploads.md, issue #147).
 
-Nobody reviews an upload, so it runs only when an admin allowed uploads for the project (`allow`) and image scans are on
-(`krater.compute.image_scan`). `why_off` is asked at every step, and by the scheduler before each machine.
+Nobody reviews an upload, so it runs only when an admin allowed uploads for the project (`allow`), and image scans are
+on (`krater.compute.image_scan`) or this Krater takes uploads without them (`compute_sif_uploads_unscanned`). `why_off`
+is asked at every step, and by the scheduler before each machine.
 
 Whatever the client says about the file counts for nothing: the import worker reads the stored bytes (`check_next`),
 and its sha256 and size are what a job runs. Those bytes can't change after that. An upload is always in parts, and
@@ -24,7 +25,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import definition_build, image_room, runner_api, sif
+from krater.compute import definition_build, image_room, image_scan, runner_api, sif
 from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
 from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.compute.image_scanner import ScanFailed, sif_config, sif_layout
@@ -64,11 +65,22 @@ CHECKS_SKIPPED = (
     "Krater skipped the checks that read an image from its registry, since an uploaded SIF is in none. So it doesn't "
     "warn about a CUDA version, a missing tool or a user that doesn't suit the job."
 )
+#: The same for a file that runs without a scan (`unscanned`).
+NOT_SCANNED = "Krater hasn't scanned this SIF, so it doesn't warn about a private key or a known vulnerability in it."
 
 
-def scans_on(settings: Settings) -> bool:
+def possible(settings: Settings) -> bool:
     """Whether this Krater can take uploads at all. An admin still allows them for each project."""
-    return settings.compute_on and settings.compute_image_scans
+    return settings.compute_on and (settings.compute_image_scans or settings.compute_sif_uploads_unscanned)
+
+
+def unscanned(session: Session, upload: SifUpload, settings: Settings) -> bool:
+    """Whether jobs run `upload` although no scan of it ever finished, also once its file is deleted. Never with scans
+    on: jobs wait for the scan."""
+    if settings.compute_image_scans or upload.sif_sha256 is None:
+        return False
+    scan = image_scan.find(session, upload)
+    return scan is None or scan.scanned_at is None
 
 
 def allowed(session: Session, project_id: uuid.UUID) -> bool:
@@ -79,7 +91,7 @@ def allowed(session: Session, project_id: uuid.UUID) -> bool:
 
 def why_off(session: Session, project_id: uuid.UUID, settings: Settings) -> str | None:
     """Why the project can't use uploaded SIFs now. None if it can."""
-    if not scans_on(settings):
+    if not possible(settings):
         return "Uploaded SIFs are off on this Krater: it runs none that it can't scan."
     if not allowed(session, project_id):
         return "An admin has to allow uploaded SIFs for this project first."
@@ -410,6 +422,7 @@ def _problem(upload: SifUpload, stored: sif.Stored, read: Callable[[int, int], b
 __all__ = [
     "CHECKS_SKIPPED",
     "MAX_BYTES",
+    "NOT_SCANNED",
     "Begun",
     "allow",
     "allowed",
@@ -427,6 +440,7 @@ __all__ = [
     "for_project",
     "get",
     "key_for",
-    "scans_on",
+    "possible",
+    "unscanned",
     "why_off",
 ]

@@ -56,6 +56,7 @@ class Element {
     this.dataset = new Proxy({}, { get: (_, name) => this.attributes[data(name)] });
     if (tag !== "select" && tag !== "form") this.value = tag === "textarea" ? this.textContent : attributes.value || "";
   }
+  dispatchEvent(event) { (this.on[event.type] || []).forEach((run) => run(event)); }
   get checked() { return this.isChecked; }
   set checked(yes) {
     if (yes && this.type === "radio") {
@@ -113,6 +114,7 @@ const now = () => Object.assign(Object.fromEntries(["provider", "kind", "machine
   return [name, el && !el.disabled ? el.value : null];
 })), {
   gpu: form.querySelectorAll('[name="gpu"]').filter((el) => el.checked && !el.disabled).map((el) => el.value),
+  times: form.querySelectorAll("[data-minutes-of]").map((el) => (el.hidden ? null : el.textContent)),
   summary: form.querySelector('[data-role="job-summary"]').childNodes.map((each) => each.textContent).join(" | "),
 });
 const said = [];
@@ -223,3 +225,31 @@ def test_the_summary_says_the_price_that_the_form_shows(after) -> None:
     pages = after(*steps)
     assert "from $0.10, never more than $0.30 per hour" in pages[2]["summary"]
     assert "at most $0.55 per hour" in pages[-1]["summary"]
+
+
+def test_the_summary_says_the_most_that_it_can_cost(after) -> None:
+    steps = [("limit", "0.5"), ("max_runtime_minutes", "600"), ("copies", "3"), ("max_spend", "2"), ("kind", "box")]
+    said = [page["summary"] for page in after(*steps)]
+    assert "at most $0.50 per hour" in said[0]
+    assert "Costs at most | $5.00, and data transfer on top" in said[1]
+    assert "Costs at most | $15.00 for all of them, and" in said[2] and "$6.00 for all of them" in said[3]
+    assert "Costs at most" not in said[4]
+
+
+def test_a_time_in_minutes_says_what_it_comes_to(after) -> None:
+    typed = ("600", "60", "1500", "10080", "90.5", "soon")
+    pages = after(*[("max_runtime_minutes", each) for each in typed])
+    assert [page["times"][1] for page in pages] == ["That's 10 h.", None, "That's 1 d 1 h.", "That's 7 d.", None, None]
+    assert {page["times"][0] for page in pages} == {"That's 12 h."}  # the wait, as the form gives it
+
+
+def test_the_summary_says_whose_checkpoints_it_starts_from_and_not_for_a_box(after) -> None:
+    pages = after(("checkpoints_from", "0f8fad5b"), ("kind", "box"))
+    assert "Starts from | the checkpoints of job 0f8fad5b" in pages[0]["summary"]
+    assert "Starts from" not in pages[1]["summary"]
+
+
+def test_the_summary_counts_the_jobs_that_the_server_queues(after) -> None:
+    pages = after(("sweep", 'X="abc"'), ("sweep", "X=null"), ("sweep", 'X=["a,b", "c"]\nN=1,2,3'), ("copies", "2"))
+    assert "Queues" not in pages[0]["summary"] and "Queues" not in pages[1]["summary"]
+    assert "6 jobs" in pages[2]["summary"] and "12 jobs" in pages[3]["summary"]

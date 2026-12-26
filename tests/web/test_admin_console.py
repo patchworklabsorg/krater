@@ -32,6 +32,24 @@ def test_admins_see_the_admin_link_in_the_navigation(client: TestClient, login_a
     assert 'href="/admin" aria-current="page">Admin</a>' in client.get("/admin").text
 
 
+def test_another_teams_project_belongs_to_the_reviews(client: TestClient, login_as, submitted_project) -> None:
+    project = submitted_project(login_as(MEMBER_SUB))
+    here = 'href="/reviews" aria-current="true">Reviews</a>'
+    assert 'href="/" aria-current="true">My projects</a>' in client.get(f"/projects/{project.id}").text
+
+    login_as(REVIEWER_SUB)
+    page = client.get(f"/projects/{project.id}").text
+
+    assert here in page
+    assert 'href="/" aria-current' not in page
+
+
+def test_each_count_opens_the_projects_with_that_status(client: TestClient, login_as) -> None:
+    login_as(ADMIN_SUB)
+
+    assert 'href="/admin?status=pending_review#all-projects"' in client.get("/admin").text
+
+
 @pytest.mark.parametrize("path", ["/gallery", "/pricing"])
 def test_the_link_stays_on_pages_that_dont_load_the_user(client: TestClient, login_as, path) -> None:
     login_as(ADMIN_SUB)

@@ -112,6 +112,8 @@ def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_sessi
         answer["ssh_keys"] = list(reply.ssh_keys)
     if reply.cluster is not None:
         answer["cluster"] = reply.cluster
+    if reply.limit is not None:
+        answer["limit"] = reply.limit
     return answer
 
 
@@ -197,6 +199,19 @@ def workspace_save_failed(request: Request, db_session: Annotated[Session, Depen
     return {"ok": True}
 
 
+@router.post("/shared-full")
+def shared_full(request: Request, db_session: Annotated[Session, Depends(get_session)]):
+    """The project's shared folder on the machine was over its limit, so the job was stopped there. `end` says why the
+    job ends for that, or is null: it goes on elsewhere."""
+    try:
+        why = runner_api.shared_full(db_session, _instance(request, db_session), now=_now())
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    db_session.commit()
+    return {"end": why}
+
+
 @router.post("/exit")
 def report_exit(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     code = body.get("exit_code")
@@ -210,6 +225,8 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
             now=_now(),
             smoke_stopped=body.get("smoke_stopped") is True,
             setup_error=body["setup_error"] if isinstance(body.get("setup_error"), str) else None,
+            limit_stopped=body.get("limit_stopped") is True,
+            saved=body.get("saved") is not False,
         )
     except NotAllowed as exc:
         db_session.rollback()

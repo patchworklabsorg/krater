@@ -80,14 +80,17 @@ def _refused(session: Session, exc: DomainError | StorageError) -> JSONResponse:
 
 @router.get("")
 def list_uploads(request: Request, project_id: uuid.UUID, db_session: Db, actor: Viewer):
-    project = _project(db_session, actor, project_id)
+    project, settings = _project(db_session, actor, project_id), get_settings()
+    uploads = sif_upload.for_project(db_session, project)
     return templates.TemplateResponse(
         request,
         "compute/sifs.html",
         {
             "project": project,
-            "uploads": sif_upload.for_project(db_session, project),
-            "off": sif_upload.why_off(db_session, project.id, get_settings()),
+            "uploads": uploads,
+            "unscanned": {each.id for each in uploads if sif_upload.unscanned(db_session, each, settings)},
+            "scans_on": settings.compute_image_scans,
+            "off": sif_upload.why_off(db_session, project.id, settings),
             "on_team": actor.is_member and teams.on_team(project, actor.user.id),
             "sif_max_bytes": sif_upload.MAX_BYTES,
         },

@@ -51,7 +51,7 @@ func (w *diskWatch) run(done <-chan struct{}) {
 			w.stop(StopRequest{Why: why})
 		} else if err := w.checkShared(); err != nil {
 			journalf("%v", err)
-			w.stop(StopRequest{Why: "stopping the command: " + errShared.Error(), Interrupted: true})
+			w.stop(StopRequest{Why: "stopping the command: " + errShared.Error(), Interrupted: true, Shared: true})
 		}
 	}
 }

@@ -106,33 +106,84 @@
       return count % 60 ? count + " min" : count / 60 + " h";
     }
 
+    // Under a field of minutes, what a longer time comes to: "That's 8 h." for 480.
+    function longer() {
+      form.querySelectorAll("[data-minutes-of]").forEach(function (hint) {
+        var count = Number(form.querySelector('[name="' + hint.dataset.minutesOf + '"]').value);
+        var parts = [[Math.floor(count / 1440), "d"], [Math.floor(count / 60) % 24, "h"], [count % 60, "min"]];
+        hint.hidden = !(count > 60 && count % 1 === 0);
+        hint.textContent = hint.hidden ? "" : "That's " + parts.filter(function (part) { return part[0]; })
+          .map(function (part) { return part.join(" "); }).join(" ") + ".";
+      });
+    }
+
+    // An amount as people write one: $0.50 for 0.5, but $0.125 as it is.
+    function dollars(text) {
+      var amount = Number(text);
+      return "$" + (!text ? "?" : isNaN(amount) || /\.\d{3}/.test(text) ? text : amount.toFixed(2));
+    }
+
+    // The most that the machines of all these jobs can cost, or "" while that isn't known. Not for a box, which costs
+    // its disk after it stops too, nor for a fixed price, which has a hint of its own.
+    function mostCost(price, runMinutes, count) {
+      var each = Number(price) * runMinutes / 60;
+      if (!(each > 0)) return "";
+      var cap = Number(value("max_spend"));
+      if (cap > 0) each = Math.min(each, cap);
+      return dollars((Math.ceil(each * count * 100 - 1e-6) / 100).toFixed(2)) + (count > 1 ? " for all of them" : "") +
+        ", and data transfer on top";
+    }
+
+    // Copies and a sweep: how many jobs the form queues (krater/services/sweeps.py counts them again).
+    function jobs() {
+      var count = Number(value("copies")) || 1;
+      value("sweep").split("\n").forEach(function (line) {
+        var text = line.slice(line.indexOf("=") + 1);
+        var values = null;
+        try {
+          values = JSON.parse(text);
+        } catch (err) { /* no list */ }
+        if (!Array.isArray(values)) values = text.split(",").filter(function (each) { return each.trim(); });
+        if (line.trim()) count *= values.length || 1;
+      });
+      return count;
+    }
+
     function summary() {
       var list = form.querySelector('[data-role="job-summary"]');
       var box = value("kind") === "box";
       var cpu = checked("machine")[0] === "cpu"; // not `value`, which also reads a choice that is hidden
-      var gpus = checked("gpu").join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
+      var gpus = checked("gpu").concat(value("gpu_other").split(",").map(function (name) { return name.trim(); }).filter(Boolean)).join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
       var smoke = checked("smoke").length;
       var several = Number(value("machines")) || 1;
+      var range = checked("order")[0] === "range";
       var own = Array.prototype.map.call(form.querySelectorAll('[name="command_machine"]'), function (el) {
         return applies(el) ? el.value.trim() : "";
       }).filter(Boolean);
       var facts = [
-        [box ? "Box" : "Job", value("name")],
+        [box ? "Box" : "Job", value("name") || (box ? "Numbered, such as box-1" : "Named after the program that it runs")],
         // A definition file or a SIF runs instead of the image.
         ["Image", chosen("definition") || chosen("sif") ? "" : value("image")],
         ["Definition file", chosen("definition")],
         ["SIF", chosen("sif")],
         ["Runs", box ? "" : value("command")],
+        ["In the folder", box || !value("code") ? "" : value("code") === "not-uploaded" ? "not uploaded yet" : "code/" + value("code") + "/"],
+        ["Queues", box || jobs() < 2 ? "" : (smoke ? "the first of " : "") + jobs() + " jobs" +
+          (value("sweep") ? ": " + value("sweep").split(/\s*\n\s*/).join("; ") : "")],
         ["Runs another command", own.length ? "machine " + own.join(", ") : ""],
         ["Where", provider()],
         [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
-          ", " + value("disk_gb") + " GB disk"],
-        ["Pays", fixedPrice() || (checked("order")[0] === "range"
-          ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
-          : "at most $" + (value("limit") || "?")) + " per hour, " +
+          (!cpu && value("cpu_cores") ? ", " + value("cpu_cores") + " CPU cores" : "") +
+          (value("memory_gb") ? ", " + value("memory_gb") + " GB memory" : "") + ", " + value("disk_gb") + " GB disk"],
+        ["Pays", fixedPrice() || (range
+          ? "from " + dollars(value("target")) + ", never more than " + dollars(value("max"))
+          : "at most " + dollars(value("limit"))) + " per hour, " +
           (checked("interruptible").length ? "interruptible" : "on demand")],
-        ["Stops", smoke && !box ? "as a smoke test, after a few minutes" : "after " + minutes("max_runtime_minutes") +
+        ["Stops", smoke && !box ? "as a smoke test, after " + (value("smoke_minutes") || "a few") + " minutes" : "after " + minutes("max_runtime_minutes") +
           " of running" + (value("max_spend") ? ", or once it has cost $" + value("max_spend") : "")],
+        ["Costs at most", box || fixedPrice() ? "" : mostCost(value(range ? "max" : "limit"),
+          Number(smoke ? value("smoke_minutes") : value("max_runtime_minutes")), several * (smoke ? 1 : jobs()))],
+        ["Starts from", value("checkpoints_from") && "the checkpoints of job " + value("checkpoints_from")],
         ["Inputs", value("inputs").split(/\s*\n\s*/).join(", ")]
       ];
       list.textContent = "";
@@ -210,7 +261,11 @@
       event.preventDefault();
       go(current + 1);
     });
-    form.addEventListener("change", function () { if (!whole && current === last) summary(); });
+    ["change", "krater:shown"].forEach(function (what) {
+      form.addEventListener(what, function () { if (!whole && current === last) summary(); });
+    });
+    ["change", "input"].forEach(function (what) { form.addEventListener(what, longer); });
+    longer();
     // Filled in: its "missing" note goes at once. The GPU one stands apart from the memory field that answers it too.
     form.addEventListener("input", function (event) {
       var field = event.target.name === "min_vram" ? form.querySelector("[data-needs-one]") : event.target.closest(".field");

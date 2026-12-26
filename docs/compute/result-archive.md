@@ -20,6 +20,8 @@ flowchart TD
 
 - Outputs, checkpoints and logs of every batch job that is not a smoke test, however it ended. A job that the budget
   stopped may hold the only model.
+- The checkpoints of the jobs that those started from (`checkpoint_sources` in the manifest), also of a smoke test or a
+  run that isn't marked: a job stores only the checkpoint files that it wrote itself.
 - The `code/<hash>/` inputs those jobs ran. While the archive is on, the cleanup of old code folders leaves these alone. They
   count against the project's quota.
 - `manifest.json`: each job's command, image, digest, GPU, cost and final-run mark, the SHA-256 of the SIF it ran (if

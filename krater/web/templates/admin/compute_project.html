@@ -99,8 +99,9 @@
     {% if sifs_allowed %}This project's team may <a href="/projects/{{ project.id }}/sifs">upload SIF files</a> and run
     them. If you stop it, its queued jobs on such a file fail. Its running jobs go on.
     {% else %}This project's team can't upload SIF files. If you allow it, the team can run software that nobody
-    reviewed, on machines that run Apptainer. Krater scans each file first.{% endif %}
+    reviewed, on machines that run Apptainer.{% if sifs_scanned %} Krater scans each file first.{% endif %}{% endif %}
   </p>
+  {% if sifs_possible and not sifs_scanned %}<p class="notice notice--warn" role="status">Image scans are off on this Krater. It runs uploaded SIFs all the same, and nobody looks in them for a private key or a known vulnerability.</p>{% endif %}
   {% if not sifs_possible %}<p class="notice notice--warn" role="status">Image scans are off on this Krater, so no uploaded SIF can run, whatever you choose here.</p>{% endif %}
   <form method="post" action="/admin/compute/projects/{{ project.id }}/sifs" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

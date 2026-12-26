@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import hub as hub_module
-from krater.compute import model_fetch, model_layout, runner_api
+from krater.compute import job_refs, model_fetch, model_layout, runner_api
 from krater.compute.model_layout import Unusable
 from krater.config import get_settings
 from krater.hub import HubError, HubModel, NeedsLicense, NoSuchModel
@@ -76,6 +76,11 @@ def choose(session: Session, project: Project, spec: JobSpec, store: ObjectStore
         raise _refuse("Krater brings models to jobs, not boxes. In a box, download it into /workspace.")
     if store is None:
         raise _refuse("Krater's storage isn't set up, so a job can't name a model.")
+    if job_refs.is_ref(spec.model.strip()):
+        raise _refuse(
+            "Another job's files can't be the model. Name them as an input, and have your command load them from "
+            "$KRATER_INPUT_DIR."
+        )
     name = clean(spec.model)
     if len(name) > 300:
         raise _refuse("That's too long for a model's name.")
@@ -127,7 +132,7 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
         if name.endswith("/") or "/" not in name:
             raise _refuse(
                 f"{name} is no folder of the project's inputs. For a model on Hugging Face give its owner too, such as "
-                "Qwen/Qwen3-8B. For your own, upload the folder with `krater inputs upload` first."
+                "Qwen/Qwen3-8B. For your own, upload the folder to the project's inputs first."
             )
         return None
     names = model_layout.wanted((each, item.size_bytes) for each, item in items.items())
@@ -151,8 +156,14 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
     files = [{"name": each, "size": items[each].size_bytes, "sha256": None} for each in names]
     manifest, layers = model_layout.manifest(files, done, source=source)
     if model is None:
-        model = StoredModel(id=uuid.uuid4(), source=source, created_at=now, used_at=now, files=files, total_bytes=0)
-        session.add(model)
+        values = dict(id=uuid.uuid4(), source=source, name=folder, created_at=now, used_at=now, files=files)
+        # Another job may name the same new folder in the same moment: this waits for it, and takes its row.
+        new = insert(StoredModel).values(**values, total_bytes=0, state=MODEL_PENDING)
+        session.execute(new.on_conflict_do_nothing(index_elements=["source"]))
+        model = session.scalars(sa.select(StoredModel).where(StoredModel.source == source).with_for_update()).one()
+        if model.ready:
+            model.used_at = now
+            return model
     model.name, model.project_id, model.done, model.layers = folder, project.id, {}, layers
     model.total_bytes, model.state, model.finished_at = sum(f["size"] for f in files), MODEL_READY, now
     store.put_bytes(model.manifest_key, json.dumps(manifest).encode(), content_type="application/json")
@@ -181,7 +192,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     settings = get_settings()
     limit = model_fetch.limit_bytes(settings)
     if limit <= 0:
-        raise _refuse("This Krater fetches no models. Upload it with `krater inputs upload` and name its folder here.")
+        raise _refuse("This Krater fetches no models. Upload it to the project's inputs and name its folder here.")
     repo, only = match["repo"], match["file"]
     try:
         found = _ask(repo, match["revision"] or "main")
@@ -193,7 +204,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     except NeedsLicense:
         raise _refuse(
             f"{repo} asks people to accept its licence on Hugging Face first, which Krater can't do for you. Accept it "
-            "there, download the model, upload the folder with `krater inputs upload`, and name the folder here."
+            "there, download the model, upload the folder to the project's inputs, and name the folder here."
         ) from None
     except HubError:
         raise _refuse("Hugging Face didn't answer Krater. Try again in a minute.") from None
@@ -205,6 +216,8 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
             f"{repo} has {total / GB:.0f} GB, and Krater stores models of up to {limit / GB:.0f} GB. Take a smaller or "
             "a quantized one, or have the job download it itself."
         )
+    if only:
+        only = ",".join(model_layout.named_files(names, only))
     source = f"hf:{found.repo}@{found.revision}" + (f":{only}" if only else "")
     values = dict(
         id=uuid.uuid4(),
@@ -270,7 +283,7 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
     same = []
     if job.model_id is not None:
         same.append(ComputeJob.model_id == job.model_id)
-    if job.input_names and job.inputs_bytes - (job.model_share_bytes or 0) >= KEPT_INPUT_BYTES:
+    if job.input_names and job.named_inputs_bytes >= KEPT_INPUT_BYTES:
         same.append(ComputeJob.input_names == job.input_names)
     if not same:
         return set()

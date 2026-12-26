@@ -2145,7 +2145,23 @@ def test_inputs_upload_skips_what_is_already_there_and_names_one_with_as(http, f
 
     run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin"], http=http, say=said.append)
 
-    assert fake.put_bodies == {} and said == ["1 already there at the same size, skipped."]
+    told = "1 already there at the same size, skipped. If you changed one, --replace sends it again."
+    assert fake.put_bodies == {} and said == [told]
+
+    run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin", "--replace"], http=http, say=said.append)
+
+    assert fake.put_bodies == {"/put/train.bin": b"abc"}
+
+
+def test_inputs_upload_names_this_folder_as_it_is_called(http, fake, tmp_path, monkeypatch) -> None:
+    _login(http, [])
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.csv").write_bytes(b"1")
+    monkeypatch.chdir(tmp_path / "data")
+
+    run(["inputs", "upload", PROJECT, "."], http=http, say=lambda _: None)
+
+    assert fake.put_bodies == {"/put/data/a.csv": b"1"}
 
 
 def test_a_big_input_goes_up_in_parts(http, fake, tmp_path) -> None:
@@ -2567,9 +2583,26 @@ def test_submit_with_code_uploads_the_folder_and_runs_the_command_inside_it(http
     assert body["image"] == main.code_mod.DEFAULT_IMAGE
     assert body["inputs"] == [prefix]
     assert body["command"] == (
-        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
     )
     assert f"Code: uploaded {folder} (2 files, 0 KB) as the input {prefix}" in said
+
+
+def test_code_leaves_env_files_out_and_says_so(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "", ".env": "TOKEN=x\n", ".env.example": "TOKEN=\n"})
+    said: list[str] = []
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4"], http=http, say=said.append) == 0
+
+    assert [name.rsplit("/", 1)[-1] for name in sorted(fake.inputs)] == [".env.example", "train.py"]
+    told = next(line for line in said if line.startswith("Not sent: .env."))
+    assert "krater secrets set" in told
+
+    said.clear()
+    options = ["--code", folder, "--command", "python train.py", "--name", "t", "--dir", str(tmp_path / "out")]
+    assert _run_local(options, http, Docker(), said) == 0
+    assert told in said
 
 
 def test_an_unchanged_code_folder_is_not_sent_again(http, fake, tmp_path) -> None:
@@ -2601,7 +2634,7 @@ def test_code_with_requirements_installs_them_first_and_keeps_a_given_image(http
     body = fake.jobs[0]["body"]
     assert body["image"] == "python:3.12"
     assert (
-        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt && python train.py"
+        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt || exit; python train.py"
         in body["command"]
     )
 
@@ -2660,7 +2693,9 @@ def test_run_with_code_mounts_the_folder_where_krater_puts_it(http, fake, tmp_pa
     digest = main.code_mod.collect(folder).digest
     assert spec.image == main.code_mod.DEFAULT_IMAGE
     assert spec.mounts == [(folder, f"/krater/inputs/code/{digest}")]
-    assert spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+    assert (
+        spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
+    )
     assert f"{os.path.abspath(folder)}:/krater/inputs/code/{digest}:ro" in spec.docker_args("c")
 
 
@@ -2699,7 +2734,7 @@ def test_the_initialised_job_file_runs_its_own_folder(http, fake, tmp_path) -> N
 
     assert run(["submit", "-f", str(target / "job.toml")], http=http, say=said.append) == 0, said
     body = fake.jobs[0]["body"]
-    assert body["command"].endswith(" && python train.py --minutes 20")
+    assert body["command"].endswith(" || exit; python train.py --minutes 20")
     assert body["checkpoint_upload_minutes"] == 5 and body["limit_usd_per_hour"] == "0.15"
     assert {name.rsplit("/", 1)[-1] for name in fake.inputs} >= {"train.py", "job.toml", "README.md"}
 

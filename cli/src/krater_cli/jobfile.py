@@ -167,6 +167,9 @@ def expand(body: dict[str, Any], values: dict[str, list[str]], count: int) -> li
     total = len(combos) * count
     if total > MAX_SWEEP_JOBS:
         raise JobFileError(f"That sweep is {total} jobs; one submit queues at most {MAX_SWEEP_JOBS}.")
+    for number, command in (body.get("machine_commands") or {}).items():
+        if not str(command).strip():  # here, before the values go in front of it
+            raise JobFileError(f"Machine {number} has an empty command.")
     runs = []
     for index, (combo, _) in enumerate(itertools.product(combos, range(count))):
         variables = {INDEX_VAR: str(index), **dict(zip(values, combo))}

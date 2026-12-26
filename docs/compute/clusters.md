@@ -15,7 +15,8 @@ machines and every job runs on one.
 - **Lists** show a cluster as one job. Its page has a table of its machines. Each machine has its own log, files,
   history and use.
 - **Cancelling, limits, a priority and "Mark as final run"** count for all its machines. A spend cap is for all of them
-  together; the max runtime is each machine's.
+  together; the max runtime is each machine's. Krater stops all machines a little before either limit, by the longest
+  of their estimates (`save_seconds`), so that each saves its files in time.
 - **The price** is the provider's price of a machine, times the machines.
 - **The project's channel** hears when a machine is lost, when the job runs again, and when it ends.
 

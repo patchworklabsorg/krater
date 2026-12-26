@@ -1,5 +1,5 @@
 """CPU-only jobs on the job form and in the API (docs/compute/multi-cloud.md 4.9): the choice shows only when a
-provider the project may use has CPU-only machines, and a Vast-only Krater looks as it always did."""
+provider the project may use has CPU-only machines."""
 
 from __future__ import annotations
 
@@ -56,7 +56,8 @@ def test_with_only_vast_the_form_has_no_cpu_choice(client: TestClient, login_as,
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new").text
 
-    assert 'name="machine"' not in page and 'name="cpu_cores"' not in page and "data-machine" not in page
+    assert 'name="machine"' not in page and "data-machine" not in page
+    assert "CPU cores (at least; optional)" in page  # of a GPU machine
 
 
 def test_the_form_offers_cpu_only_when_the_project_may_use_such_a_provider(

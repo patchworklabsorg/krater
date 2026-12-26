@@ -460,3 +460,24 @@ def test_the_page_and_the_api_say_what_a_preparing_machine_does(
     logs = f"/api/v1/jobs/{job.id}/logs"
     assert client.get(logs, headers=_as(MEMBER_SUB)).json()["preparing"] == "It fetches files."
     assert client.get(f"{logs}?attempt=7", headers=_as(MEMBER_SUB)).json()["preparing"] is None
+
+
+def test_a_machines_command_of_several_lines_has_no_carriage_returns(client, login_as, project, db_session, on) -> None:
+    login_as(MEMBER_SUB)
+    data = {**PARTNER_FORM, "machines": "2", "command_machine": ["1"], "machine_command": ["cd /app\r\nbash main.sh"]}
+    data["csrf_token"] = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+    client.post(f"/projects/{project.id}/compute", data=data)
+    assert _clusters(db_session)[0].members[0].command == "cd /app\nbash main.sh"
+
+
+def test_each_machine_of_a_smoke_test_knows_the_sweep(client, login_as, project, db_session, on) -> None:
+    login_as(MEMBER_SUB)
+    data = {**PARTNER_FORM, "machines": "2", "smoke": "on", "copies": "3", "command": "python train.py"}
+    data["csrf_token"] = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+    client.post(f"/projects/{project.id}/compute", data=data)
+    for machine in _clusters(db_session)[0].members:
+        again = client.get(f"/projects/{project.id}/compute/new?from={machine.id}").text
+        assert ">python train.py</textarea>" in again and 'name="copies" value="3"' in again.replace(
+            ' inputmode="numeric"', ""
+        )
+        assert "count = 3" in client.get(f"/projects/{project.id}/compute/{machine.id}/job.toml").text

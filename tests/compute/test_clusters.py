@@ -1381,3 +1381,17 @@ def test_speeds_are_gone_when_a_round_ends(db_session, member, project, fleet) -
     clusters.end(db_session, cluster, ComputeClusterState.FAILED, "Over.", now=site.now)
     assert clusters.link_speeds(db_session, cluster, now=site.now) is None
     assert _beat(db_session, site, 1, links=speeds).speeds is None and second.speeds is None
+
+
+def test_a_shared_folder_that_is_full_too_often_ends_the_whole_job(
+    db_session, member, project, fleet, monkeypatch
+) -> None:
+    monkeypatch.setattr(runner_api, "SHARED_FULL_MOST", 1)
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    instance = site.runner(2)._instance()
+
+    assert "in a row" in runner_api.shared_full(db_session, instance, now=site.now)
+    runner_api.report_exit(db_session, instance, 143, now=site.now)
+
+    assert cluster.state is ComputeClusterState.FAILED
+    assert cluster.state_reason.startswith("Machine 2: the project's shared folder was over its limit")

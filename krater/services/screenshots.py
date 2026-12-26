@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from krater.models import PastProject, Project, ProjectRevision, ProjectStatus, RevisionKind
-from krater.services import teams
+from krater.services import projects, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage.client import ObjectStore
@@ -236,6 +236,14 @@ def confirm_screenshot(
         raise inline_limit_error()
     check_upload(store, key)
 
+    # A teammate's image, or their submit, may have come in since this session read the draft.
+    projects._lock_project(session, project)
+    draft = _require_completion_draft(actor, project)
+    if key in draft.screenshot_keys or key in draft.image_keys:
+        return draft
+    if role == INLINE and len(draft.image_keys) >= MAX_INLINE_IMAGES:
+        raise inline_limit_error()
+
     if role == INLINE:
         draft.image_keys = [*draft.image_keys, key]
         session.flush()
@@ -265,6 +273,8 @@ def remove_screenshot(
     and a double-submit of the remove form). The write-up may still name a removed inline image; it then
     shows as a broken image until the team takes it out of the text.
     """
+    _require_completion_draft(actor, project)
+    projects._lock_project(session, project)
     draft = _require_completion_draft(actor, project)
 
     if key in draft.screenshot_keys:

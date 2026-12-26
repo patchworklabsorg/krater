@@ -229,13 +229,18 @@ def record(session: Session, reason: str | None, *, now: datetime) -> bool:
 
 def end_halt(session: Session, since: datetime, *, now: datetime) -> None:
     """Move each queued job's `queued_at` forward by the halt's length, keeping their order: the max wait counts
-    from it, and a job shouldn't be cancelled or moved on demand for time compute was stopped."""
+    from it, and a job shouldn't be cancelled or moved on demand for time compute was stopped. One that something else
+    holds too (`held_since`) gets all of its time back when that ends (`Scheduler.may_start`)."""
     gap = now - since
     if gap <= timedelta(0):
         return
     session.execute(
         sa.update(ComputeJob)
-        .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.queued_at < now)
+        .where(
+            ComputeJob.state == ComputeJobState.QUEUED,
+            ComputeJob.queued_at < now,
+            ComputeJob.held_since.is_(None),
+        )
         .values(queued_at=sa.func.least(ComputeJob.queued_at + gap, now))
     )
 

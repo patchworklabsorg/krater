@@ -837,7 +837,8 @@ img {
   padding: var(--space-3);
 }
 
-.stats--compact dd {
+.stats--compact dd,
+.stats--compact .stat__value {
   font-size: var(--text-lg);
 }
 
@@ -902,6 +903,12 @@ a.stat .stat__value {
 
 .notice p {
   margin: 0 0 var(--space-2);
+}
+
+.notice blockquote {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--warn);
 }
 
 .compute-hint {
@@ -1192,11 +1199,14 @@ form {
 
 /* In a grid, as wide as the form and not as the browser makes a file input. */
 .sif-upload,
-.sif-upload input[type="file"] {
+.sif-upload input[type="file"],
+.file-upload .field,
+.file-upload input[type="file"] {
   min-width: 0;
 }
 
-.sif-upload input[type="file"] {
+.sif-upload input[type="file"],
+.file-upload input[type="file"] {
   width: 100%;
 }
 
@@ -2021,6 +2031,11 @@ h1 .badge {
   white-space: nowrap;
 }
 
+.table--compare thead th {
+  text-transform: none; /* a job's name as it was given */
+}
+
+.table--compare tbody tr + tr th,
 .table tbody tr + tr td {
   border-top: 1px solid var(--border);
 }
@@ -2727,6 +2742,11 @@ h1 .badge {
   gap: var(--space-4);
 }
 
+/* A field as tall as its row keeps its input at its own height. */
+.form-grid > .field {
+  align-content: start;
+}
+
 .field-label {
   font-size: var(--text-sm);
   font-weight: 600;
@@ -2917,6 +2937,35 @@ fieldset.choice-list legend {
   gap: var(--space-1) var(--space-2);
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+/* Links to the parts of a long page. */
+.page-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin-bottom: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+/* One compute provider's settings (/admin/compute): a line with what holds now, which opens its form. */
+.provider-settings {
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.provider-settings > summary {
+  cursor: pointer;
+}
+
+.provider-settings > summary h3,
+.provider-settings > summary .muted {
+  display: inline;
+  margin: 0;
+}
+
+.provider-settings[open] > summary {
+  margin-bottom: var(--space-3);
 }
 
 /* Help (/help): the guides in docs/guides. A guide keeps its own h2-h4 headings, with ids for its contents list;

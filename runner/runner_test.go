@@ -52,6 +52,11 @@ type fakeKrater struct {
 	deleteFails int
 	// Storage answers 503 to this many GETs before working.
 	storageGetFails int
+	// What Krater answers to a full shared folder: why the job ends, or blank (it goes on elsewhere). sharedStatus: another
+	// status than 200, such as an older Krater's 404. sharedAsked counts the calls.
+	sharedEnd    string
+	sharedStatus int
+	sharedAsked  int
 	// The setup errors the runner reported with its exit.
 	setupErrors []string
 	// The job asked for project inputs; inputsGone: Krater refuses the list, as when they were deleted.
@@ -95,6 +100,10 @@ type fakeKrater struct {
 	exitCodes  []int
 	// Whether each exit report said the smoke test's timer stopped the command.
 	smokeStops []bool
+	// What each heartbeat is answered about the job's limit (nil: nothing), and what each exit said about it.
+	limit      func(beat int) map[string]any
+	slowBeat   int // this heartbeat is answered only after a second and a half
+	limitStops []string
 	starts     int
 	// The bodies of the workspace save reports, and how many of them were answered 404.
 	saves       []map[string]any
@@ -181,6 +190,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			f.onBeat()
 		}
 		n := len(f.heartbeats)
+		if n == f.slowBeat {
+			time.Sleep(1500 * time.Millisecond)
+		}
 		if f.home != "" {
 			seen, _ := os.ReadFile(filepath.Join(f.home, ".ssh", "authorized_keys"))
 			f.keysSeen = append(f.keysSeen, string(seen))
@@ -188,6 +200,12 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		reply := map[string]any{
 			"stop": f.stopAfter > 0 && n >= f.stopAfter,
 			"sync": f.syncAt > 0 && n == f.syncAt,
+			"limit": func() any {
+				if f.limit == nil {
+					return nil
+				}
+				return f.limit(n)
+			}(),
 		}
 		if n <= len(f.beatKeys) && f.beatKeys[n-1] != nil {
 			reply["ssh_keys"] = f.beatKeys[n-1]
@@ -215,10 +233,22 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		records, _ := body["records"].([]any)
 		f.calls = append(f.calls, fmt.Sprintf("metrics:%d", len(records)))
 		f.writeJSON(w, map[string]any{"stored": len(records)})
+	case path == "/runner/v1/shared-full":
+		f.sharedAsked++
+		if f.sharedStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(f.sharedStatus)
+			f.writeJSON(w, map[string]string{"detail": "Not Found"})
+			return
+		}
+		f.writeJSON(w, map[string]any{"end": f.sharedEnd})
 	case path == "/runner/v1/exit":
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
+		if body["limit_stopped"] == true {
+			f.limitStops = append(f.limitStops, fmt.Sprintf("saved %v", body["saved"]))
+		}
 		if why, ok := body["setup_error"].(string); ok {
 			f.setupErrors = append(f.setupErrors, why)
 		}
@@ -481,6 +511,35 @@ func TestKraterCanStopTheJob(t *testing.T) {
 	}
 	if f.heartbeats[0]["gpu_util"] != 87.0 {
 		t.Errorf("heartbeat: %v", f.heartbeats[0])
+	}
+}
+
+func TestTheRunnerReportsWhileItSavesTheLastFiles(t *testing.T) {
+	f := newFakeKrater(t) // it asks for a heartbeat every second
+	f.putDelay = 2500 * time.Millisecond
+	f.command = `echo result > "$KRATER_OUTPUT_DIR/model.bin"`
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saving := 0
+	for _, beat := range f.heartbeats {
+		if beat["phase"] == "saving" {
+			saving++
+			if _, ok := beat["gpu_util"]; ok {
+				t.Errorf("the command is over, so its GPU use says nothing: %v", beat)
+			}
+		}
+	}
+	if saving < 2 {
+		t.Errorf("%d heartbeats during the last uploads, want one a second: %v", saving, f.heartbeats)
+	}
+	if string(f.objects["outputs/model.bin"]) != "result\n" {
+		t.Errorf("stored %v", f.objects)
 	}
 }
 

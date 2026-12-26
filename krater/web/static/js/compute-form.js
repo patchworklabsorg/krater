@@ -89,6 +89,7 @@
           field.disabled = Boolean(field.closest("[data-kind][hidden], [data-needs][hidden]"));
         });
       });
+      form.dispatchEvent(new Event("krater:shown")); // job-steps.js sums up what is sent
     }
 
     form.addEventListener("change", function (event) {

@@ -194,7 +194,7 @@ def test_a_key_that_a_later_layer_deletes_blocks_and_its_value_is_nowhere(
     assert row.state == IMPORT_FAILED and row.attempts == 1 and not row.no_room  # no other try
     assert job.state is ComputeJobState.FAILED and _started(db_session) == 0
     assert "holds a private key: /app/id_key." in job.state_reason
-    assert "Make a new key" in job.state_reason and "krater secrets set" in job.state_reason
+    assert "Make a new key" in job.state_reason and "project secret" in job.state_reason
     assert _scan_row(db_session).secrets == [SECRET_FOUND]
     assert worker.builder.builds == []
     # The script printed the key, as Trivy could.

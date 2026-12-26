@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Output of {{ job.whole.name }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute/{{ job.id }}">&larr; {{ job.whole.name }}</a>
+    <h1>Output of each machine</h1>
+    <p class="page-subtitle">The end of what the command printed on each machine, saved every minute while it runs.</p>
+  </div>
+</div>
+
+<div {% if is_live %}data-live="20"{% else %}data-live-over{% endif %}><div class="stack">
+{% if logs is none %}
+  <p class="notice notice--warn" role="alert">Storage didn't answer; reload in a minute.</p>
+{% else %}
+  {% for row, log in logs %}
+    <section class="card" id="machine-{{ row.cluster_number or 1 }}">
+      <div class="card-head">
+        <h2>Machine {{ row.cluster_number or 1 }}</h2>
+        <a class="muted" href="/projects/{{ project.id }}/compute/{{ row.id }}#output">Its page</a>
+      </div>
+      {% if log %}<pre class="log" data-scroll-end tabindex="0" role="region" aria-label="Output of machine {{ row.cluster_number or 1 }}">{{ log.text }}</pre>
+      {% else %}<p class="muted">No output yet.</p>{% endif %}
+    </section>
+  {% endfor %}
+{% endif %}
+</div></div>
+{% endblock %}
+
+{% block scripts %}{% if is_live %}<script src="/static/js/live.js" defer></script>{% endif %}{% endblock %}

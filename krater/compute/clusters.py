@@ -35,7 +35,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies, interruptions, metrics
+from krater.compute import cluster_copies, interruptions, limits, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -976,16 +976,17 @@ def _finish_member(
 
 
 def machine_exited(
-    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, never_started: str | None = None
+    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, why: str | None = None
 ) -> None:
-    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran."""
+    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran, or that
+    this machine ends the job for another reason: `why`."""
     job = instance.job
     cluster = lock(session, job.cluster_id)
     session.refresh(job)
     if job.state not in ACTIVE_JOB_STATES:
         return
     if not cluster.is_final:
-        why = never_started or f"it ended with code {exit_code} before the others"
+        why = why or f"it ended with code {exit_code} before the others"
         end(session, cluster, ComputeClusterState.FAILED, f"Machine {job.cluster_number}: {why}.", now=now)
     _finish_member(cluster, job, now=now, exit_code=exit_code)
     event(
@@ -1055,6 +1056,9 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
         return
     missing = [job for job in members if job.state is ComputeJobState.QUEUED]
     rows = [row for job in members if (row := current(job)) is not None]
+    if (due := limits.cluster_due(session, rows, now=now)) is not None:
+        end(session, cluster, ComputeClusterState.FAILED, f"Stopped at its {due.what}.", now=now)
+        return
     if len(missing) == len(members):
         if cluster.state is not ComputeClusterState.QUEUED:
             # Compute was stopped, or the machines are needed: all saved and left together.

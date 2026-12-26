@@ -56,6 +56,28 @@ def test_a_save_sees_a_submit_made_since_the_page_was_read(db_session: Session, 
         projects.update_draft(db_session, member, project=project, write_up="Changed under the reviewers")
 
 
+def test_an_amendment_submitted_meanwhile_is_not_submitted_again_or_discarded(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    """Its project stays approved, so only the revision itself says that it was submitted (a double click, or a
+    teammate's submit)."""
+    project = approved_project(db_session, weave, reviewer, member)
+    draft = projects.start_amendment(db_session, member, project=project)
+    db_session.execute(
+        sa.update(ProjectRevision)
+        .where(ProjectRevision.id == draft.id)
+        .values(submitted_at=sa.func.now())
+        .execution_options(synchronize_session=False)
+    )
+    assert draft.submitted_at is None  # still what this session read
+
+    with pytest.raises(InvalidState, match="no draft to submit"):
+        projects.submit(db_session, member, project=project, criteria_read=True)
+    db_session.execute(sa.select(ProjectRevision.id))
+    with pytest.raises(InvalidState, match="no draft to discard"):
+        projects.discard_draft(db_session, member, project=project)
+
+
 @pytest.mark.parametrize("start", [projects.start_amendment, projects.start_completion])
 def test_discarding_a_draft_puts_the_project_back(
     db_session: Session, member: Actor, reviewer: Actor, weave, start

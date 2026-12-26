@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -184,7 +185,9 @@ def test_heartbeat_records_and_says_when_to_stop(http, machine, db_session, memb
     job, row, token = machine
 
     response = http.post("/runner/v1/heartbeat", headers=_auth(token), json={"gpu_util": 97.5, "sessions": 1, "x": 1})
-    assert response.json() == {"stop": False, "sync": False}
+    answer = response.json()
+    assert answer.pop("limit")["why"] == "max runtime of 480 minutes"
+    assert answer == {"stop": False, "sync": False}
     assert row.last_heartbeat == {"gpu_util": 97.5, "sessions": 1}
 
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
@@ -649,6 +652,17 @@ def test_unfinished_uploads_are_aborted_only_once_their_job_has_ended(http, mach
     assert store.multipart_uploads == {}
 
 
+def test_a_members_unfinished_upload_goes_a_day_after_its_newest_part(store, db_session) -> None:  # noqa: F811
+    from krater.compute import storage_cleanup
+
+    key = f"projects/{uuid.uuid4()}/inputs/data/big.bin"
+    going, left, new = (store.create_multipart_upload(key) for _ in range(3))
+    store.last_parts = {going: NOW - timedelta(hours=23), left: NOW - timedelta(hours=25)}
+
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=NOW) == 1
+    assert set(store.multipart_uploads) == {going, new}
+
+
 def test_a_machine_lists_only_the_inputs_its_job_asked_for(http, machine, store, db_session) -> None:
     job, _, token = machine
     job.input_names = ["data/", "vocab.txt"]
@@ -737,20 +751,27 @@ def test_old_code_folders_no_unfinished_job_uses_are_deleted(machine, store, db_
     from krater.compute import storage_cleanup
 
     job, _, _ = machine
-    job.input_names = ["code/aaaa/"]
+    job.input_names = ["code/aaaaaaaaaaaaaaaa/"]
     db_session.flush()
     base = f"projects/{job.project_id}/inputs/"
     old, recent = NOW - timedelta(days=10), NOW - timedelta(days=1)
     for name, when in (
-        ("code/aaaa/train.py", old),  # the running job's
-        ("code/bbbb/train.py", old),  # unused and old: goes
-        ("code/bbbb/lib/util.py", old),
-        ("code/cccc/train.py", recent),  # unused, but recent
-        ("code/dddd/train.py", None),  # no time: kept
+        ("code/aaaaaaaaaaaaaaaa/train.py", old),  # the running job's
+        ("code/bbbbbbbbbbbbbbbb/train.py", old),  # unused and old: goes
+        ("code/bbbbbbbbbbbbbbbb/lib/util.py", old),
+        ("code/cccccccccccccccc/train.py", recent),  # unused, but recent
+        ("code/dddddddddddddddd/train.py", None),  # no time: kept
         ("data/old.csv", old),  # not code
+        ("code/mine/notes.py", old),  # the team's own folder, which happens to be called code
     ):
         store.put(base + name, content_type="", size_bytes=1, modified=when)
 
     assert storage_cleanup.prune_code_inputs(db_session, store, now=NOW) == 1
     left = sorted(item.key[len(base) :] for item in store.list_prefix(base))
-    assert left == ["code/aaaa/train.py", "code/cccc/train.py", "code/dddd/train.py", "data/old.csv"]
+    assert left == [
+        "code/aaaaaaaaaaaaaaaa/train.py",
+        "code/cccccccccccccccc/train.py",
+        "code/dddddddddddddddd/train.py",
+        "code/mine/notes.py",
+        "data/old.csv",
+    ]

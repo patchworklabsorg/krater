@@ -3,10 +3,14 @@ forms."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.models import ProjectStatus
-from krater.services import budget
+from krater.models import AuditEvent, ProjectStatus
+from krater.services import budget, projects
+from krater.services.actor import GROUP_MEMBER, Actor
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 
 
@@ -126,6 +130,57 @@ def test_admin_reject_ignores_the_amount(client: TestClient, login_as, submitted
     assert response.status_code == 303
     db_session.refresh(project)
     assert project.status is ProjectStatus.CHANGES_REQUESTED
+
+
+def test_the_team_reads_first_why_its_application_came_back(
+    client: TestClient, login_as, submitted_project, db_session
+):
+    member = login_as(MEMBER_SUB)
+    project = submitted_project(member, budget_requested_cents=18_000)
+    assert "Changes requested." not in client.get(f"/projects/{project.id}").text
+    login_as(ADMIN_SUB)
+    page = f"/projects/{project.id}"
+    _post(client, f"{page}/admin-decide", page, decision="reject", reason="Say <b>which</b> dataset.", budget="180.00")
+
+    seen = client.get(page).text
+    assert "Changes requested." not in seen  # the notice is the team's
+    assert seen.count("Say &lt;b&gt;which&lt;/b&gt; dataset.") == 1
+    assert seen.count("No reviews yet") == 1  # the new draft, not the one that was decided
+    login_as(MEMBER_SUB)
+    seen = client.get(page).text
+    assert "Changes requested." in seen and seen.count("Say &lt;b&gt;which&lt;/b&gt; dataset.") == 2
+    assert "Who you are and your experience" in seen
+    assert "Say &lt;b&gt;which&lt;/b&gt; dataset." in client.get(f"{page}/edit").text
+
+    projects.submit(db_session, Actor(member, frozenset({GROUP_MEMBER})), project=project, criteria_read=True)
+    db_session.commit()
+    assert "Changes requested." not in client.get(page).text
+
+
+def test_a_rejected_amendments_notice_ends_by_itself(client: TestClient, login_as, submitted_project, db_session):
+    """The project goes on as it was, so nothing the team does would end it."""
+    member = Actor(login_as(MEMBER_SUB), frozenset({GROUP_MEMBER}))
+    project = submitted_project(member.user, budget_requested_cents=18_000)
+    login_as(ADMIN_SUB)
+    page = f"/projects/{project.id}"
+    _post(client, f"{page}/admin-decide", page, decision="approve", reason="Go.", budget="180.00")
+    db_session.refresh(project)
+    projects.start_amendment(db_session, member, project=project)
+    projects.submit(db_session, member, project=project, criteria_read=True)
+    db_session.commit()
+    _post(client, f"{page}/admin-decide", page, decision="reject", reason="Not this round.", budget="180.00")
+
+    login_as(MEMBER_SUB)
+    assert "Your amendment wasn't approved." in client.get(page).text
+    db_session.execute(
+        sa.update(AuditEvent)
+        .where(AuditEvent.action == "admin_reject")
+        .values(created_at=datetime.now(UTC) - timedelta(days=15))
+    )
+    db_session.commit()
+    db_session.expire_all()
+    seen = client.get(page).text
+    assert "Your amendment wasn't approved." not in seen and "Not this round." in seen  # still in the history
 
 
 def test_a_reviewer_grants_more_on_the_web(client: TestClient, login_as, submitted_project, db_session):

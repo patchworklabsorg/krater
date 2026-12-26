@@ -6,7 +6,8 @@ image. With a `requirements.txt` the command installs it first. `krater run --co
 place in its container, so the local rehearsal runs the same command.
 
 What it leaves out: version control, caches, virtual environments and what Krater's own folders hold (a local
-`krater run` writes `checkpoints/` and `outputs/` under `krater-local/`). Data belongs in `krater inputs upload`, so a
+`krater run` writes `checkpoints/` and `outputs/` under `krater-local/`). It leaves out `.env` and `.envrc` files too, and says
+so: they hold passwords and API keys, and the whole team can download a project's inputs. Data belongs in `krater inputs upload`, so a
 folder over `MAX_BYTES` is refused with that advice.
 """
 
@@ -44,6 +45,8 @@ SKIP_DIRS = frozenset(
     }
 )
 SKIP_SUFFIXES = (".pyc", ".pyo")
+#: `.env`, `.env.local`, `prod.env`, direnv's `.envrc` and the like, but not a template such as `.env.example`.
+_ENV_FILE = re.compile(r"(?:\.env(?:rc)?(?:\.(?!(?:example|sample|template|dist)$)[^/]+)?|[^/]+\.env)", re.IGNORECASE)
 #: Code, not data: a folder bigger than this is almost always a dataset or weights that belong in inputs.
 MAX_BYTES = 100 * 1024 * 1024
 MAX_FILES = 5000
@@ -59,6 +62,18 @@ class Code:
     files: list[tuple[str, str]]  # (local path, path inside the folder, with /)
     digest: str
     size: int
+    env_files: tuple[str, ...] = ()  # left out, as names inside the folder
+
+    def left_out(self) -> str | None:
+        """What to tell the member about the `.env` files that stay here, if there are any."""
+        if not self.env_files:
+            return None
+        names = ", ".join(self.env_files[:3]) + (f" and {len(self.env_files) - 3} more" if self.env_files[3:] else "")
+        return (
+            f"Not sent: {names}. Everyone on the project's team could read it on Krater, so a job there runs without it. "
+            "Set each value that the job needs with `krater secrets set <project> NAME`: it gets them as environment "
+            "variables."
+        )
 
     @property
     def input_name(self) -> str:
@@ -73,13 +88,14 @@ class Code:
         """The job's command: into the folder, a plain error when the image has no Python, the requirements if there
         are any, then the member's own. PIP_BREAK_SYSTEM_PACKAGES lets pip install into an image whose Python is the
         system's own (Ubuntu's, in the newer pytorch/pytorch images), which it otherwise refuses; elsewhere it does
-        nothing."""
+        nothing. `|| exit` and not `&&`: of a command with several lines, that would skip only the first when something
+        before it fails, and the job could end as a success."""
         parts = [f'cd "$KRATER_INPUT_DIR/{INPUTS_PREFIX}/{self.digest}"']
         if self.has_requirements or re.search(r"\bpython3?\b|\bpip3?\b", command):
             parts.append(NEEDS_PYTHON)
         if self.has_requirements:
             parts.append("PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt")
-        return " && ".join(parts) + " && " + command
+        return " && ".join(parts) + " || exit; " + command
 
     def builds_cuda(self) -> list[str]:
         """What in the folder compiles CUDA code on the machine, which needs an image with the CUDA toolkit (a
@@ -125,6 +141,7 @@ def collect(folder: str) -> Code:
     if not os.path.isdir(folder):
         raise CodeError(f"--code {folder}: no such folder.")
     files: list[tuple[str, str]] = []
+    env_files: list[str] = []
     size = 0
     for root, dirs, names in os.walk(folder):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
@@ -134,7 +151,11 @@ def collect(folder: str) -> Code:
             path = os.path.join(root, name)
             if not os.path.isfile(path):
                 continue  # a broken link, a socket
-            files.append((path, os.path.relpath(path, folder).replace(os.sep, "/")))
+            inside = os.path.relpath(path, folder).replace(os.sep, "/")
+            if _ENV_FILE.fullmatch(name):
+                env_files.append(inside)
+                continue
+            files.append((path, inside))
             size += os.path.getsize(path)
             if len(files) > MAX_FILES or size > MAX_BYTES:
                 raise CodeError(
@@ -151,7 +172,7 @@ def collect(folder: str) -> Code:
             for block in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(block)
         digest.update(b"\0")
-    return Code(folder=folder, files=files, digest=digest.hexdigest()[:16], size=size)
+    return Code(folder=folder, files=files, digest=digest.hexdigest()[:16], size=size, env_files=tuple(env_files))
 
 
 def describe(code: Code) -> str:

@@ -426,7 +426,7 @@ def compute_overview_page(
             sa.select(ComputeJob.project_id, sa.func.count())
             .select_from(ComputeInstance)
             .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-            .where(ComputeInstance.state.in_(compute_jobs.LIMITED_STATES))
+            .where(compute_jobs.IN_USE)
             .group_by(ComputeJob.project_id)
         ).all()
     )
@@ -754,7 +754,8 @@ def _project_page(
             "allowed_providers": provider_settings.allowed_for(db_session, project),
             "provider_errors": provider_errors or {},
             "sifs_allowed": sif_upload.allowed(db_session, project.id),
-            "sifs_possible": sif_upload.scans_on(get_settings()),
+            "sifs_possible": sif_upload.possible(get_settings()),
+            "sifs_scanned": get_settings().compute_image_scans,
             "sif_errors": sif_errors or {},
             "priority": queue_priority.of_project(db_session, project),
             "priorities": queue_priority.LEVELS,

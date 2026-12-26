@@ -21,6 +21,7 @@ import math
 import re
 import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -29,7 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, sif
+from krater.compute import clusters, job_refs, limits, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -72,7 +73,7 @@ STEP_FILE = re.compile(r"step-[0-9]+/.")
 MAX_BATCH_UPLOADS = 500
 # Wide enough for the names ML tools write (Lightning's `epoch=3-step=100.ckpt`), with no control characters or
 # backslashes, which would trip the CLI writing them to a member's disk.
-_NAME_RE = re.compile(r"^[A-Za-z0-9._\-=+,@~][A-Za-z0-9._\-=+,@~ /]{0,511}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9._\-=+,@~][A-Za-z0-9._\-=+,@~ /]{0,511}$")
 
 
 def new_token() -> tuple[str, str]:
@@ -236,7 +237,9 @@ def start(
     ran_before = instance.runner_starts > 1 or any(
         other.runner_starts > 0 for other in job.instances if other.attempt < instance.attempt
     )
-    if not resumed:
+    if job.checkpoint_sources and not ran_before:
+        words = "The runner started, from the checkpoints of another job."
+    elif not resumed:
         words = "The runner started."
     elif ran_before:
         words = "The runner started. Resuming."
@@ -252,6 +255,9 @@ def start(
         **before,
     )
     session.flush()
+    # Another job's checkpoints are there to go on from, so the first attempt is a resume too. The runner then also
+    # fails the job when it can't restore them, rather than start it from nothing.
+    resumed = resumed or bool(job.checkpoint_sources)
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else ()
     secrets_env = project_secrets.environment(session, job.project_id, settings)
     # The provider this machine was rented from, whichever providers are enabled now.
@@ -306,6 +312,9 @@ _HEARTBEAT_FIELDS = {
     # How far the job's model and large inputs are, while they come (runner/weights.go).
     "files_bytes": int,
     "files_total": int,
+    # How long the machine needs to save the job's files once its command is stopped (`krater.compute.limits`). A runner
+    # that sends it stops the command by itself in time for the job's limits.
+    "save_seconds": int,
 }
 
 #: The link speed assumed when the host's offer gave none, Mbps.
@@ -346,6 +355,8 @@ class HeartbeatReply:
     ssh_keys: tuple[str, ...] | None = None
     # A cluster's machine: which round it should be in, and whether the cluster is over (`clusters.beat`).
     cluster: dict[str, Any] | None = None
+    # How long the job has until its max runtime or spend cap (`limits.wire`). None: the runner has nothing to stop.
+    limit: dict[str, Any] | None = None
 
 
 def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> HeartbeatReply:
@@ -365,7 +376,9 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     job = instance.job
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else None
     together = clusters.beat(session, instance, payload.get("cluster"), now=now) if job.cluster_id else None
-    return HeartbeatReply(stop=job.state not in ACTIVE_JOB_STATES, sync=wants_sync, ssh_keys=keys, cluster=together)
+    ended = job.state not in ACTIVE_JOB_STATES
+    limit = None if ended else limits.wire(session, instance, now=now)
+    return HeartbeatReply(stop=ended, sync=wants_sync, ssh_keys=keys, cluster=together, limit=limit)
 
 
 def synced(session: Session, instance: ComputeInstance, *, now: datetime) -> None:
@@ -468,6 +481,69 @@ def _never_started(setup_error: str | None) -> str | None:
     return f"it never started: {why}"
 
 
+#: So many attempts in a row that end because the project's shared folder is over its limit end the job. A job that
+#: fills the folder by itself does so on every machine, and would otherwise be started again without an end.
+SHARED_FULL_MOST = 3
+SHARED_FULL = "shared_full"
+
+
+def _shared_full_reason(times: int) -> str:
+    # Not "the job filled it": another job of the project on the same machine may have.
+    return (
+        f"The project's shared folder was over its limit {times} times in a row while this job ran, so Krater doesn't "
+        "start it again. All jobs of the project on a machine share that folder. $KRATER_SHARED_GB says how much fits. "
+        "The job's checkpoints are kept: see its files."
+    )
+
+
+def shared_full(session: Session, instance: ComputeInstance, *, now: datetime) -> str | None:
+    """This attempt was stopped because the project's shared folder on the machine was over its limit, or its files
+    couldn't be counted. Returns why the job ends for that, or None: Krater then starts it on another machine. Asked
+    again (its answer got lost), it says the same."""
+    job = instance.job
+    if job.state not in ACTIVE_JOB_STATES:
+        return None
+    times = 1 + _shared_full_before(session, instance)
+    ends = times >= SHARED_FULL_MOST
+    if _shared_full_event(session, instance) is None:
+        _event(
+            session,
+            instance,
+            SHARED_FULL,
+            "The project's shared folder on the machine was over its limit, or its files couldn't be counted "
+            f"({times} of {SHARED_FULL_MOST} in a row).",
+            now=now,
+            times=times,
+            ends=ends,
+        )
+        session.flush()
+    return _shared_full_reason(times) if ends else None
+
+
+def _shared_full_event(session: Session, instance: ComputeInstance) -> ComputeEvent | None:
+    return session.scalars(
+        sa.select(ComputeEvent)
+        .where(ComputeEvent.instance_id == instance.id, ComputeEvent.kind == SHARED_FULL)
+        .limit(1)
+    ).first()
+
+
+def _shared_full_before(session: Session, instance: ComputeInstance) -> int:
+    """How many attempts just before this one ended that way. One that never started says nothing either way."""
+    earlier = [row for row in instance.job.instances if row.attempt < instance.attempt and row.runner_starts > 0]
+    times = 0
+    for row in sorted(earlier, key=lambda row: row.attempt, reverse=True):
+        if _shared_full_event(session, row) is None:
+            break
+        times += 1
+    return times
+
+
+def _ended_for_shared(session: Session, instance: ComputeInstance) -> str | None:
+    event = _shared_full_event(session, instance)
+    return _shared_full_reason(event.payload["times"]) if event is not None and event.payload.get("ends") else None
+
+
 def report_exit(
     session: Session,
     instance: ComputeInstance,
@@ -476,21 +552,35 @@ def report_exit(
     now: datetime,
     smoke_stopped: bool = False,
     setup_error: str | None = None,
+    limit_stopped: bool = False,
+    saved: bool = True,
 ) -> ComputeJob:
     """The member's command exited. Idempotent: only the first report counts. The scheduler destroys the machine.
     `smoke_stopped`: the runner stopped a smoke test's command at the test's end, so `exit_code` is its answer to
     being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
-    `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine."""
+    `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine.
+    `limit_stopped`: the runner stopped the command for the job's max runtime or spend cap, and `saved` says whether all
+    of its files are stored (`krater.compute.limits`)."""
     job = instance.job
+    full = _ended_for_shared(session, instance)
     if job.cluster_id is not None:
-        clusters.machine_exited(session, instance, exit_code, now=now, never_started=_never_started(setup_error))
+        why = full[0].lower() + full[1:].rstrip(".") if full else _never_started(setup_error)
+        clusters.machine_exited(session, instance, exit_code, now=now, why=why)
         return job
     if job.state in ACTIVE_JOB_STATES:
-        stopped = smoke_stopped and bool(job.smoke_minutes)
-        if stopped:
+        stopped = smoke_stopped and bool(job.smoke_minutes) and not full
+        limit = limits.left(session, [instance], now=now) if limit_stopped else None
+        if full:
+            # Whatever the command answered to being stopped: also a 0 is not its own end.
+            job.exit_code = exit_code
+            job.state, job.state_reason = ComputeJobState.FAILED, full
+        elif stopped:
             job.exit_code = None  # the stop's signal, not the command's own answer: kept in the event
             job.state = ComputeJobState.SUCCEEDED
             job.state_reason = smoke.passed_reason(job.smoke_minutes, stopped=True)
+        elif limit is not None:
+            job.exit_code = None  # as for the smoke test
+            job.state, job.state_reason = ComputeJobState.FAILED, limits.stopped_reason(limit.what, saved=saved)
         else:
             job.exit_code = exit_code
             job.state = ComputeJobState.SUCCEEDED if exit_code == 0 else ComputeJobState.FAILED
@@ -507,7 +597,16 @@ def report_exit(
                 job.state_reason = "Finished."
         job.ended_at = now
         job.hold_cents = 0
-        _event(session, instance, "exited", job.state_reason, now=now, exit_code=exit_code, smoke_stopped=stopped)
+        _event(
+            session,
+            instance,
+            "exited",
+            job.state_reason,
+            now=now,
+            exit_code=exit_code,
+            smoke_stopped=stopped,
+            limit_stopped=limit is not None,
+        )
         session.flush()
     return job
 
@@ -534,7 +633,7 @@ def _prefix(instance: ComputeInstance, area: str) -> str:
 def check_name(name: str) -> str:
     """`name` if it's a usable relative path for a stored file; raises `ValidationFailed` otherwise."""
     segments = name.split("/")
-    if not _NAME_RE.match(name) or any(s in ("", ".", "..") for s in segments) or name != name.strip():
+    if not NAME_RE.match(name) or any(s in ("", ".", "..") for s in segments) or name != name.strip():
         raise ValidationFailed(
             {"name": "Use a relative path of letters, digits, spaces and . _ - = + , @ ~, with '/' between folders."}
         )
@@ -553,27 +652,66 @@ def selected(names: list[str], wanted: list[str]) -> list[str]:
 
 
 def list_files(store: ObjectStore, instance: ComputeInstance, area: str) -> list[dict[str, Any]]:
-    prefix = _prefix(instance, area)
-    items = store.list_prefix(prefix)
+    job = instance.job
     if area == INPUTS:
         # Only what the job asked for; a job that asked for none gets none.
-        stored = [item.key[len(prefix) :] for item in items]
-        wanted = list(instance.job.input_names or [])
-        missing = [w for w in wanted if not selected(stored, [w])]
+        files, missing = asked_for(store, job.project_id, list(job.input_names or []))
         if missing:
             # Deleted since the job was queued: the runner fails the job rather than run it without them.
             raise ValidationFailed({"inputs": f"The job's inputs {', '.join(missing)} are no longer stored."})
-        chosen = set(selected(stored, wanted))
-        items = [item for item in items if item.key[len(prefix) :] in chosen]
+    else:
+        prefix = _prefix(instance, area)
+        files = {item.key[len(prefix) :]: item for item in store.list_prefix(prefix)}
+        if area == "checkpoints" and job.checkpoint_sources:
+            # Always with the other jobs' files, not only while this one has none: the runner uploads only what
+            # changed since it restored them, so an attempt on another machine needs both. Its own go first.
+            files = {**source_checkpoints(store, job.project_id, job.checkpoint_sources), **files}
     return [
         {
-            "name": item.key[len(prefix) :],
+            "name": name,
             "size": item.size_bytes,
             "url": store.presign_download(item.key, expires=URL_EXPIRES_SECONDS),
             **({"version": _version(item)} if area == INPUTS else {}),
         }
-        for item in items
+        for name, item in files.items()
     ]
+
+
+def asked_for(
+    store: ObjectStore, project_id: uuid.UUID, wanted: list[str]
+) -> tuple[dict[str, ListedObject], list[str]]:
+    """The stored files that a job's `wanted` inputs pick, by their name in `$KRATER_INPUT_DIR`, and which of `wanted`
+    pick none: the project's own inputs, and other jobs' files (`job_refs`)."""
+    found: dict[str, ListedObject] = {}
+    missing: list[str] = []
+    listed: dict[str, dict[str, ListedObject]] = {}
+
+    def under(prefix: str) -> dict[str, ListedObject]:
+        if prefix not in listed:
+            listed[prefix] = {item.key[len(prefix) :]: item for item in store.list_prefix(prefix)}
+        return listed[prefix]
+
+    for name in wanted:
+        ref = job_refs.parse(name)
+        if ref is None:
+            stored = under(inputs_prefix(project_id))
+            picked = {each: stored[each] for each in selected(list(stored), [name])}
+        else:
+            stored = under(job_refs.area_prefix(project_id, ref.job, ref.area))
+            picked = {ref.folder + each: item for each, item in stored.items() if ref.picks(each)}
+        found.update(picked)
+        if not picked:
+            missing.append(name)
+    return found, missing
+
+
+def source_checkpoints(store: ObjectStore, project_id: uuid.UUID, sources: list[str]) -> dict[str, ListedObject]:
+    """The checkpoints that a job starts from, by name: of `sources`, nearest first, the first that has a file."""
+    found: dict[str, ListedObject] = {}
+    for source in reversed(sources):
+        prefix = job_refs.area_prefix(project_id, source, "checkpoints")
+        found.update({item.key[len(prefix) :]: item for item in store.list_prefix(prefix)})
+    return found
 
 
 def _version(item: ListedObject) -> str:
@@ -796,6 +934,30 @@ def begin_uploads(
     (docs/compute/clusters.md "Checkpoints"). Commits before it asks storage for anything, as `reserve_upload` does."""
     _writable(instance, area)
     _prefix(instance, area)
+    return reserve_uploads(
+        session,
+        store,
+        instance.job.project_id,
+        files,
+        key=lambda name: _key(instance, area, name),
+        quota_bytes=quota_bytes,
+        now=now,
+    )
+
+
+def reserve_uploads(
+    session: Session,
+    store: ObjectStore,
+    project_id: uuid.UUID,
+    files: Any,
+    *,
+    key: Callable[[str], str],
+    quota_bytes: int,
+    now: datetime,
+    with_built: bool = False,
+) -> list[dict[str, Any]]:
+    """`begin_uploads` for any files of the project: a machine's, or, `with_built`, a member's inputs. `key` gives the
+    place of a name, or raises `ValidationFailed`."""
     if not isinstance(files, list) or not 0 < len(files) <= MAX_BATCH_UPLOADS:
         raise ValidationFailed({"files": f"Send a list of 1 to {MAX_BATCH_UPLOADS} files."})
     wanted: list[tuple[str, int]] = []
@@ -805,10 +967,9 @@ def begin_uploads(
         if not isinstance(name, str) or not isinstance(size, int) or isinstance(size, bool):
             raise ValidationFailed({"files": "Each file needs a name (a string) and a size (an integer)."})
         wanted.append((name, size))
-    project_id = instance.job.project_id
     session.commit()
     keep_listed(store, project_id, now=now)
-    usage = _QuotaUsage.take(session, store, project_id, now=now)
+    usage = _QuotaUsage.take(session, store, project_id, now=now, with_built=with_built)
     uploads: list[dict[str, Any]] = []
     seen: set[str] = set()
     for name, size in wanted:
@@ -816,9 +977,9 @@ def begin_uploads(
             if name in seen:
                 raise ValidationFailed({"name": "The same name is twice in this batch."})
             seen.add(name)
-            key = _key(instance, area, name)
-            usage.reserve(key, size, quota_bytes=quota_bytes)
-            uploads.append({"name": name, "key": key, "size": size})
+            place = key(name)
+            usage.reserve(place, size, quota_bytes=quota_bytes)
+            uploads.append({"name": name, "key": place, "size": size})
         except ValidationFailed as exc:
             full = {"full": True} if isinstance(exc, StorageFull) else {}
             uploads.append({"name": name, "error": "; ".join(exc.errors.values()), **full})

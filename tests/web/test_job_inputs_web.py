@@ -130,3 +130,25 @@ def test_the_form_takes_inputs_and_the_pages_show_them(
     assert "$KRATER_INPUT_DIR" in client.get(response.headers["location"]).text
     again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
     assert ">vocab.txt</textarea>" in again
+
+
+def test_a_job_runs_in_an_uploaded_folder_of_code(client: TestClient, login_as, project, store, db_session) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    assert "data-code-folder" in page
+    fields = {**FORM, "code": "ab" * 8, "copies": "2", "csrf_token": get_csrf_token(page)}
+
+    missing = client.post(f"/projects/{project.id}/compute", data=fields)
+    assert missing.status_code == 422 and "have this folder any more" in missing.text
+
+    _stored(store, project, f"code/{'ab' * 8}/train.py", 5)
+    client.post(f"/projects/{project.id}/compute", data=fields, follow_redirects=False)
+    first, second = db_session.scalars(sa.select(ComputeJob).order_by(ComputeJob.queued_at))
+    start = f'export KRATER_SWEEP_INDEX=1; cd "$KRATER_INPUT_DIR/code/{"ab" * 8}" && '
+    assert second.command.startswith(start) and second.command.endswith(" || exit; python train.py")
+    assert first.input_names == [f"code/{'ab' * 8}/"] and first.inputs_bytes == 5
+
+    client.post(f"/projects/{project.id}/compute", data={**fields, "copies": "1"}, follow_redirects=False)
+    job = db_session.scalars(sa.select(ComputeJob).where(ComputeJob.name == "train")).one()
+    again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
+    assert f'name="code" value="{"ab" * 8}"' in again and ">python train.py</textarea>" in again

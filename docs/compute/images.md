@@ -421,7 +421,8 @@ findings each time (`image_scan.why_blocked`), and not from `ImageScan.blocked`,
   that loses its machine, fails. A new vulnerability that only warns opens no
   alert. So 168 images are the most that get a scan every week.
 - **Turned off again**, Krater looks at no result, so jobs run on blocked images again. The results stay. Uploaded SIFs
-  then don't run at all.
+  then don't run at all, unless `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED` is on
+  ([sif-uploads.md](sif-uploads.md#without-scans)).
 
 **How it runs.** Trivy 0.77.0 (Apache-2.0), at a checksum in the `Dockerfile`. Trivy's releases were compromised in March
 2026. So take a new version only after a few weeks, as a file, never its action, image or install script. Check it first:

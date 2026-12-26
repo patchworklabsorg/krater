@@ -38,7 +38,11 @@ The runner then:
    job's checkpoints can't, it reports exit code 125 with the reason (`setup_error`) and runs nothing: a job without its
    data would bill for nothing, and one that started from zero would write over its good checkpoints. A first run has no
    checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when
-   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403);
+   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403). Files of another job
+   (`job:<id>/outputs/`, `krater.compute.job_refs`) are in that list too, as `jobs/<id>/outputs/...`. A job that starts
+   from another one's checkpoints (`checkpoint_sources`) is told `resumed` on its first attempt, and its checkpoints'
+   list always has the other jobs' files under its own: the runner uploads only what changed since the restore, so
+   the job's own files alone are not a whole checkpoint;
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
@@ -47,11 +51,19 @@ The runner then:
    command (SIGTERM, then SIGKILL after 30 s) when Krater answers `stop`. For a smoke test `start` says
    `smoke_seconds` (`krater/services/smoke.py`): the command gets `KRATER_SMOKE=1` and is stopped the same way once it
    has run that long, and step 7 reports the exit with `"smoke_stopped": true`, which Krater counts as a pass (only for
-   a smoke job: an ordinary job's runner saying so changes nothing);
+   a smoke job: an ordinary job's runner saying so changes nothing). For any other batch job each answer says how long
+   it has until its max runtime or spend cap (`limit`: `in` seconds, `why`, and `most`, the most that it may be stopped
+   ahead; `krater/compute/limits.py`). The runner estimates how long its files need, from what isn't uploaded yet and how
+   fast this machine uploaded so far, asks Krater once more, and stops the command that much sooner
+   (`runner/limit.go`). Step 7 then says `"limit_stopped": true`, and `saved`: whether everything is stored. Each
+   heartbeat of such a runner carries `save_seconds`, its estimate (0 while the limit is far away). Without it the
+   scheduler destroys the machine at the limit, as before; with it the job may go on saving for 10 minutes past it;
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once);
+   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
+   for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
    16 MB; the rest still reaches Vast's container log) and uploads it every minute and at exit. After a restart on
    the same machine (same attempt) it appends to the log already on disk, after a line marking the restart, and what
@@ -59,7 +71,7 @@ The runner then:
 7. reports the exit code. The scheduler destroys the machine on its next pass. If the final upload still failed
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
-   carries only the code (with `smoke_stopped`, or `setup_error` when the command never ran, which the job's page then
+   carries only the code (with `smoke_stopped`, `limit_stopped`, or `setup_error` when the command never ran, which the job's page then
    shows), so the job still shows as finished.
 
 ## Files a job can tamper with
@@ -231,9 +243,16 @@ therefore sets `NCCL_CUMEM_HOST_ENABLE=0`, unless the image or the job sets it: 
 ### Shared files
 
 Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and
-`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. Otherwise neither variable is set.
+`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. `$KRATER_SHARED_GB` is how much fits
+in it, for all jobs of the project there together. Otherwise none of the three is set.
 **It is a cache**: Krater may empty it at any time when no job of the project uses it. Results belong in
 `$KRATER_OUTPUT_DIR` and checkpoints in `$KRATER_CHECKPOINT_DIR`.
+
+While a job runs, the runner counts the folder about every 20 seconds. Over the limit, or when it can't be counted, the
+runner stops the job, saves its checkpoints, and asks Krater (`POST /runner/v1/shared-full`). The job goes on elsewhere,
+because another job may have filled the folder. When that ended three attempts of the job in a row, Krater answers why
+the job ends, and it fails with that reason. An attempt that ended in another way starts the count again. Without an
+answer the job goes on elsewhere.
 
 The folder is on a disk of the machine's own. A folder on a network (a scope `site`) isn't supported: the kernel shows
 every program the server's name, and nothing would count or limit what jobs write there.
@@ -326,7 +345,8 @@ if something of the job is left, or came to the host.
 - **Fast writes.** A job can pass its disk limit before the next count, down to the free space that is kept.
 - **A file in a message.** A deleted file can be on its way between two programs, in a message of a Unix socket. It takes
   space, and no list of the kernel's shows it to a normal user. The free space still ends the job in time.
-- **The shared folder.** A job that fills it is given back, and can do so again. No other project loses anything.
+- **The shared folder.** A job that fills it is given back, and can do so on two more machines. No other project loses
+  anything.
 
 A project quota for each folder would close the second and the third. It needs root on the machine, and a file system
 with quotas.

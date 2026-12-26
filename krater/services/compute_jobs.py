@@ -16,7 +16,7 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -41,7 +41,7 @@ from krater.models import (
     Project,
     SifUpload,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, one_row_each
 from krater.providers import gpus
 from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
@@ -58,6 +58,7 @@ from krater.services import (
     private_keys,
     provider_settings,
     smoke,
+    sweeps,
     teams,
     workspaces,
 )
@@ -87,12 +88,17 @@ AUDIT_JOB_IDLE = "compute_job_idle"
 AUDIT_CHECKPOINT_OVERDUE = "compute_checkpoint_overdue"
 #: How a member's own cancel reads (`cancel_job`): no channel notice for it, they know.
 MEMBER_CANCEL_REASON = "Cancelled by a team member."
-#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box.
+#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box
+#: that nobody asked to resume (`machines_in_use`).
 LIMITED_STATES = (
     ComputeInstanceState.CREATING,
     ComputeInstanceState.PROVISIONING,
     ComputeInstanceState.RUNNING,
     ComputeInstanceState.PAUSED,
+)
+IN_USE = sa.or_(
+    ComputeInstance.state.in_(LIMITED_STATES),
+    sa.and_(ComputeInstance.state == ComputeInstanceState.STOPPED, ComputeInstance.start_requested_at.is_not(None)),
 )
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: What the job form starts with: public, with a shell and Python, and PyTorch with CUDA for a GPU. A box that needs
@@ -239,6 +245,11 @@ class JobSpec:
     data_out_gb: int | None = None
     # Names (or folders ending in /) from the project's inputs to copy onto the machine (`compute_inputs`).
     inputs: tuple[str, ...] = ()
+    # Start from the stored checkpoints of this finished job of the project: its id, or the first characters of it.
+    checkpoints_from: str | None = None
+    # Set by `prepare`, not by the member (`compute_inputs.start_from`).
+    checkpoint_sources: tuple[str, ...] = ()
+    checkpoint_bytes: int = 0
     # The model whose weights the machines get before the command (`krater.services.job_models`): `owner/name` on
     # Hugging Face, or a folder of the inputs. `split_model`: each machine of a cluster gets only its own layers.
     model: str | None = None
@@ -274,10 +285,16 @@ class JobSpec:
     # The commands of the machines, by number from 1, that run another one than `command`.
     machine_commands: Mapping[int, str] = field(default_factory=dict)
 
+    @property
+    def needs_store(self) -> bool:
+        """Whether checking it takes a look at the project's stored files."""
+        return bool(self.inputs or self.model or self.checkpoints_from)
+
 
 @dataclass(frozen=True)
 class TransferEstimate:
-    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap."""
+    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap. For several
+    `jobs` queued together, all of theirs."""
 
     in_gb: int
     out_gb: int
@@ -286,6 +303,7 @@ class TransferEstimate:
     budget_cents: int
     remaining_cents: int
     warn_percent: int
+    jobs: int = 1
 
     @property
     def percent_of_budget(self) -> int:
@@ -303,6 +321,12 @@ class TransferEstimate:
             f"This job's data transfer could cost up to ${self.cost_cents / 100:,.2f}: {self.in_gb:,} GB into the "
             f"machine and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each way (the most Krater pays). "
         )
+        if self.jobs > 1:
+            text = (
+                f"The data transfer of these {self.jobs} jobs could cost up to ${self.cost_cents / 100:,.2f} in all: "
+                f"{self.in_gb:,} GB into the machines and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each "
+                "way (the most Krater pays). "
+            )
         if self.cost_cents > max(self.remaining_cents, 0):
             text += f"That's more than the ${max(self.remaining_cents, 0) / 100:,.2f} left in the project's budget. "
         else:
@@ -314,15 +338,15 @@ class TransferEstimate:
 
 
 def transfer_estimate(
-    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0
+    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0, jobs: int = 1
 ) -> TransferEstimate | None:
-    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, or `None` without
-    an estimate."""
+    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, for `jobs` like it,
+    or `None` without an estimate."""
     if spec.data_in_gb is None and spec.data_out_gb is None and not inputs_bytes:
         return None
     policy = compute_settings.effective_policy(session, project)
-    in_gb = (spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB)
-    out_gb = spec.data_out_gb or 0
+    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB))
+    out_gb = jobs * (spec.data_out_gb or 0)
     cost_microusd = (in_gb + out_gb) * policy.transfer_cap_microusd_per_gb
     return TransferEstimate(
         in_gb=in_gb,
@@ -332,17 +356,19 @@ def transfer_estimate(
         budget_cents=budget.ceiling_cents(session, project),
         remaining_cents=budget.remaining_cents(session, project),
         warn_percent=policy.transfer_warn_percent,
+        jobs=jobs,
     )
 
 
 def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> int:
-    """The total size of the inputs and the model that a machine gets for `spec`; raises `ValidationFailed` for an input
-    that isn't stored."""
+    """The total size of the inputs, the model and another job's checkpoints that a machine gets for `spec`; raises
+    `ValidationFailed` for an input that isn't stored."""
+    given = spec.model_bytes + spec.checkpoint_bytes
     if not spec.inputs:
-        return spec.model_bytes
+        return given
     if store is None:
         raise ValidationFailed({"inputs": "Krater's storage isn't set up, so a job can't take inputs."})
-    return spec.model_bytes + compute_inputs.resolve(store, project.id, spec.inputs)
+    return given + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
 def _can_launch_for(actor: Actor, project: Project) -> bool:
@@ -351,12 +377,31 @@ def _can_launch_for(actor: Actor, project: Project) -> bool:
     return teams.on_team(project, actor.user.id)
 
 
+def _start_from(session: Session, project: Project, spec: JobSpec, store: ObjectStore | None) -> JobSpec:
+    if not (spec.checkpoints_from or "").strip():
+        return replace(spec, checkpoints_from=None, checkpoint_sources=(), checkpoint_bytes=0)
+    why = None
+    if spec.kind is ComputeJobKind.BOX:
+        why = "A box continues a workspace, not a job's checkpoints. Name them as an input instead."
+    elif spec.machines != 1:
+        why = "A job on several machines can't start from another job's checkpoints. Name them as an input instead."
+    elif store is None:
+        why = "Krater's storage isn't set up, so a job can't take another one's checkpoints."
+    if why is not None:
+        raise ValidationFailed({"checkpoints_from": why})
+    sources, size = compute_inputs.start_from(session, store, project, spec.checkpoints_from)
+    return replace(spec, checkpoints_from=sources[0], checkpoint_sources=sources, checkpoint_bytes=size)
+
+
 def prepare(
     session: Session, weave_client: object, project: Project, spec: JobSpec, *, store: ObjectStore | None = None
 ) -> JobSpec:
     """`spec` with what its provider decides: the provider itself when `project` may use only one, and the price where
     it is fixed (`provider_settings.machine_rate`). A member who gives no price there, or a max at or above it, pays the
-    fixed one. Finds the model it names too (`job_models.choose`), which needs the `store`."""
+    fixed one. Finds the model it names too (`job_models.choose`), and the jobs whose files it takes, which need the
+    `store`."""
+    spec = replace(spec, inputs=compute_inputs.resolve_jobs(session, project, spec.inputs))
+    spec = _start_from(session, project, spec, store)
     spec = job_models.choose(session, project, spec, store, now=datetime.now(UTC))
     chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
     if chosen is None:
@@ -387,6 +432,31 @@ def validate_spec(
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     own = _own_sif(session, project, spec)
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
+
+
+#: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.
+_PROGRAM = re.compile(r"(?<![\w.-])([\w.-]{1,200})\.(?:py|sh|ipynb|jl|R|js)\b")
+
+
+def default_name(session: Session, project_id: uuid.UUID, kind: ComputeJobKind, command: str | None) -> str:
+    """What the web form calls a job whose name was left blank: the program that its command runs, so `train` for
+    `python src/train.py --lr 3e-4`. Boxes are numbered, since a box's workspace takes its name and outlives it."""
+    if kind is ComputeJobKind.BOX:
+        boxes = sa.select(sa.func.count()).where(ComputeJob.project_id == project_id, ComputeJob.kind == kind)
+        return f"box-{(session.scalar(boxes) or 0) + 1}"
+    program = _PROGRAM.search(command or "")
+    return program[1] if program else "job"
+
+
+def count_live(session: Session, project_id: uuid.UUID) -> list[tuple[str, int]]:
+    """How many of the project's jobs and boxes run, wait, are paused or stopped: `[("running", 2), ("queued", 1)]`."""
+    states = [ComputeJobState.RUNNING, ComputeJobState.STARTING, ComputeJobState.QUEUED]
+    states += [ComputeJobState.PAUSED, ComputeJobState.STOPPED]
+    stmt = sa.select(ComputeJob.state, sa.func.count()).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(states), one_row_each()
+    )
+    found = {state: count for state, count in session.execute(stmt.group_by(ComputeJob.state))}
+    return [(state.value, found[state]) for state in states if state in found]
 
 
 def _runtime_error(minutes: int, longest: int) -> str | None:
@@ -591,6 +661,39 @@ def submit_job(
     hourly cap (`launch_rules.hourly_cap_cents`). Raises `ConfirmationRequired` when the job's estimated data
     transfer could cost a large share of the budget, unless `confirm_transfer_cost`. Given a `registry`, an image it
     refuses is a `ValidationFailed` (`check_image`); the shell submitter (`krater.compute.submit`) passes none."""
+    [job] = submit_jobs(
+        session,
+        actor,
+        project=project,
+        spec=spec,
+        sweep=sweeps.Sweep(),
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+    return job
+
+
+def submit_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
+    in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
+    smoke test queues only the first: one job that starts and runs shows that for all of them."""
     if not _can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
     if project.status not in LAUNCHABLE_STATUSES:
@@ -600,7 +703,11 @@ def submit_job(
     own = _own_sif(session, project, spec)
     if own is not None:
         spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
+    runs = sweeps.expand(spec, sweep)
+    smoke_of_sweep = spec.smoke_minutes is not None and len(runs) > 1
+    for run in runs:
+        _validate(run, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
+    runs = runs[:1] if smoke_of_sweep else runs
     report = _image_report(registry, spec, own, session=session, now=now)
     # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
     spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
@@ -609,12 +716,12 @@ def submit_job(
     inputs_bytes = inputs_size(store, project, spec)
     # A fixed price has the data in it.
     fixed = provider_settings.machine_rate(session, spec.provider or "vast") is not None
-    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
+    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs))
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
-    if get_settings().compute_image_scans and (runs := own or imported or copied) is not None:
-        image_scan.try_again(session, runs)
+    if get_settings().compute_image_scans and (used := own or imported or copied) is not None:
+        image_scan.try_again(session, used)
     shape = dict(
         project_id=project.id,
         submitter_id=actor.user.id,
@@ -638,6 +745,8 @@ def submit_job(
         data_out_gb=spec.data_out_gb,
         input_names=list(spec.inputs),
         inputs_bytes=inputs_bytes,
+        checkpoint_sources=list(spec.checkpoint_sources) or None,
+        checkpoint_source_bytes=spec.checkpoint_bytes if spec.checkpoint_sources else None,
         model_name=spec.model,
         model_id=spec.model_id,
         model_split=spec.split_model,
@@ -666,26 +775,33 @@ def submit_job(
         queued_at=now,
         wait_started_at=now,
     )
-    if spec.machines > 1:
-        job = _add_cluster(session, shape, spec)
-    else:
-        job = ComputeJob(name=spec.name.strip(), command=spec.command, **shape)
-        session.add(job)
+    payload = sweeps.keep(spec, sweep) if smoke_of_sweep else {}
+    jobs = []
+    for index, run in enumerate(runs):
+        shape["queued_at"] = now + timedelta(microseconds=index)  # in the sweep's order, for the queue and the lists
+        if run.machines > 1:
+            job = _add_cluster(session, dict(shape), run)
+        else:
+            job = ComputeJob(name=run.name.strip(), command=run.command, **shape)
+            session.add(job)
+        jobs.append(job)
     session.flush()
-    session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload={}, at=now))
-    for warning in report.warnings:
-        session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
-    # Not stored on the job: what the API's submit answers with (the events above keep them).
-    job.image_warnings = report.warnings
+    for job in jobs:
+        session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload=payload, at=now))
+        for warning in report.warnings:
+            session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
+        # Not stored on the job: what the API's submit answers with (the events above keep them).
+        job.image_warnings = report.warnings
     if spec.kind is ComputeJobKind.BOX:
+        [box] = jobs  # a sweep has none
         if spec.workspace_id is not None:
             workspaces.attach(
-                session, actor, job=job, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
+                session, actor, job=box, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
             )
         else:
-            workspaces.start_new(session, job, name=spec.workspace_name)
+            workspaces.start_new(session, box, name=spec.workspace_name)
     session.flush()
-    return job
+    return jobs
 
 
 def _add_cluster(session: Session, shape: dict, spec: JobSpec) -> ComputeJob:
@@ -750,7 +866,12 @@ def _image_report(
     if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
         needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
         raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
-    return image_checks.ImageReport(warnings=[sif_upload.CHECKS_SKIPPED] if uploaded else [], size_bytes=own.sif_bytes)
+    warnings = []
+    if uploaded:
+        warnings.append(sif_upload.CHECKS_SKIPPED)
+        if sif_upload.unscanned(session, own, get_settings()):
+            warnings.append(sif_upload.NOT_SCANNED)
+    return image_checks.ImageReport(warnings=warnings, size_bytes=own.sif_bytes)
 
 
 def _own_image(
@@ -825,9 +946,16 @@ def machines_in_use(session: Session, project: Project) -> int:
         .where(
             ComputeJob.project_id == project.id,
             ComputeJob.cluster_id.is_(None),
-            ComputeInstance.state.in_(LIMITED_STATES),
+            IN_USE,
         )
     )
+
+
+def _lock_job(session: Session, job: ComputeJob) -> None:
+    """Lock `job` and read it again. Before the project's lock, never after it: the scheduler and the spend accrual take
+    the two in this order, and in the other one each could wait for the other."""
+    session.flush()  # the re-read would drop what isn't written yet
+    session.refresh(job, with_for_update=True)
 
 
 def _live_instance(job: ComputeJob):
@@ -885,15 +1013,22 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
         raise InvalidState(f"A {job.project.status.value} project can't run boxes.")
     funding_holds.require_not_held(job.project)
     compute_halt.require_running(session)
+    clearance.require_team_cleared(session, weave_client, job.project)
+    # Not before that question to Weave, which can take a while.
+    _lock_job(session, job)
+    session.refresh(row)
+    if job.state is not ComputeJobState.STOPPED or not row.is_live:
+        raise InvalidState("Only a stopped box can be resumed.")
+    if row.start_requested_at is not None:
+        return  # asked twice
+    # Under the project's row lock, so two starts can't take the same place or hold the same dollars.
+    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
     limit = compute_settings.effective_policy(session, job.project).max_machines
     if machines_in_use(session, job.project) >= limit:
         raise InvalidState(
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
-    clearance.require_team_cleared(session, weave_client, job.project)
-    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does,
-    # under the project's row lock so two starts can't hold the same dollars.
-    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
     free = budget.remaining_cents(session, job.project) - _others_held(session, job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:
@@ -990,15 +1125,18 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
-def _others_held(session: Session, job: ComputeJob) -> int:
-    rows = session.execute(
-        sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-            ComputeJob.project_id == job.project_id,
-            ComputeJob.state.in_(ACTIVE_JOB_STATES),
-            ComputeJob.id != job.id,
-        )
+def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
+    """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
+    stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(ACTIVE_JOB_STATES)
     )
-    return sum(max(0, hold - (spent or 0)) for hold, spent in rows)
+    if besides is not None:
+        stmt = stmt.where(ComputeJob.id != besides.id)
+    return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
+
+
+def _others_held(session: Session, job: ComputeJob) -> int:
+    return held_cents(session, job.project_id, besides=job)
 
 
 def _ran_minutes(jobs: list[ComputeJob]) -> int:
@@ -1007,6 +1145,10 @@ def _ran_minutes(jobs: list[ComputeJob]) -> int:
     rows = [one for job in jobs if (one := _live_instance(job)) is not None]
     seconds = [row.run_seconds or 0 for row in rows if row.state is not ComputeInstanceState.STOPPED]
     return math.ceil(max(seconds, default=0) / 60)
+
+
+#: A job in one of these has a machine that is billed as a run.
+_RUNS_ON = (ComputeJobState.STARTING, ComputeJobState.RUNNING, ComputeJobState.PAUSED)
 
 
 def change_limits(
@@ -1023,6 +1165,8 @@ def change_limits(
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
     if not (actor.is_admin or _can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
+    if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
+        _lock_job(session, job)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     # A cluster has one cap for all its machines, and each of them the same max runtime.
@@ -1062,8 +1206,13 @@ def change_limits(
         capped.max_spend_cents = max_spend_cents
     note = ""
     rate = _rate_microusd(job)
-    if rate is not None and max_runtime_minutes is not None and cluster is None:
-        wanted = math.ceil(rate * max_runtime_minutes / 60 / MICROUSD_PER_CENT)
+    # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
+    if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
+        # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
+        # row lock, so that two jobs can't hold the same dollars.
+        session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        minutes_left = max_runtime_minutes - _ran_minutes([job])
+        wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
         free = budget.remaining_cents(session, job.project) - _others_held(session, job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:

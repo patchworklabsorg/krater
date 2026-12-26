@@ -27,6 +27,8 @@ class FakeObjectStore:
         self.modified: dict[str, datetime] = {}
         #: upload id -> key, for multipart uploads started and not yet completed.
         self.multipart_uploads: dict[str, str] = {}
+        #: When a test says the newest part of an upload arrived, by upload id.
+        self.last_parts: dict[str, datetime] = {}
         self._upload_ids = itertools.count(1)
         #: A test sets it for a bucket that anyone can read.
         self.public = False
@@ -121,6 +123,9 @@ class FakeObjectStore:
             for upload_id, key in sorted(self.multipart_uploads.items())
             if key.startswith(prefix)
         ]
+
+    def last_part_at(self, key: str, *, upload_id: str) -> datetime | None:
+        return self.last_parts.get(upload_id) if self.multipart_uploads.get(upload_id) == key else None
 
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:
         if self.multipart_uploads.get(upload_id) == key:

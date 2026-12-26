@@ -216,7 +216,7 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         "--max-runtime",
         type=_duration,
         metavar="DURATION",
-        help="stop it after running this long: 90m, 8h, 2d, or minutes (default 8h)",
+        help="stop it after running this long, its files saved by then: 90m, 8h, 2d, or minutes (default 8h)",
     )
     parser.add_argument(
         "--provider",
@@ -245,13 +245,20 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="NAME",
-        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable)",
+        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable). "
+        "A finished job's files too: job:ID/outputs/ or job:ID/checkpoints/, found there in jobs/ID/",
+    )
+    parser.add_argument(
+        "--checkpoints-from",
+        metavar="JOB",
+        help="start from the stored checkpoints of this finished job of the project (its id, or the first 8 characters "
+        "or more of it): they are in $KRATER_CHECKPOINT_DIR, and KRATER_RESUMED is 1",
     )
     parser.add_argument(
         "--model",
         metavar="NAME",
-        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B, or "
-        "a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
+        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B "
+        "(some of its files: owner/name:a.gguf,b.gguf), or a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
     )
     parser.add_argument(
         "--split-model",
@@ -498,6 +505,11 @@ def _parser() -> argparse.ArgumentParser:
     inputs_upload.add_argument("project", help=project_help)
     inputs_upload.add_argument("paths", nargs="+", metavar="PATH")
     inputs_upload.add_argument("--as", dest="as_name", metavar="NAME", help="store one file or folder under this name")
+    inputs_upload.add_argument(
+        "--replace",
+        action="store_true",
+        help="send every file, also over one there at the same size (a file you changed can keep its size)",
+    )
     inputs_upload.add_argument("--allow-private-keys", action="store_true", help=ALLOW_KEYS_HELP)
     inputs_rm = input_commands.add_parser("rm", help="delete an input, or a folder of them (ending in /)")
     inputs_rm.add_argument("project", help=project_help)
@@ -944,6 +956,14 @@ def _queue(
                 "it started.",
                 status=1,
             )
+        if body.get("checkpoints_from") and not job.get("checkpoints_from"):
+            # A Krater from before this ignores the field: the job would start from nothing, and pay for it.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --checkpoints-from yet, so it queued the job without the checkpoints; it was "
+                "cancelled before it started.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -1038,6 +1058,11 @@ def _smoke_minutes(args: argparse.Namespace) -> int | None:
     return DEFAULT_SMOKE_MINUTES if args.smoke else None
 
 
+def _landing(name: str) -> str:
+    """Where an input is in $KRATER_INPUT_DIR: another job's files, `job:ID/outputs/`, are in `jobs/ID/outputs`."""
+    return (f"jobs/{name.removeprefix('job:')}" if name.startswith("job:") else name).rstrip("/")
+
+
 def _job_body(args: argparse.Namespace, prices: dict) -> dict:
     """What `krater submit` posts for the options given (after `_fill_defaults`); `krater run` reads the same."""
     body = {
@@ -1083,6 +1108,8 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
+    if getattr(args, "checkpoints_from", None):
+        body["checkpoints_from"] = args.checkpoints_from
     if getattr(args, "model", None):
         body["model"] = args.model
         if getattr(args, "split_model", False):
@@ -1122,6 +1149,8 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
             f"{code_mod.DEFAULT_IMAGE.replace('-runtime', '-devel')}) with --image, or a prebuilt wheel."
         )
     args.job_command = found.command(args.job_command)
+    if getattr(args, "command_for", None):  # an empty one stays empty, and is refused
+        args.command_for = [(n, found.command(text) if text.strip() else text) for n, text in args.command_for]
     args.input = [*args.input, found.input_name]
     return found
 
@@ -1256,18 +1285,25 @@ def _run_here(
         if not os.path.isdir(args.input_dir):
             say(f"No folder {args.input_dir}.")
             return 2
-        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, name.rstrip("/")))]
+        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, _landing(name)))]
         if absent:
             say(
                 f"Not in {args.input_dir}, so the job won't find them: {', '.join(absent)}. The folder stands for "
                 "all of the project's inputs: an input data/x.csv is read from "
                 f"{os.path.join(args.input_dir, 'data', 'x.csv')}."
             )
+    if "checkpoints_from" in body:
+        say(
+            "--checkpoints-from is for Krater's own machines. Here, download that job's checkpoints with `krater "
+            "download` into the checkpoints folder, and give --resumed."
+        )
     if "model" in body:
         say(
             f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
             "fall back to a folder or a name of yours."
         )
+    if found and (left_out := found.left_out()) is not None:
+        say(left_out)
     names = _project_env_names(http, args.project, say) if args.project else []
     passed = [name for name in names if name in os.environ]
     unset = len(names) - len(passed)
@@ -1495,6 +1531,8 @@ def run(
         if getattr(args, "code_warning", None):
             say(args.code_warning)
         if found is not None:
+            if (left_out := found.left_out()) is not None:
+                say(left_out)
             try:
                 _upload_code(krater, http, project_id, found, say, allow_keys=args.allow_private_keys)
             except private_keys.PrivateKeyFound as exc:
@@ -1839,7 +1877,14 @@ def run(
         elif args.inputs_command == "upload":
             try:
                 return _upload_inputs(
-                    krater, http, base, args.paths, args.as_name, say, allow_keys=args.allow_private_keys
+                    krater,
+                    http,
+                    base,
+                    args.paths,
+                    args.as_name,
+                    say,
+                    replace=args.replace,
+                    allow_keys=args.allow_private_keys,
                 )
             except private_keys.PrivateKeyFound as exc:
                 say(str(exc))
@@ -2137,7 +2182,7 @@ def _input_files(paths: list[str], as_name: str | None) -> list[tuple[str, str]]
         raise KraterError("--as names one file or folder; give one path with it.", status=2)
     found = []
     for path in paths:
-        base = (as_name or os.path.basename(os.path.normpath(path))).strip("/")
+        base = (as_name or os.path.basename(os.path.abspath(path))).strip("/")  # `.` by its folder's own name
         if os.path.isdir(path):
             for root, dirs, names in os.walk(path):
                 dirs.sort()
@@ -2159,10 +2204,11 @@ def _upload_inputs(
     as_name: str | None,
     say: Callable[[str], None],
     *,
+    replace: bool = False,
     allow_keys: bool = False,
 ) -> int:
     files = _input_files(paths, as_name)
-    stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
+    stored = {} if replace else {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
     new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
     if not allow_keys:
         private_keys.refuse(new)  # all of them, before the first one goes out
@@ -2171,7 +2217,7 @@ def _upload_inputs(
         _send_input(krater, http, base, path, name, size)
         say(f"Uploaded {name} ({_size(size)})")
     if skipped := len(files) - len(new):
-        say(f"{skipped} already there at the same size, skipped.")
+        say(f"{skipped} already there at the same size, skipped. If you changed one, --replace sends it again.")
     if not files:
         say("No files to upload.")
     return 0
@@ -2575,6 +2621,7 @@ FIELD_OPTIONS = {
     "data_in_gb": "--data-in",
     "data_out_gb": "--data-out",
     "inputs": "--input",
+    "checkpoints_from": "--checkpoints-from",
     "model": "--model",
 }
 

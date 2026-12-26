@@ -14,7 +14,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 
@@ -26,10 +26,12 @@ from sqlalchemy.orm import Session
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import (
+    AuditEvent,
     HeldGrant,
     Project,
     ProjectRevision,
     ProjectStatus,
+    Review,
     ReviewDecision,
     ReviewSource,
     RevisionKind,
@@ -39,6 +41,7 @@ from krater.models import (
 from krater.services import (
     application_edits,
     clearance,
+    compute_jobs,
     compute_requests,
     definition_files,
     demographics,
@@ -540,7 +543,12 @@ def _edit_context(
         "changed_by_someone": changed_by_someone,
         "can_discard": project.status is ProjectStatus.APPROVED,
         "unsaved": values is not None,
+        "sent_back": None,
     }
+    if sent_back := _sent_back(project, project_service.admin_decisions(db_session, project)):
+        said_by = sa.select(User).where(User.id.in_({who for who, _ in sent_back["reasons"]} - {None}))
+        versions["sent_back"] = sent_back
+        versions["names_by_id"] = people.names(weave_client, list(db_session.scalars(said_by)))
     if draft.kind is RevisionKind.COMPLETION:
         return versions | {
             "project": project,
@@ -885,6 +893,33 @@ def edit_in_review(
 # --------------------------------------------------------------------------------------------------
 
 
+#: How long a project's page says that an amendment wasn't approved. The project goes on as it was, so nothing the team
+#: does ends the notice, as submitting again ends the others.
+_AMENDMENT_NOTICE = timedelta(days=14)
+
+
+def _sent_back(project: Project, admin_decisions: dict[uuid.UUID, list[AuditEvent]]) -> dict | None:
+    """What the team must read before it does anything else: the newest decision was a rejection. Its revision and its
+    reasons, with who gave each, or `None` when nothing was sent back, or the team went on to something else."""
+    if project.status in _TERMINAL_STATUSES:
+        return None
+    newest_first = sorted(project.revisions, key=lambda revision: revision.number, reverse=True)
+    decided = next((revision for revision in newest_first if revision.submitted_at is not None), None)
+    if decided is None or decided.outcome is not RevisionOutcome.REJECTED:
+        return None
+    draft = newest_first[0]
+    if draft.kind is not decided.kind:
+        return None
+    said = [r for r in decided.reviews if r.decision is ReviewDecision.REJECT]
+    said += [e for e in admin_decisions.get(decided.id, []) if e.action == "admin_reject"]
+    if not said:
+        return None
+    if draft is decided and datetime.now(UTC) - max(one.created_at for one in said) > _AMENDMENT_NOTICE:
+        return None
+    reasons = [(one.reviewer_id if isinstance(one, Review) else one.actor_id, one.reason) for one in said if one.reason]
+    return {"revision": decided, "reasons": reasons}
+
+
 def _build_detail_context(
     session: Session,
     weave_client: WeaveClient,
@@ -905,6 +940,8 @@ def _build_detail_context(
     # Reviewers' edits of a submitted application, listed under the revision they changed.
     application_edits_by_revision = application_edits.edits_by_revision(session, project)
     editor_ids = {record.actor_id for records in application_edits_by_revision.values() for record in records}
+    admin_decisions = project_service.admin_decisions(session, project)
+    editor_ids |= {event.actor_id for events in admin_decisions.values() for event in events}
     user_ids = (
         reviewer_ids | author_ids | editor_ids | {project.submitter_id} | {member.user_id for member in project.members}
     ) - {None}
@@ -1047,6 +1084,8 @@ def _build_detail_context(
         "team_residency": team_residency,
         "show_residency": actor.is_reviewer or actor.is_admin,
         "revisions": revisions,
+        "admin_decisions": admin_decisions,
+        "sent_back": _sent_back(project, admin_decisions) if is_team else None,
         "estimate_mismatch_by_revision": estimate_mismatch_by_revision,
         "amendment_adds_cents": amendment_adds_cents,
         "names_by_id": names_by_id,
@@ -1118,6 +1157,7 @@ def _build_detail_context(
         "can_admin_reclaim": actor.is_admin and summary.ceiling_cents > 0,
         "can_admin_withdraw": actor.is_admin and not project.admin_test and project.status not in _TERMINAL_STATUSES,
         "hourly_cap_cents": hourly_cap_cents(project, get_settings()),
+        "live_jobs": compute_jobs.count_live(session, project.id),
         "hourly_cap_is_default": project.max_hourly_cost_cents is None,
         "hourly_cap_input": ""
         if project.max_hourly_cost_cents is None

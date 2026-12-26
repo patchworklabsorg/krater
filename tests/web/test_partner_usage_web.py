@@ -165,6 +165,27 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         assert "Not polling" in page and "<td>Yes</td>" not in page
 
 
+def test_a_refused_site_token_shows_once_the_approval_is_a_minute_old(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    machine = PartnerMachine(
+        site_code="PTN-4821",
+        machine_key="m-1",
+        gpu_name="RTX 3090",
+        num_gpus=2,
+        token_sha256="a" * 64,
+        token_at=now - timedelta(hours=1),
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    db_session.add(machine)
+    badge = "Site's token refused</span>"
+    for after, shown in ((timedelta(seconds=1), False), (timedelta(minutes=30), True)):
+        machine.refused_at = machine.token_at + after
+        db_session.flush()
+        assert (badge in client.get("/admin/compute/partner").text) is shown
+
+
 def test_machines_are_grouped_by_the_partner_they_belong_to(client: TestClient, login_as, db_session) -> None:
     login_as(ADMIN_SUB)
     now = datetime.now(UTC)
