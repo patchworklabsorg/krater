@@ -4,7 +4,8 @@ A model comes file by file, straight from the download into the storage, so the 
 way each file is checked against the sum that Hugging Face publishes, and each piece of it (`model_layout`) gets a sum
 of its own, which the machines check. Krater never loads a model.
 
-One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn.
+One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn. It
+also ends when Hugging Face sends next to nothing (`STALL_SECONDS`), and when no job waits for the model any more.
 """
 
 from __future__ import annotations
@@ -39,17 +40,37 @@ logger = logging.getLogger(__name__)
 RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=20), timedelta(hours=1))
 NO_ROOM_RETRY = timedelta(minutes=10)
 SLICE = timedelta(minutes=8)
-#: How often a download that broke off goes on where it was, without a byte in between.
+#: How often a download that broke off goes on where it was, with next to nothing in between.
 RESUMES = 5
+#: What a connection must bring for its break not to count toward `RESUMES`. With any byte counting, a download that got
+#: a few on each try went on for hours, with no error for anyone to see.
+WORTH_RESUMING = 1024 * 1024
+#: A download that brings less than `STALL_BYTES` in this time, while Krater waits for it, has failed: a few bytes now
+#: and then keep a connection from timing out.
+STALL_SECONDS = 300.0
+STALL_BYTES = 16 * 1024 * 1024
 #: How many blocks of a file come at once, and their size. The worker holds one more than that in memory.
 STREAMS = 4
 BLOCK = 32 * 1024 * 1024
-#: How often the job's page learns how far it is.
+#: What a whole block is passed on in.
+CHUNK = 1024 * 1024
+#: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
+#: How often the worker's log does.
+LOG_SECONDS = 60.0
+
+
+#: Whether a download that was cut off may have left an unfinished upload: one of a worker before this one, or one that
+#: the storage was too broken to end. Listing them can take minutes, so it isn't done for each run.
+_leftovers = {"possible": True}
 
 
 class Stopped(Exception):
     """The worker is stopping."""
+
+
+class Unneeded(Exception):
+    """No job waits for the model any more."""
 
 
 class Damaged(Exception):
@@ -77,7 +98,9 @@ class _Download:
     ):
         self.hub, self.model, self.file, self.rate = hub, model, file, rate
         self.should_stop, self.came, self.sleep = should_stop, came, sleep
-        self.at = 0  # bytes that came
+        self.at = 0  # bytes that were passed on, in order
+        self.arrived = 0  # bytes that came from Hugging Face, also those of blocks that aren't whole yet
+        self._arriving = threading.Lock()
         self.whole = hashlib.sha256()
         self.buffer = bytearray()
         self.chunks = self._chunks()
@@ -102,9 +125,9 @@ class _Download:
         self._pending = bytes(self.buffer)
         self._note(self._pending)
 
-    def _block(self, start: int, end: int, over: threading.Event) -> list[bytes]:
+    def _block(self, start: int, end: int, over: threading.Event) -> bytearray:
         """These bytes of the file. A download that breaks off goes on where it was. In a thread of its own."""
-        at, broken, got = start, 0, []
+        at, broken, got = start, 0, bytearray()
         while at < end:
             before = at
             try:
@@ -117,11 +140,19 @@ class _Download:
                         at += len(chunk)
                         if at > end:
                             raise Damaged("It is longer than Hugging Face says.")
-                        got.append(chunk)
+                        got += chunk
+                        with self._arriving:
+                            self.arrived += len(chunk)
                 if at < end:
                     raise HubError("The download from Hugging Face ended early.")
-            except HubError:
-                broken = 0 if at > before else broken + 1
+            except HubError as exc:
+                logger.info(
+                    "krater.model_fetch: %s, a connection ended after %.1f MB (%s)",
+                    self.model.id,
+                    (at - before) / 1e6,
+                    exc,
+                )
+                broken = 0 if at - before >= WORTH_RESUMING else broken + 1
                 if broken >= RESUMES:
                     raise
                 self.sleep(1.0 + broken)
@@ -136,17 +167,24 @@ class _Download:
         try:
             coming = deque(pool.submit(self._block, *block, over) for block in islice(blocks, STREAMS))
             while coming:
+                since, had = time.monotonic(), self.arrived
                 while not wait([coming[0]], timeout=1.0).done:
                     if self.should_stop():
                         raise Stopped
-                chunks = coming.popleft().result()
+                    self.came(self.arrived)
+                    if time.monotonic() - since >= STALL_SECONDS:
+                        if self.arrived - had < STALL_BYTES:
+                            raise HubError("The download from Hugging Face stalled.")
+                        since, had = time.monotonic(), self.arrived
+                block = memoryview(coming.popleft().result())
                 coming.extend(pool.submit(self._block, *block, over) for block in islice(blocks, 1))
-                for chunk in chunks:
+                for at in range(0, len(block), CHUNK):
+                    chunk = bytes(block[at : at + CHUNK])
                     if self.should_stop():
                         raise Stopped
                     self.at += len(chunk)
                     self.whole.update(chunk)
-                    self.came(len(chunk))
+                    self.came(self.arrived)
                     yield chunk
                     paced += len(chunk)
                     ahead = paced / self.rate - (time.monotonic() - began)
@@ -208,6 +246,18 @@ def _needed(session: Session, model_id) -> bool:
     return session.scalar(jobs.limit(1)) is not None
 
 
+def _reason(exc: Exception) -> str:
+    """For the worker's log. A storage error or a damaged file names the model's files, so of those only the types."""
+    if isinstance(exc, HubError):
+        return str(exc)
+    return type(exc).__name__ + (f" from {type(exc.__cause__).__name__}" if exc.__cause__ else "")
+
+
+def _stored_bytes(model: StoredModel) -> int:
+    """The size of its files that are stored whole. What came of another one is gone when its download ends early."""
+    return sum(f["size"] for f in model.files if f["name"] in model.done)
+
+
 def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
     """Delete its files. The row stays: jobs that ran with it name it. Commits first, so nobody starts with it."""
     model.state, model.done, model.fetched_bytes, model.finished_at = MODEL_REMOVED, {}, 0, None
@@ -216,7 +266,25 @@ def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
         store.delete(item.key)
 
 
-def make_room(session: Session, store: ObjectStore, settings: Settings, model: StoredModel) -> None:
+def _require_room(session: Session, settings: Settings, model: StoredModel, now: datetime) -> None:
+    """Raises `NoRoom`. Listing the whole storage takes long when its disk is slow (up to 18 minutes before each run, in
+    production), so the hourly count is asked first. Checkpoints that came since aren't in it: the reserve for them
+    (`compute_image_reserve_percent`) is much more than an hour brings."""
+    room, more = image_room.room_for(settings), model.total_bytes - model.fetched_bytes
+    if (count := image_room.last_count(session, settings, now=now)) is not None:
+        size, at = count
+        since = sa.select(sa.func.sum(StoredModel.fetched_bytes)).where(StoredModel.progress_at >= at)
+        try:
+            image_room.require(session, room, more, lock=False, used=size + int(session.scalar(since) or 0))
+            return
+        except NoRoom:
+            pass  # what was deleted since is still in the count
+    began = time.monotonic()
+    image_room.require(session, room, more, lock=False)
+    logger.info("krater.model_fetch: %s, listing the storage took %.0f s", model.id, time.monotonic() - began)
+
+
+def make_room(session: Session, store: ObjectStore, settings: Settings, model: StoredModel, now: datetime) -> None:
     """Remove the models that no job used for longest until this one fits. Raises `NoRoom`."""
     limit = limit_bytes(settings)
     others = list(
@@ -238,7 +306,7 @@ def make_room(session: Session, store: ObjectStore, settings: Settings, model: S
         raise NoRoom(
             f"it needs {model.total_bytes / 1e9:.1f} GB, and waiting and running jobs use the models that are stored"
         )
-    image_room.require(session, image_room.room_for(settings), model.total_bytes - model.fetched_bytes, lock=False)
+    _require_room(session, settings, model, now)
     session.commit()
 
 
@@ -268,13 +336,21 @@ def run_next(
     if model is None:
         return None
     try:
-        for upload in store.list_multipart_uploads("models/"):  # of a run that was cut off
-            store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+        if _leftovers["possible"]:
+            for upload in store.list_multipart_uploads("models/"):
+                store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
+            _leftovers["possible"] = False
         if not _fetch(session, store, hub, settings, model, clock, should_stop, sleep):
             return model  # it goes on in the next run
     except Stopped:
         session.rollback()
         return None
+    except Unneeded:
+        session.rollback()
+        model.fetched_bytes = _stored_bytes(model)
+        session.commit()
+        logger.info("krater.model_fetch: %s stopped, no job waits for it any more", model.id)
+        return model  # it stays pending: a new job that names it goes on with the files that are stored
     except NoRoom as exc:
         session.rollback()
         model.error, model.next_try_at = f"Krater's storage for models is full: {exc}.", clock() + NO_ROOM_RETRY
@@ -286,11 +362,19 @@ def run_next(
         return model
     except Exception as exc:
         session.rollback()
-        logger.warning("krater.model_fetch: %s, try %d failed (%s)", model.id, model.attempts + 1, type(exc).__name__)
+        _leftovers["possible"] = _leftovers["possible"] or isinstance(exc, StorageError)
+        logger.warning(
+            "krater.model_fetch: %s, try %d failed at %.1f of %.1f GB: %s",
+            model.id,
+            model.attempts + 1,
+            model.fetched_bytes / 1e9,
+            model.total_bytes / 1e9,
+            _reason(exc),
+        )
         if not isinstance(exc, HubError | StorageError | Damaged):
             logger.exception("krater.model_fetch: %s", model.id)
         why = str(exc) if isinstance(exc, HubError | Damaged) else "Krater couldn't store it."
-        model.attempts += 1
+        model.attempts, model.fetched_bytes = model.attempts + 1, _stored_bytes(model)
         if model.attempts > len(RETRY_AFTER):
             _fail(session, model, clock(), why)
         else:
@@ -314,6 +398,7 @@ GONE = "It isn't public on Hugging Face any more."
 
 def _fail(session: Session, model: StoredModel, now: datetime, why: str) -> None:
     model.state, model.error, model.finished_at, model.next_try_at = MODEL_FAILED, why, now, None
+    model.fetched_bytes = _stored_bytes(model)
     session.commit()
 
 
@@ -328,8 +413,17 @@ def _fetch(
     sleep: Callable[[float], None],
 ) -> bool:
     """True when all of it is stored."""
-    until, fetched = clock() + SLICE, False
-    make_room(session, store, settings, model)
+    model.fetched_bytes = _stored_bytes(model)  # a worker that died left it as it was
+    logger.info(
+        "krater.model_fetch: %s begins, %.1f of %.1f GB stored",
+        model.id,
+        model.fetched_bytes / 1e9,
+        model.total_bytes / 1e9,
+    )
+    make_room(session, store, settings, model, clock())
+    until, fetched = clock() + SLICE, False  # from here: else a slow look at the storage left time for one file a run
+    model.progress_at = clock()
+    session.commit()
     for file in model.files:
         if file["name"] in model.done:
             continue
@@ -337,15 +431,23 @@ def _fetch(
             return False
         if should_stop():
             raise Stopped
-        before = sum(f["size"] for f in model.files if f["name"] in model.done)
-        said = [time.monotonic(), before]
+        before = _stored_bytes(model)
+        said, logged = [time.monotonic(), 0], [time.monotonic()]
 
-        def came(n: int, before=before, said=said) -> None:
-            said[1] += n
-            if time.monotonic() - said[0] >= PROGRESS_SECONDS:
-                said[0] = time.monotonic()
-                model.fetched_bytes = said[1]
-                session.commit()
+        def came(arrived: int, before=before, said=said, logged=logged) -> None:
+            if time.monotonic() - said[0] < PROGRESS_SECONDS:
+                return
+            if arrived > said[1]:
+                model.fetched_bytes, model.progress_at = before + arrived, clock()
+            said[:] = time.monotonic(), arrived
+            if time.monotonic() - logged[0] >= LOG_SECONDS:
+                logged[0] = time.monotonic()
+                done, total = (before + arrived) / 1e9, model.total_bytes / 1e9
+                logger.info("krater.model_fetch: %s, %.1f of %.1f GB came", model.id, done, total)
+            needed = _needed(session, model.id)
+            session.commit()
+            if not needed:
+                raise Unneeded
 
         download = _Download(
             hub,
@@ -368,6 +470,7 @@ def _fetch(
         model.done[file["name"]] = download.pieces
         flag_modified(model, "done")
         model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
+        model.progress_at = clock()
         session.commit()
     said, layers = model_layout.manifest(model.files, model.done, source=model.source)
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")

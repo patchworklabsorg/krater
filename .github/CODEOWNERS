@@ -1,0 +1,14 @@
+# Code that runs on partner machines (docs/compute/partner.md "Updates without a person"). A deploy of it reaches them
+# without another question, and @jaspermayone answers to the partners for it. Nothing else here has an owner, so other
+# changes need no review from this file.
+/runner/                @jaspermayone
+# They build, publish and deploy the runner, or decide which program a machine is told to run.
+/Dockerfile             @jaspermayone
+/.dockerignore          @jaspermayone
+/.github/               @jaspermayone
+/krater/compute/launch.py             @jaspermayone
+/krater/web/routers/runner.py         @jaspermayone
+/krater/web/routers/partner_agent.py  @jaspermayone
+/krater/partner/agent.py              @jaspermayone
+# Holds the app to serving the program that the Dockerfile built.
+/tests/compute/test_runner_release.py  @jaspermayone

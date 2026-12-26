@@ -7,6 +7,7 @@ and the bootstrap script checks its sha256 before running it. See `krater.comput
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from krater.compute import clusters, metrics, runner_api
+from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
@@ -64,6 +66,21 @@ def download_runner(settings: Annotated[Settings, Depends(get_settings)]):
     if not path.is_file():
         return JSONResponse({"error": "The runner isn't built on this server."}, status_code=404)
     return FileResponse(path, media_type="application/octet-stream", filename="krater-runner")
+
+
+@router.get("/agent")
+def agent_release(settings: Annotated[Settings, Depends(get_settings)]):
+    """Which agent the program above is, for partner machines that update themselves. As public as the program."""
+    path = Path(settings.compute_runner_binary_path)
+    sha256 = runner_sha256(str(path))
+    try:
+        release = json.loads((path.parent / "agent.json").read_text())
+        answer = {"version": release["version"], "sha256": sha256, "setup_sha256": release["setup_sha256"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        sha256 = None
+    if sha256 is None:
+        return JSONResponse({"error": "The agent isn't built on this server."}, status_code=404)
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/start")

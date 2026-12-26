@@ -131,6 +131,19 @@ func newPollKrater(t *testing.T) *pollKrater {
 	return k
 }
 
+// An update finds these lines in the journal, or puts every new agent out again.
+func TestTheSetupScriptKnowsWhatTheAgentSays(t *testing.T) {
+	script, err := os.ReadFile("setup-machine.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{saysHolds, saysUnsafe, saysBusy} {
+		if !strings.Contains(string(script), line) {
+			t.Errorf("setup-machine.sh doesn't look for %q", line)
+		}
+	}
+}
+
 func (k *pollKrater) set(change func()) { k.mu.Lock(); defer k.mu.Unlock(); change() }
 
 func (k *pollKrater) seen() []pollRequest { k.mu.Lock(); defer k.mu.Unlock(); return k.polls }

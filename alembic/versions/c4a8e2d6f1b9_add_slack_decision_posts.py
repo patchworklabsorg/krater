@@ -1,7 +1,7 @@
 """when a revision was decided, and when Slack was told
 
 Revision ID: c4a8e2d6f1b9
-Revises: b7e3f1a9c5d2
+Revises: d2f6b8a4e1c9
 Create Date: 2026-12-26 18:00:00.000000
 
 The periodic Slack job posts a decision whose own job never told Slack, and only one with a `decided_at` in the last
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4a8e2d6f1b9"
-down_revision: str | Sequence[str] | None = "b7e3f1a9c5d2"
+down_revision: str | Sequence[str] | None = "d2f6b8a4e1c9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
