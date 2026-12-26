@@ -351,6 +351,7 @@ Krater sets these environment variables for your command:
 | `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits, or is stopped at a limit |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
 | `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
+| `KRATER_SHARED_DIR`, `KRATER_SHARED_GB` | Only on machines that keep files between jobs: a folder that your project's jobs on that machine share, and how many GB fit in it. Krater may empty it, so [keep nothing there that you can't lose](#definition-files) |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | The job's id and which attempt this is (1, 2, ...), for your own logs |
 | `KRATER_SMOKE` | `1` in a [smoke test](#trying-it-before-paying): the command is stopped after a few minutes, so take a few steps only |
 | `KRATER_LOCAL` | `1` when the job runs on your own computer with [`krater run`](#trying-it-before-paying) |
@@ -496,6 +497,14 @@ runs** is the first question.
 | **Disk (GB)** | 8 to 2,000; 32 by default. It has to hold the image, your data, checkpoints and outputs. Disk is billed by the hour, so don't ask for far more than you need |
 
 Choose GPU models or a minimum memory: one of the two is required.
+
+Open **Inputs, checkpoints and data transfer** for these. All are optional:
+
+| Field | What to enter |
+| --- | --- |
+| **Upload checkpoints every** | In minutes. A job that moves to another machine loses at most this much work |
+| **Start from the checkpoints of** | A finished job's id, to [go on where it stopped](#starting-from-another-jobs-checkpoints). For a job on one machine |
+| **Inputs from this project** | One per line: your [inputs](#inputs), or [another job's files](#files-of-another-job), such as `job:<its id>/outputs/` |
 
 ### Price
 
@@ -1194,29 +1203,299 @@ Only rank 0 should write checkpoints and outputs.
 
 ### Several machines
 
-Where Krater allows it, one job can run on several machines at the same time. The form then asks for **Machines**, and
-the CLI has `--machines`. The job gets every machine whole, with all its GPUs. Every machine runs the command, and
-reaches the others directly over an encrypted network:
+One job can use several computers at the same time, where Krater allows it. Each computer works on a different part of the
+data. After every small step they compare notes, so that they all learn the same thing. A group of computers that works
+like this is often called a **cluster**.
 
-```bash
-krater submit vision --name train-8 --image ghcr.io/you/train:v1 --machines 8 --gpu "RTX 3090" --max-runtime 10d \
-  --command 'cd /app && torchrun train.py'
+**Do you need this?** Probably not. Try these first, in this order:
+
+1. **One GPU.** Enough for most projects, and by far the easiest.
+2. **One machine with more GPUs** ([how](#multi-gpu-training-on-one-machine)). The GPUs inside one machine talk to each
+   other much faster than machines do.
+3. **Several separate jobs**, when you want to try different settings: that's a [sweep](#a-hyperparameter-sweep).
+
+Use several machines when training on one would take far too long, or when a model is too big for one. If your job form
+has no **Machines** field, your project can't use this yet: ask an admin.
+
+**Words you'll meet**
+
+| Word | What it means |
+| --- | --- |
+| **`torchrun`** | A program that comes with PyTorch. It starts one copy of your script for each GPU and connects them |
+| **Copy** (or *process*) | One running copy of your script. It uses one GPU |
+| **Rank** | A copy's number, from 0. With 2 machines of 2 GPUs, the ranks are 0 and 1 on machine 1, and 2 and 3 on machine 2 |
+| **Checkpoint** | A saved game for your training: you can carry on from it |
+
+The steps below go from your own computer to a real run. Do them in order: each one finds problems that cost more to find
+in the next.
+
+#### Step 1: Try it on your own computer
+
+Make a folder `cluster`, and save this in it as `train.py`. It's complete: it trains a tiny model on made-up data. (It's
+also [on GitHub](https://github.com/patchworklabsorg/krater/tree/main/examples/several-machines).)
+
+```python
+"""Train one small model on several machines at once, and carry on after a machine is lost.
+
+Start it with torchrun, which runs one copy of this file for each GPU:
+
+    torchrun --nproc_per_node=2 train.py     two copies on your own computer (it needs no GPU)
+    torchrun train.py                        in a Krater job, which fills in the rest
+
+To make it yours, replace the model and `get_batch`. Keep the parts marked KEEP.
+"""
+
+import os
+import shutil
+
+import torch
+import torch.distributed as dist
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel
+
+TOTAL_STEPS = 200 if os.environ.get("KRATER_SMOKE") == "1" else 2000
+SAVE_EVERY = 100  # in steps, not minutes: all machines have to save the same steps
+CHECKPOINTS = os.environ.get("KRATER_CHECKPOINT_DIR", "checkpoints")
+OUTPUTS = os.environ.get("KRATER_OUTPUT_DIR", "outputs")
+
+# KEEP: torchrun tells each copy who it is.
+rank = int(os.environ["RANK"])  # this copy's number, from 0, over all machines
+local_rank = int(os.environ["LOCAL_RANK"])  # its number on this machine, from 0: also which GPU it uses
+copies = int(os.environ["WORLD_SIZE"])  # how many copies there are in total
+machine = os.environ.get("KRATER_MACHINE", "1")
+
+
+def get_batch(step, device):
+    """Made-up data: 64 points, and the answer the model should learn. Each copy gets different ones."""
+    random = torch.Generator().manual_seed(step * copies + rank)
+    x = torch.rand(64, 2, generator=random) * 2 - 1
+    y = torch.sin(3 * x[:, :1]) * x[:, 1:]
+    return x.to(device), y.to(device)
+
+
+def save(step, model, optimizer):
+    """KEEP: one copy on each machine saves. All copies have the same model, so one file is enough."""
+    if local_rank != 0:
+        return
+    folder = f"{CHECKPOINTS}/step-{step}"
+    shutil.rmtree(folder, ignore_errors=True)  # half a checkpoint, from before a restart
+    os.makedirs(folder)
+    torch.save({"model": model.module.state_dict(), "optimizer": optimizer.state_dict()}, f"{folder}/state.pt")
+    open(f"{folder}/DONE", "w").close()  # last: it tells Krater that this checkpoint is complete
+    shutil.rmtree(f"{CHECKPOINTS}/step-{step - 3 * SAVE_EVERY}", ignore_errors=True)  # keep the newest three
+
+
+def main():
+    if torch.cuda.is_available():
+        device = torch.device("cuda", local_rank)
+        torch.cuda.set_device(device)
+        dist.init_process_group("nccl")
+    else:
+        device = torch.device("cpu")
+        dist.init_process_group("gloo")
+    print(f"copy {rank + 1} of {copies} is ready on machine {machine} ({device})", flush=True)
+
+    torch.manual_seed(0)  # the same random start on every copy, and each time you run it
+    model = nn.Sequential(nn.Linear(2, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1)).to(device)
+    model = DistributedDataParallel(model)  # KEEP: after each step, the copies average what they learned
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+    # KEEP: go on from the checkpoint that Krater names. There is none on the first start.
+    step = int(os.environ.get("KRATER_RESUME_STEP", 0))
+    if step:
+        state = torch.load(f"{CHECKPOINTS}/step-{step}/state.pt", map_location=device)
+        model.module.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        if rank == 0:
+            print(f"going on from step {step}", flush=True)
+
+    while step < TOTAL_STEPS:
+        x, y = get_batch(step, device)
+        loss = nn.functional.mse_loss(model(x), y)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        step += 1
+        if step % SAVE_EVERY == 0:
+            save(step, model, optimizer)
+            if rank == 0:
+                print(f"step {step} of {TOTAL_STEPS}, loss {loss.item():.5f}, saved", flush=True)
+
+    if rank == 0:  # one copy writes the result: it's on machine 1
+        os.makedirs(OUTPUTS, exist_ok=True)
+        torch.save(model.module.state_dict(), f"{OUTPUTS}/model.pt")
+        print("done", flush=True)
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-`torchrun` needs no options for this: Krater sets their defaults (`PET_NNODES`, `PET_NODE_RANK`, `PET_NPROC_PER_NODE`,
-`PET_MASTER_ADDR` and `PET_MASTER_PORT`), with one process for each GPU of every machine. An option that you give, or a
-variable that your job sets, comes first. If each machine should run a `torchrun` of its own that doesn't know the
-others, give it `--nnodes 1`.
+Run two copies of it in Docker. This is free and needs no GPU:
+
+```bash
+cd cluster
+krater run --code . --smoke --command "torchrun --nproc_per_node=2 train.py"
+```
+
+The first time, Docker downloads the PyTorch image (about 3 GB). `torchrun` prints a warning about `OMP_NUM_THREADS`, which
+you can ignore. Then you should see this (the numbers can differ a little):
+
+```text
+copy 1 of 2 is ready on machine 1 (cpu)
+copy 2 of 2 is ready on machine 1 (cpu)
+step 100 of 200, loss 0.04460, saved
+step 200 of 200, loss 0.02981, saved
+done
+```
+
+The **loss** says how wrong the model is, so it should go down.
+
+#### Step 2: Get the software and your script ready
+
+The machines that work together run Apptainer, not Docker, so they need a [definition file](#definition-files): a short
+text file that says which software to use. A reviewer has to approve it, so do this well before you need it. Save this as
+`image.def`. It's just PyTorch:
+
+```singularity
+Bootstrap: docker
+# pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime
+From: pytorch/pytorch@sha256:c16f4c749e2d9e96878875cdf6cc45cddda1d1a36fddd371dd6f2360f1b6e2a2
+```
+
+```bash
+krater definitions submit vision image.def      # vision: your project's name
+krater definitions list vision                  # is it approved and built yet?
+```
+
+Then upload your script. A job copies it onto every machine:
+
+```bash
+krater inputs upload vision train.py --as cluster/train-v1.py
+```
+
+**Give it a new name each time you change it** (`train-v2.py`, `train-v3.py`). Krater skips a file that is already there
+with the same size, so a small change under the old name might never arrive.
+
+#### Step 3: Try two machines for a few minutes
+
+```bash
+krater submit vision --name two-test --smoke \
+  --definition 1 --input cluster/train-v1.py \
+  --machines 2 --gpu "RTX 3090" --max-runtime 30m \
+  --command 'torchrun $KRATER_INPUT_DIR/cluster/train-v1.py'
+
+krater logs two-test --machine all
+```
+
+- **On Windows PowerShell**, type the command on one line, without the `\` at the line ends.
+- `--definition 1` is the version number from `krater definitions list`.
+- `--gpu` is the GPU you want. The job form shows which there are.
+- `torchrun` needs no options here: Krater tells it about the other machines and their GPUs.
+- If Krater asks where the job should run, add `--provider` with one of the names that it lists.
+
+You should see one `copy ... is ready` line for each GPU of both machines, and then the loss going down. **Check the number
+of copies.** Two machines with 2 GPUs each must say `of 4`. If it says `of 2`, the machines aren't working together.
+
+On the web it's the same: fill in **Machines** on the job form, and choose your definition file.
+
+#### Step 4: Make it bigger
+
+1. **Put in your own model and data.** Change the model and `get_batch`, and keep the parts marked `KEEP`. Do step 1 again.
+2. **Choose how often to save.** Change `SAVE_EVERY` so that a save happens every few minutes. The example's steps are so
+   short that it saves far too often for real training.
+3. **Compare the speed.** Run the same few hundred steps on one machine and on two. If two aren't clearly faster, more
+   machines won't help: the copies spend their time waiting for each other. Give each copy more data in each step, or stay
+   with one machine.
+4. **Start the real run:** more `--machines`, a longer `--max-runtime`, and no `--smoke`.
+
+**What it costs:** the price of one machine, times the number of machines. Eight machines for an hour cost as much as one
+machine for eight hours. `--max-spend 20` stops the job once all of them together have cost $20.
+
+#### When a machine is lost
+
+With many machines, sooner or later one breaks. Then your command stops on **every** machine, Krater finds another machine,
+and your command starts again everywhere. If you save checkpoints, you lose a few minutes. **If you don't, you lose
+everything.** The example already does this right. If you write your own, these are the rules:
+
+1. **Save into a folder named after the step**, such as `step-300`, in `$KRATER_CHECKPOINT_DIR`. No zeros in front:
+   `step-300`, not `step-0300`.
+2. **Every machine saves, at the same steps.** So save every 100 steps, not every 5 minutes: clocks differ, steps don't.
+3. **Only one copy on each machine saves.** The copies on a machine share a folder. If all of them save there, they get in
+   each other's way and the job crashes.
+4. **Write an empty file `DONE` last.** It tells Krater that the checkpoint is complete.
+5. **Keep the newest three, delete older ones.** Checkpoints fill your project's storage. But one that you delete too
+   early can't help you.
+6. **At the start, load `step-$KRATER_RESUME_STEP`** if that is set. Don't look for the newest folder yourself: another
+   machine may not have that one.
+
+Don't keep checkpoints only in `$KRATER_SHARED_DIR`: a new machine doesn't have those files.
+
+#### When something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| The job stays queued | It waits until enough machines are free at the same moment. Ask for fewer machines, or wait. A project runs one such job at a time |
+| Fewer copies than GPUs | Start your script with `torchrun`, not `python`, and without `--nnodes 1` or `--standalone` |
+| `FileExistsError`, or files missing from a checkpoint | More than one copy on a machine is saving. See rule 3 |
+| It starts from step 0 after a restart | A checkpoint counts only when every machine has it, with `DONE` in it. See rules 2 and 4 |
+| It failed, and the first error makes no sense | When one machine's command fails, the others fail too. The job's page names the machine: read that one's output, for example `krater logs two-test --machine 2` |
+| It's slow | See *Compare the speed* in step 4 |
+
+The job's page has a table of its machines. Choose one to see its output, use and files, or open
+the end of each machine's output on one page. The example's result is on machine
+1: `krater download two-test results/ --only outputs`. When the whole job has ended, your next job can also use the result
+without a download: machine 1's page shows the name to give to `--input`, `job:<its id>/outputs/`
+([more about this](#files-of-another-job)).
+
+#### Several machines: the details
+
+You don't need this part for ordinary training.
+
+**When it starts and ends.** It starts on all machines at once. It succeeds when the command ended with code 0 on every
+machine. Five minutes after machine 1's did, Krater stops those that still run. The job gets every machine whole, with all
+its GPUs. The machines reach each other directly over an encrypted network, and PyTorch finds it by itself.
+
+**What Krater sets.** Besides what [every job gets](#what-your-command-sees):
 
 | Variable | Meaning |
 | --- | --- |
-| `KRATER_MACHINE` | This machine's number, from 1 |
+| `KRATER_MACHINE` | This machine's number, from 1. The machines are also called `machine-1`, `machine-2` and so on |
 | `KRATER_NODE_COUNT`, `KRATER_NODE_RANK` | How many machines there are, and this one's number from 0 |
 | `KRATER_MASTER_ADDR`, `KRATER_MASTER_PORT` | Machine 1's address, and a port to use there. Also as `MASTER_ADDR` and `MASTER_PORT` |
 | `KRATER_RESUME_STEP` | The newest step of which every machine has, or can get, its finished checkpoint. Not set when there is none |
 
-The machines are also called `machine-1`, `machine-2` and so on. PyTorch, NCCL and Gloo use the right network by
-themselves.
+For `torchrun` it also sets `PET_NNODES`, `PET_NODE_RANK`, `PET_NPROC_PER_NODE`, `PET_MASTER_ADDR` and `PET_MASTER_PORT`.
+An option that you give, or a variable that your job sets, comes first. If each machine should run a `torchrun` of its own
+that doesn't know the others, give it `--nnodes 1`.
+
+**Where checkpoints go.** The machines copy finished steps to each other, and upload them to storage every 10 minutes
+unless you change that. What all machines store counts towards the project's storage quota. When you delete a step's
+folder, Krater deletes its stored copy too, once a later step is stored. A step that you delete before it is copied never
+counts as copied.
+
+**When each copy has a different part of the model** (FSDP, for example), every copy has to save its own part. Let one copy
+on each machine make the folder and write `DONE`, and let the others wait for it:
+
+```python
+folder = f"{CHECKPOINTS}/step-{step}"
+if local_rank == 0:
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+dist.barrier()  # wait until every machine has its folder
+torch.save(part, f"{folder}/rank-{rank}.pt")
+dist.barrier()  # wait until every copy has saved its part
+if local_rank == 0:
+    open(f"{folder}/DONE", "w").close()
+```
+
+**Going on from an earlier job.** `--checkpoints-from` works only from a one-machine job to a one-machine job. With
+several machines on either side, name the checkpoint as an input, and load it when `KRATER_RESUME_STEP` isn't set. Each
+machine's files are under that machine's own id, which its page shows. In the example every machine saves the same file, so
+machine 1's is enough: `--input job:<its id>/checkpoints/step-2000/` puts it in
+`$KRATER_INPUT_DIR/jobs/<its id>/checkpoints/step-2000/` on every machine. If each copy saved its own part, name the
+checkpoint of every machine.
 
 **Another command on some machines.** For example a server on machine 1 and workers on the others: on the form, open
 *Connecting the machines*. In the CLI, add `--command-for 1 "bash server.sh"`; in a job file, add a table:
@@ -1229,36 +1508,6 @@ command = "bash worker.sh"
 1 = "bash server.sh"
 ```
 
-**Save checkpoints, or a lost machine costs you everything.** When a machine is lost, the command stops on every machine.
-Krater puts another machine in its place and starts the command again everywhere. Write each checkpoint into its own
-folder, and a file `DONE` when it is complete:
-
-```python
-folder = f"{os.environ['KRATER_CHECKPOINT_DIR']}/step-{step}"
-shutil.rmtree(folder, ignore_errors=True)  # left from before a restart
-os.makedirs(folder)
-torch.save(state, f"{folder}/rank-{rank}.pt")
-open(f"{folder}/DONE", "w").close()  # last
-```
-
-At the start, load `step-$KRATER_RESUME_STEP` if that is set. Every machine has its own checkpoint folder, and has to
-write each step, also when it has little to save. The machines copy finished steps to each other, and upload them to
-storage every 10 minutes unless you change that. What all machines store counts towards the project's storage quota, so
-delete old steps, but keep at least the last two, better three if you save often: a step is copied while your job runs,
-and one that you delete too soon never counts as copied. When you delete a step's folder, Krater deletes its stored copy
-too, once a later step is stored. `$KRATER_SHARED_DIR` isn't enough for checkpoints, because the machine that replaces
-another one doesn't have those files.
-
-**When it starts and ends.** It waits until enough machines are free, and starts on all of them at once. It succeeds when
-the command ended with code 0 on every machine. Five minutes after machine 1's did, Krater stops those that still run.
-If the command fails on one machine, the job fails on all. A project runs one such job at a time.
-
-**Cost.** The price of a machine, times the machines. A spend cap counts all of them together.
-
-**Output.** The job's page has a table of its machines; choose one to see its output, use and files, or open the end of
-each machine's output on one page. In a terminal:
-`krater logs train-8 --machine 3` or `--machine all`, `krater download train-8 --machine 3`.
-
 **Models and large inputs.** Name them with [`--model`](#models) and [`--input`](#inputs), and don't download them in the
 command. The machines reach each other much faster than the internet, so Krater downloads each file once and the machines
 pass it on to each other. With a model, the command starts when all of them have it. A machine that replaces a lost one
@@ -1268,7 +1517,7 @@ gets its files from the others.
 form, the tick box under **Model**). Each machine then downloads only its own layers:
 
 ```bash
-krater submit vision --name big --image ghcr.io/you/big:v1 --gpu "RTX 3090" --machines 4 --max-runtime 2h \
+krater submit vision --name big --definition 2 --gpu "RTX 3090" --machines 4 --max-runtime 2h \
   --model Qwen/Qwen3-32B --split-model --command "python serve.py"
 ```
 
@@ -1294,9 +1543,6 @@ When Krater can't split a model by layers, every machine gets all of it too, and
 
 **A model that is too large for one machine** can also answer questions this way (inference), not only train. Save the
 answer so far as a checkpoint, as above: after a loss, the job reads it again and goes on with the next word.
-
-**Speed.** The slowest machine's network decides how fast machines exchange data, and it is much slower than between the
-GPUs of one machine. Exchange little and seldom, and try a short run first.
 
 ### Develop in a box, then run as a job
 
