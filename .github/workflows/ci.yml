@@ -15,6 +15,29 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Which of the slow Go jobs a pull request needs. They take 30 minutes of machine time together, and most pull
+    # requests touch neither program. Main and the merge queue don't ask: `runner` always runs there.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.changed.outputs.runner }}
+      relay: ${{ steps.changed.outputs.relay }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the pull request's test commit and its first parent, the tip of main
+      - name: See what changed
+        id: changed
+        run: |
+          files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          # The sandbox job tests with the relay, so relay/ counts as the runner's too.
+          for job in 'runner ^(runner/|relay/|\.github/workflows/ci\.yml$)' 'relay ^(relay/|\.github/workflows/ci\.yml$)'; do
+            if grep -qE "${job#* }" <<<"$files"; then needed=true; else needed=false; fi
+            echo "${job%% *}=$needed" | tee -a "$GITHUB_OUTPUT"
+          done
+
   test:
     runs-on: ubuntu-latest
 
@@ -73,7 +96,10 @@ jobs:
         run: uv run --frozen --group dev pytest
 
   runner:
-    # The Go runner Krater starts on rented machines (runner/, standard library only).
+    # The Go runner Krater starts on rented machines (runner/, standard library only). Skipped only when `changes` says
+    # for sure that a pull request doesn't touch it; the merge queue runs it in any case.
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,8 +138,9 @@ jobs:
 
   relay:
     # The way out for partner compute's jobs (relay/, docs/compute/relay.md), with real traffic between namespaces. On
-    # pull requests only: a deploy waits for every check of a commit on main.
-    if: github.event_name == 'pull_request'
+    # pull requests only: a deploy waits for every check of a commit on main. And only on those that change it (`changes`).
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.relay == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,8 +163,10 @@ jobs:
   sandbox:
     # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
     # release that partner machines run; the script changes the machine, which is thrown away. On pull requests only: it
-    # needs Docker Hub, and a deploy waits for every check of a commit on main.
-    if: github.event_name == 'pull_request'
+    # needs Docker Hub, and a deploy waits for every check of a commit on main. And only on those that change the runner
+    # or the relay (`changes`).
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
