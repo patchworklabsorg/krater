@@ -271,6 +271,8 @@ run_tests() { # a pattern, then more settings for the service
 }
 pattern=${KRATER_TESTS:-Sandbox}
 shard=${KRATER_SHARD:-1/1}
+[[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) \
+  || { echo "KRATER_SHARD is \"$shard\", not a shard such as 2/4" >&2; exit 2; }
 if [ "$shard" != 1/1 ]; then
   # Every fourth test (of four shards), from the program's own list: a new test is in exactly one shard.
   mine=$("$tests" -test.list "$pattern" | awk -v shard="${shard%/*}" -v of="${shard#*/}" '/^Test/ && n++ % of == shard - 1')
