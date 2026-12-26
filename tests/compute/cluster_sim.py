@@ -638,6 +638,3 @@ class Racy:
             return answer
 
         return call
-
-
-__all__ = ["Sim"]

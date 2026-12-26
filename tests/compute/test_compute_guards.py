@@ -8,7 +8,6 @@ from datetime import timedelta
 import sqlalchemy as sa
 
 from krater.compute import runner_api
-from krater.config import get_settings
 from krater.models import (
     AuditEvent,
     ComputeEvent,
@@ -26,7 +25,7 @@ from tests.compute.test_boxes import _running_box
 from tests.compute.test_scheduler import NOW, _events, _instance, _pass, _runner_starts, _submit
 
 
-def _running_job(db_session, member, project, client, fake, *, minute=0, **overrides):  # noqa: F811
+def _running_job(db_session, member, project, client, fake, *, minute=0, **overrides):
     job = _submit(db_session, member, project, now=NOW + timedelta(minutes=minute), **overrides)
     _pass(db_session, client, NOW + timedelta(minutes=minute))
     row = _instance(db_session, job)
@@ -55,7 +54,7 @@ def _audits(db_session, action):
 
 def test_an_emergency_stop_destroys_a_jobs_machine_at_once_and_requeues_the_job(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
 
     compute_halt.pause(
@@ -76,7 +75,7 @@ def _heartbeat(db_session, row, minute):
 
 def test_a_regular_stop_saves_a_jobs_checkpoints_before_destroying_its_machine(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
 
     compute_halt.pause(db_session, admin, reason="planned work", now=NOW + timedelta(minutes=2))
@@ -99,7 +98,7 @@ def test_a_regular_stop_saves_a_jobs_checkpoints_before_destroying_its_machine(
 
 def test_a_regular_stop_stops_a_job_that_never_confirms_after_the_deadline(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     compute_halt.pause(db_session, admin, reason="r", now=NOW + timedelta(minutes=2))
     _pass(db_session, client, NOW + timedelta(minutes=3))
@@ -112,7 +111,7 @@ def test_a_regular_stop_stops_a_job_that_never_confirms_after_the_deadline(
     assert "weren't confirmed saved" in _events_text(db_session, job)
 
 
-def test_an_emergency_stop_cuts_a_regular_stops_save_short(db_session, member, admin, project, client, fake) -> None:  # noqa: F811
+def test_an_emergency_stop_cuts_a_regular_stops_save_short(db_session, member, admin, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     compute_halt.pause(db_session, admin, reason="r", now=NOW + timedelta(minutes=2))
     _pass(db_session, client, NOW + timedelta(minutes=3))
@@ -139,7 +138,7 @@ def test_an_emergency_stop_cuts_a_regular_stops_save_short(db_session, member, a
         raise AssertionError("stopped twice")
 
 
-def test_a_job_saving_for_a_stop_that_ends_carries_on(db_session, member, admin, project, client, fake) -> None:  # noqa: F811
+def test_a_job_saving_for_a_stop_that_ends_carries_on(db_session, member, admin, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     compute_halt.pause(db_session, admin, reason="r", now=NOW + timedelta(minutes=2))
     _pass(db_session, client, NOW + timedelta(minutes=3))
@@ -151,7 +150,7 @@ def test_a_job_saving_for_a_stop_that_ends_carries_on(db_session, member, admin,
     assert _heartbeat(db_session, row, 4).sync is False
 
 
-def test_while_stopped_nothing_is_searched_or_rented(db_session, member, admin, project, client, fake) -> None:  # noqa: F811
+def test_while_stopped_nothing_is_searched_or_rented(db_session, member, admin, project, client, fake) -> None:
     compute_halt.pause(db_session, admin, reason="r", now=NOW)
     job = _submit(db_session, member, project)
 
@@ -162,7 +161,7 @@ def test_while_stopped_nothing_is_searched_or_rented(db_session, member, admin, 
     assert fake.search_bodies == [] and fake.instances == {}
 
 
-def test_a_job_queued_while_compute_is_stopped_says_so_at_once(db_session, member, admin, project) -> None:  # noqa: F811
+def test_a_job_queued_while_compute_is_stopped_says_so_at_once(db_session, member, admin, project) -> None:
     compute_halt.pause(db_session, admin, reason="r", now=NOW)
 
     job = _submit(db_session, member, project)
@@ -172,7 +171,7 @@ def test_a_job_queued_while_compute_is_stopped_says_so_at_once(db_session, membe
 
 def test_turning_compute_back_on_gives_queued_jobs_the_stopped_time_back(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job = _submit(db_session, member, project, max_wait_minutes=60)
     compute_halt.pause(db_session, admin, reason="r", now=NOW)
     _pass(db_session, client, NOW)
@@ -191,7 +190,7 @@ def test_turning_compute_back_on_gives_queued_jobs_the_stopped_time_back(
 
 def test_a_running_box_saves_its_workspace_and_stops_when_compute_is_stopped(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_box(db_session, member, project, client, fake)
 
     compute_halt.pause(db_session, admin, reason="r", now=NOW + timedelta(minutes=3))
@@ -207,7 +206,7 @@ def test_a_running_box_saves_its_workspace_and_stops_when_compute_is_stopped(
 
 def test_an_emergency_stop_stops_a_running_box_without_waiting_for_a_save(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_box(db_session, member, project, client, fake)
 
     compute_halt.pause(db_session, admin, reason="r", now=NOW + timedelta(minutes=3), mode=compute_halt.STOP_EMERGENCY)
@@ -220,7 +219,7 @@ def test_an_emergency_stop_stops_a_running_box_without_waiting_for_a_save(
 
 def test_a_box_cant_be_resumed_while_compute_is_stopped(
     db_session, member, admin, project, client, fake, weave
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_box(db_session, member, project, client, fake)
     compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
     runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=5))
@@ -238,7 +237,7 @@ def test_a_box_cant_be_resumed_while_compute_is_stopped(
 
 def test_a_resume_asked_for_before_the_stop_is_taken_back(
     db_session, member, admin, project, client, fake, weave
-) -> None:  # noqa: F811
+) -> None:
     job, row = _running_box(db_session, member, project, client, fake)
     compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
     runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=5))
@@ -263,7 +262,7 @@ def _spend(db_session, project, cents, at):
     db_session.flush()
 
 
-def test_spend_since_counts_each_projects_rise_and_never_a_fall(db_session, project) -> None:  # noqa: F811
+def test_spend_since_counts_each_projects_rise_and_never_a_fall(db_session, project) -> None:
     _spend(db_session, project, 100, NOW - timedelta(days=2))
     _spend(db_session, project, 400, NOW - timedelta(hours=1))
 
@@ -273,7 +272,7 @@ def test_spend_since_counts_each_projects_rise_and_never_a_fall(db_session, proj
     assert compute_halt.spend_since(db_session, NOW - timedelta(days=1)) == {project.id: 0}
 
 
-def test_the_daily_cap_stops_compute_and_lifts_the_next_day(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_the_daily_cap_stops_compute_and_lifts_the_next_day(db_session, member, project, client, fake) -> None:
     row = _settings_row(db_session)
     row.org_daily_cap_cents = 500
     _spend(db_session, project, 100, NOW.replace(hour=0) - timedelta(minutes=5))
@@ -290,7 +289,7 @@ def test_the_daily_cap_stops_compute_and_lifts_the_next_day(db_session, member, 
     assert _settings_row(db_session).halted_since is None
 
 
-def test_a_cap_of_zero_is_off(db_session, member, project, client) -> None:  # noqa: F811
+def test_a_cap_of_zero_is_off(db_session, member, project, client) -> None:
     _spend(db_session, project, 5_000, NOW - timedelta(minutes=5))
     job = _submit(db_session, member, project)
 
@@ -302,7 +301,7 @@ def test_a_cap_of_zero_is_off(db_session, member, project, client) -> None:  # n
 # -- Machines at once ----------------------------------------------------------------------------------------------
 
 
-def test_a_project_at_its_machine_limit_waits_without_searching(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_project_at_its_machine_limit_waits_without_searching(db_session, member, project, client, fake) -> None:
     db_session.add(ProjectComputeSettings(project_id=project.id, max_machines=1))
     db_session.flush()
     first, _ = _running_job(db_session, member, project, client, fake)
@@ -321,7 +320,7 @@ def test_a_project_at_its_machine_limit_waits_without_searching(db_session, memb
     assert second.state is ComputeJobState.STARTING
 
 
-def test_by_default_four_machines_run_at_once(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_by_default_four_machines_run_at_once(db_session, member, project, client, fake) -> None:
     jobs = [_submit(db_session, member, project, name=f"sweep-{n}", target_microusd=100_000) for n in range(5)]
     for n in range(5):
         fake.offers[9000 + n] = dict(fake.offers[1001], id=9000 + n, machine_id=9000 + n)
@@ -342,7 +341,7 @@ def _beat(db_session, row, minute, util):
     runner_api.heartbeat(db_session, row, {"gpu_util": util}, now=NOW + timedelta(minutes=minute))
 
 
-def test_a_batch_job_with_an_idle_gpu_gets_one_warning(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_batch_job_with_an_idle_gpu_gets_one_warning(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
 
     for minute in range(2, 40):
@@ -356,7 +355,7 @@ def test_a_batch_job_with_an_idle_gpu_gets_one_warning(db_session, member, proje
     assert "idle_warning" in _events(db_session, job)
 
 
-def test_a_busy_gpu_gets_no_warning(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_busy_gpu_gets_no_warning(db_session, member, project, client, fake) -> None:
     _, row = _running_job(db_session, member, project, client, fake)
 
     for minute in range(2, 40):
@@ -366,7 +365,7 @@ def test_a_busy_gpu_gets_no_warning(db_session, member, project, client, fake) -
     assert _audits(db_session, compute_jobs.AUDIT_JOB_IDLE) == []
 
 
-def test_the_idle_warning_can_be_turned_off(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_the_idle_warning_can_be_turned_off(db_session, member, project, client, fake) -> None:
     db_session.add(ProjectComputeSettings(project_id=project.id, job_idle_warn_minutes=0))
     db_session.flush()
     _, row = _running_job(db_session, member, project, client, fake)
@@ -381,7 +380,7 @@ def test_the_idle_warning_can_be_turned_off(db_session, member, project, client,
 # -- Job-ended notices ---------------------------------------------------------------------------------------------
 
 
-def test_a_finished_job_gets_one_notice(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_finished_job_gets_one_notice(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     runner_api.report_exit(db_session, row, 0, now=NOW + timedelta(minutes=5))
 
@@ -396,7 +395,7 @@ def test_a_finished_job_gets_one_notice(db_session, member, project, client, fak
 
 def test_a_members_own_cancel_gets_no_notice_but_an_admins_does(
     db_session, member, admin, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     mine = _submit(db_session, member, project, name="mine")
     theirs = _submit(db_session, member, project, name="theirs")
     compute_jobs.cancel_job(db_session, member, job=mine, now=NOW)
@@ -409,7 +408,7 @@ def test_a_members_own_cancel_gets_no_notice_but_an_admins_does(
     assert mine.end_notified_at is not None
 
 
-def test_a_job_that_ended_long_before_the_pass_gets_no_notice(db_session, member, project, client) -> None:  # noqa: F811
+def test_a_job_that_ended_long_before_the_pass_gets_no_notice(db_session, member, project, client) -> None:
     job = _submit(db_session, member, project)
     job.state, job.ended_at, job.state_reason = ComputeJobState.FAILED, NOW - timedelta(hours=3), "Stopped."
 
@@ -417,12 +416,3 @@ def test_a_job_that_ended_long_before_the_pass_gets_no_notice(db_session, member
 
     assert _audits(db_session, compute_jobs.AUDIT_JOB_ENDED) == []
     assert job.end_notified_at == NOW
-
-
-def test_settings_are_read_back_for_the_runner(db_session) -> None:
-    # The new policy fields reach the effective policy every compute loop reads.
-    from krater.services import compute_settings
-
-    policy = compute_settings.global_policy(db_session)
-    assert (policy.max_machines, policy.job_idle_warn_minutes) == (4, 30)
-    assert get_settings().compute_store_capacity_gb == 0

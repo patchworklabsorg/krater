@@ -38,7 +38,6 @@ from tests.compute.conftest import _approved
 from tests.compute.test_image_import import DETAILS, DIGEST, IMAGE, PINNED, SETTINGS, _pass, _submit
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_scheduler import NOW, _instance
 
 GB = 1024**3
@@ -635,6 +634,7 @@ def test_a_host_isnt_blamed_for_kraters_registry(db_session, member, project, im
     make_copy(db_session, images)
     _pass(db_session, fake, images, provider="vast", settings=ON)
     _refuse(db_session, fake, images, job, NOW + timedelta(minutes=6))
+    _vast(db_session, member, project, images, name="next")  # looks for a machine, so the pass asks which are bad
     assert scheduler_bad_machines(db_session, fake, images, NOW + timedelta(minutes=7)) == set()
 
 
@@ -923,6 +923,7 @@ def scheduler_bad_machines(db_session, fake, images, now) -> set[str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(scheduler.Scheduler, "_bad_machines", spy)
         _pass(db_session, fake, images, provider="vast", settings=ON, now=now)
+    assert seen
     return set().union(*seen)
 
 
