@@ -70,6 +70,18 @@ def test_an_admin_stops_and_restarts_one_provider(client: TestClient, login_as, 
     assert not provider_settings.get(db_session, "vast").paused
 
 
+def test_a_provider_is_one_line_until_it_needs_a_look(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    assert '<details class="provider-settings" id="provider-vast">' in page
+
+    refused = client.post("/admin/compute/providers/vast", data=_form(page, price_multiplier="20"))
+    assert 'id="provider-vast" open>' in refused.text and 'id="provider-lambda">' in refused.text
+
+    client.post("/admin/compute/providers/vast/stop", data=_form(page, mode="regular", reason="Prices"))
+    assert 'id="provider-vast" open>' in client.get("/admin/compute").text
+
+
 def test_an_unknown_provider_is_not_found(client: TestClient, login_as) -> None:
     login_as(ADMIN_SUB)
     page = client.get("/admin/compute").text
