@@ -134,7 +134,7 @@ jobs:
         run: |
           go test -race -c -o runner.test .
           pattern=$(bash shard.sh ./runner.test . ${{ matrix.part }} 3)
-          ./runner.test -test.v -test.timeout 10m -test.run "$pattern"
+          ./runner.test -test.v -test.paniconexit0 -test.timeout 10m -test.run "$pattern"
 
   runner:
     # The one check of the runner that the ruleset of main requires. It must run and fail when a part fails: GitHub takes

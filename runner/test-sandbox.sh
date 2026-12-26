@@ -272,7 +272,7 @@ run_tests() { # a pattern, then more settings for the service
     -p "Environment='KRATER_TEST_RELAY=$test_relay'" -p Environment=KRATER_TEST_RESOLVER=44.30.0.3 \
     -p "Environment=KRATER_TEST_IMAGES=$images" -p "BindReadOnlyPaths=$images" \
     -p 'Environment="KRATER_TEST_PEERS=10.77.0.2:8099 44.10.2.2:8099 45.55.1.1:8099"' "$@" \
-    "$images/runner.test" -test.v -test.run "$pattern" -test.timeout 20m
+    "$images/runner.test" -test.v -test.paniconexit0 -test.run "$pattern" -test.timeout 20m
 }
 run_tests "${KRATER_TESTS:-Sandbox}"
 run_tests AServiceWithoutItsFilter -p RestrictSUIDSGID=no -p Environment=KRATER_TEST_WEAK_SERVICE=1
