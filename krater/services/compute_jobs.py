@@ -434,13 +434,18 @@ def validate_spec(
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
 
 
-def default_name(kind: ComputeJobKind, command: str | None) -> str:
+#: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.
+_PROGRAM = re.compile(r"(?<![\w.-])([\w.-]{1,200})\.(?:py|sh|ipynb|jl|R|js)\b")
+
+
+def default_name(session: Session, project_id: uuid.UUID, kind: ComputeJobKind, command: str | None) -> str:
     """What the web form calls a job whose name was left blank: the program that its command runs, so `train` for
-    `python src/train.py --lr 3e-4`."""
+    `python src/train.py --lr 3e-4`. Boxes are numbered, since a box's workspace takes its name and outlives it."""
     if kind is ComputeJobKind.BOX:
-        return "box"
-    program = re.search(r"([\w-][\w.-]*)\.(?:py|sh|ipynb|jl|R|js)\b", command or "")
-    return program[1][:200] if program else "job"
+        boxes = sa.select(sa.func.count()).where(ComputeJob.project_id == project_id, ComputeJob.kind == kind)
+        return f"box-{(session.scalar(boxes) or 0) + 1}"
+    program = _PROGRAM.search(command or "")
+    return program[1] if program else "job"
 
 
 def count_live(session: Session, project_id: uuid.UUID) -> list[tuple[str, int]]:

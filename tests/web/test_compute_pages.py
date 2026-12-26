@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -205,11 +206,14 @@ def test_a_bad_form_is_shown_again_with_the_errors(client: TestClient, login_as,
         ("job", "pip install x\nbash ./run-all.v2.sh a.json", "run-all.v2"),
         ("job", "nvidia-smi", "job"),
         ("job", None, "job"),
-        ("box", "python train.py", "box"),
+        ("job", "a" * 1_000_000, "job"),  # at once: this took minutes when each letter was tried as the start
+        ("box", "python train.py", "box-1"),
     ],
 )
-def test_a_blank_name_comes_from_the_command(kind, command, name) -> None:
-    assert compute_jobs.default_name(ComputeJobKind(kind), command) == name
+def test_a_blank_name_comes_from_the_command(db_session, project, kind, command, name) -> None:
+    started = time.monotonic()
+    assert compute_jobs.default_name(db_session, project.id, ComputeJobKind(kind), command) == name
+    assert time.monotonic() - started < 5
 
 
 def test_a_job_can_be_queued_without_a_name(client: TestClient, login_as, project, db_session) -> None:

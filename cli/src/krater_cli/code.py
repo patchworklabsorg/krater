@@ -6,8 +6,8 @@ image. With a `requirements.txt` the command installs it first. `krater run --co
 place in its container, so the local rehearsal runs the same command.
 
 What it leaves out: version control, caches, virtual environments and what Krater's own folders hold (a local
-`krater run` writes `checkpoints/` and `outputs/` under `krater-local/`). It leaves out `.env` files too, and says so:
-they hold passwords and API keys, and the whole team can download a project's inputs. Data belongs in `krater inputs upload`, so a
+`krater run` writes `checkpoints/` and `outputs/` under `krater-local/`). It leaves out `.env` and `.envrc` files too, and says
+so: they hold passwords and API keys, and the whole team can download a project's inputs. Data belongs in `krater inputs upload`, so a
 folder over `MAX_BYTES` is refused with that advice.
 """
 

@@ -873,7 +873,9 @@ def submit_job(
             on_outbid = ComputeOutbid.MOVE
         if holds and posted.get("on_outbid"):  # not as the order does by itself
             on_outbid = ComputeOutbid(posted["on_outbid"])
-        posted["name"] = posted.get("name", "").strip() or compute_jobs.default_name(kind, posted.get("command"))
+        posted["name"] = posted.get("name", "").strip() or compute_jobs.default_name(
+            db_session, project.id, kind, posted.get("command")
+        )
         spec = JobSpec(
             name=posted["name"],
             image=posted.get("image", "").strip(),

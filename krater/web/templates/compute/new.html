@@ -82,6 +82,7 @@
         <label for="job-name">Name (optional)</label>
         <input type="text" id="job-name" name="name" maxlength="200" value="{{ posted.name or '' }}">
         <p class="field-hint" data-kind="job">Left blank, it's named after the program that it runs.</p>
+        <p class="field-hint" data-kind="box">Left blank, it gets a number, such as <code>box-1</code>.</p>
         {% if errors.name %}<p class="field-error">{{ errors.name }}</p>{% endif %}
       </div>
       <div class="field">
