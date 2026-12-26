@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -625,6 +626,17 @@ def test_unfinished_uploads_are_aborted_only_once_their_job_has_ended(http, mach
     assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=NOW + timedelta(minutes=30)) == 0
     assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=NOW + timedelta(minutes=71)) == 1
     assert store.multipart_uploads == {}
+
+
+def test_a_members_unfinished_upload_goes_a_day_after_its_newest_part(store, db_session) -> None:  # noqa: F811
+    from krater.compute import storage_cleanup
+
+    key = f"projects/{uuid.uuid4()}/inputs/data/big.bin"
+    going, left, new = (store.create_multipart_upload(key) for _ in range(3))
+    store.last_parts = {going: NOW - timedelta(hours=23), left: NOW - timedelta(hours=25)}
+
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=NOW) == 1
+    assert set(store.multipart_uploads) == {going, new}
 
 
 def test_a_machine_lists_only_the_inputs_its_job_asked_for(http, machine, store, db_session) -> None:

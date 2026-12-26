@@ -66,7 +66,7 @@ def apply(store: ObjectStore, project: Project, spec: JobSpec, digest: str) -> J
         )
     if not (spec.command and spec.command.strip()):
         raise ValidationFailed({"command": "Enter the command to run inside the folder, such as python train.py."})
-    if f"$KRATER_INPUT_DIR/{PREFIX}/" in spec.command:
+    if any(f"$KRATER_INPUT_DIR/{PREFIX}/" in text for text in (spec.command, *spec.machine_commands.values())):
         raise ValidationFailed({"command": "This command goes into a folder of code already. Take that part out."})
     if not _DIGEST.match(digest):
         raise ValidationFailed({"code": "The folder isn't uploaded yet. Choose it again, and wait until it is."})
@@ -75,19 +75,30 @@ def apply(store: ObjectStore, project: Project, spec: JobSpec, digest: str) -> J
     stored = {item.key[len(prefix) :] for item in store.list_prefix(prefix)}
     if not stored:
         raise ValidationFailed({"code": "Krater doesn't have this folder any more. Choose it again."})
-    command = wrap(spec.command, digest, requirements="requirements.txt" in stored)
+    requirements = "requirements.txt" in stored
+    command = wrap(spec.command, digest, requirements=requirements)
+    own = {  # an empty one stays empty, for the job's own checks to refuse
+        number: wrap(text, digest, requirements=requirements) if text.strip() else text
+        for number, text in spec.machine_commands.items()
+    }
     inputs = spec.inputs if name in spec.inputs else (*spec.inputs, name)
-    return replace(spec, command=command, inputs=inputs)
+    return replace(spec, command=command, machine_commands=own, inputs=inputs)
 
 
 def as_posted(posted: dict) -> dict:
     """The form's fields of a job that runs in a folder, with the folder and the member's own command apart."""
     found = unwrap(posted.get("command"))
-    if found is None:
+    rows = posted.get("commands") or []
+    own = [unwrap(row["command"]) for row in rows]
+    # Until 2026-12-25 a machine's own command ran outside the folder. Such a job keeps its commands as they are.
+    if found is None or any(each is None or each[0] != found[0] for each in own):
         return posted
     digest, command = found
     inputs = [name for name in posted.get("inputs", "").splitlines() if name != input_name(digest)]
-    return {**posted, "code": digest, "command": command, "inputs": "\n".join(inputs)}
+    apart = {**posted, "code": digest, "command": command, "inputs": "\n".join(inputs)}
+    if rows:
+        apart["commands"] = [{**row, "command": text} for row, (_, text) in zip(rows, own, strict=True)]
+    return apart
 
 
 __all__ = ["NEEDS_PYTHON", "PREFIX", "apply", "as_posted", "input_name", "unwrap", "wrap"]

@@ -96,3 +96,28 @@ def test_a_command_that_an_older_cli_wrote_is_still_read() -> None:
     for between in ("", f" && {code_folders.NEEDS_PYTHON}", f" && {code_folders.REQUIREMENTS}"):
         old = f'cd "$KRATER_INPUT_DIR/code/{DIGEST}"{between} && python train.py && echo done'
         assert code_folders.unwrap(old) == (DIGEST, "python train.py && echo done")
+
+
+def test_each_machines_own_command_runs_in_the_folder_too() -> None:
+    spec = replace(SPEC, machines=3, machine_commands={1: "python main.py", 3: " "})
+    ran = code_folders.apply(_store("train.py", "requirements.txt"), PROJECT, spec, DIGEST)
+    assert ran.machine_commands == {1: code_folders.wrap("python main.py", DIGEST, requirements=True), 3: " "}
+
+    rows = [{"machine": "1", "command": ran.machine_commands[1]}]
+    posted = {"command": ran.command, "commands": rows, "inputs": f"code/{DIGEST}/"}
+    assert code_folders.as_posted(posted) == {
+        "command": SPEC.command,
+        "commands": [{"machine": "1", "command": "python main.py"}],
+        "inputs": "",
+        "code": DIGEST,
+    }
+    # A job from before that: it is queued again as it ran.
+    old = {**posted, "commands": [{"machine": "1", "command": "python main.py"}]}
+    assert code_folders.as_posted(old) == old
+
+
+def test_a_machines_command_that_is_in_a_folder_already_is_refused() -> None:
+    spec = replace(SPEC, machines=2, machine_commands={2: f'cd "$KRATER_INPUT_DIR/code/{DIGEST}" && x'})
+    with pytest.raises(ValidationFailed) as refused:
+        code_folders.apply(_store("train.py"), PROJECT, spec, DIGEST)
+    assert "command" in refused.value.errors

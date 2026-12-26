@@ -57,27 +57,32 @@
     }, TRIES);
   }
 
-  function put(url, blob) {
+  function put(url, blob, signal) {
     return again(function () {
-      return fetch(url, { method: "PUT", body: blob, credentials: "omit" }).then(function (response) {
+      return fetch(url, { method: "PUT", body: blob, credentials: "omit", signal: signal }).then(function (response) {
         if (response.ok) return response.headers.get("ETag");
         var message = "The storage refused the file (" + response.status + ").";
         if (response.status === 403) throw failure(message, "expired");
         throw response.status >= 500 || response.status === 429 ? new Error(message) : failure(message, "final");
       }, function () {
+        if (signal.aborted) throw failure("Stopped.", "final"); // the page shows what failed first
         throw new Error("The connection to the storage failed, or the file changed on this computer.");
       });
     }, TRIES);
   }
 
-  // `action` on each of `items`, a few at a time. Stops at the first that fails, once those under way are through: what
-  // they say must not come after the error.
+  // `action(item, signal)` on each of `items`, a few at a time. Stops at the first that fails, and waits until those
+  // under way have stopped too: what they say must not come after the error.
   function pool(items, action) {
     var next = 0;
     var failed = null;
+    var stop = new AbortController();
     function worker() {
       if (failed || next >= items.length) return Promise.resolve();
-      return action(items[next++]).then(worker, function (error) { failed = failed || error; });
+      return action(items[next++], stop.signal).then(worker, function (error) {
+        failed = failed || error;
+        stop.abort();
+      });
     }
     var workers = [];
     for (var i = 0; i < AT_ONCE; i++) workers.push(worker());
@@ -169,13 +174,14 @@
           var state = { each: each, given: given, etags: [], left: urls.length, bytes: 0 };
           urls.forEach(function (url, part) { pieces.push({ state: state, url: url, part: part }); });
         });
-        return pool(pieces, function (piece) {
+        show();
+        return pool(pieces, function (piece, signal) {
           var state = piece.state;
           if (state.expired) return Promise.resolve();
           var file = state.each.file;
           var bytes = state.given.part_bytes || file.size;
           var blob = file.slice(piece.part * bytes, Math.min(file.size, (piece.part + 1) * bytes));
-          return put(piece.url, blob).then(function (etag) {
+          return put(piece.url, blob, signal).then(function (etag) {
             if (state.expired) return; // sent again with the rest of its file
             state.etags[piece.part] = etag;
             state.left -= 1;
