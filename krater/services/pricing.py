@@ -196,7 +196,7 @@ def parse_gpu_key(key: str) -> tuple[str, int] | None:
     """Parse a `gpu_key`-shaped string back into `(accelerator_name, accelerator_count)`, or `None` if
     it isn't one (never raises -- callers turn `None` into a field error with their own wording)."""
     name, _, count_raw = key.rpartition(":")
-    if not name or not count_raw.isdigit():
+    if not name or not (count_raw.isascii() and count_raw.isdigit() and len(count_raw) < 6):
         return None
     return name, int(count_raw)
 

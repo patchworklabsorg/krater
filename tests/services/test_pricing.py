@@ -215,6 +215,8 @@ def test_parse_gpu_key_rejects_malformed_input() -> None:
     assert pricing.parse_gpu_key("not-a-key") is None
     assert pricing.parse_gpu_key("A100:") is None
     assert pricing.parse_gpu_key("A100:abc") is None
+    assert pricing.parse_gpu_key("A100:\u00b2") is None  # a digit to str.isdigit, not to int
+    assert pricing.parse_gpu_key("A100:" + "9" * 20) is None
 
 
 # --------------------------------------------------------------------------------------------------
