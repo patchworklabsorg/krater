@@ -438,7 +438,6 @@ class Charge(neutral.Charge):
                 ChargeItem(
                     type=str(item.get("type") or ""),
                     amount=dec(item.get("amount")) or Decimal(0),
-                    description=item.get("description"),
                     kind=_ITEM_KINDS.get(str(item.get("type") or ""), "other"),
                 )
                 for item in raw.get("items") or ()

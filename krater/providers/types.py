@@ -166,7 +166,6 @@ class ChargeItem:
     #: The provider's own name for the item (Vast's `gpu`, `disk`, `bwd`, `bwu`), kept as is on the instance row.
     type: str
     amount: Decimal  # dollars
-    description: str | None
     #: What the item is for, in Krater's words.
     kind: ChargeKind = "other"
 
