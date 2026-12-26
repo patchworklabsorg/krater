@@ -4,7 +4,8 @@ A model comes file by file, straight from the download into the storage, so the 
 way each file is checked against the sum that Hugging Face publishes, and each piece of it (`model_layout`) gets a sum
 of its own, which the machines check. Krater never loads a model.
 
-One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn.
+One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn. It
+also ends when Hugging Face sends next to nothing (`STALL_SECONDS`), and when no job waits for the model any more.
 """
 
 from __future__ import annotations
@@ -39,17 +40,30 @@ logger = logging.getLogger(__name__)
 RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=20), timedelta(hours=1))
 NO_ROOM_RETRY = timedelta(minutes=10)
 SLICE = timedelta(minutes=8)
-#: How often a download that broke off goes on where it was, without a byte in between.
+#: How often a download that broke off goes on where it was, with next to nothing in between.
 RESUMES = 5
+#: What a connection must bring for its break not to count toward `RESUMES`. With any byte counting, a download that got
+#: a few on each try went on for hours, with no error for anyone to see.
+WORTH_RESUMING = 1024 * 1024
+#: A download that brings less than `STALL_BYTES` in this time, while Krater waits for it, has failed: a few bytes now
+#: and then keep a connection from timing out.
+STALL_SECONDS = 300.0
+STALL_BYTES = 16 * 1024 * 1024
 #: How many blocks of a file come at once, and their size. The worker holds one more than that in memory.
 STREAMS = 4
 BLOCK = 32 * 1024 * 1024
-#: How often the job's page learns how far it is.
+#: What a whole block is passed on in.
+CHUNK = 1024 * 1024
+#: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
 
 
 class Stopped(Exception):
     """The worker is stopping."""
+
+
+class Unneeded(Exception):
+    """No job waits for the model any more."""
 
 
 class Damaged(Exception):
@@ -77,7 +91,9 @@ class _Download:
     ):
         self.hub, self.model, self.file, self.rate = hub, model, file, rate
         self.should_stop, self.came, self.sleep = should_stop, came, sleep
-        self.at = 0  # bytes that came
+        self.at = 0  # bytes that were passed on, in order
+        self.arrived = 0  # bytes that came from Hugging Face, also those of blocks that aren't whole yet
+        self._arriving = threading.Lock()
         self.whole = hashlib.sha256()
         self.buffer = bytearray()
         self.chunks = self._chunks()
@@ -102,9 +118,9 @@ class _Download:
         self._pending = bytes(self.buffer)
         self._note(self._pending)
 
-    def _block(self, start: int, end: int, over: threading.Event) -> list[bytes]:
+    def _block(self, start: int, end: int, over: threading.Event) -> bytearray:
         """These bytes of the file. A download that breaks off goes on where it was. In a thread of its own."""
-        at, broken, got = start, 0, []
+        at, broken, got = start, 0, bytearray()
         while at < end:
             before = at
             try:
@@ -117,11 +133,13 @@ class _Download:
                         at += len(chunk)
                         if at > end:
                             raise Damaged("It is longer than Hugging Face says.")
-                        got.append(chunk)
+                        got += chunk
+                        with self._arriving:
+                            self.arrived += len(chunk)
                 if at < end:
                     raise HubError("The download from Hugging Face ended early.")
             except HubError:
-                broken = 0 if at > before else broken + 1
+                broken = 0 if at - before >= WORTH_RESUMING else broken + 1
                 if broken >= RESUMES:
                     raise
                 self.sleep(1.0 + broken)
@@ -136,17 +154,24 @@ class _Download:
         try:
             coming = deque(pool.submit(self._block, *block, over) for block in islice(blocks, STREAMS))
             while coming:
+                since, had = time.monotonic(), self.arrived
                 while not wait([coming[0]], timeout=1.0).done:
                     if self.should_stop():
                         raise Stopped
-                chunks = coming.popleft().result()
+                    self.came(self.arrived)
+                    if time.monotonic() - since >= STALL_SECONDS:
+                        if self.arrived - had < STALL_BYTES:
+                            raise HubError("The download from Hugging Face stalled.")
+                        since, had = time.monotonic(), self.arrived
+                block = memoryview(coming.popleft().result())
                 coming.extend(pool.submit(self._block, *block, over) for block in islice(blocks, 1))
-                for chunk in chunks:
+                for at in range(0, len(block), CHUNK):
+                    chunk = bytes(block[at : at + CHUNK])
                     if self.should_stop():
                         raise Stopped
                     self.at += len(chunk)
                     self.whole.update(chunk)
-                    self.came(len(chunk))
+                    self.came(self.arrived)
                     yield chunk
                     paced += len(chunk)
                     ahead = paced / self.rate - (time.monotonic() - began)
@@ -206,6 +231,11 @@ class _Download:
 def _needed(session: Session, model_id) -> bool:
     jobs = sa.select(ComputeJob.id).where(ComputeJob.model_id == model_id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
     return session.scalar(jobs.limit(1)) is not None
+
+
+def _stored_bytes(model: StoredModel) -> int:
+    """The size of its files that are stored whole. What came of another one is gone when its download ends early."""
+    return sum(f["size"] for f in model.files if f["name"] in model.done)
 
 
 def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
@@ -275,6 +305,12 @@ def run_next(
     except Stopped:
         session.rollback()
         return None
+    except Unneeded:
+        session.rollback()
+        model.fetched_bytes = _stored_bytes(model)
+        session.commit()
+        logger.info("krater.model_fetch: %s stopped, no job waits for it any more", model.id)
+        return model  # it stays pending: a new job that names it goes on with the files that are stored
     except NoRoom as exc:
         session.rollback()
         model.error, model.next_try_at = f"Krater's storage for models is full: {exc}.", clock() + NO_ROOM_RETRY
@@ -290,7 +326,7 @@ def run_next(
         if not isinstance(exc, HubError | StorageError | Damaged):
             logger.exception("krater.model_fetch: %s", model.id)
         why = str(exc) if isinstance(exc, HubError | Damaged) else "Krater couldn't store it."
-        model.attempts += 1
+        model.attempts, model.fetched_bytes = model.attempts + 1, _stored_bytes(model)
         if model.attempts > len(RETRY_AFTER):
             _fail(session, model, clock(), why)
         else:
@@ -314,6 +350,7 @@ GONE = "It isn't public on Hugging Face any more."
 
 def _fail(session: Session, model: StoredModel, now: datetime, why: str) -> None:
     model.state, model.error, model.finished_at, model.next_try_at = MODEL_FAILED, why, now, None
+    model.fetched_bytes = _stored_bytes(model)
     session.commit()
 
 
@@ -329,6 +366,13 @@ def _fetch(
 ) -> bool:
     """True when all of it is stored."""
     until, fetched = clock() + SLICE, False
+    model.fetched_bytes, model.progress_at = _stored_bytes(model), clock()  # a worker that died left them as they were
+    logger.info(
+        "krater.model_fetch: %s begins, %.1f of %.1f GB stored",
+        model.id,
+        model.fetched_bytes / 1e9,
+        model.total_bytes / 1e9,
+    )
     make_room(session, store, settings, model)
     for file in model.files:
         if file["name"] in model.done:
@@ -337,15 +381,19 @@ def _fetch(
             return False
         if should_stop():
             raise Stopped
-        before = sum(f["size"] for f in model.files if f["name"] in model.done)
-        said = [time.monotonic(), before]
+        before = _stored_bytes(model)
+        said = [time.monotonic(), 0]
 
-        def came(n: int, before=before, said=said) -> None:
-            said[1] += n
-            if time.monotonic() - said[0] >= PROGRESS_SECONDS:
-                said[0] = time.monotonic()
-                model.fetched_bytes = said[1]
-                session.commit()
+        def came(arrived: int, before=before, said=said) -> None:
+            if time.monotonic() - said[0] < PROGRESS_SECONDS:
+                return
+            if arrived > said[1]:
+                model.fetched_bytes, model.progress_at = before + arrived, clock()
+            said[:] = time.monotonic(), arrived
+            needed = _needed(session, model.id)
+            session.commit()
+            if not needed:
+                raise Unneeded
 
         download = _Download(
             hub,
@@ -368,6 +416,7 @@ def _fetch(
         model.done[file["name"]] = download.pieces
         flag_modified(model, "done")
         model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
+        model.progress_at = clock()
         session.commit()
     said, layers = model_layout.manifest(model.files, model.done, source=model.source)
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")

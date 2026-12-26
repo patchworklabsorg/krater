@@ -239,7 +239,8 @@ Two alerts are about the worker's own jobs (not members' compute jobs):
   holds the same lock is hung in a live worker (the alert names the waiting task; `compute_schedule` or
   `compute_reconcile` waiting means **Krater Compute isn't scheduling**: nothing is rented, watched or destroyed).
   Look at the worker's log for the task that started and never finished. Restarting the worker ends it: the sweep
-  above then fails it and the queue moves again. If the worker isn't taking any jobs, `/healthz/worker` says so too.
+  above then fails it and the queue moves again. `model_fetch` waiting means no job gets a new model: the one that runs
+  got nothing for 15 minutes (its log line "begins" names the row in `stored_models`). If the worker isn't taking any jobs, `/healthz/worker` says so too.
   If machines are running and the scheduler is stuck for long, use the stop switch.
 
 ## After an incident

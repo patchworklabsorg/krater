@@ -365,6 +365,92 @@ def test_a_stopping_worker_leaves_a_download_that_hangs(submit, fetch, hub, monk
     let_go.set()
 
 
+def _trickle(hub, let_go: threading.Event | None = None):
+    """Each read of the weights brings 100 bytes. Then it breaks off, or hangs until `let_go`."""
+    whole = hub.read
+
+    @contextmanager
+    def read(repo, revision, name, start=0, end=None):
+        def chunks():
+            hub.reads.append((name, start))
+            yield hub.models[repo][name][start : start + 100]
+            if let_go is not None:
+                let_go.wait(20)
+            raise HubError("The download from Hugging Face broke off (ReadTimeout).")
+
+        if name.endswith(".safetensors"):
+            yield chunks()
+        else:
+            with whole(repo, revision, name, start, end) as content:
+                yield content
+
+    return read
+
+
+def _stored(model) -> int:
+    return sum(file["size"] for file in model.files if file["name"] in model.done)
+
+
+def test_a_download_that_gets_a_few_bytes_on_each_try_fails(submit, fetch, hub, monkeypatch) -> None:
+    submit()
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    model = fetch()
+    assert model.error == "The download from Hugging Face broke off (ReadTimeout)." and model.attempts == 1
+    assert len([name for name, _ in hub.reads if name.endswith(".safetensors")]) == model_fetch.RESUMES
+    assert model.fetched_bytes == _stored(model) < 100 and model.next_try_at == NOW + timedelta(minutes=1)
+
+
+def test_a_download_that_stalls_fails_and_says_so(db_session, submit, fetch, hub, client, monkeypatch) -> None:
+    job, let_go, read = submit(), threading.Event(), hub.read
+    monkeypatch.setattr(model_fetch, "STALL_SECONDS", 0.5)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+    began = time.monotonic()
+    model = fetch()
+    assert time.monotonic() - began < 10
+    let_go.set()
+    assert model.error == "The download from Hugging Face stalled." and model.fetched_bytes == _stored(model)
+    _pass(db_session, client)
+    assert job.state_reason.endswith("GB. The download from Hugging Face stalled. It tries again soon.")
+    monkeypatch.setattr(hub, "read", read)
+    assert fetch(model.next_try_at).ready and model.error is None
+
+
+def test_the_page_counts_a_block_that_is_not_whole_yet(submit, fetch, hub, monkeypatch) -> None:
+    model, let_go = submit().model, threading.Event()
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+
+    until = time.monotonic() + 10
+
+    def stop() -> bool:
+        return model.fetched_bytes == _stored(model) + 100 or time.monotonic() > until
+
+    assert fetch(should_stop=stop) is None
+    let_go.set()
+    assert model.fetched_bytes == _stored(model) + 100 and model.progress_at == NOW
+
+
+def test_a_download_ends_when_no_job_waits_for_it(db_session, submit, fetch, hub, monkeypatch) -> None:
+    job, let_go, read = submit(), threading.Event(), hub.read
+    model = job.model
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+
+    def cancel() -> bool:
+        if model.done:
+            job.state = ComputeJobState.CANCELLED
+            db_session.flush()
+        return False
+
+    assert fetch(should_stop=cancel) is model
+    let_go.set()
+    assert model.state == "pending" and model.fetched_bytes == _stored(model) > 0
+    assert model.error is None and model.next_try_at is None and model.attempts == 0
+    monkeypatch.setattr(hub, "read", read)
+    assert fetch() is None
+    assert submit().model_id == model.id and fetch().ready  # a new job goes on with it
+
+
 def test_what_is_not_what_hugging_face_says_is_not_kept(db_session, submit, fetch, hub, store) -> None:
     submit()
     name = "model-00002-of-00003.safetensors"

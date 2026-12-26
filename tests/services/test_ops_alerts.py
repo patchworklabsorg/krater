@@ -25,6 +25,7 @@ from krater.models import (
     StashArchive,
     StashArchiveState,
     StashLastArchive,
+    StoredModel,
 )
 from krater.services import ops_alerts
 from krater.slack import SlackError
@@ -294,10 +295,24 @@ def test_an_image_import_waiting_behind_a_long_build_is_normal(db_session: Sessi
 def test_a_model_waiting_behind_a_large_one_is_normal(db_session: Session) -> None:
     _fresh_prices(db_session)
     _job(db_session, "model_fetch", "todo", NOW - timedelta(hours=1))
-    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(hours=2))
-    _started(db_session, running, NOW - timedelta(hours=2))
-    assert _watch(db_session, FakeSlackClient(), NOW) == []
-    assert _watch(db_session, FakeSlackClient(), NOW + timedelta(hours=2)) == ["jobs_waiting"]  # it hangs
+    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(hours=5))
+    _started(db_session, running, NOW - timedelta(hours=5))
+    model = StoredModel(
+        source="hf:acme/large@c", name="acme/large", repo="acme/large", total_bytes=9, created_at=NOW, used_at=NOW
+    )
+    model.progress_at = NOW - timedelta(minutes=1)
+    db_session.add(model)
+    db_session.flush()
+    assert _watch(db_session, FakeSlackClient(), NOW) == []  # however long it takes, while something comes
+    assert _watch(db_session, FakeSlackClient(), NOW + timedelta(minutes=20)) == ["jobs_waiting"]  # it hangs
+
+
+def test_a_model_fetch_that_never_got_anything_opens_an_alert(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    _job(db_session, "model_fetch", "todo", NOW - timedelta(minutes=20))
+    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(minutes=21))
+    _started(db_session, running, NOW - timedelta(minutes=21))
+    assert _watch(db_session, FakeSlackClient(), NOW) == ["jobs_waiting"]
 
 
 def test_one_job_cut_off_by_its_worker_opens_an_alert(db_session: Session) -> None:
