@@ -55,7 +55,7 @@
               {% if can_change %}
                 <td class="num">
                   <form method="post" action="/projects/{{ project.id }}/inputs/delete" class="inline-form"
-                        data-confirm="Delete {{ row.name }}{% if row.is_folder %} and its {{ '{:,}'.format(row.files) }} files{% endif %} for good? A queued job that names it fails when it starts.">
+                        data-confirm="Delete {{ row.name }}{% if row.is_folder %} and its {{ 'one file' if row.files == 1 else '{:,} files'.format(row.files) }}{% endif %} for good? A queued job that names it fails when it starts.">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="name" value="{{ row.name }}">
                     <button type="submit" class="button button--small" aria-label="Delete {{ row.name }}">Delete</button>

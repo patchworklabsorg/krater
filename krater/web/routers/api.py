@@ -39,6 +39,7 @@ from krater.services import (
     compute_jobs,
     compute_settings,
     definition_files,
+    job_compare,
     job_costs,
     people,
     price_history,
@@ -223,6 +224,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
             }
         live = [row for row in job.instances if row.is_live]
         row = live[-1] if live else None
+        data["started_at"] = _iso(job_compare.started_at(job))
         data["command"] = job.command
         data["max_runtime_minutes"] = job.max_runtime_minutes
         data["min_gpu_ram_gb"] = job.min_gpu_ram_gb

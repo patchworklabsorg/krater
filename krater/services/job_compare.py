@@ -134,10 +134,17 @@ def _shown(text: str) -> str:
     return text.encode("utf-8", "replace").decode()
 
 
+def started_at(job: ComputeJob) -> datetime | None:
+    """When the job first ran. `job.started_at` is when the scheduler next looked: minutes later, or never for a job
+    that ended before that. Its runner said so at once."""
+    times = [job.started_at, *(row.runner_started_at for row in job.instances)]
+    return min((at for at in times if at is not None), default=None)
+
+
 def runtime(job: ComputeJob, *, now: datetime) -> str:
-    if job.started_at is None:
+    if (started := started_at(job)) is None:
         return "-"
-    minutes = max(0, int(((job.ended_at or now) - job.started_at).total_seconds() // 60))
+    minutes = max(0, int(((job.ended_at or now) - started).total_seconds() // 60))
     return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
 
 
@@ -148,4 +155,4 @@ def gpu(job: ComputeJob) -> str:
     return " or ".join(job.gpu_names or []) or "-"
 
 
-__all__ = ["Column", "cell", "comparable", "compare", "find", "gpu", "runtime", "sweeps_of"]
+__all__ = ["Column", "cell", "comparable", "compare", "find", "gpu", "runtime", "started_at", "sweeps_of"]

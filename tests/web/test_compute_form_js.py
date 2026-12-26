@@ -56,6 +56,7 @@ class Element {
     this.dataset = new Proxy({}, { get: (_, name) => this.attributes[data(name)] });
     if (tag !== "select" && tag !== "form") this.value = tag === "textarea" ? this.textContent : attributes.value || "";
   }
+  dispatchEvent(event) { (this.on[event.type] || []).forEach((run) => run(event)); }
   get checked() { return this.isChecked; }
   set checked(yes) {
     if (yes && this.type === "radio") {

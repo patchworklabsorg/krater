@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -97,6 +99,24 @@ def test_metrics_that_cant_be_read_are_said(client, project, queue, store, conte
     _put(store, job, "outputs/metrics.json", content)
     page = client.get(f"/projects/{project.id}/compute/compare?job={job.id}")
     assert page.status_code == 200 and says in page.text.replace("isn't", "isn&#39;t")
+
+
+def test_the_runtime_counts_from_when_the_runner_started() -> None:
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def said(started: int | None, *runners: int | None) -> str:
+        rows = [SimpleNamespace(runner_started_at=None if m is None else at + timedelta(minutes=m)) for m in runners]
+        begun = None if started is None else at + timedelta(minutes=started)
+        job = SimpleNamespace(started_at=begun, ended_at=at + timedelta(minutes=70), instances=rows)
+        return job_compare.runtime(job, now=at)
+
+    assert [said(None, 3), said(9, 8, 30), said(5), said(None, None), said(None)] == [
+        "1h07m",
+        "1h02m",
+        "1h05m",
+        "-",
+        "-",
+    ]
 
 
 def test_text_that_no_page_can_hold(client, project, queue, store) -> None:  # noqa: F811

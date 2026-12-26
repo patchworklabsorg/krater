@@ -128,8 +128,8 @@
     }, Promise.resolve()).then(function () {
       if (!found.length) return;
       throw failure(
-        "Nothing was uploaded: there's a private key in " + list(found) + ". Everyone on the project's team could " +
-          "download it. Move it out of the folder, and use the project's secrets if the job needs a key. If it's only " +
+        "Nothing was uploaded: there's a private key in " + list(found) + ". Any job of the project's team could " +
+          "read it. Move it out of the folder, and use the project's secrets if the job needs a key. If it's only " +
           "a test key, tick the box to upload it anyway.",
         "final"
       );

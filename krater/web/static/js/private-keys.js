@@ -1,5 +1,5 @@
 /*
- * Finds private keys in files before they're uploaded to a project's inputs, where the whole team can download them.
+ * Finds private keys in files before they're uploaded to a project's inputs, where any job of the team can read them.
  * The files go straight to the storage, so Krater can't look at them: the check has to be here, as it is in the
  * `krater` command. The scan is the one in krater/services/private_keys.py, step for step
  * (tests/web/test_private_keys_js.py runs both on the same texts); change them together.
