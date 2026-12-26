@@ -26,9 +26,11 @@ import (
 //
 // This file is the protocol, agentjob.go the life of a job, and agent_linux.go the machine: GPUs, cgroups, processes.
 
-// agentVersion goes with each poll, for Krater's own staff. Krater compares nothing with it: an agent that is too old for
-// Krater's runner finds that out when the runner doesn't take its job (Agent.misfit).
-const agentVersion = "1.3.0"
+// agentVersion goes with each poll, for Krater's own staff, and is what the machines' updates compare (setup-machine.sh
+// --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
+// Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
+// take its job (Agent.misfit).
+const agentVersion = "1.3.1"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -444,7 +446,7 @@ func (a *Agent) setBusy(why string) {
 		if why == "" {
 			why = "nothing: free again"
 		}
-		logf("what keeps this machine from jobs: %s", why)
+		logf(saysBusy+"%s", why)
 		a.wake()
 	}
 }

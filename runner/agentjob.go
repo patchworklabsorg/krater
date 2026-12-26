@@ -455,10 +455,11 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if err != nil {
 		return notStarted("the project's shared folder can't be made", err)
 	}
-	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time.
+	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time. It comes only from
+	// the Krater of this machine's configuration, whatever address the job names.
 	runner := ""
 	for bad := 0; ; {
-		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), job.Env["KRATER_RUNNER_URL"], latest().runnerSHA)
+		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL, latest().runnerSHA)
 		if err == nil {
 			break
 		}
@@ -714,6 +715,13 @@ func (a *Agent) prove(ctx context.Context) {
 	}
 }
 
+// The machines' updates look for these in the journal (setup-machine.sh).
+const (
+	saysHolds  = "the sandbox holds: this machine takes jobs"
+	saysUnsafe = "THIS MACHINE CAN'T RUN JOBS SAFELY"
+	saysBusy   = "what keeps this machine from jobs: "
+)
+
 // runProof runs the escape test over one server of the relay. more: the sandbox itself passed before, over another one.
 func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more bool) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
@@ -756,7 +764,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 		a.proven, a.relayAway = true, false
 		a.relays.pass(server)
 		a.relays.failed, a.relays.recheck = 0, false
-		logf("the sandbox holds: this machine takes jobs")
+		logf(saysHolds)
 	case code == ExitInterrupted && ctx.Err() == context.Canceled:
 		a.proveAt = time.Now()
 	case code == ExitNoRelay, code == ExitNoInternet:
@@ -769,7 +777,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 	default:
 		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
 		a.relays.passed, a.relays.recheck = nil, false
-		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
+		logf(saysUnsafe + ", so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
 	}
 	go a.wake()
 }
