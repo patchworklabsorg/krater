@@ -102,9 +102,9 @@ def statistics_median_of(values: list[float]) -> float:
 
 def test_aggregate_offers_spot_min_ignores_unquoted_zero_prices() -> None:
     offers = [
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.00, 0.0, "US, NA"),  # not quoted
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.30, "EU, DE"),
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.25, "AS, KR"),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.00, 0.0),  # not quoted
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.30),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.25),
     ]
 
     (aggregate,) = pricing.aggregate_offers(offers)
@@ -116,15 +116,15 @@ def test_aggregate_offers_spot_min_ignores_unquoted_zero_prices() -> None:
 
 def test_aggregate_offers_drops_non_positive_on_demand_prices() -> None:
     offers = [
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 0.0, 0.0, "US, NA"),
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, -1.0, 0.0, "US, NA"),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 0.0, 0.0),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, -1.0, 0.0),
     ]
 
     assert pricing.aggregate_offers(offers) == []
 
 
 def test_aggregate_offers_handles_missing_vcpus_memory_vram() -> None:
-    offers = [GpuOffer("V100", 1, None, None, None, 0.5, 0.0, "US, NA")]
+    offers = [GpuOffer("V100", 1, None, None, None, 0.5, 0.0)]
 
     (aggregate,) = pricing.aggregate_offers(offers)
 

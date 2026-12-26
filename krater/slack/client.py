@@ -7,12 +7,11 @@ for the app setup this was built against.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from krater.slack.types import SlackUserInfo
 
 
-@runtime_checkable
 class SlackClient(Protocol):
     def create_channel(self, name: str) -> str:
         """Create a new private channel named `name` and return its id.

@@ -21,7 +21,7 @@ from typing import Any
 from krater.providers import gpus
 from krater.providers import types as neutral
 from krater.providers.launch import hide_logins
-from krater.providers.money import MICROUSD_PER_USD, microusd_to_usd, usd_to_microusd
+from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.phase import Phase
 from krater.providers.types import (
     HOURS_PER_MONTH,
@@ -34,7 +34,6 @@ from krater.providers.types import (
 
 __all__ = [
     "HOURS_PER_MONTH",
-    "MICROUSD_PER_USD",
     "ONSTART_MAX_CHARS",
     "SEARCH_RESULT_CAP",
     "Charge",

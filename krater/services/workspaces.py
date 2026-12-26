@@ -31,7 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import stored_usage
-from krater.models import ComputeEvent, ComputeJob, ComputeJobKind, ComputeJobState, ComputeWorkspace, Project
+from krater.models import ComputeEvent, ComputeJob, ComputeJobState, ComputeWorkspace, Project
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit, teams
 from krater.services.actor import Actor
@@ -397,8 +397,3 @@ def downloads(store: ObjectStore, workspace: ComputeWorkspace) -> tuple[Workspac
         if e.kind == "file"
     }
     return shown, urls
-
-
-def require_box(job: ComputeJob) -> None:
-    if job.kind is not ComputeJobKind.BOX:
-        raise ValidationFailed({"workspace": "Only a box has a workspace."})

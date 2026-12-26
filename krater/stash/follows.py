@@ -68,7 +68,6 @@ class FollowRun:
     requests: int = 0  # every HTTP request, for the run's budget
     sent: int = 0  # actions Stash took
     retried: int = 0
-    reads: int = 0
     refreshed: int = 0  # follows read back whose state or count changed
     stop: str | None = None
     status: int | None = None  # the HTTP status that stopped it
@@ -444,7 +443,7 @@ def refresh(session: Session, client: StashClient, token: str, *, limit: int, no
     Returns how many were read and changed, and why it stopped early."""
     run = FollowRun()
     seen: set = set()
-    while run.reads < limit:
+    while run.requests < limit:
         current = now()
         row = next_stale(session, seen, now=current)
         if row is None:
@@ -457,7 +456,6 @@ def refresh(session: Session, client: StashClient, token: str, *, limit: int, no
         session.commit()
 
         response = client.get_follow(follow_id, token=token)
-        run.reads += 1
         run.requests += 1
         row = _reread(session, row_id)
         if row.follow_id != follow_id:

@@ -19,9 +19,6 @@ from fastapi.templating import Jinja2Templates
 #: The session key the token is stored under.
 CSRF_SESSION_KEY = "csrf_token"
 
-#: The form field name every CSRF-protected form must post the token under.
-CSRF_FORM_FIELD = "csrf_token"
-
 #: The session key of the signed-in user's id (set by `krater.web.routers.auth`).
 SESSION_USER_ID_KEY = "user_id"
 
@@ -78,7 +75,6 @@ def register_csrf_template_global(templates: Jinja2Templates) -> None:
 
 
 __all__ = [
-    "CSRF_FORM_FIELD",
     "CSRF_SESSION_KEY",
     "SESSION_USER_ID_KEY",
     "form_page",

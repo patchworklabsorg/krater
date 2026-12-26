@@ -1066,10 +1066,6 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     session.flush()
 
 
-#: How an End box the member asked for reads in the stop's reason.
-END_REASON = "ending"
-
-
 def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
     """End a box after saving /workspace ("End box"), by its team or an admin. A running box's runner saves first and
     the scheduler then cancels it and destroys its machine (`Scheduler._end_box`), as a regular stop of all compute

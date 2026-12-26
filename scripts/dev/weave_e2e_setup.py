@@ -33,8 +33,6 @@ FIXTURE_PATH = REPO_ROOT / ".weave_e2e_fixture.json"
 #: A ready-to-source env file with the KRATER_* settings that point Krater at that fixture.
 ENV_PATH = REPO_ROOT / ".env.weave-e2e"
 
-DEFAULT_KRATER_REDIRECT_URI = "http://localhost:8201/auth/callback"
-
 
 def run_provisioning(weave_dir: Path, *, redirect_uri: str, ruby_path: str | None) -> dict:
     env = dict(os.environ)

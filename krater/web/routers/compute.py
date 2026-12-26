@@ -1186,7 +1186,6 @@ def job_page(
             "rate_microusd": rate,
             "day_cents": boxes.per_day_cents(rate),
             "destroy_at": boxes.destroy_at(instance, policy.box_destroy_hours),
-            "destroy_hours": policy.box_destroy_hours,
             "saved_at": boxes.last_saved(job),
             "save_minutes": boxes.WORKSPACE_SAVE_MINUTES,
             "trouble": boxes.save_trouble(instance),

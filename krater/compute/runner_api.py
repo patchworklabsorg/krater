@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 
 from krater import providers
 from krater.compute import clusters, job_refs, limits, sif
-from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
+from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed
 from krater.config import Settings
 from krater.models import (
     ComputeEvent,
@@ -717,11 +717,6 @@ def source_checkpoints(store: ObjectStore, project_id: uuid.UUID, sources: list[
 def _version(item: ListedObject) -> str:
     """Names what is stored under a key now. A machine keeps large inputs under it for the project's next job."""
     return hashlib.sha256(f"{item.key}\n{item.size_bytes}\n{item.last_modified}".encode()).hexdigest()
-
-
-def project_usage_bytes(store: ObjectStore, instance: ComputeInstance) -> dict[str, int]:
-    """Bytes stored per key under the instance's project."""
-    return list_sizes(store, instance.job.project_id)
 
 
 def _no_inputs(area: str) -> None:

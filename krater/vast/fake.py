@@ -94,29 +94,16 @@ def default_offers() -> list[dict[str, Any]]:
     ]
 
 
-def _matches(value: Any, condition: Any) -> bool:
-    if not isinstance(condition, dict):
-        return value == condition
+def _matches(value: Any, condition: dict[str, Any]) -> bool:
     for op, expected in condition.items():
         if op == "eq" and value != expected:
             return False
-        if op == "neq" and value == expected:
-            return False
         if op == "in" and value not in expected:
             return False
-        if op == "notin" and value in expected:
+        if op == "gte" and (value is None or value < expected):
             return False
-        if op in ("gte", "gt", "lte", "lt"):
-            if value is None:
-                return False
-            if op == "gte" and not value >= expected:
-                return False
-            if op == "gt" and not value > expected:
-                return False
-            if op == "lte" and not value <= expected:
-                return False
-            if op == "lt" and not value < expected:
-                return False
+        if op == "lte" and (value is None or value > expected):
+            return False
     return True
 
 
@@ -432,18 +419,15 @@ class FakeVast:
         if instance is None:
             return self._no_such_instance()
         state = body.get("state")
-        if state not in ("running", "stopped") and "label" not in body:
+        if state not in ("running", "stopped"):
             return httpx.Response(400, json={"success": False, "error": "invalid_args", "msg": "bad state"})
-        if state is not None:
-            instance["intended_status"] = state
-            instance["cur_state"] = state
-            if state == "stopped":
-                # The live API keeps reporting `running` for a while after a stop; `lag_stops` imitates that.
-                instance["actual_status"] = "running" if self.lag_stops else "stopped"
-            elif instance["actual_status"] == "stopped" and not self.gpu_taken.get(instance_id):
-                instance["actual_status"] = "running"
-        if "label" in body:
-            instance["label"] = body["label"]
+        instance["intended_status"] = state
+        instance["cur_state"] = state
+        if state == "stopped":
+            # The live API keeps reporting `running` for a while after a stop; `lag_stops` imitates that.
+            instance["actual_status"] = "running" if self.lag_stops else "stopped"
+        elif instance["actual_status"] == "stopped" and not self.gpu_taken.get(instance_id):
+            instance["actual_status"] = "running"
         return httpx.Response(200, json={"success": True})
 
     def _destroy(self, instance_id: int) -> httpx.Response:

@@ -27,8 +27,6 @@ from krater.config import Settings
 #: function call by hand.
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
-_REQUEST_ID_HEADER = "X-Request-ID"
-
 # --------------------------------------------------------------------------------------------------
 # Scrubbing
 # --------------------------------------------------------------------------------------------------

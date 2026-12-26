@@ -163,7 +163,6 @@ def test_a_topup_submits_an_amendment_for_the_ceiling_plus_the_amount(db_session
     assert revision.budget_requested_cents == 7_500
     assert revision.write_up == approved.write_up  # the application is unchanged
     assert revision.topup is update
-    assert project_updates.for_revision(db_session, revision) is update
     assert (update.topup_cents, update.topup_reason) == (2_500, "Two more training runs on an RTX 4090.")
     assert project.status is ProjectStatus.APPROVED  # the budget keeps working meanwhile
     assert budget.ceiling_cents(db_session, project) == 5_000

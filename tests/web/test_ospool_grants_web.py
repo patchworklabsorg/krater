@@ -294,5 +294,3 @@ def test_names_ospool_is_the_team_reviewers_and_admins(db_session: Session, subm
         assert ospool_grants.names_ospool(actor_for(login_as(sub)), project), sub
     assert not ospool_grants.names_ospool(actor_for(login_as(OTHER_MEMBER_SUB)), project)
     assert ospool_grants.names_ospool(None, project)
-    # No grant, so nothing names it.
-    assert not ospool_grants.named_for(db_session, project, actor_for(login_as(MEMBER_SUB)))

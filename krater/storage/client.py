@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
@@ -20,7 +20,6 @@ DEFAULT_UPLOAD_EXPIRES_SECONDS = 300
 DEFAULT_DOWNLOAD_EXPIRES_SECONDS = 3600
 
 
-@runtime_checkable
 class ObjectStore(Protocol):
     def presign_upload(
         self, key: str, *, content_type: str, max_bytes: int, expires: int = DEFAULT_UPLOAD_EXPIRES_SECONDS
