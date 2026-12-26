@@ -183,8 +183,8 @@ def attach(
             raise ValidationFailed(
                 {
                     "workspace": f"The workspace {workspace.name!r} is in use by the stopped box {held_by.name!r}. "
-                    "End it to continue here (tick the box, or `krater submit --end-holder`), or start a new "
-                    "workspace."
+                    "End it to continue here (tick the box under Workspace, or `krater submit --end-holder`), or "
+                    "start a new workspace."
                 }
             )
         _end_for(session, actor, held_by, successor=job, now=now)
@@ -253,6 +253,8 @@ def delete(session: Session, store: ObjectStore, actor: Actor, *, workspace: Com
     files went. Writes an `AuditEvent`."""
     project = session.get(Project, workspace.project_id)
     _require_team(actor, project)
+    # As `attach` does: a box queued while the files go would continue an empty workspace.
+    session.refresh(workspace, with_for_update=True)
     if workspace.deleted_at is not None:
         raise NotFound("No such workspace.")
     held_by = holder(session, workspace)
@@ -312,10 +314,22 @@ def _read_manifest(store: ObjectStore, prefix: str) -> list[dict] | None:
         return None
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # the second for one that is too deep
         return None
     entries = data.get("entries") if isinstance(data, dict) else None
     return entries if isinstance(entries, list) else None
+
+
+def _text(value: object) -> str:
+    """`value` if it's text that a page can show, else "". The manifest comes from the box, so anything can be in it."""
+    try:
+        return value if isinstance(value, str) and value.encode() else ""
+    except UnicodeEncodeError:  # half of a surrogate pair
+        return ""
+
+
+def _whole(value: object) -> int:
+    return value if type(value) is int and 0 <= value < 2**63 else 0
 
 
 def listing(store: ObjectStore, workspace: ComputeWorkspace) -> WorkspaceListing:
@@ -334,30 +348,31 @@ def listing(store: ObjectStore, workspace: ComputeWorkspace) -> WorkspaceListing
         return WorkspaceListing(entries=entries, has_manifest=False, stored_bytes=total)
     entries = []
     for raw in manifest:
-        if not isinstance(raw, dict) or not isinstance(raw.get("path"), str):
+        path = _text(raw.get("path")) if isinstance(raw, dict) else ""
+        if not path:
             continue
         kind = raw.get("type")
         if kind == "file":
-            name = raw.get("stored") or raw["path"]
-            if name not in stored:
+            name = raw.get("stored") or path
+            if not isinstance(name, str) or name not in stored:
                 continue
             entries.append(
                 WorkspaceEntry(
-                    path=raw["path"],
+                    path=path,
                     kind="file",
                     size_bytes=stored[name],
-                    mode=int(raw.get("mode") or 0),
-                    mtime_ns=int(raw.get("mtime") or 0),
+                    mode=_whole(raw.get("mode")),
+                    mtime_ns=_whole(raw.get("mtime")),
                     stored=name,
                 )
             )
         elif kind in ("dir", "link"):
             entries.append(
                 WorkspaceEntry(
-                    path=raw["path"],
+                    path=path,
                     kind=kind,
-                    mode=int(raw.get("mode") or 0),
-                    target=str(raw.get("target") or ""),
+                    mode=_whole(raw.get("mode")),
+                    target=_text(raw.get("target")),
                 )
             )
     entries.sort(key=lambda e: e.path)

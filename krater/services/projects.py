@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from krater.models import (
     ApprovalStage,
+    AuditEvent,
     BudgetEntry,
     BudgetEntryKind,
     DraftReminder,
@@ -130,11 +131,18 @@ def _lock_project(session: Session, project: Project) -> Project:
     attribute -- columns and relationships alike -- stale; the `with_for_update` refresh that follows
     reloads the columns under the lock, while relationships (like `current_revision`) stay expired until
     next accessed, so they lazy-load fresh data keyed off the just-reloaded foreign keys rather than
-    serving a relationship object cached from before the lock.
+    serving a relationship object cached from before the lock. A revision that this session already holds is found in
+    memory then, not read again, so the project's revisions are reloaded too: whether an amendment was submitted
+    meanwhile shows only on the revision, as its project stays `approved`.
     """
     session.flush()
     session.expire(project)
     session.refresh(project, with_for_update=True)
+    session.scalars(
+        sa.select(ProjectRevision)
+        .where(ProjectRevision.project_id == project.id)
+        .execution_options(populate_existing=True)
+    ).all()
     return project
 
 
@@ -1169,6 +1177,20 @@ _OWN_PROJECT_MESSAGE = (
 def _is_own_project(actor: Actor, project: Project) -> bool:
     """Whether `actor` leads `project`, is on its team, or is invited to it (`teams.has_conflict`)."""
     return teams.has_conflict(project, actor.user.id)
+
+
+def admin_decisions(session: Session, project: Project) -> dict[uuid.UUID, list[AuditEvent]]:
+    """The admin overrides that decided `project`'s revisions, by revision. An override is no `Review`, so the page
+    has to ask for these too, or the team would never read there why an admin sent its application back."""
+    events = session.scalars(
+        sa.select(AuditEvent)
+        .where(AuditEvent.project_id == project.id, AuditEvent.action.in_(("admin_approve", "admin_reject")))
+        .order_by(AuditEvent.created_at)
+    )
+    decided: dict[uuid.UUID, list[AuditEvent]] = {}
+    for event in events:
+        decided.setdefault(uuid.UUID(event.payload["revision_id"]), []).append(event)
+    return decided
 
 
 def admin_decide(

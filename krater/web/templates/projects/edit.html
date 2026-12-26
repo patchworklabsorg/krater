@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "projects/_application.html" as application with context %}
 {% import "_images.html" as images %}
+{% import "_macros.html" as macros %}
 
 {% block title %}{{ "Edit application" if in_review else "Edit draft" }}{% endblock %}
 
@@ -22,6 +23,13 @@
     </p>
   </div>
 </div>
+
+{% if sent_back %}
+<div class="notice notice--warn" role="status">
+  <p><strong>What to change:</strong></p>
+  {{ macros.sent_back_reasons(sent_back, names_by_id) }}
+</div>
+{% endif %}
 
 <section class="card form-card">
 

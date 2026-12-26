@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+
+{% block title %}Inputs: {{ project.title or "Untitled proposal" }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
+    <h1>Inputs</h1>
+    <p class="page-subtitle">
+      Files that the team uploads once, for jobs to copy in. A job names the ones it wants and finds them in
+      <code>$KRATER_INPUT_DIR</code>. Everyone on the team can use them, and they count toward the
+      <a href="/projects/{{ project.id }}/files">project's storage</a>.
+      <a href="/help/compute-jobs#inputs">How inputs work</a>.
+    </p>
+  </div>
+</div>
+
+{% if can_change %}
+<section class="card form-card" id="upload">
+  <h2>Upload</h2>
+  <p class="muted">Files already there at the same size are skipped, so after an interruption choose the same ones again.
+    Put no tokens or keys in them: use the project's <a href="/projects/{{ project.id }}/compute#secrets">secrets</a>.</p>
+  {% include "compute/_input_upload.html" %}
+</section>
+{% endif %}
+
+<section class="card" id="inputs" data-role="input-list">
+  <div class="card-head">
+    <h2>
+      {% if crumbs %}<a href="?">Inputs</a>{% for crumb in crumbs %} / {% if loop.last %}<span class="break">{{ crumb.name }}</span>{% else %}<a class="break" href="?path={{ crumb.path | urlencode }}">{{ crumb.name }}</a>{% endif %}{% endfor %}
+      {% else %}All inputs{% endif %}
+    </h2>
+    {% if files %}<span class="muted">{{ "{:,}".format(files | length) }} {{ "file" if files | length == 1 else "files" }} in all, {{ total_bytes | filesize }}</span>{% endif %}
+  </div>
+  {% if files is none %}
+    <p class="notice notice--warn" role="alert">Storage didn't answer; reload in a minute.</p>
+  {% elif rows %}
+    <p class="muted">In a job's form, write the name under <strong>Inputs from this project</strong>.</p>
+    <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th scope="col">Name</th><th scope="col" class="num">Size</th>{% if can_change %}<th scope="col"><span class="visually-hidden">Delete</span></th>{% endif %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td class="cell-title">
+                {% if row.is_folder %}
+                  <a class="break" href="?path={{ row.name | urlencode }}">{{ row.label }}</a>
+                  <span class="cell-sub">{{ "{:,}".format(row.files) }} {{ "file" if row.files == 1 else "files" }}</span>
+                {% else %}
+                  <code class="break">{{ row.label }}</code>
+                {% endif %}
+              </td>
+              <td class="num nowrap">{{ row.size_bytes | filesize }}</td>
+              {% if can_change %}
+                <td class="num">
+                  <form method="post" action="/projects/{{ project.id }}/inputs/delete" class="inline-form"
+                        data-confirm="Delete {{ row.name }}{% if row.is_folder %} and its {{ 'one file' if row.files == 1 else '{:,} files'.format(row.files) }}{% endif %} for good? A queued job that names it fails when it starts.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="name" value="{{ row.name }}">
+                    <button type="submit" class="button button--small" aria-label="Delete {{ row.name }}">Delete</button>
+                  </form>
+                </td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}.</p>{% endif %}
+  {% else %}
+    <p class="muted">{% if folder %}Nothing in this folder.{% else %}No inputs yet.{% endif %}</p>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}{% if can_change %}
+<script src="/static/js/private-keys.js" defer></script>
+<script src="/static/js/input-upload.js" defer></script>
+{% endif %}{% endblock %}

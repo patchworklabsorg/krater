@@ -54,6 +54,7 @@ from krater.compute import (
     image_scan,
     interruptions,
     launch,
+    limits,
     market,
     offers,
     pull_login,
@@ -883,6 +884,11 @@ class Scheduler:
 
     def _watch_one(self, row: ComputeInstance, seen: Instance | None) -> None:
         job = row.job
+        # The pass listed its machines before it watched the others, which can take minutes: heartbeats and the job's
+        # own end have come in since.
+        self.session.flush()
+        self.session.refresh(row)
+        self.session.refresh(job)
         if seen is None:
             seen = self.client.show_instance(row.provider_instance_id)  # the list may lag; ask directly
         if seen is None and row.destroy_requested_at is None and self._still_active(job) and self._missing(row, job):
@@ -944,6 +950,8 @@ class Scheduler:
             self._destroy(row, f"job {job.state.value}")
             return
         if job.project.status not in LAUNCHABLE_STATUSES:
+            if self._ended_meanwhile(row, job):
+                return
             # Withdrawn or completed: its remaining budget may already be reclaimed, so stop billing now.
             _finish(job, ComputeJobState.CANCELLED, f"The project is {job.project.status.value}.", now=self.now)
             _event(
@@ -1037,6 +1045,8 @@ class Scheduler:
             and seen.phase is not Phase.RUNNING
             and self.now - row.created_at >= PROVISION_TIMEOUT
         ):
+            if self._ended_meanwhile(row, job):
+                return
             # Finished first: if Vast doesn't confirm the destroy, the next pass retries it for the finished job.
             _finish(
                 job,
@@ -1055,9 +1065,7 @@ class Scheduler:
             self._destroy(row, "never started")
             return
         if seen.phase is Phase.RUNNING:
-            if row.state is not ComputeInstanceState.RUNNING and not self._still_active(job):
-                # Cancelled since this pass read it: writing that it runs would undo that.
-                self._destroy(row, f"job {job.state.value}")
+            if row.state is not ComputeInstanceState.RUNNING and self._ended_meanwhile(row, job):
                 return
             if row.state is ComputeInstanceState.PROVISIONING:
                 row.state = ComputeInstanceState.RUNNING
@@ -1089,6 +1097,18 @@ class Scheduler:
                 if row.stop_requested_at is None:
                     self.request_stop(row, job, f"spend cap of {_cents(job.max_spend_cents)} reached")
                 self._finish_stopping(row, job, policy)
+                return
+            if over_runtime and job.cluster is not None and limits.saves_at_limit(job):
+                over_runtime = False  # its machines stop together, and save first (`clusters.settle`)
+            if (over_spend or over_runtime) and self._ended_meanwhile(row, job):
+                return
+            if (
+                (over_spend or over_runtime)
+                and self._beat_is_fresh(row)
+                and limits.may_still_save(self.session, row, now=self.now)
+            ):
+                # Its runner stops the command in time for the limit, and saving took longer than it thought.
+                job.state_reason = "It reached its limit and is saving its files."
                 return
             if over_spend:
                 _finish(
@@ -1131,6 +1151,8 @@ class Scheduler:
             # outbid; an on-demand one can't be, so its host went away or the provider stopped it. The provider also
             # stops every machine when the account runs out of credit, so ask before saying why.
             out_of_credit = self._credit_out(live=True)
+            if self._ended_meanwhile(row, job):
+                return
             row.state = ComputeInstanceState.PAUSED
             row.paused_since = self.now
             if row.interruptible and not out_of_credit:
@@ -1438,13 +1460,18 @@ class Scheduler:
         return None
 
     def _hold_queue(self, reason: str) -> None:
-        """Compute is halted, or the account is out of credit: queued jobs wait, without searching, and say why."""
+        """Compute is halted, or the account is out of credit: queued jobs wait, without searching, and say why. Their
+        max wait is for offers, so it stands still meanwhile (`may_start`); a halt of all compute gives the time back
+        when it ends (`compute_halt.end_halt`)."""
+        halted = compute_halt.halt_reason(self.session, self.now) is not None
         stmt = sa.select(ComputeJob).where(
             ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name
         )
         for job in list(self.session.scalars(stmt)):
             if job.state_reason != reason:
                 job.state_reason = reason
+            if not halted:
+                job.held_since = job.held_since or self.now
             if job.cluster is not None and job.cluster.state is ComputeClusterState.QUEUED:
                 job.cluster.state_reason = reason
         self.session.commit()
@@ -1662,6 +1689,8 @@ class Scheduler:
     def _fail_pull(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The image's registry refused it (pull_refused): every machine would get the same answer, so the job fails
         now, saying what the registry said, rather than renting more machines."""
+        if self._ended_meanwhile(row, job):
+            return
         said = " ".join((seen.status_msg or "").split())[:300]
         _event(
             self.session,
@@ -1686,6 +1715,8 @@ class Scheduler:
     def _give_up_on_host(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The machine was rented but its container never ran: the host's fault (a pull of the same image works
         elsewhere), so try another machine, a few times, rather than fail the job."""
+        if self._ended_meanwhile(row, job):
+            return
         failures = self._failures(job, row)
         _event(
             self.session,
@@ -1776,6 +1807,8 @@ class Scheduler:
     def _runner_missed_start(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """The container runs but Krater's runner never reported: try another machine, a few times, like a host that
         couldn't start the container, rather than fail the job on the first one."""
+        if self._ended_meanwhile(row, job):
+            return
         never_came = row.pull_served_at is None or self._registry_failed(row)
         if row.pull_expires_at is not None and row.runner_starts == 0 and never_came:
             self._give_up_on_pull(row, job)  # it runs without its image: a provider of whole machines
@@ -1870,6 +1903,8 @@ class Scheduler:
                     return
                 if self._destroy(row, clusters.why_lost(self.session, job, now=self.now)):
                     self._requeue_moved(job)
+                return
+            if self._ended_meanwhile(row, job):
                 return
             _finish(
                 job,
@@ -1967,6 +2002,8 @@ class Scheduler:
         """The runner stopped its machine after losing Krater; its disk still holds the work done meanwhile. A box
         becomes stopped, for its member to resume. A job's machine is started again (its runner resumes from the
         checkpoints on its disk); if its GPU is taken, the pause rules move the job on as for an outbid machine."""
+        if self._ended_meanwhile(row, job):
+            return
         hours = _span(policy.runner_self_stop_minutes)
         # Vast restarts the container on a start: the runner must start again.
         row.runner_starts_needed = row.runner_starts + 1
@@ -2113,6 +2150,8 @@ class Scheduler:
 
     def _stop_box(self, row: ComputeInstance, job: ComputeJob, reason: str, *, synced: bool = False) -> None:
         self.client.stop_instance(row.provider_instance_id)
+        if self._ended_meanwhile(row, job):
+            return
         row.state = ComputeInstanceState.STOPPED
         row.stopped_at = self.now
         row.stop_requested_at = None
@@ -2142,6 +2181,8 @@ class Scheduler:
                 return  # still saving
         else:
             synced = None
+        if self._ended_meanwhile(row, job):
+            return
         said = {True: "/workspace saved", False: "/workspace not confirmed saved", None: "nothing to save"}[synced]
         _finish(job, ComputeJobState.CANCELLED, f"Ended by its team; {said}.", now=self.now)
         _event(self.session, job, "ended", f"Ended the box ({said}).", now=self.now, instance=row, synced=synced)
@@ -2182,6 +2223,8 @@ class Scheduler:
             )
         if row.start_requested_at is not None:
             if seen.phase is Phase.RUNNING:
+                if self._ended_meanwhile(row, job):
+                    return
                 row.state = ComputeInstanceState.RUNNING
                 row.entered_running_at = self.now
                 row.run_seconds = 0  # a resumed box starts a new run
@@ -2224,6 +2267,8 @@ class Scheduler:
         stopped_for = self.now - (row.stopped_at or self.now)
         destroy_after = timedelta(hours=policy.box_destroy_hours)
         if stopped_for >= destroy_after:
+            if self._ended_meanwhile(row, job):
+                return
             _finish(
                 job,
                 ComputeJobState.CANCELLED,
@@ -2651,6 +2696,14 @@ class Scheduler:
         self.session.flush()  # Krater's sessions don't autoflush, and the re-read would drop what isn't written yet
         self.session.refresh(job, with_for_update=True)
         return job.state in states if states else job.is_active
+
+    def _ended_meanwhile(self, row: ComputeInstance, job: ComputeJob) -> bool:
+        """Whether `job` ended since this pass read it (its runner reported the end, or a member cancelled it): then
+        its machine goes, and what the job says about its end stays. Asked before each write of a state."""
+        if self._still_active(job):
+            return False
+        self._destroy(row, f"job {job.state.value}")
+        return True
 
     def may_start(self, job: ComputeJob) -> bool:
         """Whether anything but a machine keeps `job` from starting. If so, its reason says what, or it has ended."""

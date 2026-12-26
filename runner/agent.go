@@ -736,13 +736,13 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
 }
 
-// trouble logs the first of a row of failures, and then one an hour or so.
 // refusedWait: soon at first, since a refusal may be over in a moment (Krater restarts, an admin just approved this
 // machine), then no more often than every 5 minutes.
 func refusedWait(before int) time.Duration {
 	return min(pollEvery<<min(before, 4), pollRefused)
 }
 
+// trouble logs the first of a row of failures, and then one an hour or so.
 func (a *Agent) trouble(m *machine, format string, args ...any) {
 	if m.fails%120 == 0 {
 		logf(format, args...)

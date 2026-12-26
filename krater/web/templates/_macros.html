@@ -10,6 +10,13 @@
 {%- endif %}
 {%- endmacro %}
 
+{# Why a rejected revision came back: `_sent_back` in krater/web/routers/projects.py. #}
+{% macro sent_back_reasons(sent_back, names_by_id) %}
+{% for who, reason in sent_back.reasons %}
+  <blockquote class="write-up">{{ reason | nl2br }}<footer class="muted">{{ names_by_id.get(who, "A reviewer") }}</footer></blockquote>
+{% endfor %}
+{%- endmacro %}
+
 {% macro decision_badge(decision) %}
 <span class="badge badge--decision-{{ decision.value }}">{{ decision.value | capitalize }}</span>
 {%- endmacro %}

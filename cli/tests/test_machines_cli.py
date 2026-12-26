@@ -6,8 +6,9 @@ import json
 
 import httpx
 import pytest
-from test_cli import JOB, PROJECT, SUBMIT, Fake, _login
+from test_cli import JOB, PROJECT, SUBMIT, SUBMIT_CODE, Fake, _code_folder, _login
 
+from krater_cli import code as code_mod
 from krater_cli.api import Krater, KraterError
 from krater_cli.main import _job_price, run
 
@@ -50,6 +51,17 @@ def test_machines_and_a_command_for_one_are_sent(http, fake) -> None:
     body = fake.jobs[-1]["body"]
     assert body["machines"] == 12 and body["machine_commands"] == {"1": "bash main.sh"}
     assert any("on 12 machines" in line for line in lines)
+
+
+def test_a_machines_own_command_runs_in_the_code_folder_too(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "print('hi')", "main.py": ""})
+    several = ["--machines", "2", "--command-for", "1", "python main.py"]
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4", *several], http=http, say=lambda _: None) == 0
+
+    body = fake.jobs[0]["body"]
+    assert body["machine_commands"] == {"1": code_mod.collect(folder).command("python main.py")}
 
 
 def test_one_machine_sends_nothing_new(http, fake) -> None:

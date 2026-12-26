@@ -132,7 +132,7 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
         if name.endswith("/") or "/" not in name:
             raise _refuse(
                 f"{name} is no folder of the project's inputs. For a model on Hugging Face give its owner too, such as "
-                "Qwen/Qwen3-8B. For your own, upload the folder with `krater inputs upload` first."
+                "Qwen/Qwen3-8B. For your own, upload the folder to the project's inputs first."
             )
         return None
     names = model_layout.wanted((each, item.size_bytes) for each, item in items.items())
@@ -156,8 +156,14 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
     files = [{"name": each, "size": items[each].size_bytes, "sha256": None} for each in names]
     manifest, layers = model_layout.manifest(files, done, source=source)
     if model is None:
-        model = StoredModel(id=uuid.uuid4(), source=source, created_at=now, used_at=now, files=files, total_bytes=0)
-        session.add(model)
+        values = dict(id=uuid.uuid4(), source=source, name=folder, created_at=now, used_at=now, files=files)
+        # Another job may name the same new folder in the same moment: this waits for it, and takes its row.
+        new = insert(StoredModel).values(**values, total_bytes=0, state=MODEL_PENDING)
+        session.execute(new.on_conflict_do_nothing(index_elements=["source"]))
+        model = session.scalars(sa.select(StoredModel).where(StoredModel.source == source).with_for_update()).one()
+        if model.ready:
+            model.used_at = now
+            return model
     model.name, model.project_id, model.done, model.layers = folder, project.id, {}, layers
     model.total_bytes, model.state, model.finished_at = sum(f["size"] for f in files), MODEL_READY, now
     store.put_bytes(model.manifest_key, json.dumps(manifest).encode(), content_type="application/json")
@@ -186,7 +192,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     settings = get_settings()
     limit = model_fetch.limit_bytes(settings)
     if limit <= 0:
-        raise _refuse("This Krater fetches no models. Upload it with `krater inputs upload` and name its folder here.")
+        raise _refuse("This Krater fetches no models. Upload it to the project's inputs and name its folder here.")
     repo, only = match["repo"], match["file"]
     try:
         found = _ask(repo, match["revision"] or "main")
@@ -198,7 +204,7 @@ def _on_hub(session: Session, name: str, store: ObjectStore, now: datetime) -> S
     except NeedsLicense:
         raise _refuse(
             f"{repo} asks people to accept its licence on Hugging Face first, which Krater can't do for you. Accept it "
-            "there, download the model, upload the folder with `krater inputs upload`, and name the folder here."
+            "there, download the model, upload the folder to the project's inputs, and name the folder here."
         ) from None
     except HubError:
         raise _refuse("Hugging Face didn't answer Krater. Try again in a minute.") from None

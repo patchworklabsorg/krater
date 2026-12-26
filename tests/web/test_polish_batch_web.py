@@ -110,6 +110,8 @@ def test_the_starter_puts_its_script_in_the_inputs_and_fills_in_the_form(
     key = f"projects/{project.id}/inputs/starter/train.py"
     assert store.read_prefix(key, 1 << 20) == compute_inputs.STARTER_SCRIPT.read_bytes()
     assert 'value="starter"' in page.text and "python train.py --minutes 20" in page.text
+    # As the command rents it (examples/starter/job.toml): interruptible, the cheap kind.
+    assert 'name="interruptible" checked' in page.text
 
     # Opening it again leaves the stored script alone.
     client.get(f"/projects/{project.id}/compute/new?starter=1")

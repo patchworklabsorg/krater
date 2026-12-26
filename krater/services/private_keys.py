@@ -96,8 +96,7 @@ FOUND = (
 )
 #: For what a job runs, where the member may need the key on the machine.
 FOUND_IN_JOB = (
-    f"{FOUND} If the job needs a key, add the new one to the project's secrets with `krater secrets set`, and read it "
-    "from the environment."
+    f"{FOUND} If the job needs a key, add the new one to the project's secrets, and read it from the environment."
 )
 
 

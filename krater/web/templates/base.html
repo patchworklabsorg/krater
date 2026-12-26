@@ -38,10 +38,12 @@
         <nav class="site-nav" aria-label="Primary">
           {% set show_admin = nav_is_admin(request) %}
           {% set show_reviews = nav_is_reviewer(request) %}
-          {% set on_home = path == "/" or path.startswith("/projects") or (path.startswith("/reviews") and not show_reviews) or (path.startswith("/admin") and not show_admin) %}
+          {# A reviewer's look at another team's project belongs to the reviews. #}
+          {% set reviewing = show_reviews and path.startswith("/projects/") and is_team is defined and not is_team %}
+          {% set on_home = path == "/" or (path.startswith("/projects") and not reviewing) or (path.startswith("/reviews") and not show_reviews) or (path.startswith("/admin") and not show_admin) %}
           <a class="site-nav__link" href="/"{% if on_home %} aria-current="{{ 'page' if path == '/' else 'true' }}"{% endif %}>{{ "My projects" if signed_in_name else "Home" }}</a>
           {% if show_reviews %}
-            <a class="site-nav__link" href="/reviews"{% if path.startswith("/reviews") %} aria-current="page"{% endif %}>Reviews</a>
+            <a class="site-nav__link" href="/reviews"{% if path.startswith("/reviews") or reviewing %} aria-current="{{ 'true' if reviewing else 'page' }}"{% endif %}>Reviews</a>
           {% endif %}
           {% if show_admin %}
             <a class="site-nav__link" href="/admin"{% if path.startswith("/admin") %} aria-current="{{ 'page' if path == '/admin' else 'true' }}"{% endif %}>Admin</a>

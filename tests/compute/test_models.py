@@ -459,6 +459,21 @@ def test_a_folder_of_the_inputs_is_a_model_at_once(db_session, submit, store, pr
     assert submit(typed).model_id != model.id
 
 
+def test_two_jobs_naming_a_new_folder_at_once_share_its_model(db_session, submit, store, project, monkeypatch) -> None:
+    _upload(store, project, "mine/", tiny_model.model(layers=4, files=1))
+    read, others = store.read_range, []
+
+    def meanwhile(*args):
+        """The other job gets its model while this one still reads the folder."""
+        if not others:
+            others.append(None)
+            others[0] = job_models._own(db_session, project, "mine/", store, NOW)
+        return read(*args)
+
+    monkeypatch.setattr(store, "read_range", meanwhile)
+    assert submit("mine/").model_id == others[0].id
+
+
 def test_a_folder_that_no_job_used_for_long_is_forgotten(db_session, submit, store, project) -> None:
     _upload(store, project, "mine/", tiny_model.model(layers=4, files=1))
     job = submit("mine/")

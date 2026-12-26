@@ -216,7 +216,7 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         "--max-runtime",
         type=_duration,
         metavar="DURATION",
-        help="stop it after running this long: 90m, 8h, 2d, or minutes (default 8h)",
+        help="stop it after running this long, its files saved by then: 90m, 8h, 2d, or minutes (default 8h)",
     )
     parser.add_argument(
         "--provider",
@@ -505,6 +505,11 @@ def _parser() -> argparse.ArgumentParser:
     inputs_upload.add_argument("project", help=project_help)
     inputs_upload.add_argument("paths", nargs="+", metavar="PATH")
     inputs_upload.add_argument("--as", dest="as_name", metavar="NAME", help="store one file or folder under this name")
+    inputs_upload.add_argument(
+        "--replace",
+        action="store_true",
+        help="send every file, also over one there at the same size (a file you changed can keep its size)",
+    )
     inputs_upload.add_argument("--allow-private-keys", action="store_true", help=ALLOW_KEYS_HELP)
     inputs_rm = input_commands.add_parser("rm", help="delete an input, or a folder of them (ending in /)")
     inputs_rm.add_argument("project", help=project_help)
@@ -1144,6 +1149,8 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
             f"{code_mod.DEFAULT_IMAGE.replace('-runtime', '-devel')}) with --image, or a prebuilt wheel."
         )
     args.job_command = found.command(args.job_command)
+    if getattr(args, "command_for", None):  # an empty one stays empty, and is refused
+        args.command_for = [(n, found.command(text) if text.strip() else text) for n, text in args.command_for]
     args.input = [*args.input, found.input_name]
     return found
 
@@ -1295,6 +1302,8 @@ def _run_here(
             f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
             "fall back to a folder or a name of yours."
         )
+    if found and (left_out := found.left_out()) is not None:
+        say(left_out)
     names = _project_env_names(http, args.project, say) if args.project else []
     passed = [name for name in names if name in os.environ]
     unset = len(names) - len(passed)
@@ -1522,6 +1531,8 @@ def run(
         if getattr(args, "code_warning", None):
             say(args.code_warning)
         if found is not None:
+            if (left_out := found.left_out()) is not None:
+                say(left_out)
             try:
                 _upload_code(krater, http, project_id, found, say, allow_keys=args.allow_private_keys)
             except private_keys.PrivateKeyFound as exc:
@@ -1866,7 +1877,14 @@ def run(
         elif args.inputs_command == "upload":
             try:
                 return _upload_inputs(
-                    krater, http, base, args.paths, args.as_name, say, allow_keys=args.allow_private_keys
+                    krater,
+                    http,
+                    base,
+                    args.paths,
+                    args.as_name,
+                    say,
+                    replace=args.replace,
+                    allow_keys=args.allow_private_keys,
                 )
             except private_keys.PrivateKeyFound as exc:
                 say(str(exc))
@@ -2164,7 +2182,7 @@ def _input_files(paths: list[str], as_name: str | None) -> list[tuple[str, str]]
         raise KraterError("--as names one file or folder; give one path with it.", status=2)
     found = []
     for path in paths:
-        base = (as_name or os.path.basename(os.path.normpath(path))).strip("/")
+        base = (as_name or os.path.basename(os.path.abspath(path))).strip("/")  # `.` by its folder's own name
         if os.path.isdir(path):
             for root, dirs, names in os.walk(path):
                 dirs.sort()
@@ -2186,10 +2204,11 @@ def _upload_inputs(
     as_name: str | None,
     say: Callable[[str], None],
     *,
+    replace: bool = False,
     allow_keys: bool = False,
 ) -> int:
     files = _input_files(paths, as_name)
-    stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
+    stored = {} if replace else {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
     new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
     if not allow_keys:
         private_keys.refuse(new)  # all of them, before the first one goes out
@@ -2198,7 +2217,7 @@ def _upload_inputs(
         _send_input(krater, http, base, path, name, size)
         say(f"Uploaded {name} ({_size(size)})")
     if skipped := len(files) - len(new):
-        say(f"{skipped} already there at the same size, skipped.")
+        say(f"{skipped} already there at the same size, skipped. If you changed one, --replace sends it again.")
     if not files:
         say("No files to upload.")
     return 0

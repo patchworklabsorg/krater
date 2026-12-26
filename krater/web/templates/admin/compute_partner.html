@@ -153,7 +153,7 @@
                       </form>
                     </details>
                   {% endif %}</td>
-                <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refused_at %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refused_at | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
+                <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refusal_to_check %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refusal_to_check | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
                 <td>{{ machine.last_seen_at | when }}</td>
               </tr>
             {% endfor %}

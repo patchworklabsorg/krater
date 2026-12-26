@@ -1,4 +1,4 @@
-"""A project's inputs: files its team uploads once (`krater inputs upload`) for jobs to use.
+"""A project's inputs: files its team uploads once (on its Inputs page, or `krater inputs upload`) for jobs to use.
 
 They live in the project's storage at `projects/{id}/inputs/<name>` and count toward its storage quota. A job names
 the ones it wants (`--input data/train.tar`, or `--input data/` for a folder); its runner copies those into
@@ -52,6 +52,33 @@ def list_inputs(store: ObjectStore, project_id: uuid.UUID) -> list[InputFile]:
     return sorted(files, key=lambda f: f.name)
 
 
+@dataclass(frozen=True)
+class Row:
+    """A line of the inputs as a page shows them: a file, or a folder with all that is in it. `name` is what a job
+    names it by, so a folder's ends in /."""
+
+    name: str
+    label: str
+    files: int
+    size_bytes: int
+
+    @property
+    def is_folder(self) -> bool:
+        return self.name.endswith("/")
+
+
+def in_folder(files: list[InputFile], folder: str = "") -> list[Row]:
+    """What is directly in `folder` ("" for the top, else its name ending in /): folders first, then files."""
+    found: dict[str, Row] = {}
+    for file in files:
+        if not file.name.startswith(folder):
+            continue
+        label, sep, _ = file.name[len(folder) :].partition("/")
+        row = found.get(label + sep) or Row(folder + label + sep, label + sep, 0, 0)
+        found[label + sep] = Row(row.name, row.label, row.files + 1, row.size_bytes + file.size_bytes)
+    return sorted(found.values(), key=lambda row: (not row.is_folder, row.label.casefold()))
+
+
 def check_names(names: list[str] | tuple[str, ...]) -> list[str]:
     """The names a job asks for, checked (each a stored name, or a folder ending in /, or another job's files:
     `job_refs`). Raises `ValidationFailed`."""
@@ -91,9 +118,7 @@ def resolve(store: ObjectStore, project_id: uuid.UUID, names: list[str] | tuple[
         return 0
     files, missing = runner_api.asked_for(store, project_id, names)
     if own := [name for name in missing if not job_refs.is_ref(name)]:
-        raise ValidationFailed(
-            {"inputs": f"No input named {', '.join(own)}. `krater inputs list` shows the project's inputs."}
-        )
+        raise ValidationFailed({"inputs": f"No input named {', '.join(own)}. The project's Inputs page lists them."})
     if missing:
         raise ValidationFailed(
             {"inputs": f"Nothing is stored at {', '.join(missing)}. The job's page lists its files."}
@@ -173,6 +198,26 @@ def begin_upload(
     quota = compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3
     return runner_api.reserve_upload(
         session, store, project.id, key, name, size, quota_bytes=quota, now=now, with_built=True
+    )
+
+
+def begin_uploads(
+    session: Session, store: ObjectStore, actor: Actor, *, project: Project, files: Any, now: datetime
+) -> list[dict[str, Any]]:
+    """`begin_upload` for up to `runner_api.MAX_BATCH_UPLOADS` files (`[{"name", "size"}]`) in one call: the browser
+    sends a folder of thousands of files, and its requests are limited to 120 a minute. A file that can't be uploaded
+    gets an `error` in its place (`runner_api.begin_uploads`). Commits."""
+    _team_only(actor, project)
+    prefix = runner_api.inputs_prefix(project.id)
+    return runner_api.reserve_uploads(
+        session,
+        store,
+        project.id,
+        files,
+        key=lambda name: prefix + runner_api.check_name(name),
+        quota_bytes=compute_settings.effective_policy(session, project).storage_quota_gb * 1024**3,
+        now=now,
+        with_built=True,
     )
 
 

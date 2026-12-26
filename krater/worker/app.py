@@ -10,7 +10,7 @@ import contextlib
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import procrastinate
 
@@ -518,7 +518,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
         session.commit()
         if failed is not None:
             raise failed
-    except StorageError as exc:
+    except Exception as exc:
         logger.exception("krater.compute_storage_cleanup failed")
         session.rollback()
         _report_failure("compute_storage_cleanup", _failure(exc))
@@ -936,9 +936,10 @@ def compute_checkpoint_watch(timestamp: int) -> None:
         session.commit()
         if warned:
             logger.info("krater compute_checkpoint_watch: warned about %d jobs", warned)
-    except Exception:
+    except Exception as exc:
         logger.exception("krater.compute_checkpoint_watch failed")
         session.rollback()
+        _report_failure("compute_checkpoint_watch", _failure(exc))
     finally:
         session.close()
 
@@ -1096,11 +1097,27 @@ def slack_past_project(kind: str, target_id: str) -> None:
         session.close()
 
 
+#: How long to wait before each new try at a Slack task that nothing else does later: telling a team its decision, and
+#: who is in its channel. An outage of Slack or Weave can last some hours.
+SLACK_RETRIES = tuple(timedelta(minutes=m) for m in (2, 10, 60, 360))
+
+
+def _try_again(task, attempt: int = 0, **arguments: str) -> None:
+    """Run `task` again after a while. Never raises: the failure it follows is already reported."""
+    if attempt >= len(SLACK_RETRIES):
+        return
+    wait = int(SLACK_RETRIES[attempt].total_seconds())
+    try:
+        task.configure(schedule_in={"seconds": wait}).defer(**arguments, attempt=attempt + 1)
+    except Exception:
+        logger.exception("krater: could not defer another try of %s", task.name)
+
+
 @app.task(name="slack_notify_decision")
-def slack_notify_decision(revision_id: str) -> None:
+def slack_notify_decision(revision_id: str, attempt: int = 0) -> None:
     """Update the review message to show a revision's decided outcome. A no-op if the revision is
     still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
-    unconditionally after any decision (web, Slack, or admin override)."""
+    unconditionally after any decision (web, Slack, or admin override). Tried again later if Slack or Weave is down."""
     session = get_sessionmaker()()
     try:
         revision = session.get(ProjectRevision, uuid.UUID(revision_id))
@@ -1108,9 +1125,10 @@ def slack_notify_decision(revision_id: str) -> None:
             return
         slack_notify.notify_decision(session, get_slack_client(), get_weave_client(), revision=revision)
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_notify_decision failed")
         session.rollback()
+        _try_again(slack_notify_decision, attempt, revision_id=revision_id)
         _report_failure("slack", f"slack_notify_decision: {_failure(exc)}")
     finally:
         session.close()
@@ -1169,10 +1187,10 @@ def slack_post_application_edit(project_id: str, *, actor_sub: str, change: str,
 
 
 @app.task(name="slack_invite_team")
-def slack_invite_team(project_id: str) -> None:
+def slack_invite_team(project_id: str, attempt: int = 0) -> None:
     """Invite a project's team to its channel after someone joins, and take a reviewer who joined out of its
     reviewers-only channel. A no-op while the project has no channel: submitting creates it and invites the whole
-    team then."""
+    team then. Tried again later if Slack or Weave is down."""
     session = get_sessionmaker()()
     try:
         project = session.get(Project, uuid.UUID(project_id))
@@ -1183,17 +1201,19 @@ def slack_invite_team(project_id: str) -> None:
         # Someone who joined the team may be a reviewer: they leave its reviewers-only channel now.
         slack_notify.sync_review_channel(session, slack_client, weave_client, project=project)
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_invite_team failed")
         session.rollback()
+        _try_again(slack_invite_team, attempt, project_id=project_id)
         _report_failure("slack", f"slack_invite_team: {_failure(exc)}")
     finally:
         session.close()
 
 
 @app.task(name="slack_remove_from_channel")
-def slack_remove_from_channel(project_id: str, user_id: str) -> None:
-    """Take someone who left a project's team out of its channel (`slack_notify.remove_from_channel`)."""
+def slack_remove_from_channel(project_id: str, user_id: str, attempt: int = 0) -> None:
+    """Take someone who left a project's team out of its channel (`slack_notify.remove_from_channel`). Tried again
+    later if Slack or Weave is down: until then they read the team's talk with its reviewers."""
     session = get_sessionmaker()()
     try:
         project = session.get(Project, uuid.UUID(project_id))
@@ -1203,9 +1223,10 @@ def slack_remove_from_channel(project_id: str, user_id: str) -> None:
             session, get_slack_client(), get_weave_client(), project=project, user_id=uuid.UUID(user_id)
         )
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_remove_from_channel failed")
         session.rollback()
+        _try_again(slack_remove_from_channel, attempt, project_id=project_id, user_id=user_id)
         _report_failure("slack", f"slack_remove_from_channel: {_failure(exc)}")
     finally:
         session.close()
@@ -1248,9 +1269,10 @@ def slack_process_approve(revision_id: str, slack_user_id: str, response_url: st
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_approve failed")
         session.rollback()
+        _try_again(slack_notify_decision, revision_id=revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_approve: {_failure(exc)}")
     finally:
         session.close()
@@ -1271,9 +1293,10 @@ def slack_process_reject(revision_id: str, slack_user_id: str, reason: str, resp
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_reject failed")
         session.rollback()
+        _try_again(slack_notify_decision, revision_id=revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_reject: {_failure(exc)}")
     finally:
         session.close()
@@ -1285,8 +1308,12 @@ def _slack_reconcile_cron() -> str:
     return f"*/{get_settings().slack_reconcile_interval_minutes} * * * *"
 
 
+SLACK_RECONCILE_LOCK = "slack_reconcile"
+
+
+# One at a time: two runs that overlap, as when Slack is slow, would each post the same notices.
 @app.periodic(cron=_slack_reconcile_cron())
-@app.task(name="slack_reconcile")
+@app.task(name="slack_reconcile", lock=SLACK_RECONCILE_LOCK, queueing_lock=SLACK_RECONCILE_LOCK)
 def slack_reconcile(timestamp: int) -> None:
     """Invite newly-added reviewers to open project channels, post any missed budget warning/teardown
     notifications, archive any finished project's channel that was missed, and post any missed review message.
