@@ -1316,6 +1316,16 @@ def test_open_a_project_by_title_opens_its_page(http, fake) -> None:
     assert opened == [f"{KRATER}/projects/{PROJECT_B}"]
 
 
+def test_open_prefers_the_project_with_exactly_that_title(http, fake) -> None:
+    _login(http, [])
+    fake.projects[1]["title"] = fake.projects[0]["title"] + " 2"
+    opened: list[str] = []
+
+    run(["open", fake.projects[0]["title"].lower()], http=http, say=lambda _: None, open_url=opened.append)
+
+    assert opened == [f"{KRATER}/projects/{fake.projects[0]['id']}"]
+
+
 def test_open_with_a_full_id_tries_a_job_and_then_a_project(http, fake) -> None:
     _login(http, [])
     opened: list[str] = []
