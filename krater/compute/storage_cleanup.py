@@ -38,8 +38,9 @@ _INPUT_KEY = re.compile(r"^projects/[0-9a-f-]{36}/inputs/")
 def _abandoned(session: Session, store: ObjectStore, upload: MultipartUpload, *, now: datetime) -> bool:
     if _INPUT_KEY.match(upload.key):
         newest = store.last_part_at(upload.key, upload_id=upload.upload_id)
-        # Before its first part, nothing says how old it is, and it takes no space.
-        return newest is not None and now - newest > MAX_AGE
+        # Before its first part it takes no space, and only some backends say when it started.
+        last = newest or upload.initiated
+        return last is not None and now - last > MAX_AGE
     return _of_no_job(session, upload.key, upload.initiated, now=now)
 
 

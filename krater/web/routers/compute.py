@@ -528,18 +528,21 @@ def _left_out(posted: dict, shape: dict) -> list[str]:
     if posted.get("machine") == "cpu" and "cpu" not in has:
         del posted["machine"]
         notes.append(f"The file asks for no GPU, and {title} has no CPU-only machines: choose a GPU.")
-    elif posted["gpu"] and "gpu" not in has:
+    elif "gpu" not in has:
+        if posted.get("machine") != "cpu" and (
+            posted["gpu"] or posted.get("min_vram") or posted.get("num_gpus", "1") != "1"
+        ):
+            notes.append(f"The file asks for GPUs, and {title} has none: this job is CPU only.")
         posted["gpu"] = []
-        notes.append(f"The file asks for GPUs, and {title} has none: this job is CPU only.")
-    elif shape["gpus"] is not None and (
-        missing := [
-            name
-            for name in posted["gpu"]
-            if gpu_catalog.canonical(name) not in map(gpu_catalog.canonical, shape["gpus"])
-        ]
-    ):
-        posted["gpu"] = [name for name in posted["gpu"] if name not in missing]
-        notes.append(f"{title} has no {', '.join(missing)}: choose another GPU.")
+        posted.pop("min_vram", None)
+        posted.pop("num_gpus", None)
+    elif shape["gpus"] is not None:
+        # In the form's own spelling, which its boxes go by.
+        offered = {gpu_catalog.canonical(name) or name: name for name in shape["gpus"]}
+        asked = {name: offered.get(gpu_catalog.canonical(name) or name) for name in posted["gpu"]}
+        posted["gpu"] = [found for found in asked.values() if found]
+        if missing := [name for name, found in asked.items() if not found]:
+            notes.append(f"{title} has no {', '.join(missing)}: choose another GPU.")
     for name, what in (("definition", "a definition file"), ("sif", "an uploaded SIF")):
         if posted.get(name) and "own-software" not in has:
             del posted[name]

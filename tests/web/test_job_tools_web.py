@@ -104,19 +104,20 @@ def test_metrics_that_cant_be_read_are_said(client, project, queue, store, conte
 def test_the_runtime_counts_from_when_the_runner_started() -> None:
     at = datetime(2026, 12, 1, tzinfo=UTC)
 
-    def said(started: int | None, *runners: int | None) -> str:
+    def said(started: int | None, *runners: int | None, exit_code: int | None = 0, state="failed", whole=None) -> str:
         rows = [SimpleNamespace(runner_started_at=None if m is None else at + timedelta(minutes=m)) for m in runners]
         begun = None if started is None else at + timedelta(minutes=started)
-        job = SimpleNamespace(started_at=begun, ended_at=at + timedelta(minutes=70), instances=rows)
+        ended = {"ended_at": at + timedelta(minutes=70), "exit_code": exit_code}
+        job = SimpleNamespace(started_at=begun, instances=rows, cluster=whole, state=ComputeJobState(state), **ended)
         return job_compare.runtime(job, now=at)
 
-    assert [said(None, 3), said(9, 8, 30), said(5), said(None, None), said(None)] == [
-        "1h07m",
-        "1h02m",
-        "1h05m",
-        "-",
-        "-",
-    ]
+    assert [said(None, 3), said(9, 8, 30), said(5)] == ["1h07m", "1h02m", "1h05m"]
+    assert [said(None, None), said(None)] == ["-", "-"]
+    assert said(None, 3, exit_code=None) == "-"  # its machine was lost, and then it waited
+    assert said(None, 3, exit_code=None, state="succeeded") == "1h07m"  # a smoke test
+    # Several machines: from when all of them were ready.
+    assert said(1, 2, whole=SimpleNamespace(started_at=at + timedelta(minutes=40))) == "30m"
+    assert said(1, 2, whole=SimpleNamespace(started_at=None)) == "-"
 
 
 def test_text_that_no_page_can_hold(client, project, queue, store) -> None:  # noqa: F811

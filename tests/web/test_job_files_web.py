@@ -181,6 +181,8 @@ def anywhere(project, login_as, db_session, monkeypatch) -> None:  # noqa: F811
         ('provider = "lambda"\nbox = true', "starts a box", 'value="box" checked'),
         ('provider = "vast"\ncpu-only = true', "asks for no GPU", 'value="cpu" checked'),
         ('provider = "azure"\ngpu = "RTX 3090"', "asks for GPUs", 'value="RTX 3090" checked'),
+        ('provider = "azure"\nmin-vram = 24\ngpus = 2', "asks for GPUs", 'value="24"'),
+        ('provider = "lambda"\ngpu = "Nonsense"', "has no Nonsense", 'value="Nonsense"'),
         ('provider = "lambda"\ngpu = "RTX 3090"', "has no RTX 3090", 'value="RTX 3090" checked'),
     ],
 )
@@ -202,5 +204,8 @@ def test_what_the_provider_can_do_needs_no_note(client: TestClient, project, any
 
 def test_the_form_offers_every_gpu_that_a_provider_lists(client: TestClient, project, anywhere) -> None:  # noqa: F811
     listed = next(each for each in providers.enabled(get_settings()) if each.name == "lambda").gpu_names
-    page = _post(client, f"/projects/{project.id}/compute/new", job_file='provider = "lambda"\ngpu = "B200"').text
-    assert all(f'name="gpu" value="{name}"' in page for name in listed) and 'value="B200" checked' in page
+    page = _post(
+        client, f"/projects/{project.id}/compute/new", job_file='provider = "lambda"\ngpu = ["B200", "v100"]'
+    ).text
+    assert all(f'name="gpu" value="{name}"' in page for name in listed) and "has no" not in page
+    assert 'value="B200" checked' in page and 'value="Tesla V100" checked' in page  # in the form's spelling

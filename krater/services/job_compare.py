@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, selectinload
 
 from krater.compute import job_refs
-from krater.models import ComputeJob, ComputeJobKind, Project
+from krater.models import ComputeJob, ComputeJobKind, ComputeJobState, Project
 from krater.models.compute_job import one_row_each
 from krater.services import compute_files
 from krater.services.actor import Actor
@@ -135,10 +135,16 @@ def _shown(text: str) -> str:
 
 
 def started_at(job: ComputeJob) -> datetime | None:
-    """When the job first ran. `job.started_at` is when the scheduler next looked: minutes later, or never for a job
-    that ended before that. Its runner said so at once."""
-    times = [job.started_at, *(row.runner_started_at for row in job.instances)]
-    return min((at for at in times if at is not None), default=None)
+    """When the job first ran. `job.started_at` is when the scheduler next looked: minutes after its runner started, or
+    never for a job whose command ended before that. A job on several machines starts once all of them are ready."""
+    if job.cluster is not None:
+        return job.cluster.started_at
+    runners = [row.runner_started_at for row in job.instances if row.runner_started_at is not None]
+    if job.started_at is None:
+        # A smoke test that was stopped at its end succeeded without an exit code.
+        ran = job.exit_code is not None or job.state is ComputeJobState.SUCCEEDED
+        return runners[-1] if runners and ran else None
+    return min([job.started_at, *runners])
 
 
 def runtime(job: ComputeJob, *, now: datetime) -> str:
