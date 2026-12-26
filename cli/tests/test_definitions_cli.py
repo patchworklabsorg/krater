@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from test_cli import PROJECT, SUBMIT, SUBMIT_4090, Fake, _login
+from test_cli import PROJECT, SUBMIT, SUBMIT_4090, Fake, _login, _without_image
 
 from krater_cli.main import run
 from krater_cli.resolve import ResolveError
@@ -36,16 +36,6 @@ class DefinitionsFake(Fake):
 @pytest.fixture
 def fake() -> DefinitionsFake:
     return DefinitionsFake()
-
-
-@pytest.fixture
-def http(fake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
-def _without_image(argv: list[str]) -> list[str]:
-    at = argv.index("--image")
-    return argv[:at] + argv[at + 2 :]
 
 
 def test_a_file_is_sent_as_it_is(http, fake, tmp_path) -> None:
