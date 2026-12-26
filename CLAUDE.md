@@ -29,6 +29,7 @@ uv run alembic revision --autogenerate -m "..."   # new migration; always review
 uv run uvicorn krater.web.app:create_app --factory --reload   # web
 uv run procrastinate --app=krater.worker.app.app worker        # worker
 uv run pytest                             # tests (TEST_DATABASE_URL, see tests/conftest.py)
+uv run pytest -n 4                        # the whole suite faster: 4 processes, a database for each (`timed` tests can fail)
 uv run ruff check . && uv run ruff format --check .
 docker compose up --build                 # full stack: portal, worker, db, storage
 ```
