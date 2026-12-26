@@ -126,11 +126,13 @@ live site.
   one that the runner knows of isn't there, no job starts.
   **What has run on a real machine.** CI tests the relay and the sandbox on virtual machines without a GPU. On
   staging, real partner machines run the agent, each one passed the escape test
-  ([runner.md](runner.md#the-escape-test)) on its own hardware, and one of Patchwork's own test jobs ran from a SIF
-  on a machine's GPUs, with its internet through the relay and nothing left on the machine after it.
-  **Still untested on a real machine:** the shared folder with a real job, two jobs at the same time, a stop and a
-  resume, the relay away for some minutes, a reboot during a job, and a cancel. A machine takes no job before its own
-  escape test passes, and no team's job runs on partner compute before all of those pass.
+  ([runner.md](runner.md#the-escape-test)) on its own hardware, and Patchwork's own test jobs (December 2026) ran
+  from SIFs on the machines' GPUs, with their internet through the relay. Those tests covered two one-GPU jobs at the same
+  time, checkpoint uploads, a cancel while a job runs, and PyTorch training on several machines at once
+  ([clusters.md](clusters.md)) with its checkpoint copied to another machine.
+  **Still untested on a real machine:** the shared folder with a real job, a stop and a resume, the relay away for
+  some minutes, and a reboot during a job. A machine takes no job before its own escape test passes, and no team's job
+  runs on partner compute before all of those pass.
 - **Which images need imports.** Submit refuses a job that names a Docker image while image imports are off: Krater
   must first build a SIF from it ([images.md](images.md#one-image-for-every-provider)). A job on the team's own
   definition file ([definition-files.md](definition-files.md)) needs no imports, but it needs
@@ -630,14 +632,14 @@ Read the rows first with the same `WHERE` and a `SELECT`, to see how many there 
 
 ## Turning it on
 
-Staging has been through these steps, up to a first test job on a machine's GPUs. Production has not, and parts of
-partner compute are still untested on a real machine ([The provider](#the-provider)). Do these in order, on staging
-first.
+Staging has been through these steps up to its own test jobs; the stop and resume of step 10 is still open. Production has
+not, and parts of partner compute are still untested on a real machine ([The provider](#the-provider)). Do
+these in order, on staging first.
 
 | Step | Who |
 | --- | --- |
 | 1. Deploy a release that has the provider, the SIF delivery, the runner's host mode and the agent, and set up the relay ([relay.md](relay.md)) | Jasper or Adam |
-| 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. Production's is capped at 50 GB for all projects together, on a disk with 36 GB free (2026-12-21) | Jasper decides |
+| 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. On weft, production's may take 250 GB for all projects together and staging's 150 GB (`storage.maxVolumes` in infra, 2026-12-23) | Jasper decides |
 | 3. Turn on what the jobs run from. For a team's own definition file: `KRATER_COMPUTE_DEFINITION_FILES=true`, the size of Krater's storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`), a worker for the `images` queue, and a build by hand on a VM, which needs its own approval ([definition-files.md](definition-files.md#building-by-hand)); imports can stay off. For Docker images, and for uploaded SIFs that are scanned, turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)). Uploaded SIFs also need image scans (or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true`, and then no imports) and an admin's yes for the project ([sif-uploads.md](sif-uploads.md)) | Jasper |
 | 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |
