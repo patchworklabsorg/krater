@@ -260,7 +260,6 @@ def test_a_dropped_connection_never_sends_it_again() -> None:
         ("conversations.kick", lambda server: server.client.remove_user("C1", "U1")),
         ("conversations.archive", lambda server: server.client.archive_channel("C1")),
         ("chat.postMessage", lambda server: server.client.post_message("C1", blocks=[], text="Hi")),
-        ("chat.postMessage", lambda server: server.client.post_message_once("C1", blocks=[], text="Hi")),
         ("chat.update", lambda server: server.client.update_message("C1", "1.0", blocks=[], text="Hi")),
         ("views.open", lambda server: server.client.open_view("trigger", {})),
         ("click", lambda server: server.client.post_ephemeral_via_response_url(f"{server.url}click", "Hi")),

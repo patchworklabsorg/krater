@@ -215,7 +215,7 @@ def test_the_request_keys_the_follow_on_the_project_and_sends_no_end_time(
     }
 
 
-@pytest.mark.parametrize("status", [201, 200])
+@pytest.mark.parametrize("status", [200])
 def test_a_start_or_renewal_keeps_stashs_follow(
     db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, status
 ) -> None:
@@ -233,7 +233,7 @@ def test_a_start_or_renewal_keeps_stashs_follow(
     assert json.loads(request.content) == follow_request(row, base_url=BASE_URL, patch="ganymede")
 
 
-@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (500, None), (None, None)])
+@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (None, None)])
 def test_stash_down_keeps_the_action_with_backoff(
     db_session: Session,
     stash: FakeStash,

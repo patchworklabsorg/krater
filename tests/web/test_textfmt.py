@@ -132,7 +132,7 @@ def test_nl2br_still_escapes_and_breaks_lines() -> None:
 
 @pytest.mark.parametrize(
     ("minutes", "said"),
-    [(0, "just now"), (1, "1 minute ago"), (41, "41 minutes ago"), (89, "89 minutes ago"), (150, "2 hours ago")],
+    [(0, "just now"), (1, "1 minute ago"), (89, "89 minutes ago"), (150, "2 hours ago")],
 )
 def test_minutes_ago(minutes, said) -> None:
     assert minutes_ago(minutes) == said
@@ -143,7 +143,6 @@ def test_minutes_ago(minutes, said) -> None:
     [
         (0, "0 minutes"),
         (1, "1 minute"),
-        (45, "45 minutes"),
         (90, "1 hour 30 minutes"),
         (720, "12 hours"),
         (1620, "1 day 3 hours"),

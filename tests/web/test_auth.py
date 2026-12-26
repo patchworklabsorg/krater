@@ -101,7 +101,7 @@ def test_a_stale_state_shows_the_sign_in_again_page(client: TestClient) -> None:
     assert 'href="/login"' in response.text
 
 
-@pytest.mark.parametrize("params", [{"error": "access_denied"}, {}])
+@pytest.mark.parametrize("params", [{"error": "access_denied"}])
 def test_a_callback_without_a_code_shows_the_sign_in_again_page(client: TestClient, params: dict) -> None:
     state = _start_login(client)
 

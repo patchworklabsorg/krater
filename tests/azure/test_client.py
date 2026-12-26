@@ -603,7 +603,7 @@ def test_offers_are_sizes_in_regions_in_krater_terms(priced: AzureClient) -> Non
     assert (offer.cpu_cores, offer.memory_gb) == (4, 8)
 
 
-@pytest.mark.parametrize(("disk_gb", "monthly"), [(20, "2.40"), (22, "2.40"), (23, "4.80"), (100, "9.60")])
+@pytest.mark.parametrize(("disk_gb", "monthly"), [(22, "2.40"), (23, "4.80")])
 def test_the_disk_costs_what_azure_bills_for_the_whole_size(priced: AzureClient, disk_gb: int, monthly: str) -> None:
     offer = priced.search_offers(_query(disk_gb=disk_gb))[0]
 

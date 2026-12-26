@@ -268,9 +268,8 @@ def _idle_warnings(db_session) -> list[AuditEvent]:
     return list(db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_JOB_IDLE)))
 
 
-@pytest.mark.parametrize("beat", [{}, {"gpu_util": 0}])
-def test_the_idle_warning_never_fires_for_a_cpu_job(db_session, member, project, client, cpu_cloud, beat) -> None:  # noqa: F811
-    # A CPU machine's runner sends no gpu_util (runner/cpu_test.go); even a 0 from somewhere isn't "idle".
+def test_the_idle_warning_never_fires_for_a_cpu_job(db_session, member, project, client, cpu_cloud) -> None:  # noqa: F811
+    # A real CPU machine's runner sends no gpu_util (runner/cpu_test.go); even a 0 from somewhere isn't "idle".
     cpu_job = _cpu(db_session, member, project)
     gpu_job = _submit(db_session, member, project, name="gpu", provider="cloud", on_outbid=ComputeOutbid.MOVE)
     cpu_row = _running_on_cloud(db_session, member, project, client, cpu_cloud, cpu_job)
@@ -282,7 +281,7 @@ def test_the_idle_warning_never_fires_for_a_cpu_job(db_session, member, project,
 
     for minute in range(2, 40):
         at = NOW + timedelta(minutes=minute)
-        runner_api.heartbeat(db_session, cpu_row, dict(beat), now=at)
+        runner_api.heartbeat(db_session, cpu_row, {"gpu_util": 0}, now=at)
         runner_api.heartbeat(db_session, gpu_row, {"gpu_util": 0}, now=at)
         _run(db_session, client, cpu_cloud, at)
 

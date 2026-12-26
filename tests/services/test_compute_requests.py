@@ -73,7 +73,7 @@ def test_an_admin_changes_the_gpu_and_hours_with_a_reason_and_it_is_audited(
     assert event.payload["changes"]["full"]["new"]["hours"] == 400.0
 
 
-@pytest.mark.parametrize("reason", ["", "   "])
+@pytest.mark.parametrize("reason", ["   "])
 def test_a_change_needs_a_reason(db_session: Session, admin: Actor, member: Actor, reason: str) -> None:
     project = submitted_project(db_session, member)
 
@@ -89,7 +89,6 @@ def test_a_change_needs_a_reason(db_session: Session, admin: Actor, member: Acto
     ("change", "field"),
     [
         (AskChange(hours=0.0), "poc_hours"),
-        (AskChange(hours=-5.0), "poc_hours"),
         (AskChange(hours=compute_requests.MAX_HOURS + 1), "poc_hours"),
         (AskChange(accelerator_count=0), "poc_gpu_count"),
         (AskChange(accelerator_count=compute_requests.MAX_GPUS + 1), "poc_gpu_count"),

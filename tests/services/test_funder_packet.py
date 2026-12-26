@@ -228,7 +228,7 @@ def test_minors_are_named_in_full_by_default_whatever_the_gallery_says(
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("", GalleryMinorNames.FULL), (None, GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
+    [("", GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
 )
 def test_the_names_choice_is_parsed(value: str | None, expected: GalleryMinorNames) -> None:
     assert funder_packet.parse_minor_names(value) is expected

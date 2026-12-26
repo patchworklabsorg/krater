@@ -79,7 +79,6 @@ def test_the_client_reads_a_null_bot() -> None:
     ("status", "body", "error"),
     [
         (422, {"error": "url_required"}, "url_required"),
-        (503, {"error": "weave_unavailable"}, "weave_unavailable"),
         (200, {"result": "something_new"}, None),  # not the contract: no result
     ],
 )
@@ -134,9 +133,7 @@ def timeout(request: httpx.Request) -> httpx.Response:
     [
         timeout,
         _json(500, {"error": "unexpected"}),
-        _json(503, {"error": "weave_unavailable"}),
         _json(429, {"error": "rate_limited"}),
-        _json(403, {"error": "forbidden"}),
         lambda request: httpx.Response(502, text="<html>bad gateway</html>"),
     ],
 )

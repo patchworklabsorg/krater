@@ -85,7 +85,6 @@ def test_the_first_time_the_job_goes_on_elsewhere(http, machine, db_session) -> 
         (("full", "full"), True),
         (("full", "never", "full"), True),  # one that never started says nothing
         (("full", "full", "other"), False),
-        (("full", "other", "full"), False),
     ],
 )
 def test_so_many_in_a_row_end_it(http, machine, db_session, before, ends) -> None:

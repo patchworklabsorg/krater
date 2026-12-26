@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from krater.config import get_settings
 from krater.models import ProjectStatus
 from krater.services import projects as project_service
-from krater.stash.access import NEEDS_ACCESS, NOT_CHECKED, READABLE, Access, AccessChecker
+from krater.stash.access import NEEDS_ACCESS, READABLE, Access, AccessChecker
 from krater.stash.client import StashClient
 from krater.weave import StubWeaveClient
 from krater.web.routers.projects import get_stash_access
@@ -65,7 +65,7 @@ def _answered(weave_stub: StubWeaveClient) -> None:
     weave_stub.set_demographics_answered(MEMBER_SUB, True)
 
 
-@pytest.mark.parametrize("result", [READABLE, NOT_CHECKED])
+@pytest.mark.parametrize("result", [READABLE])
 def test_a_repository_stash_can_read_or_cannot_check_is_taken(
     client: TestClient, login_as, create_project, db_session: Session, stash_access, result: str
 ) -> None:

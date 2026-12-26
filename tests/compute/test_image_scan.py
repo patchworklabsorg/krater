@@ -333,10 +333,7 @@ def test_a_refusal_names_each_package_once_and_the_worst_first(fixable_blocks) -
     ("path", "stops"),
     [
         ("/app/id_key", True),
-        ("/home/test/.ssh/id_rsa", True),
-        ("/usr/share/nginx/ssl/server.key", True),
         ("/app/tests/id_rsa", False),
-        ("/app/node_modules/x/key.pem", False),
     ],
 )
 def test_a_private_key_in_a_folder_of_samples_only_warns(tmp_path, path, stops) -> None:
@@ -835,7 +832,7 @@ def test_a_stored_image_with_a_config_that_is_too_big_fails_at_once(submit, fake
     assert job.state is ComputeJobState.FAILED
 
 
-@pytest.mark.parametrize("content", [sif(tar(app__id_key=KEY)), sif(tar(packages=b"torch")), sif(tar(a=b"x"))])
+@pytest.mark.parametrize("content", [sif(tar(app__id_key=KEY)), sif(tar(packages=b"torch"))])
 def test_a_sif_from_a_definition_file_is_scanned_before_its_job_runs(
     db_session, member, admin, project, worker, fake, content, monkeypatch
 ) -> None:

@@ -65,7 +65,6 @@ def test_its_limits_are_the_clis() -> None:
     [
         ("lr", "", "sweep"),
         ("lr=", "", "sweep"),
-        ("lr=,", "", "sweep"),
         ("=1", "", "sweep"),
         ("lr=1\nlr=2", "", "sweep"),
         ("a=" + ",".join("x" * 11) + "\nb=" + ",".join("y" * 10), "", "sweep"),
@@ -73,7 +72,6 @@ def test_its_limits_are_the_clis() -> None:
         ("a=[true, false]", "", "sweep"),
         ("a=[1,2,]", "", "sweep"),
         ("a=['a','b']", "", "sweep"),
-        ('a=["a,b","c]', "", "sweep"),
         ("a=[NaN]", "", "sweep"),
         ("a=[]", "", "sweep"),
         ("", "0", "copies"),

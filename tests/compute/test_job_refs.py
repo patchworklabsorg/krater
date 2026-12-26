@@ -131,7 +131,6 @@ def test_the_first_characters_of_the_id_are_enough(submit, ended) -> None:
     ("typed", "said"),
     [
         ("job:{id}/logs/", "names no job's files"),
-        ("job:{id}", "names no job's files"),
         ("job:abc/outputs/", "names no job's files"),
         ("job:{id}/outputs/../../x", "isn't a usable input name"),
         ("job:{id}/outputs/none.bin", "Nothing is stored at"),

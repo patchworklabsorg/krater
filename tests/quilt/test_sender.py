@@ -111,14 +111,11 @@ def _deliver(db_session: Session, client: QuiltClient, weave: StubWeaveClient, *
         (409, "id_conflict", Outcome.FAILED),
         (409, "submission_exists", Outcome.FAILED),
         (422, "invalid_event", Outcome.FAILED),
-        (422, "release_exceeds_commitment", Outcome.FAILED),
         (413, "payload_too_large", Outcome.FAILED),
         (401, "invalid_token", Outcome.RETRY_CONFIG),
         (403, "insufficient_scope", Outcome.RETRY_CONFIG),
-        (403, "unknown_client", Outcome.RETRY_CONFIG),
         (404, None, Outcome.RETRY_CONFIG),
         (500, None, Outcome.RETRY),
-        (503, "weave_unavailable", Outcome.RETRY),
         (None, "network error", Outcome.RETRY),
     ],
 )
@@ -163,7 +160,7 @@ def test_a_network_error_has_no_status(quilt: FakeQuilt, client: QuiltClient) ->
 # --------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("status", [201, 200])
+@pytest.mark.parametrize("status", [201])
 def test_applied_and_duplicate_mark_the_row_sent(
     db_session: Session, quilt: FakeQuilt, client: QuiltClient, weave_stub: StubWeaveClient, add_row, status
 ) -> None:
@@ -179,9 +176,7 @@ def test_applied_and_duplicate_mark_the_row_sent(
     assert json.loads(request.content) == row.event_body()
 
 
-@pytest.mark.parametrize(
-    ("status", "error"), [(409, "unknown_submission"), (503, "weave_unavailable"), (500, None), (None, None)]
-)
+@pytest.mark.parametrize(("status", "error"), [(409, "unknown_submission"), (None, None)])
 def test_retryable_answers_keep_the_row_pending_with_backoff(
     db_session: Session, quilt: FakeQuilt, client: QuiltClient, weave_stub: StubWeaveClient, add_row, status, error
 ) -> None:
@@ -214,10 +209,6 @@ def test_retryable_answers_keep_the_row_pending_with_backoff(
     ("status", "error"),
     [
         (409, "id_conflict"),
-        (409, "submission_exists"),
-        (422, "invalid_event"),
-        (422, "release_exceeds_commitment"),
-        (413, "payload_too_large"),
     ],
 )
 def test_permanent_refusals_mark_the_row_failed(

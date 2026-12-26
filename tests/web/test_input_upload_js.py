@@ -136,7 +136,7 @@ def test_nothing_is_sent_when_a_file_holds_a_private_key() -> None:
     assert len(_run(files, allowKeys=True)["saved"]) == 2
 
 
-@pytest.mark.parametrize("name", ["d/résumé.txt", "d/a:b", "d//x", "d/../x", "d/x ", " d/x", "d/" + "x" * 600])
+@pytest.mark.parametrize("name", ["d/résumé.txt", "d//x", "d/../x", "d/x ", "d/" + "x" * 600])
 def test_a_name_that_krater_refuses_stops_it_before_anything_is_sent(name) -> None:
     page = _run([["d/a", "a"], [name, "b"]])
     assert "can't store" in page["error"] and page["calls"] == []

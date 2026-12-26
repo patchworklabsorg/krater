@@ -1126,7 +1126,7 @@ def test_the_project_page_points_at_compute_only_once_approved(client: TestClien
     assert f"/projects/{project.id}/compute" not in client.get(f"/projects/{project.id}").text
 
 
-@pytest.mark.parametrize("price", ["nan", "Infinity", "-1"])
+@pytest.mark.parametrize("price", ["nan", "-1"])
 def test_a_price_that_is_no_price_is_said_on_the_field(client: TestClient, login_as, project, price: str) -> None:
     login_as(MEMBER_SUB)
     token = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)

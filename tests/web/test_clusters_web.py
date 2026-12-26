@@ -93,23 +93,18 @@ def test_the_form_asks_for_machines_only_where_a_job_can_have_several(client, lo
     assert 'name="machines"' not in page and "cluster" not in _shapes(page)["partner"]["has"]
 
 
-@pytest.mark.parametrize(
-    ("protection", "says"),
-    [
+def test_the_page_says_what_a_lost_machine_would_cost(client, login_as, project, cluster, monkeypatch):
+    login_as(MEMBER_SUB)
+    for protection, says in [
         ({"step": None, "newest": 300}, "Not protected yet."),
         ({"step": 200, "newest": 300}, "it goes on from step 200. The newest, step 300, isn&#39;t copied yet"),
         ({"step": 300, "newest": 300}, "it goes on from step 300.</p>"),
         ({"step": None, "newest": None}, None),
         (None, None),
-    ],
-)
-def test_the_page_says_what_a_lost_machine_would_cost(
-    client, login_as, project, cluster, monkeypatch, protection, says
-):
-    login_as(MEMBER_SUB)
-    monkeypatch.setattr("krater.compute.clusters.protection", lambda session, cluster: protection)
-    page = client.get(f"/projects/{project.id}/compute/{cluster.members[0].id}").text.replace("isn't", "isn&#39;t")
-    assert says in page if says else "If a machine is lost" not in page and "Not protected" not in page
+    ]:
+        monkeypatch.setattr("krater.compute.clusters.protection", lambda session, cluster, answer=protection: answer)
+        page = client.get(f"/projects/{project.id}/compute/{cluster.members[0].id}").text.replace("isn't", "isn&#39;t")
+        assert says in page if says else "If a machine is lost" not in page and "Not protected" not in page, protection
 
 
 def test_a_cluster_from_the_form(client: TestClient, login_as, project, db_session, on) -> None:
@@ -136,26 +131,23 @@ def test_a_cluster_from_the_form(client: TestClient, login_as, project, db_sessi
     assert 'value="train"' in again and "python train.py</textarea>" in again
 
 
-@pytest.mark.parametrize(
-    ("fields", "says"),
-    [
+def test_the_form_says_what_is_wrong_and_keeps_what_was_typed(
+    client: TestClient, login_as, project, db_session, on
+) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    for fields, says in [
         ({"machines": "17"}, "Choose 1 to 16 machines."),
         ({"machines": "many"}, "Enter a whole number for machines."),
         ({"machines": "3", "command_machine": "4", "machine_command": "x"}, "there is no 4"),
         ({"machines": "3", "command_machine": "", "machine_command": "x"}, "Enter a whole number for machine."),
         ({"machines": "3", "command_machine": ["1", "1"], "machine_command": ["x", "y"]}, "two commands"),
-    ],
-)
-def test_the_form_says_what_is_wrong_and_keeps_what_was_typed(
-    client: TestClient, login_as, project, db_session, on, fields, says
-) -> None:
-    login_as(MEMBER_SUB)
-    page = client.get(f"/projects/{project.id}/compute/new").text
-    data = {**PARTNER_FORM, **fields, "csrf_token": get_csrf_token(page)}
-    refused = client.post(f"/projects/{project.id}/compute", data=data)
-    assert refused.status_code == 422 and says in refused.text
-    assert f'name="machines" value="{fields["machines"]}"' in refused.text
-    assert _clusters(db_session) == []
+    ]:
+        data = {**PARTNER_FORM, **fields, "csrf_token": get_csrf_token(page)}
+        refused = client.post(f"/projects/{project.id}/compute", data=data)
+        assert refused.status_code == 422 and says in refused.text, fields
+        assert f'name="machines" value="{fields["machines"]}"' in refused.text, fields
+        assert _clusters(db_session) == [], fields
 
 
 def test_the_api_answers_for_the_whole_cluster(client: TestClient, project, db_session, on) -> None:

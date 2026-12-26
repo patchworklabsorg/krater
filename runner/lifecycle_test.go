@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"net/http"
 	"os"
@@ -198,6 +197,9 @@ func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 	// The heartbeats touch the switch's contact with the real clock: fire well after it.
 	*later = time.Now().Add(10 * time.Hour)
 	beatsAtFire := make(chan int, 1)
+	// A box runs until stopped. The timeout only guards against a heartbeat that never comes.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	go func() {
 		for f.beatCount() < 2 {
 			time.Sleep(10 * time.Millisecond)
@@ -209,11 +211,14 @@ func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 		if first == nil || second == nil || !first.ModTime().Equal(second.ModTime()) {
 			t.Errorf("flag %v then %v", first, second)
 		}
-		beatsAtFire <- f.beatCount()
+		fired := f.beatCount()
+		beatsAtFire <- fired
+		for f.beatCount() <= fired && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond) // a box runs until stopped
-	defer cancel()
 	Run(ctx, cfg, http.DefaultClient, http.DefaultClient, noGPU)
 
 	fired := <-beatsAtFire

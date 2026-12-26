@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -340,27 +339,25 @@ def test_an_open_draft_keeps_the_follow_until_the_project_ends(
     assert _state(db_session, project) == [(REPO, False, STOP)]
 
 
-@pytest.mark.parametrize(
-    "other",
-    [
+def test_a_url_stash_reads_as_the_same_does_not_move_the_follow(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    _sent(db_session, project)
+
+    for other in [
         f"{REPO}/",
         "HTTPS://GitHub.com/someone/rover",
         f"{REPO}?utm_source=slack",
         f"{REPO}#readme",
         "https://github.com:443/someone/rover",
-    ],
-)
-def test_a_url_stash_reads_as_the_same_does_not_move_the_follow(
-    db_session: Session, member: Actor, reviewer: Actor, weave, other: str
-) -> None:
-    project = _approved(db_session, member, reviewer, weave)
-    _sent(db_session, project)
-    assert stash_follows.normalized(other) == stash_follows.normalized(REPO)
+    ]:
+        assert stash_follows.normalized(other) == stash_follows.normalized(REPO), other
 
-    project.repo_url = other
-    stash_follows.sync(db_session, project)
+        project.repo_url = other
+        stash_follows.sync(db_session, project)
 
-    assert _state(db_session, project) == [(REPO, True, None)]
+        assert _state(db_session, project) == [(REPO, True, None)], other
 
 
 def test_normalized_keeps_the_path_case_and_sorts_the_query() -> None:

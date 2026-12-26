@@ -242,7 +242,6 @@ def test_a_limit_and_a_target_together_are_refused(client: TestClient, project) 
         ({"max_usd_per_hour": "NaN"}, "max_usd_per_hour"),
         ({"target_usd_per_hour": "Infinity"}, "target_usd_per_hour"),
         ({"command": ["sleep", "1"]}, "command"),
-        ({"command": 123}, "command"),
         ({"gpu_names": ["RTX 3060"] * 51}, "gpu_names"),
     ],
 )

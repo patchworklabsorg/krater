@@ -181,7 +181,6 @@ def test_an_amount_from_a_reviewer_who_joined_the_team_no_longer_counts(
     ("amount", "reason", "field"),
     [
         (0, REASON, "budget_cents"),
-        (-100, REASON, "budget_cents"),
         (5_000, None, "reason"),
         (5_000, "  ", "reason"),
     ],

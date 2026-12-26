@@ -324,13 +324,14 @@ def test_an_upload_is_always_in_parts_and_its_urls_end_with_the_ticket(
     assert f"{project_prefix(approved.project_id)}definitions/{build.id}.sif" in url
 
 
-@pytest.mark.parametrize("size", [0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1])
-def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder, size) -> None:
+def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder) -> None:
     build, ticket = _start(db_session, admin, approved, store, builder)
-    with pytest.raises(ValidationFailed, match="up to 20 GB"):
-        _begin(db_session, store, build, size, now=NOW)
-    assert store.multipart_uploads == {}
-    assert definition_build.authenticate(db_session, ticket, now=NOW) is build
+    for size in (0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1):
+        with pytest.raises(ValidationFailed, match="up to 20 GB"):
+            _begin(db_session, store, build, size, now=NOW)
+            pytest.fail(f"size {size!r} was accepted")
+        assert store.multipart_uploads == {}, size
+        assert definition_build.authenticate(db_session, ticket, now=NOW) is build, size
 
 
 def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(

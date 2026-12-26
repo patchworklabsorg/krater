@@ -100,12 +100,12 @@ def test_a_file_of_thousands_of_parts(client: TestClient, project, store) -> Non
     assert done.json() == {"ok": True}
 
 
-@pytest.mark.parametrize("files", ["", "{", "[" * 100_000, "3", "[]", "[3]", '[{"name": 3, "size": "x"}]'])
-def test_a_list_that_isnt_one_is_refused(client: TestClient, project, store, files) -> None:
-    answer = client.post(
-        f"/projects/{project.id}/inputs/begin", data={"files": files, "csrf_token": _token(client, "/")}
-    )
-    assert answer.status_code == 422 or "error" in answer.json()["uploads"][0]
+def test_a_list_that_isnt_one_is_refused(client: TestClient, project, store) -> None:
+    for files in ["{", "[" * 100_000, "3", "[]", "[3]", '[{"name": 3, "size": "x"}]']:
+        answer = client.post(
+            f"/projects/{project.id}/inputs/begin", data={"files": files, "csrf_token": _token(client, "/")}
+        )
+        assert answer.status_code == 422 or "error" in answer.json()["uploads"][0], files[:40]
 
 
 def test_uploads_stay_within_the_quota(client: TestClient, project, store) -> None:

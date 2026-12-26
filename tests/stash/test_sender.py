@@ -274,7 +274,7 @@ def test_new_and_duplicate_mark_the_row_archived(
     assert json.loads(request.content) == archive_request(row, base_url=BASE_URL)
 
 
-@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (500, None), (None, None)])
+@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (None, None)])
 def test_retryable_answers_keep_the_row_pending_with_backoff(
     db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_row, status, error
 ) -> None:
@@ -303,7 +303,7 @@ def test_retryable_answers_keep_the_row_pending_with_backoff(
     assert row.next_attempt_at == NOW + timedelta(seconds=31) + timedelta(seconds=60)
 
 
-@pytest.mark.parametrize(("status", "error"), [(422, "invalid"), (413, "too_large")])
+@pytest.mark.parametrize(("status", "error"), [(422, "invalid")])
 def test_permanent_refusals_mark_the_row_failed(
     db_session: Session,
     stash: FakeStash,

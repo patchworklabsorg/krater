@@ -299,7 +299,7 @@ func TestAHangingGPUToolDelaysNoPollAndRunsOnce(t *testing.T) {
 	}
 	h.gpuUse = func() map[string]gpuReading { calls.Add(1); <-hang; return nil }
 	a := newAgent(t, k, h)
-	a.use.patience = 2 * time.Second
+	a.use.patience = time.Second
 	a.pollAll()
 	a.lookAround()
 	looking := make(chan struct{})
@@ -307,7 +307,7 @@ func TestAHangingGPUToolDelaysNoPollAndRunsOnce(t *testing.T) {
 	until(t, "the tool is asked", func() bool { return calls.Load() == 1 })
 	began := time.Now()
 	a.pollAll()
-	if waited := time.Since(began); waited > time.Second {
+	if waited := time.Since(began); waited > 500*time.Millisecond {
 		t.Errorf("the poll waited %v", waited)
 	}
 	<-looking

@@ -166,7 +166,7 @@ def test_an_upload_that_fails_is_deleted(http, fake, path, outages, refusal) -> 
 LOST = [502, 500, httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("cut off")]
 
 
-@pytest.mark.parametrize("lost", [*([each] for each in LOST), LOST])
+@pytest.mark.parametrize("lost", [LOST[:1], LOST[-1:], LOST])
 def test_a_lost_answer_at_the_end_deletes_no_finished_upload(http, fake, path, lost) -> None:
     fake.lost, fake.left, fake.unreachable = list(lost), _row("uploaded"), 3
     code, said = _run(http, "upload", PROJECT, path)

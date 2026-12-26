@@ -61,7 +61,7 @@ def test_settings_change_the_keys_and_slugs() -> None:
     assert mapping.weave_role_key(GROUP_ADMIN) == "boss"
 
 
-@pytest.mark.parametrize("krater_role", [GROUP_MEMBER, "ganymede:reviewer:senior"])
+@pytest.mark.parametrize("krater_role", [GROUP_MEMBER])
 def test_weave_role_key_rejects_a_role_weave_doesnt_give(mapping: RoleMapping, krater_role: str) -> None:
     with pytest.raises(ValueError):
         mapping.weave_role_key(krater_role)

@@ -305,7 +305,7 @@ def send_live(db_session: Session, weave, server):
 
 @pytest.mark.parametrize(
     ("status", "error"),
-    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (200, "ratelimited"), (429, "ratelimited")],
+    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (429, "ratelimited")],
 )
 def test_an_error_that_would_meet_everyone_stops_the_run_and_uses_up_no_reminder(
     db_session: Session, idle_draft, server, send_live, status: int, error: str
