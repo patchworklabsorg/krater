@@ -128,6 +128,8 @@ FAILURE_RULES = {
     "compute_schedule": FailureRule("The compute scheduler keeps failing", 5, timedelta(minutes=15)),
     "compute_reconcile": FailureRule("Spend reconciliation keeps failing", 2, timedelta(hours=3)),
     "compute_storage_cleanup": FailureRule("Cleaning up unfinished uploads keeps failing", 2, timedelta(hours=3)),
+    # Every 15 minutes: while it fails, no team hears that its checkpoints stopped arriving.
+    "compute_checkpoint_watch": FailureRule("Watching jobs' checkpoint uploads keeps failing", 3, timedelta(hours=1)),
     # Daily, so two failures in a row.
     "compute_metrics_cleanup": FailureRule("Deleting old machine metrics keeps failing", 2, timedelta(hours=49)),
     # Daily, so two failures in a row.

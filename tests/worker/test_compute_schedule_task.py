@@ -218,6 +218,29 @@ def test_unused_images_go_with_compute_off_and_an_error_still_leaves_the_storage
     assert report.call_args.args[0] == "compute_storage_cleanup"
 
 
+def test_any_error_of_the_storage_cleanup_or_the_checkpoint_watch_counts_towards_the_admin_alert(monkeypatch) -> None:
+    from krater.services.ops_alerts import FAILURE_RULES
+    from krater.worker.app import compute_checkpoint_watch, compute_storage_cleanup
+
+    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
+    with (
+        patch("krater.worker.app.get_sessionmaker") as sessions,
+        patch("krater.worker.app.get_compute_store"),
+        patch("krater.worker.app.get_job_image_store"),
+        patch("krater.worker.app.compute_watch") as watch,
+        patch("krater.worker.app.checkpoint_watch") as checkpoints,
+        patch("krater.worker.app._report_failure") as report,
+    ):
+        watch.delete_due_files.side_effect = checkpoints.warn_overdue.side_effect = RuntimeError("boom")
+        compute_storage_cleanup.func(timestamp=1_791_700_000)
+        compute_checkpoint_watch.func(timestamp=1_791_700_000)
+        assert sessions.return_value.return_value.rollback.call_count == 2
+
+    reported = [call.args[0] for call in report.call_args_list]
+    assert reported == ["compute_storage_cleanup", "compute_checkpoint_watch"]
+    assert set(reported) <= set(FAILURE_RULES)
+
+
 def test_compute_reconcile_skips_a_provider_that_reports_no_charges(monkeypatch) -> None:
     from krater import providers
     from krater.worker.app import compute_reconcile

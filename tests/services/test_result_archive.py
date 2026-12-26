@@ -447,14 +447,15 @@ def test_the_team_is_reminded_on_submitting_and_on_finishing(
 
 def test_the_code_a_real_run_used_outlives_the_code_cleanup(db_session, member, approved, monkeypatch) -> None:
     long_ago = NOW - timedelta(days=90)
-    make_job(db_session, approved, member, input_names=["code/ran/"], queued_at=long_ago)
-    make_job(db_session, approved, member, input_names=["code/smoke/"], smoke_minutes=5)
+    ran, smoke = "a" * 16, "b" * 16
+    make_job(db_session, approved, member, input_names=[f"code/{ran}/"], queued_at=long_ago)
+    make_job(db_session, approved, member, input_names=[f"code/{smoke}/"], smoke_minutes=5)
     store = FakeObjectStore()
-    for folder in ("ran", "smoke"):
+    for folder in (ran, smoke):
         put(store, approved, f"inputs/code/{folder}/t.py", modified=long_ago)
 
     storage_cleanup.prune_code_inputs(db_session, store, now=NOW)
-    assert names(store, f"projects/{approved.id}/inputs/code/") == ["ran/t.py"]
+    assert names(store, f"projects/{approved.id}/inputs/code/") == [f"{ran}/t.py"]
 
 
 def test_keeping_only_final_runs_never_archives_nothing(db_session, member, admin, approved, complete) -> None:
@@ -507,15 +508,15 @@ def test_the_checkpoints_that_a_kept_run_started_from_are_kept_with_it(
 
 def test_switching_it_off_keeps_the_code_already_promised(db_session, member, approved, complete, monkeypatch) -> None:
     long_ago = NOW - timedelta(days=90)
-    make_job(db_session, approved, member, input_names=["code/ran/t.py"], queued_at=long_ago)
+    make_job(db_session, approved, member, input_names=["code/aaaaaaaaaaaaaaaa/t.py"], queued_at=long_ago)
     project = complete(approved)
     monkeypatch.setattr(get_settings(), "result_archive_enabled", False)
     store = FakeObjectStore()
-    put(store, project, "inputs/code/ran/t.py", modified=long_ago)
+    put(store, project, "inputs/code/aaaaaaaaaaaaaaaa/t.py", modified=long_ago)
 
     assert storage_cleanup.prune_code_inputs(db_session, store, now=NOW) == 0
     assert run(db_session, store, project) == (1, [])
-    assert "inputs/code/ran/t.py" in names(store, result_archive.archive_prefix(project.id))
+    assert "inputs/code/aaaaaaaaaaaaaaaa/t.py" in names(store, result_archive.archive_prefix(project.id))
 
 
 def test_an_original_that_changed_after_its_copy_is_copied_again(

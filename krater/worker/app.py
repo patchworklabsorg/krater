@@ -518,7 +518,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
         session.commit()
         if failed is not None:
             raise failed
-    except StorageError as exc:
+    except Exception as exc:
         logger.exception("krater.compute_storage_cleanup failed")
         session.rollback()
         _report_failure("compute_storage_cleanup", _failure(exc))
@@ -936,9 +936,10 @@ def compute_checkpoint_watch(timestamp: int) -> None:
         session.commit()
         if warned:
             logger.info("krater compute_checkpoint_watch: warned about %d jobs", warned)
-    except Exception:
+    except Exception as exc:
         logger.exception("krater.compute_checkpoint_watch failed")
         session.rollback()
+        _report_failure("compute_checkpoint_watch", _failure(exc))
     finally:
         session.close()
 
