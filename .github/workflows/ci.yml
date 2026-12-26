@@ -44,30 +44,8 @@ jobs:
             echo "${job%% *}=$needed" | tee -a "$GITHUB_OUTPUT"
           done
 
-  test:
+  lint:
     runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: root
-          POSTGRES_PASSWORD: root
-          POSTGRES_DB: krater_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U root"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      KRATER_ENV: test
-      KRATER_DATABASE_URL: postgresql+psycopg://root:root@localhost:5432/krater_test
-      KRATER_TEST_DATABASE_URL: postgresql+psycopg://root:root@localhost:5432/krater_test
-      KRATER_SECRET_KEY: ci-test-secret
-
     steps:
       - uses: actions/checkout@v4
 
@@ -94,17 +72,80 @@ jobs:
       - name: Check the vendored command bar
         run: bash scripts/check-vendored-needle.sh krater/web/static/vendor/needle
 
-      # One process for each of the runner's 4 CPUs, each with a database of its own (tests/conftest.py).
-      - name: Run tests
-        run: uv run pytest -n 4 --dist worksteal -m "not live and not timed"
-
-      # Their limits are tight, and four busy processes slow each other down.
-      - name: Run the tests with a time limit
-        run: uv run pytest -m timed
-
       - name: Run the krater CLI's tests (cli/, its own package)
         working-directory: cli
         run: uv run --frozen --group dev pytest
+
+  tests:
+    # The suite, split over four machines by scripts/test_shard.py, and a fifth for the tests with a time limit.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1", "2", "3", "4", timed]
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: root
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: krater_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U root"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+
+    env:
+      KRATER_ENV: test
+      KRATER_DATABASE_URL: postgresql+psycopg://root:root@localhost:5432/krater_test
+      KRATER_TEST_DATABASE_URL: postgresql+psycopg://root:root@localhost:5432/krater_test
+      KRATER_SECRET_KEY: ci-test-secret
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.8.17"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # One process for each of the runner's 4 CPUs, each with a database of its own (tests/conftest.py).
+      - name: Run tests
+        if: matrix.part != 'timed'
+        run: |
+          files=$(python3 scripts/test_shard.py ${{ matrix.part }} 4)
+          uv run pytest -n 4 --dist worksteal -m "not live and not timed" --durations=15 $files
+
+      # Their limits are tight, and four busy processes slow each other down.
+      - name: Run the tests with a time limit
+        if: matrix.part == 'timed'
+        run: uv run pytest -m timed
+
+  test:
+    # The one check that the ruleset of main requires. It must run and fail when a part fails: GitHub takes a skipped
+    # check for a passed one.
+    if: always()
+    needs: [lint, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success" ]
 
   runner:
     # The Go runner Krater starts on rented machines (runner/, standard library only). Skipped only when `changes` says
