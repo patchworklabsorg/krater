@@ -298,7 +298,7 @@ def build(
             team = team_users(session, project)
             names, unnamed, residents = [], 0, False
             if "team" in fields:
-                names, unnamed = people.public_names(weave_client, team, minors=minor_names)
+                names, unnamed = people.public_names(weave_client, team, minors=minor_names, fresh=True)
             if "residency" in fields:
                 residents = bool(team) and not residency.non_residents(session, weave_client, project, fresh=True)
             rows.append(
