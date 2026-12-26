@@ -210,20 +210,12 @@ def _workspace_fields(posted: dict, kind: ComputeJobKind) -> dict:
     return {"workspace_id": workspace_id, "end_holder": posted.get("end_holder") == "on"}
 
 
-def _definition_id(posted: dict) -> uuid.UUID | None:
-    chosen = posted.get("definition", "").strip()
+def _chosen_id(posted: dict, field: str, what: str) -> uuid.UUID | None:
+    chosen = posted.get(field, "").strip()
     try:
         return uuid.UUID(chosen) if chosen else None
     except ValueError:
-        raise ValidationFailed({"definition": "Choose a definition file from the list."}) from None
-
-
-def _sif_id(posted: dict) -> uuid.UUID | None:
-    chosen = posted.get("sif", "").strip()
-    try:
-        return uuid.UUID(chosen) if chosen else None
-    except ValueError:
-        raise ValidationFailed({"sif": "Choose an uploaded SIF from the list."}) from None
+        raise ValidationFailed({field: f"Choose {what} from the list."}) from None
 
 
 def _int(raw: str, field: str, label: str) -> int:
@@ -914,8 +906,8 @@ def submit_job(
             else None,
             max_spend_cents=_spend_cap(spend_cap) if spend_cap else None,
             provider=posted.get("provider") or None,
-            definition_id=_definition_id(posted),
-            sif_id=_sif_id(posted),
+            definition_id=_chosen_id(posted, "definition", "a definition file"),
+            sif_id=_chosen_id(posted, "sif", "an uploaded SIF"),
             **_workspace_fields(posted, kind),
         )
         # As for the model: a box's form hides the fields.
