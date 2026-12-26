@@ -1,14 +1,20 @@
 name: CI
 
 on:
+  # A branch is tested through its pull request. Every push to a branch used to run all of this a second time.
   push:
-    # The merge queue's own branches run on merge_group instead.
-    branches-ignore: ['gh-readonly-queue/**']
+    branches: [main]
     tags: ['**']
   pull_request:
   # The merge queue tests each pull request on top of main. Without this
   # trigger the required checks never report and the queue stops.
   merge_group:
+
+# A new push to a pull request stops the run of the push before it. Runs on main, on tags and in the merge queue have a
+# group of their own (run_id), so nothing stops them: a deploy waits for every check of a commit on main.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: jobs read the code; one that needs more (the image push) asks for it itself.
 permissions:
