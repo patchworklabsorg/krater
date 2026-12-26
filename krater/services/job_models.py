@@ -156,8 +156,14 @@ def _own(session: Session, project: Project, name: str, store: ObjectStore, now:
     files = [{"name": each, "size": items[each].size_bytes, "sha256": None} for each in names]
     manifest, layers = model_layout.manifest(files, done, source=source)
     if model is None:
-        model = StoredModel(id=uuid.uuid4(), source=source, created_at=now, used_at=now, files=files, total_bytes=0)
-        session.add(model)
+        values = dict(id=uuid.uuid4(), source=source, name=folder, created_at=now, used_at=now, files=files)
+        # Another job may name the same new folder in the same moment: this waits for it, and takes its row.
+        new = insert(StoredModel).values(**values, total_bytes=0, state=MODEL_PENDING)
+        session.execute(new.on_conflict_do_nothing(index_elements=["source"]))
+        model = session.scalars(sa.select(StoredModel).where(StoredModel.source == source).with_for_update()).one()
+        if model.ready:
+            model.used_at = now
+            return model
     model.name, model.project_id, model.done, model.layers = folder, project.id, {}, layers
     model.total_bytes, model.state, model.finished_at = sum(f["size"] for f in files), MODEL_READY, now
     store.put_bytes(model.manifest_key, json.dumps(manifest).encode(), content_type="application/json")
