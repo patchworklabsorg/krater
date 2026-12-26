@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     from krater.models.budget_entry import BudgetEntry
     from krater.models.project_member import ProjectMember
     from krater.models.project_revision import ProjectRevision
-    from krater.models.spend_snapshot import SpendSnapshot
     from krater.models.user import User
 
 
@@ -96,7 +95,7 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # budget, and left out of the lists of members' projects.
     admin_test: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
-    submitter: Mapped[User] = relationship(foreign_keys=[submitter_id], back_populates="projects")
+    submitter: Mapped[User] = relationship(foreign_keys=[submitter_id])
     current_revision: Mapped[ProjectRevision | None] = relationship(
         foreign_keys=[current_revision_id], post_update=True
     )
@@ -107,7 +106,6 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         foreign_keys="ProjectRevision.project_id", back_populates="project"
     )
     budget_entries: Mapped[list[BudgetEntry]] = relationship(back_populates="project")
-    spend_snapshots: Mapped[list[SpendSnapshot]] = relationship(back_populates="project")
     # The team besides the lead (`submitter`), including pending invitations; see `krater.services.teams`.
     members: Mapped[list[ProjectMember]] = relationship(
         back_populates="project", order_by="ProjectMember.created_at", cascade="all, delete-orphan"
