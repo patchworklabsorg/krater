@@ -1092,7 +1092,7 @@ class Scheduler:
                     self.request_stop(row, job, f"max runtime of {job.max_runtime_minutes} minutes reached")
                 self._finish_stopping(row, job, policy)
                 return
-            over_spend = job.max_spend_cents is not None and (job.spend_cents or 0) >= job.max_spend_cents
+            over_spend = spend.over_cap(self.session, [job], job.max_spend_cents)
             if over_spend and job.kind is ComputeJobKind.BOX:
                 if row.stop_requested_at is None:
                     self.request_stop(row, job, f"spend cap of {_cents(job.max_spend_cents)} reached")

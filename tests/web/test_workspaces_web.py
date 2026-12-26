@@ -45,7 +45,7 @@ def store(monkeypatch) -> FakeObjectStore:
 def _box(db_session, project, member, **overrides) -> ComputeJob:
     spec = {
         "name": "explore",
-        "image": "ubuntu:24.04",
+        "image": "python:3.12-slim",
         "kind": ComputeJobKind.BOX,
         "gpu_names": ("RTX 3060",),
         "target_microusd": 70_000,

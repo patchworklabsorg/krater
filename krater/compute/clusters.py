@@ -35,7 +35,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies, interruptions, limits, metrics
+from krater.compute import cluster_copies, interruptions, limits, metrics, spend
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -1044,7 +1044,7 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
         end(session, cluster, ComputeClusterState(ended.state.value), ended.state_reason or "It ended.", now=now)
         return
     spent = sum(job.spend_cents or 0 for job in members)
-    if cluster.max_spend_cents is not None and spent >= cluster.max_spend_cents:
+    if spend.over_cap(session, members, cluster.max_spend_cents):
         end(
             session,
             cluster,

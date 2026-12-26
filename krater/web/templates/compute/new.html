@@ -138,7 +138,7 @@
         {% if errors.image %}<p class="field-error">{{ errors.image }}</p>{% endif %}
         <details class="estimator__more">
           <summary>Using another image</summary>
-          <p class="field-hint">Give a public image's name, as <code>docker pull</code> takes it, not a web link: <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
+          <p class="field-hint">Give a public image's name, as <code>docker pull</code> takes it, not a web link: <code>python:3.12-slim</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
         </details>
       </div>
       <div class="field" data-kind="job" data-needs="only-own-software"{% if definitions or sifs or sifs_on or posted.definition or posted.sif %} data-needs-one="definition sif" data-needed="Choose a definition file{% if sifs or sifs_on or posted.sif %} or a SIF{% endif %}."{% endif %}>

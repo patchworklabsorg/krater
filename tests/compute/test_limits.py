@@ -30,7 +30,7 @@ def test_a_heartbeat_says_how_long_the_job_has(db_session, member, project, clie
     said = _beat(db_session, row, NOW + timedelta(minutes=15, seconds=20))
     assert said["why"] == "spend cap of $0.03"
     rate = row.gpu_microusd + row.disk_microusd
-    left = (20_000 - row.accrued_microusd) * 3600 / rate - 20
+    left = (30_000 - row.accrued_microusd) * 3600 / rate - 20
     assert said["in"] == pytest.approx(left, abs=2)
 
 
