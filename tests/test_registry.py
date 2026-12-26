@@ -513,6 +513,7 @@ def certificate(tmp_path_factory) -> ssl.SSLContext:
 
 
 @pytest.mark.parametrize("stalls_in", ["handshake", "headers", "body"])
+@pytest.mark.timed
 def test_a_tls_request_ends_at_its_deadline(monkeypatch, certificate, stalls_in) -> None:
     monkeypatch.setattr("krater.registry._require_public", lambda url, resolve: 1)
     head, rest = {

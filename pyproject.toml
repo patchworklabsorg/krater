@@ -29,6 +29,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.3",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
 ]
 
@@ -51,4 +52,7 @@ testpaths = ["tests"]
 # `live` tests talk to real running services (a local Weave, a real SeaweedFS). They're skipped by default;
 # run them with `uv run pytest -m live` once those services are up (see docs/dev/).
 addopts = "-m 'not live'"
-markers = ["live: needs real external services running; deselected by default"]
+markers = [
+    "live: needs real external services running; deselected by default",
+    "timed: fails when it takes too much time, so CI runs it with nothing beside it",
+]

@@ -94,8 +94,13 @@ jobs:
       - name: Check the vendored command bar
         run: bash scripts/check-vendored-needle.sh krater/web/static/vendor/needle
 
+      # One process for each of the runner's 4 CPUs, each with a database of its own (tests/conftest.py).
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest -n 4 --dist worksteal -m "not live and not timed"
+
+      # Their limits are tight, and four busy processes slow each other down.
+      - name: Run the tests with a time limit
+        run: uv run pytest -m timed
 
       - name: Run the krater CLI's tests (cli/, its own package)
         working-directory: cli
