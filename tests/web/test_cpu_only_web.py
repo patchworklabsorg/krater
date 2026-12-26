@@ -11,21 +11,17 @@ from fastapi.testclient import TestClient
 
 from krater import providers
 from krater.config import get_settings
-from krater.models import ComputeJob
+from krater.models import ComputeJob, ComputeOutbid
 from krater.services import provider_settings
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
-from tests.web.test_api import JOB, _as
+from tests.web.conftest import _as, actor_for
+from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM, _job
+
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 CPU_FORM = {**FORM, "provider": "cloud", "machine": "cpu", "cpu_cores": "8", "memory_gb": "32"}
 CPU_JOB = {**JOB, "provider": "cloud", "gpu_names": [], "num_gpus": 0, "cpu_cores": 8, "memory_gb": 32}
-
-
-@pytest.fixture(autouse=True)
-def vast_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
 
 
 @pytest.fixture
@@ -36,13 +32,6 @@ def cpu_cloud(monkeypatch) -> None:
     monkeypatch.setitem(providers._REGISTRY, "cloud", cloud)
     monkeypatch.setattr(get_settings(), "compute_mode", "off")
     monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
 
 
 def _jobs(db_session, project) -> list[ComputeJob]:
@@ -121,17 +110,20 @@ def test_cpu_only_on_vast_comes_back_with_the_reason(
 
 def test_run_again_keeps_cpu_only(client: TestClient, login_as, project, db_session, cpu_cloud) -> None:
     member = login_as(MEMBER_SUB)
-    job = _job(db_session, project, member, provider="cloud", gpu_names=(), num_gpus=0, cpu_cores=4, on_outbid=_move())
+    job = _job(
+        db_session,
+        project,
+        member,
+        provider="cloud",
+        gpu_names=(),
+        num_gpus=0,
+        cpu_cores=4,
+        on_outbid=ComputeOutbid.MOVE,
+    )
 
     form = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
 
     assert 'value="cpu" data-role="machine-choice" checked' in form and 'name="cpu_cores" value="4"' in form
-
-
-def _move():
-    from krater.models import ComputeOutbid
-
-    return ComputeOutbid.MOVE
 
 
 # -- The API ----------------------------------------------------------------------------------------------------

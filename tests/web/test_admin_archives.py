@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 
 import pytest
@@ -10,7 +9,7 @@ import pytest
 from krater.config import get_settings
 from krater.models import ResultArchive, ResultArchiveFile, ResultArchiveState
 from krater.storage import FakeObjectStore, get_compute_store
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.services.test_result_archive import make_job
 from tests.web.conftest import actor_for
 
@@ -28,11 +27,6 @@ def store(client) -> FakeObjectStore:
 
 
 @pytest.fixture
-def project(login_as, approved_project):
-    return approved_project(login_as(MEMBER_SUB), login_as(REVIEWER_SUB))
-
-
-@pytest.fixture
 def archive(db_session, project, store):
     row = ResultArchive(project_id=project.id, state=ResultArchiveState.ARCHIVED, measured_bytes=4)
     db_session.add(row)
@@ -46,15 +40,11 @@ def archive(db_session, project, store):
     return row, file
 
 
-def token(html: str) -> str:
-    return re.search(r'name="csrf_token" value="([^"]+)"', html)[1]
-
-
 @pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
 def test_the_team_and_reviewers_are_kept_out(client, login_as, archive, sub) -> None:
     row, file = archive
     login_as(sub)
-    csrf = token(client.get("/").text)
+    csrf = get_csrf_token(client.get("/").text)
     assert client.get("/admin/archives").status_code == 403
     assert client.get(f"/admin/archives/{row.id}").status_code == 403
     for path in (f"files/{file.id}", "decide", "remove"):
@@ -68,7 +58,7 @@ def test_an_admin_downloads_and_removes(client, db_session, login_as, archive, s
     assert client.get("/admin/archives").status_code == 200
     page = client.get(f"/admin/archives/{row.id}")
     assert "jobs/j/outputs/a.pt" in page.text
-    data = {"csrf_token": token(page.text)}
+    data = {"csrf_token": get_csrf_token(page.text)}
 
     response = client.post(f"/admin/archives/{row.id}/files/{file.id}", data=data, follow_redirects=False)
     assert response.status_code == 303 and "/archive/" in response.headers["location"]
@@ -87,7 +77,7 @@ def test_an_admin_decides_on_one_over_the_cap(client, db_session, login_as, arch
     login_as(ADMIN_SUB)
     page = client.get(f"/admin/archives/{row.id}")
     assert "Over the size cap" in page.text
-    data = {"csrf_token": token(page.text), "keep": "all", "reason": "worth it"}
+    data = {"csrf_token": get_csrf_token(page.text), "keep": "all", "reason": "worth it"}
     client.post(f"/admin/archives/{row.id}/decide", data=data)
     assert row.state is ResultArchiveState.PENDING and row.allow_over_cap
 
@@ -98,6 +88,6 @@ def test_a_member_marks_the_final_run(client, db_session, login_as, project, mon
     job = make_job(db_session, project, actor_for(member))
     page = client.get(f"/projects/{project.id}/compute/{job.id}")
     assert "Mark as final run" in page.text
-    client.post(f"/projects/{project.id}/compute/{job.id}/mark-final", data={"csrf_token": token(page.text)})
+    client.post(f"/projects/{project.id}/compute/{job.id}/mark-final", data={"csrf_token": get_csrf_token(page.text)})
     assert job.final_run_at is not None
     assert "private copy" in client.get(f"/projects/{project.id}/files").text

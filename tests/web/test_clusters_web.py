@@ -26,8 +26,7 @@ from krater.models import (
 )
 from krater.services import provider_settings, queue_priority
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
-from tests.web.test_api import _as
+from tests.web.conftest import _as, actor_for
 from tests.web.test_job_provider_web import PARTNER_FORM, _shapes
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
@@ -40,11 +39,6 @@ BODY = {
     "machine_commands": {"1": "bash main.sh"},
     "max_spend_cents": 5000,
 }
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    return approved_project(login_as(MEMBER_SUB), login_as(REVIEWER_SUB))
 
 
 @pytest.fixture
