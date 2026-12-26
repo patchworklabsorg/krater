@@ -2316,15 +2316,16 @@ class Scheduler:
             self.session.refresh(row, ["start_requested_at", "destroy_requested_at"])
             if row.start_requested_at is not None or row.destroy_requested_at is not None:
                 return
+            stopped_hours = (self.now - row.stopped_at) // timedelta(hours=1)
             _finish(
                 job,
                 ComputeJobState.CANCELLED,
-                f"Destroyed after {hours} hours stopped: its machine and disk are gone; its "
-                "saved /workspace stays in its workspace.",
+                f"Destroyed after {stopped_hours} hour{'' if stopped_hours == 1 else 's'} stopped: its machine and "
+                "disk are gone; its saved /workspace stays in its workspace.",
                 now=self.now,
             )
             self._destroy(row, "stopped too long")
-            self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job)
+            self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job, stopped_hours=stopped_hours)
 
     def _account_has_ssh_keys(self) -> bool:
         """Checked once per pass: any SSH key on the Vast account may be installed in every instance, which would let

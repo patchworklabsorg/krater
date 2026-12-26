@@ -1072,8 +1072,10 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             f"goes with them. {kept}"
         )
     else:
+        stopped = payload.get("stopped_hours", hours)  # older notices have only the limit
         text = (
-            f":wastebasket: *Box destroyed*: {who}, your box *{name}* was stopped for {hours} hours, so its machine "
+            f":wastebasket: *Box destroyed*: {who}, your box *{name}* was stopped for {stopped} "
+            f"hour{'' if stopped == 1 else 's'}, so its machine "
             f"and disk are gone. {kept}"
         )
     plain = re.sub(r"<[^|>]*\|([^>]*)>", r"\1", text)  # links as their words, for the notification

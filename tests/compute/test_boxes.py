@@ -372,6 +372,10 @@ def test_a_halt_does_not_use_up_the_hour_after_the_warning(
     assert row.state is ComputeInstanceState.STOPPED
     _pass(db_session, client, again + timedelta(hours=1))
     assert row.state is ComputeInstanceState.DESTROYED
+    # It was stopped for a good deal longer than the 24 hours of the limit.
+    assert job.state_reason.startswith("Destroyed after 25 hours stopped")
+    (destroyed,) = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED)
+    assert destroyed.payload["stopped_hours"] == 25
 
 
 def test_a_warning_does_not_come_back_when_a_longer_destroy_time_is_made_shorter(

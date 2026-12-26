@@ -924,7 +924,8 @@ def test_box_destroyed_notices_say_the_workspace_stays(db_session: Session, memb
     base = {"job_id": "j", "job_name": "notebook", "owner_id": str(member.user.id), "destroy_after_hours": 24}
     for action, extra in (
         (AUDIT_BOX_DESTROY_SOON, {"destroy_at": "2026-11-14T09:30:00+00:00"}),
-        (AUDIT_BOX_DESTROYED, {}),
+        (AUDIT_BOX_DESTROYED, {}),  # an older notice, with the limit alone
+        (AUDIT_BOX_DESTROYED, {"stopped_hours": 26}),
     ):
         db_session.add(AuditEvent(actor_id=None, action=action, project_id=project.id, payload=base | extra))
     db_session.flush()
@@ -932,10 +933,11 @@ def test_box_destroyed_notices_say_the_workspace_stays(db_session: Session, memb
     slack_notify.sync_box_notifications(db_session, slack_client)
 
     texts = [m["blocks"][0]["text"]["text"] for m in slack_client.messages.values()]
-    assert len(texts) == 2
+    assert len(texts) == 3
     assert all("stays in Krater as the workspace *notebook*" in t for t in texts)  # an older notice: the box's name
     assert any("anything on the disk outside /workspace goes with them" in t for t in texts)
-    assert any("its machine and disk are gone" in t for t in texts)
+    assert any("was stopped for 24 hours, so its machine and disk are gone" in t for t in texts)
+    assert any("was stopped for 26 hours, so its machine and disk are gone" in t for t in texts)
 
 
 def _box_notice(db_session: Session, project, member: Actor, name: str) -> AuditEvent:
