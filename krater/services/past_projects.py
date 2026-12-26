@@ -364,6 +364,7 @@ def take_back(session: Session, actor: Actor, *, past: PastProject) -> None:
     if state(past) != "submitted":
         raise InvalidState("It isn't waiting for an admin any more.")
     past.submitted_at = None
+    _record(session, actor, "past_project_take_back", past)
     session.flush()
 
 
