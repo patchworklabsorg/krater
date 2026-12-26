@@ -205,7 +205,7 @@ def test_slack_post_admin_override_calls_through() -> None:
         mock_notify.assert_called_once()
         assert mock_notify.call_args.kwargs["action"] == "admin_approve"
         # The job carries the Patchwork ID; the name comes from Weave when the notice is posted.
-        mock_weave.return_value.get_user.assert_called_once_with("PWL1")
+        mock_weave.return_value.get_user.assert_called_once_with("PWL1", fresh=False)
         assert mock_notify.call_args.kwargs["actor_name"] == "Ana"
         fake_session.commit.assert_called_once()
 
