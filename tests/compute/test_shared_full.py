@@ -11,17 +11,14 @@ from fastapi.testclient import TestClient
 from krater.compute import runner_api
 from krater.db import get_session
 from krater.models import ComputeEvent, ComputeInstance, ComputeInstanceState, ComputeJobState
-from krater.web.app import create_app
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
 
 @pytest.fixture
-def http(db_session):
-    app = create_app()
+def http(app, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture

@@ -24,7 +24,6 @@ from krater.services import compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
 from krater.storage import FakeObjectStore
-from krater.web.app import create_app
 from tests.compute import tiny_model
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _token
@@ -490,13 +489,11 @@ def test_a_folder_that_no_job_used_for_long_is_forgotten(db_session, submit, sto
 
 
 @pytest.fixture
-def http(db_session, store, monkeypatch):
+def http(app, db_session, store, monkeypatch):
     monkeypatch.setattr("krater.web.routers.runner.get_compute_store", lambda: store)
-    app = create_app()
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
 
 
 def test_the_runner_learns_where_the_files_are(db_session, submit, fetch, client, fake, http) -> None:
