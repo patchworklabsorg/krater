@@ -291,6 +291,54 @@ def test_a_stopped_box_is_destroyed_after_the_destroy_time_with_a_warning_first(
     assert job.state is ComputeJobState.CANCELLED and "its saved /workspace stays" in job.state_reason
 
 
+def test_a_box_resumed_and_stopped_again_gets_a_new_destroy_warning(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_box(db_session, member, project, client, fake)
+
+    def stop(at) -> None:
+        compute_jobs.stop_box(db_session, member, job=job, now=at)
+        runner_api.synced(db_session, row, now=at + timedelta(seconds=10))
+        _pass(db_session, client, at + timedelta(minutes=1))
+        assert row.state is ComputeInstanceState.STOPPED
+
+    def warnings() -> int:
+        return len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON))
+
+    stop(NOW + timedelta(minutes=3))
+    soon = NOW + timedelta(minutes=4, hours=23, seconds=30)
+    _pass(db_session, client, soon)
+    _pass(db_session, client, soon + timedelta(minutes=1))
+    assert warnings() == 1
+
+    # A resume that fails leaves the same stop, whose warning was sent.
+    fake.gpu_taken[row.provider_instance_id] = True
+    compute_jobs.resume_box(db_session, member, job=job, now=soon + timedelta(minutes=2), weave_client=current_weave[0])
+    for minute in range(3, 15):
+        _pass(db_session, client, soon + timedelta(minutes=minute))
+    assert job.state is ComputeJobState.STOPPED and row.start_requested_at is None
+    assert warnings() == 1
+
+    fake.gpu_taken[row.provider_instance_id] = False
+    resumed = soon + timedelta(minutes=20)
+    compute_jobs.resume_box(db_session, member, job=job, now=resumed, weave_client=current_weave[0])
+    _pass(db_session, client, resumed + timedelta(minutes=1))
+    _pass(db_session, client, resumed + timedelta(minutes=2))
+    assert job.state is ComputeJobState.RUNNING and row.stopped_at is None
+    runner_api.start(db_session, row, now=resumed + timedelta(minutes=2, seconds=20), settings=get_settings())
+
+    stop(resumed + timedelta(minutes=3))
+    again = resumed + timedelta(minutes=4, hours=22, seconds=30)
+    _pass(db_session, client, again)
+    assert warnings() == 1  # not within the hour yet
+    _pass(db_session, client, again + timedelta(hours=1))
+    _pass(db_session, client, again + timedelta(hours=1, minutes=1))
+    assert warnings() == 2 and row.state is ComputeInstanceState.STOPPED
+    assert _notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED) == []
+
+    _pass(db_session, client, again + timedelta(hours=2, minutes=1))
+    assert row.state is ComputeInstanceState.DESTROYED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED)) == 1
+
+
 def test_a_silent_runner_stops_a_box_instead_of_destroying_it(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_box(db_session, member, project, client, fake)
     _beat(db_session, row, 3, sessions=1)
