@@ -20,8 +20,9 @@ Either way:
 - nothing new is rented, and Krater stops searching Vast (saving the daily search quota);
 - every batch job's machine is destroyed, and the job goes back in the queue saying why. It carries on from its last
   checkpoint in storage once compute is back on;
-- every running box stops. Its disk is kept for the box destroy time (24 hours by default), and is destroyed after
-  that even while compute is stopped. Its saved workspace stays in storage;
+- every running box stops. No stopped box is destroyed while compute is stopped. One whose destroy time (24 hours by
+  default) passes meanwhile is warned about when compute is back, and destroyed an hour later. Its saved workspace stays
+  in storage;
 - members can still queue jobs. They wait, and the job page says compute is stopped.
 
 **Turn compute back on**, with a reason, undoes it. Queued jobs start on the next pass, and the time compute was

@@ -28,8 +28,11 @@ DESTROY_WARNING = timedelta(hours=1)
 #: The event of that warning. It is written whether or not Slack takes the notice, so a notice that can't be posted
 #: never keeps a box.
 DESTROY_SOON = "destroy_soon"
+#: The event that takes the warning back: the box gets a new one, and a full `DESTROY_WARNING` after it.
+DESTROY_NOT_SOON = "destroy_not_soon"
 
 __all__ = [
+    "DESTROY_NOT_SOON",
     "DESTROY_SOON",
     "DESTROY_WARNING",
     "WORKSPACE_SAVE_MINUTES",
@@ -43,26 +46,32 @@ __all__ = [
 ]
 
 
-def destroy_warned_at(session: Session, instance: ComputeInstance, destroy_hours: int) -> datetime | None:
-    """When the stopped box had its warning for this destroy time. One from before the present warning window doesn't
-    count: it was for an earlier stop (a box resumed and stopped again keeps its job and its machine), or for a shorter
-    destroy time."""
-    window = instance.stopped_at + timedelta(hours=destroy_hours) - DESTROY_WARNING
-    stmt = sa.select(sa.func.max(ComputeEvent.at)).where(
-        ComputeEvent.job_id == instance.job_id, ComputeEvent.kind == DESTROY_SOON, ComputeEvent.at >= window
+def destroy_warned_at(session: Session, instance: ComputeInstance) -> datetime | None:
+    """When the stopped box had the warning that holds now. A box resumed and stopped again keeps its job and its
+    machine, so only this stop counts, and a warning can be taken back (`DESTROY_NOT_SOON`)."""
+    stmt = (
+        sa.select(ComputeEvent.kind, ComputeEvent.at)
+        .where(
+            ComputeEvent.job_id == instance.job_id,
+            ComputeEvent.kind.in_((DESTROY_SOON, DESTROY_NOT_SOON)),
+            ComputeEvent.at >= instance.stopped_at,
+        )
+        .order_by(ComputeEvent.seq.desc())
+        .limit(1)
     )
-    return session.scalar(stmt)
+    last = session.execute(stmt).first()
+    return last.at if last is not None and last.kind == DESTROY_SOON else None
 
 
 def destroy_at(
     session: Session, instance: ComputeInstance | None, destroy_hours: int, *, now: datetime
 ) -> datetime | None:
     """When Krater destroys a stopped box's machine (on its first pass after then), or None if it isn't stopped. A
-    warning that goes out late (Krater was down, or the destroy time was made shorter) moves it, so that the members
-    always have `DESTROY_WARNING` after the warning."""
+    warning that goes out late (Krater was down, compute was halted, or the destroy time was made shorter) moves it, so
+    that the members always have `DESTROY_WARNING` after the warning."""
     if instance is None or instance.state is not ComputeInstanceState.STOPPED or instance.stopped_at is None:
         return None
-    warned_at = destroy_warned_at(session, instance, destroy_hours) or now
+    warned_at = destroy_warned_at(session, instance) or now
     return max(instance.stopped_at + timedelta(hours=destroy_hours), warned_at + DESTROY_WARNING)
 
 

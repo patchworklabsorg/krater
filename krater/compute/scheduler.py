@@ -529,6 +529,31 @@ class Scheduler:
         """Why this provider is halted this pass: the global stop switch and caps, or its own stop switch."""
         self.halt = compute_halt.halt_reason(self.session, self.now, provider=self.provider)
         self.save_first = compute_halt.saves_first(self.session, provider=self.provider.name)
+        if self.halt is not None:
+            self._take_back_destroy_warnings()
+
+    def _take_back_destroy_warnings(self) -> None:
+        """No box can be resumed during a halt, so a stopped box that was warned gets a new warning, and its full hour,
+        after it. Here and not in the watch: a halt can come from the provider not answering."""
+        stmt = sa.select(ComputeInstance).where(
+            ComputeInstance.state == ComputeInstanceState.STOPPED,
+            ComputeInstance.destroy_requested_at.is_(None),
+            self._ours(),
+        )
+        for row in self.session.scalars(stmt).all():
+            if row.stopped_at is not None and boxes.destroy_warned_at(self.session, row) is not None:
+                self._take_back_destroy_warning(row, "compute is stopped")
+
+    def _take_back_destroy_warning(self, row: ComputeInstance, why: str) -> None:
+        _event(
+            self.session,
+            row.job,
+            boxes.DESTROY_NOT_SOON,
+            f"Not destroyed yet: {why}. Krater warns again an hour before it destroys this box.",
+            now=self.now,
+            instance=row,
+        )
+        self.session.flush()
 
     def watch_step(self) -> None:
         """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest. Without the
@@ -2269,9 +2294,12 @@ class Scheduler:
         destroy_at = boxes.destroy_at(self.session, row, hours, now=self.now)
         if destroy_at is None:
             return
-        if boxes.destroy_warned_at(self.session, row, hours) is None:
-            if self.now < row.stopped_at + timedelta(hours=hours) - boxes.DESTROY_WARNING:
-                return
+        warned = boxes.destroy_warned_at(self.session, row) is not None
+        if self.now < row.stopped_at + timedelta(hours=hours) - boxes.DESTROY_WARNING:
+            if warned:
+                self._take_back_destroy_warning(row, "the time that a stopped box is kept is longer now")
+            return
+        if not warned:
             _event(
                 self.session,
                 job,

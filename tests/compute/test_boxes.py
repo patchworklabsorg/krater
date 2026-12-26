@@ -20,7 +20,8 @@ from krater.models import (
     ComputeJobState,
     ProjectStatus,
 )
-from krater.services import boxes, compute_jobs, compute_settings, ssh_keys
+from krater.providers import ProviderUnavailableError
+from krater.services import boxes, compute_halt, compute_jobs, compute_settings, provider_settings, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
@@ -334,6 +335,64 @@ def test_a_late_warning_still_gives_a_full_hour(db_session, member, admin, proje
     _pass(db_session, client, warned + timedelta(hours=1))
     assert row.state is ComputeInstanceState.DESTROYED and job.state is ComputeJobState.CANCELLED
     assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 1
+
+
+@pytest.mark.parametrize("what", ["all compute", "one provider"])
+def test_a_halt_does_not_use_up_the_hour_after_the_warning(
+    db_session, member, admin, project, client, fake, monkeypatch, what: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    warned = NOW + timedelta(hours=23, minutes=5)
+    _pass(db_session, client, warned)
+    halt, extra = (compute_halt, {}) if what == "all compute" else (provider_settings, {"provider": "vast"})
+
+    halt.pause(db_session, admin, reason="Off.", now=warned + timedelta(minutes=10), **extra)
+    with monkeypatch.context() as patch:  # an outage is a likely reason to stop compute
+
+        def down(*_, **__):
+            raise ProviderUnavailableError("down")
+
+        patch.setattr(client, "list_instances", down)
+        patch.setattr(client, "show_instance", down)
+        for minutes in (11, 12, 70):
+            at = warned + timedelta(minutes=minutes)
+            _pass(db_session, client, at)
+            assert boxes.destroy_at(db_session, row, 24, now=at) == at + timedelta(hours=1)
+    assert _events(db_session, job).count("destroy_not_soon") == 1
+    halt.resume(db_session, admin, reason="Back on.", now=warned + timedelta(minutes=90), **extra)
+
+    again = warned + timedelta(minutes=91)
+    _pass(db_session, client, again)
+    notices = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)
+    assert {n.payload["destroy_at"] for n in notices} == {
+        (at + timedelta(hours=1)).isoformat() for at in (warned, again)
+    }
+    _pass(db_session, client, again + timedelta(minutes=59))
+    assert row.state is ComputeInstanceState.STOPPED
+    _pass(db_session, client, again + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED
+
+
+def test_a_warning_does_not_come_back_when_a_longer_destroy_time_is_made_shorter(
+    db_session, member, admin, project, client, fake
+) -> None:
+    _, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+
+    def limit(hours: int) -> None:
+        compute_settings.set_project_overrides(
+            db_session, admin, project=project, overrides={"box_destroy_hours": hours}, reason="r"
+        )
+
+    _pass(db_session, client, NOW + timedelta(hours=23, minutes=5))
+    limit(48)
+    _pass(db_session, client, NOW + timedelta(hours=23, minutes=30))
+    limit(24)
+    again = NOW + timedelta(hours=30)
+    _pass(db_session, client, again)
+    assert row.state is ComputeInstanceState.STOPPED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 2
+    _pass(db_session, client, again + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED
 
 
 @pytest.mark.parametrize("why", ["cancelled", "project ended"])
