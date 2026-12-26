@@ -27,6 +27,7 @@ from krater.models import (
     StashLastArchive,
 )
 from krater.services import ops_alerts
+from krater.slack import SlackError
 from krater.slack.errors import SlackRequestFailedError
 from krater.slack.fake import FakeSlackClient
 from tests.factories import new_project
@@ -480,6 +481,29 @@ def test_alerts_that_all_say_the_network_is_down_are_posted_as_one(db_session: S
     assert len(_texts(slack)) == 2 and "cleared" in _texts(slack)[-1] and "network or DNS" in _texts(slack)[-1]
     assert _watch(db_session, slack, later + timedelta(minutes=5)) == []
     assert len(_texts(slack)) == 2
+
+
+def test_the_outages_cleared_post_is_tried_again_when_slack_refuses_it(db_session: Session, monkeypatch) -> None:
+    from krater import net_errors
+
+    _fresh_prices(db_session)
+    slack = FakeSlackClient()
+    for key in ("quilt", "stash"):
+        for n in range(ops_alerts.FAILURE_RULES[key].threshold):
+            ops_alerts.record_failure(db_session, key, net_errors.DNS_FAILED, now=NOW + timedelta(minutes=n))
+    assert _watch(db_session, slack, NOW + timedelta(minutes=6)) == ["network_outage"]
+
+    def refuse(*args, **kwargs):
+        raise SlackError("down")
+
+    later = NOW + timedelta(minutes=40)
+    with monkeypatch.context() as patch:
+        patch.setattr(slack, "post_message", refuse)
+        assert _watch(db_session, slack, later) == []
+
+    assert _watch(db_session, slack, later + timedelta(minutes=5)) == ["network_outage"]
+    assert "cleared" in _texts(slack)[-1] and len(_texts(slack)) == 2
+    assert _watch(db_session, slack, later + timedelta(minutes=10)) == []
 
 
 def _machine(db_session: Session, member, **fields) -> ComputeInstance:

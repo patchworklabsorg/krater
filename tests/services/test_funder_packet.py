@@ -344,8 +344,9 @@ def test_without_team_or_residency_weave_isnt_asked(
 
     [row] = packet.rows
     assert row.team_names == []
-    with pytest.raises(FunderPacketUnavailable):
-        funder_packet.build(db_session, _DownWeave(), admin, project_ids=[project.id], fields=["residency"])
+    for field in ("residency", "team"):
+        with pytest.raises(FunderPacketUnavailable):
+            funder_packet.build(db_session, _DownWeave(), admin, project_ids=[project.id], fields=[field])
 
 
 def test_the_opt_in_answers_come_from_the_application(

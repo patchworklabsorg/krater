@@ -426,7 +426,7 @@ def compute_overview_page(
             sa.select(ComputeJob.project_id, sa.func.count())
             .select_from(ComputeInstance)
             .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-            .where(ComputeInstance.state.in_(compute_jobs.LIMITED_STATES))
+            .where(compute_jobs.IN_USE)
             .group_by(ComputeJob.project_id)
         ).all()
     )

@@ -3,9 +3,11 @@ grant nothing until accepted, but an invitee already can't review the project.""
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import (
@@ -17,6 +19,7 @@ from krater.models import (
     ComputeJob,
     ComputeJobKind,
     ComputeJobState,
+    ProjectMember,
     ProjectStatus,
     ReviewDecision,
     ReviewSource,
@@ -138,6 +141,24 @@ def test_the_lead_and_existing_members_cant_be_invited_twice(
         with pytest.raises(ValidationFailed) as exc:
             teams.invite(db_session, member, weave, project=project, query=query)
         assert message in exc.value.errors["member"]
+
+
+def test_an_invitation_sent_meanwhile_is_not_sent_again(
+    db_session: Session, member: Actor, make_actor, weave: StubWeaveClient
+) -> None:
+    """A double click: the other request's invitation came after this one read the team."""
+    teammate = make_actor(groups=frozenset({GROUP_MEMBER}))
+    project = _project(db_session, member)
+    assert project.members == []
+    db_session.execute(
+        sa.insert(ProjectMember).values(
+            id=uuid.uuid4(), project_id=project.id, user_id=teammate.user.id, invited_by_id=member.user.id
+        )
+    )
+
+    with pytest.raises(ValidationFailed) as exc:
+        teams.invite(db_session, member, weave, project=project, query=teammate.user.weave_sub)
+    assert "invited already" in exc.value.errors["member"]
 
 
 def test_outsiders_cant_invite_and_closed_projects_cant_change(

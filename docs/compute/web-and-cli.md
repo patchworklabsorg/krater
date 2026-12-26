@@ -74,7 +74,7 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `sifs upload`, `sifs upload --as` | `POST /projects/{project_id}/sifs` |
 | `sifs rm` | `POST /projects/{project_id}/sifs/{upload_id}/delete` |
 | `inputs list` | `GET /projects/{project_id}/inputs` |
-| `inputs upload`, `inputs upload --as`, `inputs upload --allow-private-keys` | `POST /projects/{project_id}/inputs/begin` |
+| `inputs upload`, `inputs upload --as`, `inputs upload --allow-private-keys`, `inputs upload --replace` | `POST /projects/{project_id}/inputs/begin` |
 | `inputs rm` | `POST /projects/{project_id}/inputs/delete` |
 | `update`, `update --message`, `update --file` | `POST /projects/{project_id}/updates` |
 | `updates` | `GET /projects/{project_id}` |

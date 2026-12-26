@@ -606,6 +606,9 @@ served publicly.
   member names no price there. A queued job starts at the price of that moment; a running one keeps its own.
 - **Longest max runtime** (decided Dec 23, 2026). Set per provider by admins: 30 days on partner compute and 7 days
   elsewhere by default. Jobs already queued or running keep theirs.
+- **Saving at a limit** (decided Dec 26, 2026). A batch job is stopped a little before its max runtime or its spend cap,
+  timed so that its outputs and checkpoints are stored at the limit. It may go over by up to 10 minutes when saving takes
+  longer than estimated. The job form, the job's page and the guide say so.
 - **Priorities** (decided Dec 23, 2026). Admins give a project's jobs, or one job, one of five priorities, from Lowest
   to Highest, with a reason. Queued jobs start by priority, then by the longest wait. A priority never stops a running
   job, except for a cluster job as below.
@@ -810,7 +813,9 @@ No override clears a team member (see "Verification before funding"): the budget
 grants is held, and the compute waits, until Weave clears the team.
 
 Every override writes an `AuditEvent` with who, what, when and a required reason. Budget changes also write a
-`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them.
+`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them. A decision is
+also listed under its revision on the project page, with its reason, and the team reads why an application came back at the
+top of that page.
 
 ### Admin changes to the compute asked for
 

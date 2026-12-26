@@ -13,6 +13,8 @@
     ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "env", "node_modules", ".ipynb_checkpoints", ".mypy_cache",
     ".pytest_cache", ".ruff_cache", ".tox", "krater-local", "checkpoints", "outputs", "wandb"
   ];
+  // Passwords and API keys, which the whole team could read. Not a template such as `.env.example`.
+  var ENV_FILE = /^(?:\.env(?:rc)?(?:\.(?!(?:example|sample|template|dist)$).+)?|.+\.env)$/i;
   var MAX_BYTES = 100 * 1024 * 1024;
   var MAX_FILES = 5000;
   var BUILDS_CODE = /load_inline|cpp_extension|_compile_kernel|\bnvrtc\b|CUDAExtension/;
@@ -30,15 +32,18 @@
     return left[at] < right[at] ? -1 : left[at] > right[at] ? 1 : 0;
   }
 
-  // The files that count, by their path inside the folder. Throws what the member should read.
+  // The files that count, by their path inside the folder, and in `envFiles` those left out as secrets. Throws what the member should read.
   function collect(files) {
+    var envFiles = [];
     var found = files.map(function (file) {
       var path = file.webkitRelativePath;
       return { name: path.slice(path.indexOf("/") + 1), file: file };
     }).filter(function (each) {
       var parts = each.name.split("/");
       var name = parts.pop();
-      return !/\.py[co]$/.test(name) && !parts.some(function (part) { return SKIP_DIRS.indexOf(part) >= 0; });
+      if (/\.py[co]$/.test(name) || parts.some(function (part) { return SKIP_DIRS.indexOf(part) >= 0; })) return false;
+      if (ENV_FILE.test(name)) envFiles.push(each.name);
+      return !ENV_FILE.test(name);
     }).sort(order);
     var bytes = found.reduce(function (sum, each) { return sum + each.file.size; }, 0);
     if (found.length > MAX_FILES || bytes > MAX_BYTES) {
@@ -46,6 +51,7 @@
         "project's inputs, and choose a folder with only the code.");
     }
     if (!found.length) throw new Error("This folder has no files to send.");
+    found.envFiles = envFiles.sort();
     return found;
   }
 
@@ -131,6 +137,10 @@
           "/. The job runs in this folder." + (builds.length && image.split("/").pop().indexOf("devel") < 0
             ? " Check the image: this code builds CUDA code on the machine (" + builds.slice(0, 3).join(", ") +
               "), which needs the CUDA toolkit. Use a -devel image, or a prebuilt wheel."
+            : "") + (kept.found.envFiles.length
+            ? " Not sent: " + kept.found.envFiles.slice(0, 3).join(", ") + (kept.found.envFiles.length > 3
+              ? " and " + (kept.found.envFiles.length - 3) + " more" : "") + ". Everyone on the team could read it. " +
+              "Set what the job needs as a project secret: the job gets it as an environment variable."
             : ""));
         part("allow-keys").checked = false;
         keys.hidden = true;

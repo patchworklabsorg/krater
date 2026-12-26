@@ -150,11 +150,11 @@
     </dd>
     {% if priority %}<dt>Priority</dt><dd>{{ priority }}, set by a Krater admin{% if job.state.value == "queued" %}: jobs with a higher priority start first{% endif %}</dd>{% endif %}
     <dt>Spent</dt><dd>{{ whole.spend_cents | dollars }}{% if cluster %}, of which {{ job.spend_cents | dollars }} for machine {{ job.cluster_number }}{% endif %}{% if job.exit_code is not none %}; exit code {{ job.exit_code }}{% endif %}</dd>
-    <dt>May cost</dt>
+    {% if whole.state.value not in ("succeeded", "failed", "cancelled") %}<dt>May cost</dt>
     <dd>
       up to {{ estimate.total_up_to_cents | dollars }} {{ "" if estimate.fixed else "at its max price " }}for its full max runtime{% if estimate.data_cents %}, data included at the price cap{% endif %}{% if estimate.market %};
         this shape cost {{ estimate.market.low_microusd | rate }} to {{ estimate.market.typical_microusd | rate }} in the last day{% endif %}
-    </dd>
+    </dd>{% endif %}
     {% if not estimate.fixed %}<dt>Data transfer</dt>
     <dd>
       {% if transfer_charged_cents is not none %}{{ transfer_charged_cents | dollars }} charged by Vast so far{% else %}nothing charged yet{% endif %}{% if job.data_in_gb is not none or job.data_out_gb is not none %};
@@ -176,32 +176,6 @@
     {% if found and not image_findings.blocked %}None of this stops a job.{% endif %}
   </p>
   {{ scan_view.findings(image_findings) }}
-</section>
-{% endif %}
-
-{% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}
-<section class="card" id="costs" aria-labelledby="costs-head">
-  <h2 id="costs-head">What it cost</h2>
-  <div class="table-scroll">
-    <table class="table">
-      <thead>
-        <tr><th scope="col">Part</th><th scope="col" class="num">Krater's estimate</th><th scope="col" class="num">Vast charged</th></tr>
-      </thead>
-      <tbody>
-        {% for line in costs.lines %}
-          <tr>
-            <td>{{ line.label }}</td>
-            <td class="num">${{ "%.3f" | format(line.estimate_microusd / 1000000) }}</td>
-            <td class="num">{% if line.charged_microusd is not none %}${{ "%.3f" | format(line.charged_microusd / 1000000) }}{% else %}<span class="muted">not yet</span>{% endif %}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <p class="muted">
-    Krater estimates as the job runs: data from what the machine reports every minute, the image pull from the image's
-    size. Every hour it checks Vast's charges, and Vast's figure is what the budget counts.
-  </p>
 </section>
 {% endif %}
 
@@ -396,8 +370,34 @@
       <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
   {% elif not files_error %}
-    <p class="muted">None yet.</p>
+    <p class="muted">{{ "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
+</section>
+{% endif %}
+
+{% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}
+<section class="card" id="costs" aria-labelledby="costs-head">
+  <h2 id="costs-head">What it cost</h2>
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr><th scope="col">Part</th><th scope="col" class="num">Krater's estimate</th><th scope="col" class="num">Vast charged</th></tr>
+      </thead>
+      <tbody>
+        {% for line in costs.lines %}
+          <tr>
+            <td>{{ line.label }}</td>
+            <td class="num">${{ "%.3f" | format(line.estimate_microusd / 1000000) }}</td>
+            <td class="num">{% if line.charged_microusd is not none %}${{ "%.3f" | format(line.charged_microusd / 1000000) }}{% else %}<span class="muted">not yet</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">
+    Krater estimates as the job runs: data from what the machine reports every minute, the image pull from the image's
+    size. Every hour it checks Vast's charges, and Vast's figure is what the budget counts.
+  </p>
 </section>
 {% endif %}
 
@@ -570,8 +570,10 @@
               <input type="text" inputmode="decimal" id="limit-spend" name="max_spend"
                      value="{{ '%.2f' | format(whole.max_spend_cents / 100) if whole.max_spend_cents else '' }}">
             </div>
-            <p class="field-hint">A longer runtime holds more of the project's budget while it runs. A box stopped at its
-              spend cap can be resumed once the cap is above what it has cost.</p>
+            <p class="field-hint">A longer runtime holds more of the project's budget while it runs.
+              {% if box %}A box stopped at its spend cap can be resumed once the cap is above what it has cost.
+              {% else %}Krater stops the command a little before either limit, so that its outputs and checkpoints are
+              saved by then. <a href="/help/compute-jobs#when-a-job-reaches-a-limit">How that works</a>.{% endif %}</p>
             <button type="submit" class="button">Save limits</button>
           </form>
         </details>

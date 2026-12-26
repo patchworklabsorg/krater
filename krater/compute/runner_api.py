@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, job_refs, sif
+from krater.compute import clusters, job_refs, limits, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -312,6 +312,9 @@ _HEARTBEAT_FIELDS = {
     # How far the job's model and large inputs are, while they come (runner/weights.go).
     "files_bytes": int,
     "files_total": int,
+    # How long the machine needs to save the job's files once its command is stopped (`krater.compute.limits`). A runner
+    # that sends it stops the command by itself in time for the job's limits.
+    "save_seconds": int,
 }
 
 #: The link speed assumed when the host's offer gave none, Mbps.
@@ -352,6 +355,8 @@ class HeartbeatReply:
     ssh_keys: tuple[str, ...] | None = None
     # A cluster's machine: which round it should be in, and whether the cluster is over (`clusters.beat`).
     cluster: dict[str, Any] | None = None
+    # How long the job has until its max runtime or spend cap (`limits.wire`). None: the runner has nothing to stop.
+    limit: dict[str, Any] | None = None
 
 
 def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> HeartbeatReply:
@@ -371,7 +376,9 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     job = instance.job
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else None
     together = clusters.beat(session, instance, payload.get("cluster"), now=now) if job.cluster_id else None
-    return HeartbeatReply(stop=job.state not in ACTIVE_JOB_STATES, sync=wants_sync, ssh_keys=keys, cluster=together)
+    ended = job.state not in ACTIVE_JOB_STATES
+    limit = None if ended else limits.wire(session, instance, now=now)
+    return HeartbeatReply(stop=ended, sync=wants_sync, ssh_keys=keys, cluster=together, limit=limit)
 
 
 def synced(session: Session, instance: ComputeInstance, *, now: datetime) -> None:
@@ -545,11 +552,15 @@ def report_exit(
     now: datetime,
     smoke_stopped: bool = False,
     setup_error: str | None = None,
+    limit_stopped: bool = False,
+    saved: bool = True,
 ) -> ComputeJob:
     """The member's command exited. Idempotent: only the first report counts. The scheduler destroys the machine.
     `smoke_stopped`: the runner stopped a smoke test's command at the test's end, so `exit_code` is its answer to
     being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
-    `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine."""
+    `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine.
+    `limit_stopped`: the runner stopped the command for the job's max runtime or spend cap, and `saved` says whether all
+    of its files are stored (`krater.compute.limits`)."""
     job = instance.job
     full = _ended_for_shared(session, instance)
     if job.cluster_id is not None:
@@ -558,6 +569,7 @@ def report_exit(
         return job
     if job.state in ACTIVE_JOB_STATES:
         stopped = smoke_stopped and bool(job.smoke_minutes) and not full
+        limit = limits.left(session, [instance], now=now) if limit_stopped else None
         if full:
             # Whatever the command answered to being stopped: also a 0 is not its own end.
             job.exit_code = exit_code
@@ -566,6 +578,9 @@ def report_exit(
             job.exit_code = None  # the stop's signal, not the command's own answer: kept in the event
             job.state = ComputeJobState.SUCCEEDED
             job.state_reason = smoke.passed_reason(job.smoke_minutes, stopped=True)
+        elif limit is not None:
+            job.exit_code = None  # as for the smoke test
+            job.state, job.state_reason = ComputeJobState.FAILED, limits.stopped_reason(limit.what, saved=saved)
         else:
             job.exit_code = exit_code
             job.state = ComputeJobState.SUCCEEDED if exit_code == 0 else ComputeJobState.FAILED
@@ -582,7 +597,16 @@ def report_exit(
                 job.state_reason = "Finished."
         job.ended_at = now
         job.hold_cents = 0
-        _event(session, instance, "exited", job.state_reason, now=now, exit_code=exit_code, smoke_stopped=stopped)
+        _event(
+            session,
+            instance,
+            "exited",
+            job.state_reason,
+            now=now,
+            exit_code=exit_code,
+            smoke_stopped=stopped,
+            limit_stopped=limit is not None,
+        )
         session.flush()
     return job
 

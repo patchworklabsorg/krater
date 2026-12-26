@@ -35,7 +35,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import cluster_copies, interruptions, metrics
+from krater.compute import cluster_copies, interruptions, limits, metrics
 from krater.models import (
     ComputeCluster,
     ComputeClusterLink,
@@ -1056,6 +1056,9 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
         return
     missing = [job for job in members if job.state is ComputeJobState.QUEUED]
     rows = [row for job in members if (row := current(job)) is not None]
+    if (due := limits.cluster_due(session, rows, now=now)) is not None:
+        end(session, cluster, ComputeClusterState.FAILED, f"Stopped at its {due.what}.", now=now)
+        return
     if len(missing) == len(members):
         if cluster.state is not ComputeClusterState.QUEUED:
             # Compute was stopped, or the machines are needed: all saved and left together.

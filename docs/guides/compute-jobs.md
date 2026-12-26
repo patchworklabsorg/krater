@@ -101,6 +101,8 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
   100 MB is refused: that's data, which you upload once as an input instead.
 - In a job file, `code = "."` is relative to the file. `krater run` mounts the folder in the same place, so a local
   try runs the same command. `krater init` writes a starter job set up this way.
+- `.env` and `.envrc` files stay on your computer, because everyone on the team could read them. Set the values that the job needs as
+  [project secrets](#secrets): the job gets them as environment variables. A template such as `.env.example` is sent.
 - A folder that holds a private key (an SSH key, a `.pem` file) isn't sent, because everyone on the team could download
   it. Move the key out of the folder, and use [project secrets](#secrets) if the job needs one. For a key that only your
   tests use, tick the box that then appears, or add `--allow-private-keys`.
@@ -346,7 +348,7 @@ Krater sets these environment variables for your command:
 | --- | --- |
 | `KRATER_CHECKPOINT_DIR` | Save checkpoints here. Krater restores the latest ones here before your command starts, and uploads changed files every 10 minutes (or the job's own **Upload checkpoints every**) and when the command exits |
 | `KRATER_RESUMED` | `1` when this run is a resume: a later attempt after a move, a restart after a pause, or a job that [starts from another job's checkpoints](#starting-from-another-jobs-checkpoints). Load your latest checkpoint |
-| `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits |
+| `KRATER_OUTPUT_DIR` | Put your results here. Uploaded when the command exits, or is stopped at a limit |
 | `KRATER_INPUT_DIR` | The project [inputs](#inputs) the job asked for, copied in before your command starts (`/krater/inputs`) |
 | `KRATER_MODEL_DIR`, `KRATER_MODEL` | The [model](#models) the job named: the folder with its files (`/krater/model`), and its name. Not set when it named none |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | The job's id and which attempt this is (1, 2, ...), for your own logs |
@@ -476,7 +478,7 @@ runs** is the first question.
 | Field | What to enter |
 | --- | --- |
 | **Where it runs** | Only shown when your project has a choice. It decides the rest of the form: the GPUs on offer, whether you can have a box, and how the price works |
-| **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat |
+| **Name** | Something you'll recognise later, such as `train-v3-lr3e-4`. Up to 200 characters. Names can repeat. Left blank, a job is named after the program that it runs: `train` for `python train.py`. A box gets a number, such as `box-1` |
 | **Kind** | **Job** runs a command and ends. **Box** is an SSH workspace (see [Boxes](#boxes-working-interactively)) |
 | **Container image** | The image's name as `docker pull` takes it, not a web link. The form starts with `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` (PyTorch with CUDA 12.8, which every GPU Krater rents can run); `ubuntu:24.04` is a much smaller bare box; or your own, such as `ghcr.io/owner/image:tag`. The machine provides the GPU driver. Krater asks the registry before queueing, so a name or tag that doesn't exist, or a private image, is refused on the form |
 | **Or your own SIF** | Only for a project that may [upload SIFs](#uploaded-sifs). The file you choose runs in place of the container image |
@@ -511,13 +513,27 @@ Elsewhere, see [Choosing a price](#choosing-a-price). In short, choose an order 
 | **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand, which never pauses |
 | **Wait at most (minutes)** | How long to wait for a machine at your price. 720 (12 hours) by default, up to 7 days |
 | **Then** | What happens after that wait: keep waiting, accept offers up to your max price, rent on demand up to your max price, or cancel the job |
-| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
-| **Stop once it has cost ($)** | Optional. A spend cap for this job: once its machine and data together have cost this much, the job fails with "Stopped at its spend cap" and its machine is destroyed (a box is stopped instead, keeping its disk). Krater checks it every minute or so, so it can go a few cents over. `--max-spend 25` from a terminal |
+| **Stop after (minutes of running)** | The max runtime. Krater stops the command a little before it, saves the outputs and checkpoints, and the job ends as failed: see [When a job reaches a limit](#when-a-job-reaches-a-limit). 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
+| **Stop once it has cost ($)** | Optional. A spend cap for this job: once its machine and data together have cost this much, the job ends as failed with "Stopped at its spend cap" (a box is stopped instead, keeping its disk). Krater stops the command [a little before it](#when-a-job-reaches-a-limit), to save its files. It can go a few cents over. `--max-spend 25` from a terminal |
 
 Both limits can be changed while the job is queued or running: **Change limits** on the job page, or `krater limits
 <job> --max-runtime 720 --max-spend 40` (`--max-spend none` removes the cap). A higher cap holds more of the
 project's budget, so it can't be raised past what the project has free. A box stopped at its spend cap can't be
 resumed or moved until you raise its cap.
+
+### When a job reaches a limit
+
+Krater stops your command **a little before** its max runtime or its spend cap, so that its outputs and checkpoints are
+saved right at the limit. How much sooner depends on how much isn't uploaded yet and how fast the machine uploads:
+about 15 seconds with little to save, a few minutes with many gigabytes, and never more than 10 minutes or a quarter of
+the max runtime. It is an estimate, so a save can also end a little after the limit. After 10 minutes more, Krater
+destroys the machine all the same.
+
+- **Your command gets SIGTERM, then 30 seconds.** A program that catches it can write a last checkpoint, which is saved
+  too. One that doesn't just ends.
+- **The job shows as failed**, with "Stopped at its max runtime" or "Stopped at its spend cap" and whether its files
+  were saved. To go on, raise the limit and start a new job from its checkpoints (`--checkpoints-from`).
+- **If your program needs its last minutes** to write its results, give it a longer max runtime than you think it takes.
 
 Prices are the **full hourly cost**: the GPU plus your disk. No price can be above your project's hourly cap, shown
 at the top of the form ($5 an hour unless an admin set another).
@@ -682,6 +698,7 @@ For one model over several machines, see [Several machines](#several-machines).
 Inputs are files the team uploads to the project once, for any job to copy in: a dataset, a tokenizer, starting
 weights. Upload them on the project's **Inputs** page (from **Compute**), whole folders too, or from a terminal. A folder
 keeps its name, and files already there at the same size are skipped, so doing it again finishes an interrupted upload.
+If you changed a file and its size stayed the same, tick the box to send it again, or add `--replace` in a terminal.
 As with a folder of code, a file that holds a private key stops the upload:
 
 ```bash
@@ -758,13 +775,13 @@ when Krater moves it to another machine.
 Open the job from your project's **Compute** page. It shows:
 
 - **Job**: the image (and the exact digest it ran), the command, GPU, price, what it **may cost** (the same estimate
-  as the form's), what it has spent so far, and its exit code once it has one;
-- **What it cost**: the spend split into GPU, disk, data in (with the image pull) and data out, Krater's own estimate
-  next to what Vast charged for each part at its last hourly check. Vast's figures are the ones the bill uses. Jobs
-  from before 12 November 2026 show only the total;
+  as the form's, until it is over), what it has spent so far, and its exit code once it has one;
 - **Output**: the end of what the command printed, scrolled to the last line and updated every minute,
   with a link to the whole log;
 - **Files**: checkpoints, outputs and logs, to download;
+- **What it cost**: the spend split into GPU, disk, data in (with the image pull) and data out, Krater's own estimate
+  next to what Vast charged for each part at its last hourly check. Vast's figures are the ones the bill uses. Jobs
+  from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
   work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
   interval: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
@@ -866,7 +883,8 @@ it into a job.
 ### Your workspace
 
 - **Keep your work in `/workspace`.** Krater saves it to storage every 10 minutes and before it stops the box, and
-  restores it when the box starts on a new machine. The job page shows when it was last saved. Anything outside
+  restores it when the box starts on a new machine. The job page shows when it was last saved. Files whose names end
+  in `.tmp` or `.partial` are left out, since they are usually half-written. Anything outside
   `/workspace` (installed packages, files in `/root`) is lost when the box moves or is destroyed. Install into
   `/workspace` (for example a virtual environment at `/workspace/venv`) or put it in your image.
 - **The saved copy is a workspace, and it stays.** Every box saves into a workspace, named after the box unless you
@@ -1318,7 +1336,7 @@ GPUs of one machine. Exchange little and seldom, and try a short run first.
 | Failed in `starting` | The image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
-| Failed, max runtime | It ran longer than **Stop after**. Raise it, and make sure the job resumes from checkpoints |
+| Failed, max runtime | It got to the end of **Stop after**. Krater stopped it a little early and saved its outputs and checkpoints ([how](#when-a-job-reaches-a-limit)). Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
 | Paused for a long time | Outbid. A limit order holds its machine until it wins again or another is free under the limit. Raise the limit or switch to target-and-max to move sooner |
 | Paused: "the account ran out of credit" | Patchwork's Vast account needs topping up; the admins are alerted. Nothing is lost: the machine and its disk are kept and start again once there's credit |
 | Restarted from the beginning after a move | Your program didn't load its checkpoint. Check `KRATER_RESUMED` and the path you load from |

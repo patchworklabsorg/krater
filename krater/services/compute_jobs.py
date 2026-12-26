@@ -41,7 +41,7 @@ from krater.models import (
     Project,
     SifUpload,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, one_row_each
 from krater.providers import gpus
 from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
@@ -88,12 +88,17 @@ AUDIT_JOB_IDLE = "compute_job_idle"
 AUDIT_CHECKPOINT_OVERDUE = "compute_checkpoint_overdue"
 #: How a member's own cancel reads (`cancel_job`): no channel notice for it, they know.
 MEMBER_CANCEL_REASON = "Cancelled by a team member."
-#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box.
+#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box
+#: that nobody asked to resume (`machines_in_use`).
 LIMITED_STATES = (
     ComputeInstanceState.CREATING,
     ComputeInstanceState.PROVISIONING,
     ComputeInstanceState.RUNNING,
     ComputeInstanceState.PAUSED,
+)
+IN_USE = sa.or_(
+    ComputeInstance.state.in_(LIMITED_STATES),
+    sa.and_(ComputeInstance.state == ComputeInstanceState.STOPPED, ComputeInstance.start_requested_at.is_not(None)),
 )
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: What the job form starts with: public, with a shell and Python, and PyTorch with CUDA for a GPU. A box that needs
@@ -427,6 +432,31 @@ def validate_spec(
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     own = _own_sif(session, project, spec)
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
+
+
+#: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.
+_PROGRAM = re.compile(r"(?<![\w.-])([\w.-]{1,200})\.(?:py|sh|ipynb|jl|R|js)\b")
+
+
+def default_name(session: Session, project_id: uuid.UUID, kind: ComputeJobKind, command: str | None) -> str:
+    """What the web form calls a job whose name was left blank: the program that its command runs, so `train` for
+    `python src/train.py --lr 3e-4`. Boxes are numbered, since a box's workspace takes its name and outlives it."""
+    if kind is ComputeJobKind.BOX:
+        boxes = sa.select(sa.func.count()).where(ComputeJob.project_id == project_id, ComputeJob.kind == kind)
+        return f"box-{(session.scalar(boxes) or 0) + 1}"
+    program = _PROGRAM.search(command or "")
+    return program[1] if program else "job"
+
+
+def count_live(session: Session, project_id: uuid.UUID) -> list[tuple[str, int]]:
+    """How many of the project's jobs and boxes run, wait, are paused or stopped: `[("running", 2), ("queued", 1)]`."""
+    states = [ComputeJobState.RUNNING, ComputeJobState.STARTING, ComputeJobState.QUEUED]
+    states += [ComputeJobState.PAUSED, ComputeJobState.STOPPED]
+    stmt = sa.select(ComputeJob.state, sa.func.count()).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(states), one_row_each()
+    )
+    found = {state: count for state, count in session.execute(stmt.group_by(ComputeJob.state))}
+    return [(state.value, found[state]) for state in states if state in found]
 
 
 def _runtime_error(minutes: int, longest: int) -> str | None:
@@ -916,9 +946,16 @@ def machines_in_use(session: Session, project: Project) -> int:
         .where(
             ComputeJob.project_id == project.id,
             ComputeJob.cluster_id.is_(None),
-            ComputeInstance.state.in_(LIMITED_STATES),
+            IN_USE,
         )
     )
+
+
+def _lock_job(session: Session, job: ComputeJob) -> None:
+    """Lock `job` and read it again. Before the project's lock, never after it: the scheduler and the spend accrual take
+    the two in this order, and in the other one each could wait for the other."""
+    session.flush()  # the re-read would drop what isn't written yet
+    session.refresh(job, with_for_update=True)
 
 
 def _live_instance(job: ComputeJob):
@@ -976,15 +1013,22 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
         raise InvalidState(f"A {job.project.status.value} project can't run boxes.")
     funding_holds.require_not_held(job.project)
     compute_halt.require_running(session)
+    clearance.require_team_cleared(session, weave_client, job.project)
+    # Not before that question to Weave, which can take a while.
+    _lock_job(session, job)
+    session.refresh(row)
+    if job.state is not ComputeJobState.STOPPED or not row.is_live:
+        raise InvalidState("Only a stopped box can be resumed.")
+    if row.start_requested_at is not None:
+        return  # asked twice
+    # Under the project's row lock, so two starts can't take the same place or hold the same dollars.
+    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
     limit = compute_settings.effective_policy(session, job.project).max_machines
     if machines_in_use(session, job.project) >= limit:
         raise InvalidState(
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
-    clearance.require_team_cleared(session, weave_client, job.project)
-    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does,
-    # under the project's row lock so two starts can't hold the same dollars.
-    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
     free = budget.remaining_cents(session, job.project) - _others_held(session, job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:
@@ -1081,15 +1125,18 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
-def _others_held(session: Session, job: ComputeJob) -> int:
-    rows = session.execute(
-        sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-            ComputeJob.project_id == job.project_id,
-            ComputeJob.state.in_(ACTIVE_JOB_STATES),
-            ComputeJob.id != job.id,
-        )
+def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
+    """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
+    stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(ACTIVE_JOB_STATES)
     )
-    return sum(max(0, hold - (spent or 0)) for hold, spent in rows)
+    if besides is not None:
+        stmt = stmt.where(ComputeJob.id != besides.id)
+    return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
+
+
+def _others_held(session: Session, job: ComputeJob) -> int:
+    return held_cents(session, job.project_id, besides=job)
 
 
 def _ran_minutes(jobs: list[ComputeJob]) -> int:
@@ -1098,6 +1145,10 @@ def _ran_minutes(jobs: list[ComputeJob]) -> int:
     rows = [one for job in jobs if (one := _live_instance(job)) is not None]
     seconds = [row.run_seconds or 0 for row in rows if row.state is not ComputeInstanceState.STOPPED]
     return math.ceil(max(seconds, default=0) / 60)
+
+
+#: A job in one of these has a machine that is billed as a run.
+_RUNS_ON = (ComputeJobState.STARTING, ComputeJobState.RUNNING, ComputeJobState.PAUSED)
 
 
 def change_limits(
@@ -1114,6 +1165,8 @@ def change_limits(
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
     if not (actor.is_admin or _can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
+    if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
+        _lock_job(session, job)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     # A cluster has one cap for all its machines, and each of them the same max runtime.
@@ -1153,8 +1206,13 @@ def change_limits(
         capped.max_spend_cents = max_spend_cents
     note = ""
     rate = _rate_microusd(job)
-    if rate is not None and max_runtime_minutes is not None and cluster is None:
-        wanted = math.ceil(rate * max_runtime_minutes / 60 / MICROUSD_PER_CENT)
+    # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
+    if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
+        # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
+        # row lock, so that two jobs can't hold the same dollars.
+        session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        minutes_left = max_runtime_minutes - _ran_minutes([job])
+        wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
         free = budget.remaining_cents(session, job.project) - _others_held(session, job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:

@@ -95,6 +95,16 @@
   </div>
 {% endif %}
 
+{% if sent_back %}
+  {# Why it came back, where the team starts: it was only in the revision history, far down the page. #}
+  {% set back = sent_back.revision.kind.value %}
+  <div class="notice notice--warn" id="sent-back" role="status">
+    <p><strong>{% if back == "amendment" %}Your {{ "top-up request" if sent_back.revision.topup else "amendment" }} wasn't approved.</strong> The project and its budget stay as they were.
+      {%- else %}Changes requested.</strong> Edit your {{ "write-up" if back == "completion" else "application" }}, then submit it again.{% endif %}</p>
+    {{ macros.sent_back_reasons(sent_back, names_by_id) }}
+  </div>
+{% endif %}
+
 {% if can_submit or (is_team and can_submit_completion) %}
   {# Many proposals sat as drafts because their teams took "Save draft" for sending: say so above everything else. #}
   <div class="notice notice--warn draft-notice" role="status">
@@ -185,7 +195,12 @@
 
   {% if compute_on %}
     <p class="compute-hint">
-      <a href="/projects/{{ project.id }}/compute">Compute</a>: run jobs and SSH boxes on this project's budget.
+      {% if live_jobs %}
+        <a href="/projects/{{ project.id }}/compute">Jobs and boxes</a>:
+        {% for state, count in live_jobs %}<strong>{{ count }} {{ state }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}.
+      {% else %}
+        <a href="/projects/{{ project.id }}/compute">Compute</a>: run jobs and SSH boxes on this project's budget.
+      {% endif %}
       Each machine is capped at {{ hourly_cap_cents | dollars }}/hour.
     </p>
   {% elif show_compute_off_notice %}
@@ -224,6 +239,8 @@
     <p class="muted">The application below is the approved one, unchanged.</p>
   {% endif %}
   {% if rev %}
+    {# The team reads its own answers here, reviewers someone else's. #}
+    {% set they, them, their = ("you", "you", "your") if is_team else ("they", "them", "their") %}
     <h2>{{ "Draft application" if not rev.submitted_at else ("Approved application" if rev.outcome.value == "approved" else "Application") }}</h2>
     {% if can_edit_application %}
       <p><a class="button button--small" href="/projects/{{ project.id }}/application/edit">Edit application</a>
@@ -232,7 +249,7 @@
       <div class="answers">
         {% if rev.summary %}<p class="answer-summary">{{ rev.summary }}</p>{% endif %}
         <div>
-          <h3>Who they are and their experience</h3>
+          <h3>Who {{ they }} are and {{ their }} experience</h3>
           <p class="write-up">{{ rev.experience | nl2br if rev.experience else "Not answered yet." }}</p>
         </div>
         <div>
@@ -248,7 +265,7 @@
           </p>
         </div>
         <div>
-          <h3>Anything stopping them open-sourcing it</h3>
+          <h3>Anything stopping {{ them }} open-sourcing it</h3>
           {% if rev.open_source_blocked %}
             <p class="write-up">Yes: {{ rev.open_source_obstacles | nl2br if rev.open_source_obstacles else "not said yet." }}</p>
           {% else %}
@@ -256,11 +273,11 @@
           {% endif %}
         </div>
         <div>
-          <h3>How they'll use the compute</h3>
+          <h3>How {{ they }}'ll use the compute</h3>
           <p class="write-up">{{ rev.compute_use | nl2br if rev.compute_use else "Not answered yet." }}</p>
         </div>
         <div>
-          <h3>Where their training data comes from</h3>
+          <h3>Where {{ their }} training data comes from</h3>
           <p class="write-up">{{ rev.training_data | nl2br if rev.training_data else "Not answered yet." }}</p>
         </div>
         {% if rev.links %}
@@ -270,7 +287,7 @@
           </div>
         {% endif %}
         <div>
-          <h3>{{ "What they need now" if rev.kind.value == "amendment" else "Proof of concept (what approval funds)" }}</h3>
+          <h3>{{ "What " ~ they ~ " need now" if rev.kind.value == "amendment" else "Proof of concept (what approval funds)" }}</h3>
           <p>
             <strong>{{ rev.budget_requested_cents | dollars }}</strong>
             {%- if rev.kind.value == "amendment" %} new total requested
@@ -441,7 +458,8 @@
           {% endfor %}
         </ul>
       {% endif %}
-      {% if revision.reviews %}
+      {% set overrides = admin_decisions.get(revision.id, []) %}
+      {% if revision.reviews or overrides %}
         <ul class="review-list">
           {% for review in revision.reviews %}
             <li>
@@ -449,6 +467,15 @@
               {{ macros.decision_badge(review.decision) }}
               {%- if review.budget_cents is not none %} for {{ review.budget_cents | dollars }}{% endif %}
               {% if review.reason %}<span class="muted"> &mdash; {{ review.reason }}</span>{% endif %}
+            </li>
+          {% endfor %}
+          {% for event in overrides %}
+            <li>
+              <strong>{{ names_by_id.get(event.actor_id, "An admin") }}</strong> (admin)
+              {% set decided = event.action | replace("admin_", "") %}
+              <span class="badge badge--decision-{{ decided }}">{{ decided | capitalize }}</span>
+              {%- if event.payload.budget_cents is defined %} for {{ event.payload.budget_cents | dollars }}{% endif %}
+              {% if event.reason %}<span class="muted"> &mdash; {{ event.reason }}</span>{% endif %}
             </li>
           {% endfor %}
         </ul>
@@ -577,7 +604,7 @@
       <strong>Submit for review</strong>. Reviewers discuss it with you in the project's Slack channel.
       <a href="/help/using-krater#submitting">How review works</a>
     {% elif status == "changes_requested" %}
-      a reviewer asked for changes. Their reason is under <strong>Revision history</strong>. Edit the draft and
+      changes were asked for: the reason is at the top of this page. Edit the draft and
       submit it again. <a href="/help/using-krater#review">About review</a>
     {% elif status == "pending_review" %}
       reviewers are deciding. Answer their questions in the project's Slack channel; the decision shows there and
@@ -608,7 +635,7 @@
       reviewers are reading your write-up. Once it's approved it's published in the gallery, and unspent budget is
       returned.
     {% elif status == "completion_changes_requested" %}
-      a reviewer asked for changes to your write-up. Their reason is under <strong>Revision history</strong>. Edit it
+      changes to your write-up were asked for: the reason is at the top of this page. Edit it
       and submit it again.
     {% endif %}
   </p>

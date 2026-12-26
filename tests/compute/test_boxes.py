@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from krater.compute import runner_api
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobKind, ComputeJobState
+from krater.models import ComputeEvent, ComputeInstanceState, ComputeJob, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
@@ -214,6 +214,32 @@ def test_moving_a_stopped_box_starts_it_elsewhere_resumed(db_session, member, pr
     new = _instance(db_session, job)
     assert new.attempt == 2 and new.provider_instance_id in fake.instances
     assert "KRATER_RESUMED=1" in fake.instances[new.provider_instance_id]["env"]
+
+
+def test_a_box_cancelled_while_it_is_being_stopped_stays_cancelled(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    job, row = _running_box(db_session, member, project, client, fake)
+    row.stop_requested_at, row.stop_reason = NOW + timedelta(minutes=3), "idle for 60 minutes"
+    row.last_synced_at = NOW + timedelta(minutes=4)
+    db_session.flush()
+    stop = client.stop_instance
+
+    def cancelled_meanwhile(instance_id):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return stop(instance_id)
+
+    monkeypatch.setattr(client, "stop_instance", cancelled_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=5))
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
 
 
 def test_a_box_cancelled_while_moving_stays_cancelled(db_session, member, project, client, fake) -> None:  # noqa: F811
@@ -495,6 +521,57 @@ def test_a_stopped_box_holds_only_its_disk_so_the_projects_other_jobs_can_start(
     assert job.hold_cents == job.spend_cents + -(-row.disk_microusd * destroy_hours // 10_000)
     _pass(db_session, client, NOW + timedelta(minutes=6))
     assert waiting.state is not ComputeJobState.QUEUED
+
+
+def test_a_box_that_is_resuming_takes_its_place_among_the_projects_machines(
+    db_session, member, project, client, fake
+) -> None:  # noqa: F811
+    from krater.models import ProjectComputeSettings
+    from krater.services.errors import InvalidState
+
+    boxes = [_stopped(db_session, member, project, client, fake) for _ in range(2)]
+    db_session.add(ProjectComputeSettings(project_id=project.id, max_machines=1))
+    db_session.flush()
+
+    def resume(box):
+        compute_jobs.resume_box(
+            db_session, member, job=box[0], now=NOW + timedelta(minutes=7), weave_client=current_weave[0]
+        )
+
+    resume(boxes[0])
+    with pytest.raises(InvalidState, match="already has 1 machines at once"):
+        resume(boxes[1])
+    resume(boxes[0])  # a second click
+
+    assert boxes[1][1].start_requested_at is None
+    assert _events(db_session, boxes[0][0]).count("resume_requested") == 1
+
+
+@pytest.mark.parametrize("change", ["resume", "limits"])
+def test_a_job_is_locked_before_its_project(db_session, member, project, client, fake, change: str) -> None:  # noqa: F811
+    """As the scheduler and the spend accrual lock them. In the other order each could wait for the other."""
+    now = NOW + timedelta(minutes=7)
+    if change == "resume":
+        job, _ = _stopped(db_session, member, project, client, fake)
+    else:
+        job, _ = _running_box(db_session, member, project, client, fake)
+    locked = []
+
+    def note(conn, cursor, statement, *_):
+        if "FOR UPDATE" in statement or statement.startswith("UPDATE"):
+            locked.append("project" if "projects" in statement else "job")
+
+    connection = db_session.connection()
+    sa.event.listen(connection, "before_cursor_execute", note)
+    try:
+        if change == "resume":
+            compute_jobs.resume_box(db_session, member, job=job, now=now, weave_client=current_weave[0])
+        else:
+            compute_jobs.change_limits(db_session, member, job=job, now=now, max_runtime_minutes=6 * 24 * 60)
+    finally:
+        sa.event.remove(connection, "before_cursor_execute", note)
+
+    assert "project" in locked and locked[0] == "job"
 
 
 def test_resume_takes_a_runs_hold_again_and_waits_while_other_jobs_hold_the_budget(

@@ -2145,7 +2145,23 @@ def test_inputs_upload_skips_what_is_already_there_and_names_one_with_as(http, f
 
     run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin"], http=http, say=said.append)
 
-    assert fake.put_bodies == {} and said == ["1 already there at the same size, skipped."]
+    told = "1 already there at the same size, skipped. If you changed one, --replace sends it again."
+    assert fake.put_bodies == {} and said == [told]
+
+    run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin", "--replace"], http=http, say=said.append)
+
+    assert fake.put_bodies == {"/put/train.bin": b"abc"}
+
+
+def test_inputs_upload_names_this_folder_as_it_is_called(http, fake, tmp_path, monkeypatch) -> None:
+    _login(http, [])
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.csv").write_bytes(b"1")
+    monkeypatch.chdir(tmp_path / "data")
+
+    run(["inputs", "upload", PROJECT, "."], http=http, say=lambda _: None)
+
+    assert fake.put_bodies == {"/put/data/a.csv": b"1"}
 
 
 def test_a_big_input_goes_up_in_parts(http, fake, tmp_path) -> None:
@@ -2570,6 +2586,23 @@ def test_submit_with_code_uploads_the_folder_and_runs_the_command_inside_it(http
         f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
     )
     assert f"Code: uploaded {folder} (2 files, 0 KB) as the input {prefix}" in said
+
+
+def test_code_leaves_env_files_out_and_says_so(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "", ".env": "TOKEN=x\n", ".env.example": "TOKEN=\n"})
+    said: list[str] = []
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4"], http=http, say=said.append) == 0
+
+    assert [name.rsplit("/", 1)[-1] for name in sorted(fake.inputs)] == [".env.example", "train.py"]
+    told = next(line for line in said if line.startswith("Not sent: .env."))
+    assert "krater secrets set" in told
+
+    said.clear()
+    options = ["--code", folder, "--command", "python train.py", "--name", "t", "--dir", str(tmp_path / "out")]
+    assert _run_local(options, http, Docker(), said) == 0
+    assert told in said
 
 
 def test_an_unchanged_code_folder_is_not_sent_again(http, fake, tmp_path) -> None:

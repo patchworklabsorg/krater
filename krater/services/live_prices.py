@@ -109,10 +109,11 @@ def request(session: Session, shape: Shape, *, now: datetime) -> tuple[LiveQuote
     fresh, or one was just asked for). Flushes; the caller commits before deferring the check."""
     row = session.scalars(sa.select(LiveQuote).where(LiveQuote.key == shape.key)).one_or_none()
     if row is None:
-        row = LiveQuote(key=shape.key, shape=asdict(shape), requested_at=now)
-        session.add(row)
-        session.flush()
-        return row, True
+        values = {"key": shape.key, "shape": asdict(shape), "requested_at": now}
+        # Somebody else may ask for the same new shape in the same moment.
+        new = insert(LiveQuote).values(values).on_conflict_do_nothing(index_elements=["key"]).returning(LiveQuote.id)
+        made = session.execute(new).first() is not None
+        return session.scalars(sa.select(LiveQuote).where(LiveQuote.key == shape.key)).one(), made
     if row.checked_at is not None and now - row.checked_at < QUOTE_FRESH:
         return row, False
     pending = (row.checked_at is None or row.checked_at < row.requested_at) and now - row.requested_at < QUOTE_PENDING
@@ -251,7 +252,9 @@ def request_table(session: Session, gpu_names: list[str], rental_types: tuple[st
         return False
     for (gpu, rental), row in stale:
         if row is None:
-            session.add(LivePrice(gpu_name=gpu, rental_type=rental, requested_at=now))
+            # Somebody else may open the form in the same moment.
+            new = insert(LivePrice).values(gpu_name=gpu, rental_type=rental, requested_at=now)
+            session.execute(new.on_conflict_do_nothing(index_elements=["gpu_name", "rental_type"]))
         else:
             row.requested_at = now
     session.flush()

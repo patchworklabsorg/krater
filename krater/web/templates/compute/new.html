@@ -11,10 +11,9 @@
       <span data-needs="price">Prices are the full hourly cost: the GPU plus your disk. This project's cap is {{ cap_cents | dollars }}/h.</span>
       <span data-needs="bids">Interruptible machines are much cheaper but can pause when outbid.</span>
       {% for shape in provider_facts %}<span data-needs="is-{{ shape.name }}">A job on {{ shape.title }} can be moved to another machine at any time.</span>{% endfor %}
-      Save checkpoints to
-      <code>$KRATER_CHECKPOINT_DIR</code> and resume from them when <code>$KRATER_RESUMED</code> is 1.
       <a href="/help/compute-jobs#submitting-a-job-on-the-web">Every field explained</a>.
     </p>
+    {% include "compute/_budget_left.html" %}
   </div>
 </div>
 
@@ -80,8 +79,10 @@
         <p class="field-error">{{ errors.provider }}</p>
       {% endif %}
       <div class="field">
-        <label for="job-name">Name</label>
-        <input type="text" id="job-name" data-needed="Give it a name." name="name" maxlength="200" value="{{ posted.name or '' }}">
+        <label for="job-name">Name (optional)</label>
+        <input type="text" id="job-name" name="name" maxlength="200" value="{{ posted.name or '' }}">
+        <p class="field-hint" data-kind="job">Left blank, it's named after the program that it runs.</p>
+        <p class="field-hint" data-kind="box">Left blank, it gets a number, such as <code>box-1</code>.</p>
         {% if errors.name %}<p class="field-error">{{ errors.name }}</p>{% endif %}
       </div>
       <div class="field">
@@ -133,8 +134,12 @@
       <div class="field" data-needs="image">
         <label for="job-image">Container image</label>
         <input type="text" id="job-image" name="image" placeholder="{{ default_image }}" value="{{ posted.image if 'image' in posted else default_image }}" autocomplete="off" spellcheck="false">
-        <p class="field-hint">A public image's name, as <code>docker pull</code> takes it, not a web link: <code>{{ default_image }}</code> (PyTorch with CUDA), <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
+        <p class="field-hint">The software your command starts with. Not sure? Keep <code>{{ default_image }}</code>: it has Python, PyTorch and CUDA.</p>
         {% if errors.image %}<p class="field-error">{{ errors.image }}</p>{% endif %}
+        <details class="estimator__more">
+          <summary>Using another image</summary>
+          <p class="field-hint">Give a public image's name, as <code>docker pull</code> takes it, not a web link: <code>ubuntu:24.04</code>, or your own, such as <code>ghcr.io/owner/image:tag</code>. The GPU driver comes from the machine. It needs a POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run.</p>
+        </details>
       </div>
       <div class="field" data-kind="job" data-needs="only-own-software"{% if definitions or sifs or sifs_on or posted.definition or posted.sif %} data-needs-one="definition sif" data-needed="Choose a definition file{% if sifs or sifs_on or posted.sif %} or a SIF{% endif %}."{% endif %}>
         {% if definitions or sifs or sifs_on or posted.definition or posted.sif %}
@@ -178,7 +183,7 @@
       <div class="field" data-kind="job">
         <label for="job-command">Command (jobs)</label>
         <textarea id="job-command" data-needed="Enter the command to run." name="command" rows="3" placeholder="python train.py">{{ posted.command or '' }}</textarea>
-        <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there.</p>
+        <p class="field-hint">What it prints shows on the job's page; files in <code>$KRATER_OUTPUT_DIR</code> can be downloaded there. A long one should save checkpoints to <code>$KRATER_CHECKPOINT_DIR</code>, and go on from them when <code>$KRATER_RESUMED</code> is 1: <a href="/help/compute-jobs#checkpoints-why-they-matter">how</a>.</p>
         {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
       </div>
       {% include "compute/_sweep_fields.html" %}
@@ -379,6 +384,7 @@
         <div class="field">
           <label for="job-wait">Wait at most (minutes)</label>
           <input type="text" inputmode="numeric" id="job-wait" name="max_wait_minutes" value="{{ posted.max_wait_minutes or '720' }}">
+          <p class="field-hint" data-minutes-of="max_wait_minutes" hidden></p>
           {% if errors.max_wait_minutes %}<p class="field-error">{{ errors.max_wait_minutes }}</p>{% endif %}
         </div>
         <div class="field">
@@ -392,13 +398,15 @@
         <div class="field">
           <label for="job-runtime">Stop after (minutes of running)</label>
           <input type="text" inputmode="numeric" id="job-runtime" name="max_runtime_minutes" value="{{ posted.max_runtime_minutes or '480' }}">
+          <p class="field-hint" data-minutes-of="max_runtime_minutes" hidden></p>
           {% for name, title, longest in runtimes %}<p class="field-hint" data-needs="is-{{ name }}">Up to {{ "{:,}".format(longest) }} ({{ longest | longest_runtime }}).</p>{% endfor %}
+          <p class="field-hint" data-kind="job">Krater stops the command a little sooner, so that its files are saved by then.</p>
           {% if errors.max_runtime_minutes %}<p class="field-error">{{ errors.max_runtime_minutes }}</p>{% endif %}
         </div>
         <div class="field">
           <label for="job-max-spend">Stop once it has cost ($, optional)</label>
           <input type="text" inputmode="decimal" id="job-max-spend" name="max_spend" placeholder="no cap" value="{{ posted.max_spend or '' }}">
-          <p class="field-hint">Everything it costs counts: GPU, disk and data. A job stops as failed; a box stops and keeps its disk.</p>
+          <p class="field-hint">Everything it costs counts: GPU, disk and data. A job is stopped a little sooner, to save its files, and ends as failed. A box stops and keeps its disk.</p>
           {% if errors.max_spend %}<p class="field-error">{{ errors.max_spend }}</p>{% endif %}
         </div>
       </div>

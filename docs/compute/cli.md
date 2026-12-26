@@ -112,7 +112,7 @@ submit.
   Krater sees separate jobs; there is no sweep object. If Krater refuses one part-way, the CLI says which were queued.
 - `krater inputs upload <project> PATH...` asks `POST /api/v1/projects/{id}/inputs/upload` for presigned URLs (one
   PUT up to 64 MB, else 64 MB parts finished with `/inputs/complete`), the same quota check a machine's uploads get,
-  and skips files already stored at the same size. `list` and `rm` (a folder ends in /) complete it; `submit --input`
+  and skips files already stored at the same size, unless `--replace`. `list` and `rm` (a folder ends in /) complete it; `submit --input`
   names them.
 - `submit --input job:ID/outputs/` names another job's files, and `--checkpoints-from ID` starts from its checkpoints.
   Krater looks the ids up. An older Krater refuses the first, and ignores the second, so the CLI then cancels the job.
@@ -122,7 +122,8 @@ submit.
   when every file is already stored, and then submits an ordinary job: `inputs` gets the folder, `command` becomes
   `cd "$KRATER_INPUT_DIR/code/<hash>" [&& pip install -r requirements.txt] || exit; <command>`, and `image` defaults to
   `code.DEFAULT_IMAGE` (keep it equal to `compute_jobs.DEFAULT_IMAGE`). Krater needs no change for it. It skips VCS,
-  cache, virtualenv and Krater folders and refuses more than 100 MB or 5,000 files. In a job file the folder is
+  cache, virtualenv and Krater folders and refuses more than 100 MB or 5,000 files. It leaves out `.env` and `.envrc` files,
+  which hold secrets, and says so. In a job file the folder is
   relative to the file. `krater run --code` mounts it read-only at the same path instead of uploading.
 - Before `--code` or `krater inputs upload` sends anything, `krater_cli.private_keys` reads each file of up to 1 MB and
   refuses the upload if one holds a private key (`--allow-private-keys` sends it anyway). Files go straight to storage,

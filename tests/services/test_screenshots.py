@@ -7,9 +7,10 @@ from __future__ import annotations
 import uuid
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ProjectStatus, ReviewDecision, ReviewSource
+from krater.models import ProjectRevision, ProjectStatus, ReviewDecision, ReviewSource
 from krater.services import projects, screenshots
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -342,6 +343,29 @@ def test_confirm_is_idempotent(
 # --------------------------------------------------------------------------------------------------
 # Removal
 # --------------------------------------------------------------------------------------------------
+
+
+def test_an_image_a_teammate_added_meanwhile_stays(
+    db_session: Session, member: Actor, reviewer: Actor, weave, store: FakeObjectStore
+) -> None:
+    project, draft = _completion_draft(db_session, member, reviewer, weave)
+    mine = _confirm_upload(db_session, member, project=project, store=store, role=screenshots.INLINE)
+
+    def teammate_adds(*keys: str) -> None:
+        db_session.execute(
+            sa.update(ProjectRevision)
+            .where(ProjectRevision.id == draft.id)
+            .values(image_keys=list(keys))
+            .execution_options(synchronize_session=False)
+        )
+
+    teammate_adds(mine, "theirs")
+    added = _confirm_upload(db_session, member, project=project, store=store, role=screenshots.INLINE)
+    assert draft.image_keys == [mine, "theirs", added]
+
+    teammate_adds(mine, "theirs", added, "theirs too")
+    screenshots.remove_screenshot(db_session, member, project=project, key=mine, store=store)
+    assert draft.image_keys == ["theirs", added, "theirs too"]
 
 
 def test_remove_deletes_from_the_draft_and_storage(

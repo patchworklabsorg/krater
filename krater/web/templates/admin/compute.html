@@ -22,6 +22,17 @@
   </div>
 </div>
 
+<nav class="page-parts" aria-label="On this page">
+  {% if problems %}<a href="#problems">Problems</a>{% endif %}
+  <a href="#stop-switch">Stop switch</a>
+  <a href="#providers">Providers</a>
+  <a href="#limits">Organization limits</a>
+  <a href="#search-quota">Vast search quota</a>
+  <a href="#defaults">Defaults</a>
+  <a href="#overrides">Projects with their own settings</a>
+  <a href="#mismatches">Spend checks</a>
+</nav>
+
 {% if problems %}
 <section class="card" id="problems" aria-labelledby="problems-title">
   <h2 id="problems-title">Problems</h2>
@@ -150,8 +161,17 @@
     spending caps and the credit reserve count the provider's own prices, and nothing for a provider that bills nothing.
   </p>
   {% for row in provider_rows %}
-    <div class="provider-settings" id="provider-{{ row.name }}">
-      <h3>{{ row.title }}{% if not row.enabled %} <span class="badge badge--info">not in use here</span>{% endif %}</h3>
+    <details class="provider-settings" id="provider-{{ row.name }}"{% if row.settings.paused or row.errors %} open{% endif %}>
+      <summary>
+        <h3>{{ row.title }}</h3>
+        {% if row.settings.paused %}<span class="badge badge--bad">Stopped</span>{% endif %}
+        {% if not row.enabled %}<span class="badge badge--info">not in use here</span>{% endif %}
+        <span class="muted">
+          {{ row.multiplier }}× its price,
+          {% if row.default_machine_hour %}${{ row.machine_hour or row.default_machine_hour }} per machine-hour,{% endif %}
+          jobs up to {{ row.max_runtime or row.default_max_runtime }} days
+        </span>
+      </summary>
       {% if row.settings.paused %}
         <p class="budget-banner" role="status">
           <strong>{{ row.title }} is stopped</strong> by an admin since
@@ -253,7 +273,7 @@
           {% endif %}
         </div>
       </form>
-    </div>
+    </details>
   {% endfor %}
 </section>
 
@@ -315,8 +335,8 @@
   </p>
 </section>
 
-<section class="card form-card">
-  <h2>Defaults</h2>
+<section class="card form-card" id="defaults" aria-labelledby="defaults-title">
+  <h2 id="defaults-title">Defaults</h2>
   <form method="post" action="/admin/compute" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="form-grid">

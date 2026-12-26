@@ -128,6 +128,8 @@ FAILURE_RULES = {
     "compute_schedule": FailureRule("The compute scheduler keeps failing", 5, timedelta(minutes=15)),
     "compute_reconcile": FailureRule("Spend reconciliation keeps failing", 2, timedelta(hours=3)),
     "compute_storage_cleanup": FailureRule("Cleaning up unfinished uploads keeps failing", 2, timedelta(hours=3)),
+    # Every 15 minutes: while it fails, no team hears that its checkpoints stopped arriving.
+    "compute_checkpoint_watch": FailureRule("Watching jobs' checkpoint uploads keeps failing", 3, timedelta(hours=1)),
     # Daily, so two failures in a row.
     "compute_metrics_cleanup": FailureRule("Deleting old machine metrics keeps failing", 2, timedelta(hours=49)),
     # Daily, so two failures in a row.
@@ -831,8 +833,9 @@ def _deliver_outage(
             row.notified_at = now  # quiet while the outage alert covers it
         covered = {row.key for row in members}
         return [row for row in rows if row.key not in covered], True
-    if open_before:
-        # Every alert it covered has cleared (or none is left open): one cleared post for all of them.
+    if open_before or (net is not None and net.notified_at is not None):
+        # Every alert it covered has cleared (or none is left open): one cleared post for all of them. Slack may have
+        # refused it in an earlier run.
         net.opened_at = None
         if net.notified_at is not None and _post(
             slack_client, channel_id, _cleared_text(net), cleared=True, key=OUTAGE
