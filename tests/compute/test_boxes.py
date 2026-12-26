@@ -547,6 +547,33 @@ def test_a_box_that_is_resuming_takes_its_place_among_the_projects_machines(
     assert _events(db_session, boxes[0][0]).count("resume_requested") == 1
 
 
+@pytest.mark.parametrize("change", ["resume", "limits"])
+def test_a_job_is_locked_before_its_project(db_session, member, project, client, fake, change: str) -> None:  # noqa: F811
+    """As the scheduler and the spend accrual lock them. In the other order each could wait for the other."""
+    now = NOW + timedelta(minutes=7)
+    if change == "resume":
+        job, _ = _stopped(db_session, member, project, client, fake)
+    else:
+        job, _ = _running_box(db_session, member, project, client, fake)
+    locked = []
+
+    def note(conn, cursor, statement, *_):
+        if "FOR UPDATE" in statement or statement.startswith("UPDATE"):
+            locked.append("project" if "projects" in statement else "job")
+
+    connection = db_session.connection()
+    sa.event.listen(connection, "before_cursor_execute", note)
+    try:
+        if change == "resume":
+            compute_jobs.resume_box(db_session, member, job=job, now=now, weave_client=current_weave[0])
+        else:
+            compute_jobs.change_limits(db_session, member, job=job, now=now, max_runtime_minutes=6 * 24 * 60)
+    finally:
+        sa.event.remove(connection, "before_cursor_execute", note)
+
+    assert "project" in locked and locked[0] == "job"
+
+
 def test_resume_takes_a_runs_hold_again_and_waits_while_other_jobs_hold_the_budget(
     db_session, member, project, client, fake, monkeypatch
 ) -> None:  # noqa: F811

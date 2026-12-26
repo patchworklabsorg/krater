@@ -96,6 +96,10 @@ LIMITED_STATES = (
     ComputeInstanceState.RUNNING,
     ComputeInstanceState.PAUSED,
 )
+IN_USE = sa.or_(
+    ComputeInstance.state.in_(LIMITED_STATES),
+    sa.and_(ComputeInstance.state == ComputeInstanceState.STOPPED, ComputeInstance.start_requested_at.is_not(None)),
+)
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: What the job form starts with: public, with a shell and Python, and PyTorch with CUDA for a GPU. A box that needs
 #: none of that can use `ubuntu:24.04`, a much smaller pull. CUDA 12.8 or later, because the RTX 50 series (often the
@@ -917,15 +921,16 @@ def machines_in_use(session: Session, project: Project) -> int:
         .where(
             ComputeJob.project_id == project.id,
             ComputeJob.cluster_id.is_(None),
-            sa.or_(
-                ComputeInstance.state.in_(LIMITED_STATES),
-                sa.and_(
-                    ComputeInstance.state == ComputeInstanceState.STOPPED,
-                    ComputeInstance.start_requested_at.is_not(None),
-                ),
-            ),
+            IN_USE,
         )
     )
+
+
+def _lock_job(session: Session, job: ComputeJob) -> None:
+    """Lock `job` and read it again. Before the project's lock, never after it: the scheduler and the spend accrual take
+    the two in this order, and in the other one each could wait for the other."""
+    session.flush()  # the re-read would drop what isn't written yet
+    session.refresh(job, with_for_update=True)
 
 
 def _live_instance(job: ComputeJob):
@@ -978,14 +983,19 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be resumed.")
-    if row.start_requested_at is not None:
-        return  # asked twice
     _require_under_spend_cap(job)
     if job.project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {job.project.status.value} project can't run boxes.")
     funding_holds.require_not_held(job.project)
     compute_halt.require_running(session)
     clearance.require_team_cleared(session, weave_client, job.project)
+    # Not before that question to Weave, which can take a while.
+    _lock_job(session, job)
+    session.refresh(row)
+    if job.state is not ComputeJobState.STOPPED or not row.is_live:
+        raise InvalidState("Only a stopped box can be resumed.")
+    if row.start_requested_at is not None:
+        return  # asked twice
     # Under the project's row lock, so two starts can't take the same place or hold the same dollars.
     session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
     limit = compute_settings.effective_policy(session, job.project).max_machines
@@ -1130,6 +1140,8 @@ def change_limits(
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
     if not (actor.is_admin or _can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
+    if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
+        _lock_job(session, job)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     # A cluster has one cap for all its machines, and each of them the same max runtime.
