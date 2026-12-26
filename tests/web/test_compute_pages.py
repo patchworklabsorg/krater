@@ -23,7 +23,7 @@ from krater.models import (
     LiveQuote,
 )
 from krater.registry import FakeRegistry, get_registry
-from krater.services import compute_jobs
+from krater.services import budget, compute_jobs
 from krater.services.compute_jobs import JobSpec
 from krater.storage.errors import StorageUnavailableError
 from krater.weave import StubWeaveClient
@@ -124,6 +124,24 @@ def test_a_member_queues_a_job(client: TestClient, login_as, project, db_session
     assert (job.target_microusd, job.max_microusd, job.interruptible) == (70_000, 100_000, True)
     assert job.gpu_names == ["RTX 3060"]
     assert response.headers["location"] == f"/projects/{project.id}/compute/{job.id}"
+
+
+def test_the_compute_pages_say_what_budget_a_new_job_can_count_on(
+    client: TestClient, login_as, project, db_session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    left = budget.remaining_cents(db_session, project)
+    pages = [f"/projects/{project.id}/compute", f"/projects/{project.id}/compute/new"]
+    for page in pages:
+        assert f"<strong>${left / 100:,.2f}</strong> of the budget is left.</p>" in client.get(page).text
+
+    job = _job(db_session, project, member)
+    job.state, job.hold_cents, job.spend_cents = ComputeJobState.RUNNING, 300, 100
+    db_session.flush()
+    for page in pages:
+        said = client.get(page).text
+        assert "may still use $2.00 of it" in said
+        assert f"a new one can count on <strong>${(left - 200) / 100:,.2f}</strong>" in said
 
 
 def test_compute_is_held_until_the_team_is_verified(

@@ -43,6 +43,7 @@ from krater.registry import Registry, RegistryError, get_registry, parse_referen
 from krater.services import (
     box_access,
     boxes,
+    budget,
     clearance,
     code_folders,
     compute_files,
@@ -270,6 +271,7 @@ def _index_page(
             "jobs": [job for job in jobs if job.whole.state.value not in OVER] if only_active else jobs,
             "all_jobs": len(jobs),
             "only_active": only_active,
+            "money": _budget_left(db_session, project),
             "fixed_price": {
                 name
                 for name in {job.provider for job in jobs}
@@ -294,6 +296,16 @@ def _index_page(
         },
         status_code=422 if errors else 200,
     )
+
+
+def _budget_left(session: Session, project: Project) -> dict[str, int] | None:
+    """What is left of the project's budget, and how much of it its active jobs may still use. A job that needs more
+    than the rest waits in the queue, so the pages where jobs are made say it. `None` for a project without a budget."""
+    if budget.ceiling_cents(session, project) <= 0:
+        return None
+    left = budget.remaining_cents(session, project)
+    held = compute_jobs.held_cents(session, project.id)
+    return {"left_cents": left, "held_cents": held, "free_cents": max(left - held, 0)}
 
 
 def _inputs_or_none(project: Project) -> list[compute_inputs.Row] | None:
@@ -400,6 +412,7 @@ def _form_page(
         "compute/new.html",
         {
             "project": project,
+            "money": _budget_left(db_session, project),
             "gpus": _form_gpus(settings, shapes),
             "latest": latest,
             "prices_sampled_at": sampled_at,
