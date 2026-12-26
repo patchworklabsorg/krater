@@ -106,23 +106,50 @@ jobs:
         working-directory: cli
         run: uv run --frozen --group dev pytest
 
-  runner:
-    # The Go runner Krater starts on rented machines (runner/, standard library only). Skipped only when `changes` says
-    # for sure that a pull request doesn't touch it; the merge queue runs it in any case.
+  runner-tests:
+    # The Go runner Krater starts on rented machines (runner/, standard library only), split over three machines by
+    # runner/shard.sh. Skipped only when `changes` says for sure that a pull request doesn't touch it; the merge queue
+    # runs it in any case.
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
-      - name: Vet and test
+      - name: Vet
+        if: matrix.part == 1
         working-directory: runner
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          go test -race ./...
+      - name: Test
+        working-directory: runner
+        run: |
+          go test -race -c -o runner.test .
+          pattern=$(bash shard.sh ./runner.test . ${{ matrix.part }} 3)
+          ./runner.test -test.v -test.timeout 10m -test.run "$pattern"
+
+  runner:
+    # The one check of the runner that the ruleset of main requires. It must run and fail when a part fails: GitHub takes
+    # a skipped check for a passed one. The parts may be skipped only when `changes` said so.
+    if: always()
+    needs: [changes, runner-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          TESTS: ${{ needs.runner-tests.result }}
+          TOUCHED: ${{ needs.changes.outputs.runner }}
+        run: |
+          echo "tests: $TESTS, runner touched: ${TOUCHED:-not asked}"
+          [ "$TESTS" = success ] || { [ "$TESTS" = skipped ] && [ "$TOUCHED" = false ]; }
 
   import-worker:
     # Builds real SIFs in the compose file's import worker, and checks it has no way out but the egress proxy. On pull
@@ -175,10 +202,15 @@ jobs:
     # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
     # release that partner machines run; the script changes the machine, which is thrown away. On pull requests only: it
     # needs Docker Hub, and a deploy waits for every check of a commit on main. And only on those that change the runner
-    # or the relay (`changes`).
+    # or the relay (`changes`). Split over five machines by runner/shard.sh: the tests run one at a time.
     needs: changes
     if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -191,6 +223,8 @@ jobs:
         run: |
           go test -c -o runner.test .
           (cd ../relay && go build -o krater-relay .)
+          KRATER_TESTS=$(bash shard.sh ./runner.test Sandbox ${{ matrix.part }} 5)
+          export KRATER_TESTS
           KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test ../relay/krater-relay
 
   image:
