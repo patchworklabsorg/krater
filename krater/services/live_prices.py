@@ -78,6 +78,9 @@ class Shape:
     bid_margin_percent: int
     # The image's CUDA major version (`krater.services.image_checks`), so a check sees the machines a job would.
     min_cuda_major: int | None = None
+    # The least CPU cores and memory the job asked for.
+    min_cpu_cores: int | None = None
+    min_memory_gb: int | None = None
 
     @property
     def key(self) -> str:
@@ -101,6 +104,8 @@ def shape_of(spec, policy: ComputePolicy) -> Shape:
         transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
         bid_margin_percent=policy.bid_margin_percent,
         min_cuda_major=getattr(spec, "min_cuda_major", None),
+        min_cpu_cores=spec.cpu_cores,
+        min_memory_gb=spec.memory_gb,
     )
 
 
@@ -193,6 +198,8 @@ def check(session: Session, client: ComputeProvider, key: str, *, now: datetime)
         order_by_price=True,
         min_cuda_major=shape.min_cuda_major,
         multiplier_bp=provider_settings.get(session, PROVIDER).price_multiplier_bp,
+        min_cpu_cores=shape.min_cpu_cores,
+        min_memory_gb=shape.min_memory_gb,
     )
     count_searches(session, PURPOSE_QUOTE, 1, now=now)
     try:
