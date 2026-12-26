@@ -88,7 +88,8 @@ AUDIT_JOB_IDLE = "compute_job_idle"
 AUDIT_CHECKPOINT_OVERDUE = "compute_checkpoint_overdue"
 #: How a member's own cancel reads (`cancel_job`): no channel notice for it, they know.
 MEMBER_CANCEL_REASON = "Cancelled by a team member."
-#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box.
+#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box
+#: that nobody asked to resume (`machines_in_use`).
 LIMITED_STATES = (
     ComputeInstanceState.CREATING,
     ComputeInstanceState.PROVISIONING,
@@ -916,7 +917,13 @@ def machines_in_use(session: Session, project: Project) -> int:
         .where(
             ComputeJob.project_id == project.id,
             ComputeJob.cluster_id.is_(None),
-            ComputeInstance.state.in_(LIMITED_STATES),
+            sa.or_(
+                ComputeInstance.state.in_(LIMITED_STATES),
+                sa.and_(
+                    ComputeInstance.state == ComputeInstanceState.STOPPED,
+                    ComputeInstance.start_requested_at.is_not(None),
+                ),
+            ),
         )
     )
 
@@ -971,20 +978,22 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be resumed.")
+    if row.start_requested_at is not None:
+        return  # asked twice
     _require_under_spend_cap(job)
     if job.project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {job.project.status.value} project can't run boxes.")
     funding_holds.require_not_held(job.project)
     compute_halt.require_running(session)
+    clearance.require_team_cleared(session, weave_client, job.project)
+    # Under the project's row lock, so two starts can't take the same place or hold the same dollars.
+    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
     limit = compute_settings.effective_policy(session, job.project).max_machines
     if machines_in_use(session, job.project) >= limit:
         raise InvalidState(
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
-    clearance.require_team_cleared(session, weave_client, job.project)
-    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does,
-    # under the project's row lock so two starts can't hold the same dollars.
-    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
     free = budget.remaining_cents(session, job.project) - _others_held(session, job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:

@@ -869,7 +869,8 @@ it into a job.
 ### Your workspace
 
 - **Keep your work in `/workspace`.** Krater saves it to storage every 10 minutes and before it stops the box, and
-  restores it when the box starts on a new machine. The job page shows when it was last saved. Anything outside
+  restores it when the box starts on a new machine. The job page shows when it was last saved. Files whose names end
+  in `.tmp` or `.partial` are left out, since they are usually half-written. Anything outside
   `/workspace` (installed packages, files in `/root`) is lost when the box moves or is destroyed. Install into
   `/workspace` (for example a virtual environment at `/workspace/venv`) or put it in your image.
 - **The saved copy is a workspace, and it stays.** Every box saves into a workspace, named after the box unless you

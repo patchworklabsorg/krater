@@ -523,6 +523,30 @@ def test_a_stopped_box_holds_only_its_disk_so_the_projects_other_jobs_can_start(
     assert waiting.state is not ComputeJobState.QUEUED
 
 
+def test_a_box_that_is_resuming_takes_its_place_among_the_projects_machines(
+    db_session, member, project, client, fake
+) -> None:  # noqa: F811
+    from krater.models import ProjectComputeSettings
+    from krater.services.errors import InvalidState
+
+    boxes = [_stopped(db_session, member, project, client, fake) for _ in range(2)]
+    db_session.add(ProjectComputeSettings(project_id=project.id, max_machines=1))
+    db_session.flush()
+
+    def resume(box):
+        compute_jobs.resume_box(
+            db_session, member, job=box[0], now=NOW + timedelta(minutes=7), weave_client=current_weave[0]
+        )
+
+    resume(boxes[0])
+    with pytest.raises(InvalidState, match="already has 1 machines at once"):
+        resume(boxes[1])
+    resume(boxes[0])  # a second click
+
+    assert boxes[1][1].start_requested_at is None
+    assert _events(db_session, boxes[0][0]).count("resume_requested") == 1
+
+
 def test_resume_takes_a_runs_hold_again_and_waits_while_other_jobs_hold_the_budget(
     db_session, member, project, client, fake, monkeypatch
 ) -> None:  # noqa: F811
