@@ -106,6 +106,23 @@
       return count % 60 ? count + " min" : count / 60 + " h";
     }
 
+    // An amount as people write one: $0.50 for 0.5, but $0.125 as it is.
+    function dollars(text) {
+      var amount = Number(text);
+      return "$" + (!text ? "?" : isNaN(amount) || /\.\d{3}/.test(text) ? text : amount.toFixed(2));
+    }
+
+    // The most that the machines of all these jobs can cost, or "" while that isn't known. Not for a box, which costs
+    // its disk after it stops too, nor for a fixed price, which has a hint of its own.
+    function mostCost(price, runMinutes, count) {
+      var each = Number(price) * runMinutes / 60;
+      if (!(each > 0)) return "";
+      var cap = Number(value("max_spend"));
+      if (cap > 0) each = Math.min(each, cap);
+      return dollars((Math.ceil(each * count * 100 - 1e-6) / 100).toFixed(2)) + (count > 1 ? " for all of them" : "") +
+        ", and data transfer on top";
+    }
+
     // Copies and a sweep: how many jobs the form queues (krater/services/sweeps.py counts them again).
     function jobs() {
       var count = Number(value("copies")) || 1;
@@ -128,6 +145,7 @@
       var gpus = checked("gpu").concat(value("gpu_other").split(",").map(function (name) { return name.trim(); }).filter(Boolean)).join(" or ") || (value("min_vram") && "any GPU with " + value("min_vram") + " GB or more");
       var smoke = checked("smoke").length;
       var several = Number(value("machines")) || 1;
+      var range = checked("order")[0] === "range";
       var own = Array.prototype.map.call(form.querySelectorAll('[name="command_machine"]'), function (el) {
         return applies(el) ? el.value.trim() : "";
       }).filter(Boolean);
@@ -146,12 +164,14 @@
         [several > 1 ? several + " machines, each at least" : "Machine", (cpu ? value("cpu_cores") + " CPU cores" : (value("num_gpus") || "1") + " × " + (gpus || "?")) +
           (!cpu && value("cpu_cores") ? ", " + value("cpu_cores") + " CPU cores" : "") +
           (value("memory_gb") ? ", " + value("memory_gb") + " GB memory" : "") + ", " + value("disk_gb") + " GB disk"],
-        ["Pays", fixedPrice() || (checked("order")[0] === "range"
-          ? "from $" + (value("target") || "?") + ", never more than $" + (value("max") || "?")
-          : "at most $" + (value("limit") || "?")) + " per hour, " +
+        ["Pays", fixedPrice() || (range
+          ? "from " + dollars(value("target")) + ", never more than " + dollars(value("max"))
+          : "at most " + dollars(value("limit"))) + " per hour, " +
           (checked("interruptible").length ? "interruptible" : "on demand")],
         ["Stops", smoke && !box ? "as a smoke test, after " + (value("smoke_minutes") || "a few") + " minutes" : "after " + minutes("max_runtime_minutes") +
           " of running" + (value("max_spend") ? ", or once it has cost $" + value("max_spend") : "")],
+        ["Costs at most", box || fixedPrice() ? "" : mostCost(value(range ? "max" : "limit"),
+          Number(smoke ? value("smoke_minutes") : value("max_runtime_minutes")), several * (smoke ? 1 : jobs()))],
         ["Starts from", value("checkpoints_from") && "the checkpoints of job " + value("checkpoints_from")],
         ["Inputs", value("inputs").split(/\s*\n\s*/).join(", ")]
       ];

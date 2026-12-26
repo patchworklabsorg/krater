@@ -226,6 +226,15 @@ def test_the_summary_says_the_price_that_the_form_shows(after) -> None:
     assert "at most $0.55 per hour" in pages[-1]["summary"]
 
 
+def test_the_summary_says_the_most_that_it_can_cost(after) -> None:
+    steps = [("limit", "0.5"), ("max_runtime_minutes", "600"), ("copies", "3"), ("max_spend", "2"), ("kind", "box")]
+    said = [page["summary"] for page in after(*steps)]
+    assert "at most $0.50 per hour" in said[0]
+    assert "Costs at most | $5.00, and data transfer on top" in said[1]
+    assert "Costs at most | $15.00 for all of them, and" in said[2] and "$6.00 for all of them" in said[3]
+    assert "Costs at most" not in said[4]
+
+
 def test_the_summary_says_whose_checkpoints_it_starts_from_and_not_for_a_box(after) -> None:
     pages = after(("checkpoints_from", "0f8fad5b"), ("kind", "box"))
     assert "Starts from | the checkpoints of job 0f8fad5b" in pages[0]["summary"]
