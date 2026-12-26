@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4] # most of a test's time is waiting, and each needs the machine to itself
+        shard: [1, 2, 3, 4, 5, 6, 7] # most of a test's time is waiting, and each needs the machine to itself
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
