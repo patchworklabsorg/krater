@@ -55,7 +55,9 @@ The runner then:
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once);
+   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
+   for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
    16 MB; the rest still reaches Vast's container log) and uploads it every minute and at exit. After a restart on
    the same machine (same attempt) it appends to the log already on disk, after a line marking the restart, and what

@@ -498,6 +498,35 @@ func TestKraterCanStopTheJob(t *testing.T) {
 	}
 }
 
+func TestTheRunnerReportsWhileItSavesTheLastFiles(t *testing.T) {
+	f := newFakeKrater(t) // it asks for a heartbeat every second
+	f.putDelay = 2500 * time.Millisecond
+	f.command = `echo result > "$KRATER_OUTPUT_DIR/model.bin"`
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saving := 0
+	for _, beat := range f.heartbeats {
+		if beat["phase"] == "saving" {
+			saving++
+			if _, ok := beat["gpu_util"]; ok {
+				t.Errorf("the command is over, so its GPU use says nothing: %v", beat)
+			}
+		}
+	}
+	if saving < 2 {
+		t.Errorf("%d heartbeats during the last uploads, want one a second: %v", saving, f.heartbeats)
+	}
+	if string(f.objects["outputs/model.bin"]) != "result\n" {
+		t.Errorf("stored %v", f.objects)
+	}
+}
+
 func TestASmokeTestStopsTheCommandWhenItsTimeIsUpAndSaysSo(t *testing.T) {
 	f := newFakeKrater(t)
 	f.smokeSeconds = 1

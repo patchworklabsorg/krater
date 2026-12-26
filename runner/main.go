@@ -247,6 +247,16 @@ func storageClient() *http.Client {
 // whileRestoring runs fn, sending a heartbeat every `every` meanwhile: restoring thousands of files can take longer
 // than Krater waits for a heartbeat (heartbeat_timeout_minutes), and it would take the runner for lost.
 func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func()) {
+	whileBusy(ctx, api, every, "restoring", fn)
+}
+
+// whileSaving is whileRestoring for the uploads after the command ended. Large results on a slow line take longer than
+// Krater waits too, and it would then fail a job that had finished and destroy its machine before they were saved.
+func whileSaving(ctx context.Context, api *API, every time.Duration, fn func()) {
+	whileBusy(ctx, api, every, "saving", fn)
+}
+
+func whileBusy(ctx context.Context, api *API, every time.Duration, phase string, fn func()) {
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 	go func() {
@@ -260,10 +270,10 @@ func whileRestoring(ctx context.Context, api *API, every time.Duration, fn func(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				beat := map[string]any{"phase": "restoring"}
+				beat := map[string]any{"phase": phase}
 				addArriving(beat)
 				if _, err := api.HeartbeatReply(ctx, beat); err != nil {
-					logf("heartbeat while restoring failed: %v", err)
+					logf("heartbeat while %s failed: %v", phase, err)
 				}
 			}
 		}
@@ -810,10 +820,13 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	cut := false // the machine must be clear before everything is saved
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
-		err := retry(uploads, time.Until(end), func() error {
-			pushed, err := s.Push(uploads)
-			n += pushed
-			return err
+		var err error
+		whileSaving(ctx, api, beatEvery, func() {
+			err = retry(uploads, time.Until(end), func() error {
+				pushed, err := s.Push(uploads)
+				n += pushed
+				return err
+			})
 		})
 		if err != nil {
 			logf("final upload of %s FAILED after retrying: %v", s.Area, err)
@@ -834,7 +847,11 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 			strings.Join(lost, " and "))
 	}
 	if logs != nil {
-		if err := retry(uploads, time.Until(end), func() error { _, err := logs.Push(uploads); return err }); err != nil {
+		var err error
+		whileSaving(ctx, api, beatEvery, func() {
+			err = retry(uploads, time.Until(end), func() error { _, err := logs.Push(uploads); return err })
+		})
+		if err != nil {
 			logf("final upload of the output log failed: %v", err)
 		}
 	}

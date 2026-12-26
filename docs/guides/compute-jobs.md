@@ -513,7 +513,7 @@ Elsewhere, see [Choosing a price](#choosing-a-price). In short, choose an order 
 | **Interruptible** | Ticked: bid for a cheaper machine that can pause. Unticked: rent on demand, which never pauses |
 | **Wait at most (minutes)** | How long to wait for a machine at your price. 720 (12 hours) by default, up to 7 days |
 | **Then** | What happens after that wait: keep waiting, accept offers up to your max price, rent on demand up to your max price, or cancel the job |
-| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
+| **Stop after (minutes of running)** | The max runtime. The job fails and its machine is destroyed when it has run this long. That loses its outputs, which are saved only when the command exits, and what it checkpointed since the last upload, so leave room. 480 (8 hours) by default. The form shows the most you can ask for: 30 days on partner compute and 7 days elsewhere, unless an admin changed it |
 | **Stop once it has cost ($)** | Optional. A spend cap for this job: once its machine and data together have cost this much, the job fails with "Stopped at its spend cap" and its machine is destroyed (a box is stopped instead, keeping its disk). Krater checks it every minute or so, so it can go a few cents over. `--max-spend 25` from a terminal |
 
 Both limits can be changed while the job is queued or running: **Change limits** on the job page, or `krater limits
@@ -1321,7 +1321,7 @@ GPUs of one machine. Exchange little and seldom, and try a short run first.
 | Failed in `starting` | The image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
-| Failed, max runtime | It ran longer than **Stop after**. Raise it, and make sure the job resumes from checkpoints |
+| Failed, max runtime | It ran longer than **Stop after**. Its last uploaded checkpoints are kept, its outputs aren't. Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
 | Paused for a long time | Outbid. A limit order holds its machine until it wins again or another is free under the limit. Raise the limit or switch to target-and-max to move sooner |
 | Paused: "the account ran out of credit" | Patchwork's Vast account needs topping up; the admins are alerted. Nothing is lost: the machine and its disk are kept and start again once there's credit |
 | Restarted from the beginning after a move | Your program didn't load its checkpoint. Check `KRATER_RESUMED` and the path you load from |
