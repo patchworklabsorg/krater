@@ -2700,6 +2700,28 @@ def test_run_with_code_mounts_the_folder_where_krater_puts_it(http, fake, tmp_pa
     assert f"{os.path.abspath(folder)}:/krater/inputs/code/{digest}:ro" in spec.docker_args("c")
 
 
+def test_a_local_run_makes_the_mount_point_for_the_code_in_the_input_folder(tmp_path) -> None:
+    # Docker can't make it: the input folder is mounted read-only.
+    inputs, code = tmp_path / "inputs", tmp_path / "src"
+    inputs.mkdir()
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(code), "/krater/inputs/code/abc123")],
+    )
+    there: list[bool] = []
+
+    def popen(args):
+        there.append((inputs / "code" / "abc123").is_dir())
+        return FakeProcess(0)
+
+    assert main.local.execute(spec, popen=popen).code == 0
+    assert there == [True]
+
+
 def test_init_writes_the_starter_with_the_project(http, fake, tmp_path) -> None:
     target = tmp_path / "my-job"
     said: list[str] = []

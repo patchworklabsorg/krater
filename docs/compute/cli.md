@@ -151,7 +151,8 @@ submit.
   `--entrypoint sh` and `sh -c <command>` in the image's working directory, `--platform linux/amd64`, the same
   `KRATER_*` variables plus `KRATER_LOCAL=1`, and `krater-local/<name>/outputs` and `checkpoints` mounted at
   `/krater/outputs` and `/krater/checkpoints` (`--dir` moves them). Project inputs can't be downloaded, so
-  `--input-dir FOLDER` gives a local folder as `$KRATER_INPUT_DIR` (read-only). Secret values can't be read back, so
+  `--input-dir FOLDER` gives a local folder as `$KRATER_INPUT_DIR` (read-only). With `--code` too, `krater run` makes
+  the empty folder `code/<hash>` in FOLDER if it isn't there: Docker mounts the code on it. Secret values can't be read back, so
   given a project it passes each secret that is set in this shell under the same name (`-e NAME`, never the value in
   argv) and says how many aren't set (a count: code scanning treats the names as secret). A sweep runs one job (`--index N`, default 0); `--resumed` sets
   `KRATER_RESUMED=1`; `--local-gpu` adds `--gpus all`; `--docker podman` uses Podman. It needs no sign-in unless

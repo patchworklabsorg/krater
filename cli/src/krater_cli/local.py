@@ -132,6 +132,10 @@ def execute(
     container as Krater stops a job: SIGTERM, then SIGKILL after `STOP_SECONDS`."""
     for sub in ("outputs", "checkpoints"):
         os.makedirs(os.path.join(run.folder, sub), exist_ok=True)
+    if run.input_dir:
+        # Docker can't create a mount point inside a read-only mount: the folder must be there already.
+        for _, there in run.mounts:
+            os.makedirs(os.path.join(run.input_dir, os.path.relpath(there, INPUT_DIR)), exist_ok=True)
     container = run.container_name()
     stopped_by_smoke = threading.Event()
 
