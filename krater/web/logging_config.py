@@ -33,40 +33,54 @@ _REQUEST_ID_HEADER = "X-Request-ID"
 # Scrubbing
 # --------------------------------------------------------------------------------------------------
 
-#: `key=value` or `key: value` pairs whose value must never reach a log line: OAuth/API tokens, Slack's
-#: request signature, session cookies, and any of the various `*_key`/`*_secret` settings -- including
+#: `key=value` or `key: value` pairs (`'key': 'value'` too) whose value must never reach a log line: OAuth/API tokens,
+#: Slack's request signature, session cookies, and any of the various `*_key`/`*_secret` settings -- including
 #: ones the keyword only appears *inside* of, like `weave_client_secret` or `s3_access_key_id`, which is why
-#: `name` greedily grabs the whole surrounding identifier rather than just the bare keyword. Matched
-#: case-insensitively; the value is redacted regardless of what it looks like. This is what keeps the
+#: `name` takes the whole surrounding identifier rather than just the bare keyword. Matched
+#: case-insensitively; the value is redacted regardless of what it looks like. This is what keeps
 #: any URL's `?token=...` (and Slack's `X-Slack-Signature`, `Cookie`, Weave's client secret,
 #: S3's access/secret keys, etc.) out of both application logs and uvicorn's access log.
+#:
+#: Linear in the length of the text, which a request can choose: a name is tried only from its first character, and
+#: every repeat is possessive (`*+`) or stops at the first keyword.
+#:
+#: `KeyError: 5` is an exception with its message, not a key: a class name that starts a line is passed over.
 _SENSITIVE_KEY_PATTERN = re.compile(
     r"""
-    (?P<name>
-        [A-Za-z0-9_-]*
-        (?:token|secret|signature|password|passwd|key|cookie|session|authorization)
-        [A-Za-z0-9_-]*
+    ^[\w.]*+ (?: (?<=(?-i:Error)) | (?<=(?-i:Exception)) ) :
+    |
+    (?<![A-Za-z0-9_-])
+    (?=[A-Za-z0-9_-]*?(?:token|secret|signature|password|passwd|key|cookie|session|authorization))
+    (?P<name>[A-Za-z0-9_-]++)
+    (?P<sep>['"]?\s*+[:=]\s*+)
+    (?P<scheme>Bearer\s++)?
+    (?P<value>
+        b?"(?:[^"\\\n]|\\.)*+"?
+        | b?'(?:[^'\\\n]|\\.)*+'?
+        | [^\s&"',;]+
     )
-    (?P<sep>\s*[:=]\s*)
-    (?P<scheme>Bearer\s+)?
-    (?P<value>[^\s&"',;]+)
     """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )
+
+#: The password of a URL (`postgresql://user:password@host`).
+_URL_PASSWORD_PATTERN = re.compile(r"(://[^\s/:@]*+:)[^\s/]+@")
 
 _REDACTED = "***"
 
 
 def scrub(text: str) -> str:
-    """Redact every `key=value`/`key: value` pair in `text` whose key names a secret. Safe to call on
+    """Redact every value in `text` whose key names a secret, and every password in a URL. Safe to call on
     arbitrary text (a log message, a query string, a header) -- it only ever redacts values, never drops
     or reorders anything else."""
 
     def _redact(match: re.Match[str]) -> str:
+        if match.group("name") is None:
+            return match.group()
         scheme = match.group("scheme") or ""
         return f"{match.group('name')}{match.group('sep')}{scheme}{_REDACTED}"
 
-    return _SENSITIVE_KEY_PATTERN.sub(_redact, text)
+    return _SENSITIVE_KEY_PATTERN.sub(_redact, _URL_PASSWORD_PATTERN.sub(rf"\1{_REDACTED}@", text))
 
 
 #: uvicorn's `AccessFormatter.formatMessage` (uvicorn/logging.py) bypasses the normal `msg % args`

@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import sys
+import time
 
 import pytest
 
@@ -64,6 +65,54 @@ def test_scrub_leaves_ordinary_text_alone() -> None:
     line = "GET /projects/123 HTTP/1.1 200"
 
     assert scrub(line) == line
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 100_000,
+        "key" * 33_000,
+        "token " * 17_000,
+        "token" + " " * 100_000,
+        "token=" * 17_000,
+        "'token': '" * 11_000,
+        "://" * 33_000,
+        "://a:" * 20_000,
+        "." * 100_000,
+    ],
+    ids=lambda text: text[:9],
+)
+def test_scrub_is_quick_on_a_long_line(text: str) -> None:
+    began = time.perf_counter()
+    scrub(text)
+    assert time.perf_counter() - began < 1
+
+
+def test_scrub_finds_a_key_after_a_long_name() -> None:
+    assert scrub(f"{'a' * 100_000}_token=verysecret") == f"{'a' * 100_000}_token=***"
+
+
+@pytest.mark.parametrize("line", ["KeyError: 5", "Traceback:\nkrater.weave.TokenException: no answer\n"])
+def test_scrub_keeps_the_message_of_an_exception(line: str) -> None:
+    assert scrub(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "scrubbed"),
+    [
+        ("KeyError: token=verysecret", "KeyError: token=***"),
+        ("session_error: verysecret", "session_error: ***"),
+        ("{'token': 'verysecret', 'a': 1}", "{'token': ***, 'a': 1}"),
+        ('{"api_key": "very secret", "a": 1}', '{"api_key": ***, "a": 1}'),
+        ('{"password": "verysecret\\"verysecret"}', '{"password": ***}'),
+        ("{'cookie': b'verysecret'}", "{'cookie': ***}"),
+        ("postgresql://krater:verysecret@db:5432/krater", "postgresql://krater:***@db:5432/krater"),
+        ("redis://:very@secret@db", "redis://:***@db"),
+        ("http://localhost:8000/a?b=c", "http://localhost:8000/a?b=c"),
+    ],
+)
+def test_scrub_redacts_quoted_values_and_url_passwords(line: str, scrubbed: str) -> None:
+    assert scrub(line) == scrubbed
 
 
 def test_scrub_survives_percent_signs_in_the_redacted_text() -> None:
