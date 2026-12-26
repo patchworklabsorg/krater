@@ -272,9 +272,7 @@ def _enforce_slack_membership(db_session: Session, actor: Actor) -> str | None:
     (`slack_required: false`) passes, and follows the review on the project page. A missing field means required."""
     if actor.slack_required is False:
         return None
-    if slack_membership.is_full_slack_member(
-        db_session, get_slack_client(), actor.user, weave_slack_member=actor.slack_member
-    ):
+    if slack_membership.is_full_slack_member(get_slack_client(), actor.user, weave_slack_member=actor.slack_member):
         return None
     if actor.code_of_conduct_required is False:
         return _SLACK_PROMOTION_REQUIRED_MESSAGE

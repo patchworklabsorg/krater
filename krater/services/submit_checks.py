@@ -125,7 +125,7 @@ def slack_item(
         return Item("slack", UNKNOWN, "Slack: not checked", "Krater checks when you submit.")
     try:
         member = slack_membership.is_full_slack_member(
-            session, slack_client, actor.user, weave_slack_member=actor.slack_member, slack_id=slack_id
+            slack_client, actor.user, weave_slack_member=actor.slack_member, slack_id=slack_id
         )
     except Exception as exc:  # noqa: BLE001 -- a page view: say it couldn't check, as the submit would refuse
         logger.warning("krater.submit_checks: Slack membership check failed (%s)", type(exc).__name__)

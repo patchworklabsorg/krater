@@ -1146,7 +1146,6 @@ def slack_post_admin_override(
         if project is None:
             return
         slack_notify.post_admin_override(
-            session,
             get_slack_client(),
             project=project,
             action=action,

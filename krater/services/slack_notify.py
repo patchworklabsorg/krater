@@ -66,7 +66,6 @@ from krater.services.compute_jobs import (
     AUDIT_TRANSFER_WARNING,
 )
 from krater.services.grants import AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED
-from krater.services.slack_membership import slack_id_for
 from krater.slack.client import SlackClient
 from krater.slack.errors import SlackChannelMissingError, SlackError, SlackRequestFailedError, SlackUnavailableError
 from krater.weave import links as weave_links
@@ -138,20 +137,14 @@ def _funding_hold_label(value: str | None) -> str | None:
         return "on a funding hold"
 
 
-def _slack_ids(session: Session, slack_client: SlackClient, people: list[User]) -> set[str]:
-    """Slack ids for everyone in `people` who has a Slack account Krater can find (`slack_id_for`: the
-    stored id, else an email lookup whose result is cached on the user). Nobody is filtered by guest
-    status here: the live client invites with `force` and skips anyone Slack refuses (see
-    `LiveSlackClient.invite_users`), so one guest never blocks the rest."""
-    ids: set[str] = set()
-    for person in people:
-        slack_id = slack_id_for(session, slack_client, person)
-        if slack_id:
-            ids.add(slack_id)
-    return ids
+def _slack_ids(people: list[User]) -> set[str]:
+    """The Slack ids of everyone in `people` who has one. Nobody is filtered by guest status here: the live client
+    invites with `force` and skips anyone Slack refuses (see `LiveSlackClient.invite_users`), so one guest never
+    blocks the rest."""
+    return {person.slack_user_id for person in people if person.slack_user_id}
 
 
-def _reviewer_slack_ids(session: Session, slack_client: SlackClient, weave_client: WeaveClient) -> set[str]:
+def _reviewer_slack_ids(session: Session, weave_client: WeaveClient) -> set[str]:
     """Slack ids for every active user Weave says holds `ganymede:reviewer`: Weave's `slack_id`, else the
     one stored on their Krater user row."""
     ids: set[str] = set()
@@ -162,19 +155,17 @@ def _reviewer_slack_ids(session: Session, slack_client: SlackClient, weave_clien
         if not slack_id:
             user = session.scalars(sa.select(User).where(User.weave_sub == reviewer.sub)).first()
             if user is not None:
-                slack_id = slack_id_for(session, slack_client, user)
+                slack_id = user.slack_user_id
         if slack_id:
             ids.add(slack_id)
     return ids
 
 
-def _team_slack_ids(
-    session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project
-) -> list[str]:
+def _team_slack_ids(session: Session, weave_client: WeaveClient, *, project: Project) -> list[str]:
     """The project's team (its lead and accepted members) and every current Ganymede reviewer -- everyone
     `docs/SPEC.md` says should be in a project's channel -- resolved to Slack user ids."""
     people = list(session.scalars(sa.select(User).where(User.id.in_(teams.team_user_ids(project)))))
-    ids = _slack_ids(session, slack_client, people) | _reviewer_slack_ids(session, slack_client, weave_client)
+    ids = _slack_ids(people) | _reviewer_slack_ids(session, weave_client)
     return sorted(ids)
 
 
@@ -206,7 +197,7 @@ def ensure_channel(session: Session, slack_client: SlackClient, weave_client: We
     current team -- cheap, and safe to re-run (`docs/SPEC.md`: "safe to retry: already_in_channel counts
     as success") -- so a team change (a new reviewer, a teammate who just joined) is picked up every call.
     """
-    team_ids = set(_team_slack_ids(session, slack_client, weave_client, project=project))
+    team_ids = set(_team_slack_ids(session, weave_client, project=project))
     if project.slack_channel_id is not None:
         try:
             _invite(slack_client, project.slack_channel_id, team_ids)
@@ -233,20 +224,20 @@ def remove_from_channel(
     if user_id in teams.team_user_ids(project):
         return False
     user = session.get(User, user_id)
-    slack_id = slack_id_for(session, slack_client, user) if user is not None else None
+    slack_id = user.slack_user_id if user is not None else None
     if not slack_id or slack_id in get_settings().slack_extra_member_ids:
         return False
-    if slack_id in _reviewer_slack_ids(session, slack_client, weave_client):
+    if slack_id in _reviewer_slack_ids(session, weave_client):
         return False
     slack_client.remove_user(project.slack_channel_id, slack_id)
     return True
 
 
-def _conflict_slack_ids(session: Session, slack_client: SlackClient, project: Project) -> set[str]:
+def _conflict_slack_ids(session: Session, project: Project) -> set[str]:
     """Slack ids of the project's lead and everyone invited to its team, accepted or not: never in its reviewer
     channel, as they may never review it (`teams.conflict_user_ids`)."""
     people = list(session.scalars(sa.select(User).where(User.id.in_(teams.conflict_user_ids(project)))))
-    return _slack_ids(session, slack_client, people)
+    return _slack_ids(people)
 
 
 def _sync_review_channel_members(
@@ -259,7 +250,7 @@ def _sync_review_channel_members(
     A reviewer Slack won't take out fails the call, after the others are out, so no review is posted where they'd read
     it. An extra member it refuses to take out is only logged, as asking again won't help: an admin listed that account
     as one that may see reviews, and Slack may refuse one that was never in the channel."""
-    conflicts = _conflict_slack_ids(session, slack_client, project)
+    conflicts = _conflict_slack_ids(session, project)
     _invite(slack_client, project.slack_review_channel_id, reviewer_ids - conflicts, keep_out=conflicts)
     failure: SlackRequestFailedError | None = None
     for slack_id in sorted((reviewer_ids | set(get_settings().slack_extra_member_ids)) & conflicts):
@@ -290,7 +281,7 @@ def ensure_review_channel(
 
     Only `notify_revision_submitted` calls this, when it posts a review message: a project's reviewer channel comes
     with its first submission after reviewer channels came in, never all at once for older projects."""
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     if project.slack_review_channel_id is not None:
         try:
             _sync_review_channel_members(session, slack_client, project, reviewer_ids)
@@ -327,7 +318,7 @@ def sync_review_channel(
     it. A no-op for a project without one (it's created with a review message, never here)."""
     if project.slack_review_channel_id is None or project.slack_review_channel_archived:
         return
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     _sync_review_channel_members(session, slack_client, project, reviewer_ids)
 
 
@@ -631,7 +622,6 @@ def notify_decision(
 
 
 def post_admin_override(
-    session: Session,
     slack_client: SlackClient,
     *,
     project: Project,
@@ -642,8 +632,7 @@ def post_admin_override(
 ) -> None:
     """Post an admin-override notice to `project`'s channel, per `docs/SPEC.md` "Admin overrides"
     ("Overrides are posted in the project's channel so reviewers can see them"). A no-op if the project
-    has no channel yet (e.g. an admin withdrawing a project still in `draft`). Takes `session` for
-    signature symmetry with the rest of this module, though there's nothing to persist here."""
+    has no channel yet (e.g. an admin withdrawing a project still in `draft`)."""
     if project.slack_channel_id is None:
         return
 
@@ -775,7 +764,7 @@ def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_cli
     Slack refuses (archived or left by hand, say) is logged and skipped so it doesn't hold up every
     other channel.
     """
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     if not reviewer_ids and not get_settings().slack_extra_member_ids:
         return
 
@@ -877,7 +866,7 @@ def _dm_waiting_members(session: Session, slack_client: SlackClient, event: Audi
         return
     blocks, text = _held_grant_dm(project)
     for user in session.scalars(sa.select(User).where(User.weave_sub.in_(subs))):
-        slack_id = slack_id_for(session, slack_client, user)
+        slack_id = user.slack_user_id
         if not slack_id:
             continue
         try:
@@ -961,7 +950,7 @@ _ENDED = {
 def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent, project: Project):
     payload = event.payload or {}
     owner = session.get(User, uuid.UUID(payload["owner_id"])) if payload.get("owner_id") else None
-    slack_id = slack_id_for(session, slack_client, owner) if owner is not None else None
+    slack_id = owner.slack_user_id if owner is not None else None
     # Without a Slack id there is no name to fall back on: Krater stores none (docs/weave-integration.md).
     owner_label = "Box owner" if event.action.startswith("compute_box_") else "Job owner"
     who = f"<@{slack_id}>" if slack_id else owner_label
@@ -1133,7 +1122,7 @@ def sync_job_ending_messages(session: Session, slack_client: SlackClient, *, now
         project = session.get(Project, event.project_id)
         owner = session.get(User, uuid.UUID(payload["owner_id"])) if payload.get("owner_id") else None
         wanted = setting == DM_ALWAYS or payload.get("state") == "failed"
-        slack_id = slack_id_for(session, slack_client, owner) if wanted and owner is not None else None
+        slack_id = owner.slack_user_id if wanted and owner is not None else None
         if project is not None and slack_id is not None:
             blocks, text = _box_message(session, slack_client, event, project)
             try:
@@ -1229,7 +1218,7 @@ _MAX_UPDATE_EXCERPT_LENGTH = 2500
 def _update_message(session: Session, slack_client: SlackClient, update: ProjectUpdate) -> tuple[list[dict], str]:
     project = session.get(Project, update.project_id)
     author = session.get(User, update.author_id)
-    slack_id = slack_id_for(session, slack_client, author) if author is not None else None
+    slack_id = author.slack_user_id if author is not None else None
     who = f"<@{slack_id}>" if slack_id else "a team member"
     title = _escape_mrkdwn(project.title)
     if update.is_topup:
@@ -1367,7 +1356,7 @@ def past_project_message(
     slack_id = record.slack_id if record is not None else None
     if not slack_id:
         member = session.scalar(sa.select(User).where(User.weave_sub == sub))
-        slack_id = slack_id_for(session, slack_client, member) if member is not None else None
+        slack_id = member.slack_user_id if member is not None else None
     if slack_id:
         slack_client.post_message(slack_id, blocks=_text_block(text), text=text)
 
