@@ -54,6 +54,7 @@ from krater.compute import (
     image_scan,
     interruptions,
     launch,
+    limits,
     market,
     offers,
     pull_login,
@@ -1097,7 +1098,17 @@ class Scheduler:
                     self.request_stop(row, job, f"spend cap of {_cents(job.max_spend_cents)} reached")
                 self._finish_stopping(row, job, policy)
                 return
+            if over_runtime and job.cluster is not None and limits.saves_at_limit(job):
+                over_runtime = False  # its machines stop together, and save first (`clusters.settle`)
             if (over_spend or over_runtime) and self._ended_meanwhile(row, job):
+                return
+            if (
+                (over_spend or over_runtime)
+                and self._beat_is_fresh(row)
+                and limits.may_still_save(self.session, row, now=self.now)
+            ):
+                # Its runner stops the command in time for the limit, and saving took longer than it thought.
+                job.state_reason = "It reached its limit and is saving its files."
                 return
             if over_spend:
                 _finish(

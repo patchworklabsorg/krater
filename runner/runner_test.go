@@ -100,6 +100,9 @@ type fakeKrater struct {
 	exitCodes  []int
 	// Whether each exit report said the smoke test's timer stopped the command.
 	smokeStops []bool
+	// What each heartbeat is answered about the job's limit (nil: nothing), and what each exit said about it.
+	limit      func(beat int) map[string]any
+	limitStops []string
 	starts     int
 	// The bodies of the workspace save reports, and how many of them were answered 404.
 	saves       []map[string]any
@@ -193,6 +196,12 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		reply := map[string]any{
 			"stop": f.stopAfter > 0 && n >= f.stopAfter,
 			"sync": f.syncAt > 0 && n == f.syncAt,
+			"limit": func() any {
+				if f.limit == nil {
+					return nil
+				}
+				return f.limit(n)
+			}(),
 		}
 		if n <= len(f.beatKeys) && f.beatKeys[n-1] != nil {
 			reply["ssh_keys"] = f.beatKeys[n-1]
@@ -233,6 +242,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
+		if body["limit_stopped"] == true {
+			f.limitStops = append(f.limitStops, fmt.Sprintf("saved %v", body["saved"]))
+		}
 		if why, ok := body["setup_error"].(string); ok {
 			f.setupErrors = append(f.setupErrors, why)
 		}

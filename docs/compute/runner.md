@@ -51,7 +51,13 @@ The runner then:
    command (SIGTERM, then SIGKILL after 30 s) when Krater answers `stop`. For a smoke test `start` says
    `smoke_seconds` (`krater/services/smoke.py`): the command gets `KRATER_SMOKE=1` and is stopped the same way once it
    has run that long, and step 7 reports the exit with `"smoke_stopped": true`, which Krater counts as a pass (only for
-   a smoke job: an ordinary job's runner saying so changes nothing);
+   a smoke job: an ordinary job's runner saying so changes nothing). For any other batch job each answer says how long
+   it has until its max runtime or spend cap (`limit`: `in` seconds, `why`, and `most`, the most that it may be stopped
+   ahead; `krater/compute/limits.py`). The runner estimates how long its files need, from what isn't uploaded yet and how
+   fast this machine uploaded so far, asks Krater once more, and stops the command that much sooner
+   (`runner/limit.go`). Step 7 then says `"limit_stopped": true`, and `saved`: whether everything is stored. Each
+   heartbeat of such a runner carries `save_seconds`, its estimate (0 while the limit is far away). Without it the
+   scheduler destroys the machine at the limit, as before; with it the job may go on saving for 10 minutes past it;
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
@@ -65,7 +71,7 @@ The runner then:
 7. reports the exit code. The scheduler destroys the machine on its next pass. If the final upload still failed
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
-   carries only the code (with `smoke_stopped`, or `setup_error` when the command never ran, which the job's page then
+   carries only the code (with `smoke_stopped`, `limit_stopped`, or `setup_error` when the command never ran, which the job's page then
    shows), so the job still shows as finished.
 
 ## Files a job can tamper with

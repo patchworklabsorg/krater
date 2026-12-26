@@ -216,7 +216,7 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         "--max-runtime",
         type=_duration,
         metavar="DURATION",
-        help="stop it after running this long: 90m, 8h, 2d, or minutes (default 8h)",
+        help="stop it after running this long, its files saved by then: 90m, 8h, 2d, or minutes (default 8h)",
     )
     parser.add_argument(
         "--provider",

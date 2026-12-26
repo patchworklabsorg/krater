@@ -184,7 +184,9 @@ def test_heartbeat_records_and_says_when_to_stop(http, machine, db_session, memb
     job, row, token = machine
 
     response = http.post("/runner/v1/heartbeat", headers=_auth(token), json={"gpu_util": 97.5, "sessions": 1, "x": 1})
-    assert response.json() == {"stop": False, "sync": False}
+    answer = response.json()
+    assert answer.pop("limit")["why"] == "max runtime of 480 minutes"
+    assert answer == {"stop": False, "sync": False}
     assert row.last_heartbeat == {"gpu_util": 97.5, "sessions": 1}
 
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))

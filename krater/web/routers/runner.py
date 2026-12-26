@@ -95,6 +95,8 @@ def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_sessi
         answer["ssh_keys"] = list(reply.ssh_keys)
     if reply.cluster is not None:
         answer["cluster"] = reply.cluster
+    if reply.limit is not None:
+        answer["limit"] = reply.limit
     return answer
 
 
@@ -206,6 +208,8 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
             now=_now(),
             smoke_stopped=body.get("smoke_stopped") is True,
             setup_error=body["setup_error"] if isinstance(body.get("setup_error"), str) else None,
+            limit_stopped=body.get("limit_stopped") is True,
+            saved=body.get("saved") is not False,
         )
     except NotAllowed as exc:
         db_session.rollback()

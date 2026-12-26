@@ -23,6 +23,7 @@ type API struct {
 	Contact *Contact
 	exited  atomic.Bool  // Krater knows that the job ended
 	Cluster *clusterTeam // of a cluster job: each heartbeat carries its state. Set before the first one
+	Limit   *limitClock  // of a job that saves its files in time for its limits (limit.go). Set before its command runs
 }
 
 // StartInfo is Krater's answer to /start.
@@ -77,6 +78,8 @@ type Reply struct {
 	SSHKeys *[]string `json:"ssh_keys"`
 	// The state of a cluster job; nil for any other.
 	Cluster *ClusterReply `json:"cluster"`
+	// How long the job has until its max runtime or spend cap; nil for a box, a smoke test and from an older Krater.
+	Limit *LimitReply `json:"limit"`
 }
 
 // RemoteFile is one stored checkpoint or output.
@@ -210,11 +213,15 @@ func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, 
 	if links := a.Cluster.beat(); links != nil {
 		beat["cluster"] = links
 	}
+	if a.Limit != nil {
+		beat["save_seconds"] = a.Limit.saveSeconds()
+	}
 	var out Reply
 	if err := a.post(ctx, "/heartbeat", beat, &out); err != nil {
 		return nil, err
 	}
 	a.Cluster.heard(&out)
+	a.Limit.heard(&out)
 	return &out, nil
 }
 
@@ -254,6 +261,12 @@ func (a *API) Exit(ctx context.Context, code int) error {
 // its answer to the stop, and Krater counts the test as passed.
 func (a *API) ExitSmokeStopped(ctx context.Context, code int) error {
 	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "smoke_stopped": true}, nil)
+}
+
+// ExitLimitStopped reports the exit of a command that the runner stopped for the job's max runtime or spend cap, and
+// whether all of its files are stored.
+func (a *API) ExitLimitStopped(ctx context.Context, code int, saved bool) error {
+	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "limit_stopped": true, "saved": saved}, nil)
 }
 
 // SharedFull tells Krater that this attempt ended because the project's shared folder was over its limit. It answers why

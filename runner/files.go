@@ -65,6 +65,9 @@ type Syncer struct {
 	dones sync.Mutex
 	// One push at a time: the timed sync and a save Krater asks for can overlap.
 	mu sync.Mutex
+	// What the push that runs now set out to upload, and how fast uploads go (limit.go).
+	goingFiles, goingBytes atomic.Int64
+	Speed                  *uploadSpeed
 }
 
 type fileStamp struct {
@@ -487,11 +490,19 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	}
 	upload := func(names []string) []error {
 		todo := make([]pendingUpload, 0, len(names))
+		going := int64(0)
 		for _, name := range names {
 			local, _ := s.localPath(name) // from the walk: always inside the directory
 			todo = append(todo, pendingUpload{name, local, stamps[name].size})
+			going += stamps[name].size
 		}
+		s.goingFiles.Store(int64(len(todo)))
+		s.goingBytes.Store(going)
+		began := time.Now()
 		errs, _ := s.uploadAll(ctx, todo, nil)
+		if !slices.ContainsFunc(errs, func(err error) bool { return err != nil }) {
+			s.Speed.note(going, time.Since(began))
+		}
 		return errs
 	}
 	errs := upload(names[:last])

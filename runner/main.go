@@ -620,6 +620,13 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	setup := ctx // ends with a stop from outside, while no command runs
 	// Set when the smoke test's timer was what stopped the command: its exit code is then the stop's, not a failure.
 	var smokeStopped atomic.Bool
+	// The same for the job's max runtime or spend cap.
+	var limitStopped atomic.Bool
+	if info.SmokeSeconds <= 0 {
+		speed := &uploadSpeed{}
+		checkpoints.Speed, outputs.Speed = speed, speed
+		api.Limit = &limitClock{syncers: []*Syncer{checkpoints, outputs}, speed: speed}
+	}
 	loops, cancelLoops := context.WithCancel(whole)
 	var wg sync.WaitGroup
 	defer func() { cancelLoops(); wg.Wait() }()
@@ -700,6 +707,9 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 				if why == smokeStopWhy {
 					smokeStopped.Store(true)
 				}
+				if stoppedForLimit(why) {
+					limitStopped.Store(true)
+				}
 				logf("%s", why)
 				terminate()
 				go func() {
@@ -736,6 +746,13 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 					stop(smokeStopWhy)
 				}
 			}()
+		}
+		if team == nil && api.Limit != nil {
+			go api.Limit.watch(done, func() {
+				try, cancel := context.WithTimeout(loops, limitAsk)
+				defer cancel()
+				_, _ = api.HeartbeatReply(try, map[string]any{"phase": "running"})
+			}, stop)
 		}
 		begun(stop)
 
@@ -808,6 +825,8 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	}
 	if smokeStopped.Load() {
 		logf("smoke test passed: the command ran its time without failing (it stopped with code %d)", code)
+	} else if limitStopped.Load() {
+		logf("the command stopped (code %d); saving its files", code)
 	} else {
 		logf("the command exited with code %d", code)
 	}
@@ -836,7 +855,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 			logf("uploaded %d %s files", n, s.Area)
 		}
 	}
-	if cut && code == 0 && stops.request() == nil {
+	if cut && code == 0 && stops.request() == nil && !limitStopped.Load() {
 		// Reported as done, the job would have lost its results. Unreported, it runs again from its checkpoints. One that
 		// failed, or was stopped for what it did, has ended all the same.
 		logf("this machine is needed before the results are saved: the job runs again elsewhere")
@@ -859,6 +878,8 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	report := func() error { return api.Exit(ctx, code) }
 	if smokeStopped.Load() {
 		report = func() error { return api.ExitSmokeStopped(ctx, code) }
+	} else if limitStopped.Load() {
+		report = func() error { return api.ExitLimitStopped(ctx, code, len(lost) == 0) }
 	}
 	if err := retry(ctx, 10*time.Minute, report); err != nil {
 		return code, fmt.Errorf("could not report the exit code: %w", err)
@@ -887,6 +908,9 @@ func boxLog(cfg Config, info *StartInfo, api *API, storageHTTP *http.Client) (*S
 		out.Close()
 	}
 }
+
+// limitAsk is how long the runner waits for Krater's last word on a limit before it stops the command.
+const limitAsk = 10 * time.Second
 
 // interruptedPushWindow bounds the retries of the last uploads on a machine that is taken back.
 var interruptedPushWindow = 2 * time.Minute

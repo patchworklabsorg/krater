@@ -570,8 +570,10 @@
               <input type="text" inputmode="decimal" id="limit-spend" name="max_spend"
                      value="{{ '%.2f' | format(whole.max_spend_cents / 100) if whole.max_spend_cents else '' }}">
             </div>
-            <p class="field-hint">A longer runtime holds more of the project's budget while it runs. A box stopped at its
-              spend cap can be resumed once the cap is above what it has cost.</p>
+            <p class="field-hint">A longer runtime holds more of the project's budget while it runs.
+              {% if box %}A box stopped at its spend cap can be resumed once the cap is above what it has cost.
+              {% else %}Krater stops the command a little before either limit, so that its outputs and checkpoints are
+              saved by then. <a href="/help/compute-jobs#when-a-job-reaches-a-limit">How that works</a>.{% endif %}</p>
             <button type="submit" class="button">Save limits</button>
           </form>
         </details>
