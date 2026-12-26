@@ -1148,14 +1148,15 @@ class Scheduler:
             return
         if row.state is ComputeInstanceState.RUNNING:
             # It was running and isn't now, without Krater stopping it. An interruptible machine was most likely
-            # outbid; an on-demand one can't be, so its host went away or the provider stopped it. The provider also
-            # stops every machine when the account runs out of credit, so ask before saying why.
+            # outbid where the provider takes bids; any other can't be, so its host went away or the provider stopped
+            # it. The provider also stops every machine when the account runs out of credit, so ask before saying why.
+            outbid = row.interruptible and self.provider.capabilities.bids
             out_of_credit = self._credit_out(live=True)
             if self._ended_meanwhile(row, job):
                 return
             row.state = ComputeInstanceState.PAUSED
             row.paused_since = self.now
-            if row.interruptible and not out_of_credit:
+            if outbid and not out_of_credit:
                 row.outbid_count += 1
             # A pause kills the container's processes and Vast restarts it on resume: the runner must start again.
             row.runner_starts_needed = row.runner_starts + 1
@@ -1163,7 +1164,7 @@ class Scheduler:
             if out_of_credit:
                 self._hold_for_credit(row, job)
                 why, cause = "the account ran out of credit", "credit_out"
-            elif row.interruptible:
+            elif outbid:
                 job.state_reason = "Paused: Vast stopped the machine, almost always because it was outbid." + (
                     f" Krater raises the bid up to {_dollars(job.max_microusd)} and keeps the machine, with the job's "
                     "state on its disk, until it runs again."
@@ -1172,9 +1173,10 @@ class Scheduler:
                 )
                 why, cause = "outbid", "outbid"
             else:
+                on_demand = "It's on demand, so it wasn't outbid: its host may have gone down. "
                 job.state_reason = (
-                    f"{self.provider.title} stopped the machine. It's on demand, so it wasn't outbid: its host may "
-                    "have gone down. Krater moves it elsewhere if it doesn't come back."
+                    f"{self.provider.title} stopped the machine. {'' if row.interruptible else on_demand}"
+                    "Krater moves it elsewhere if it doesn't come back."
                 )
                 why, cause = "stopped by the provider, not outbid", "provider_stopped"
             detail = _pause_detail(seen, row)
