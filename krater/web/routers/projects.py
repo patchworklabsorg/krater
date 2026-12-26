@@ -326,7 +326,7 @@ def _success_redirect(
             after_commit()
         except Exception:
             # The change is saved, and an error page would have the member do it again. The periodic Slack job posts a
-            # review message or an update that was missed; a missed decision or override is only on the page.
+            # review message, an update or a decision that was missed; a missed override is only on the page.
             logger.exception("krater: a job after a saved change to project %s wasn't queued", project_id)
     kick_quilt_delivery()
     kick_stash_archiving()

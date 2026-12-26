@@ -74,7 +74,9 @@ class FakeSlackClient:
     def update_message(self, channel_id: str, ts: str, *, blocks: list[dict], text: str) -> None:
         self._not_deleted("chat.update", channel_id)
         if (channel_id, ts) not in self.messages:
-            raise SlackRequestFailedError("chat.update failed: message_not_found")
+            raise SlackRequestFailedError(
+                "chat.update failed: message_not_found", code="message_not_found", refused=True
+            )
         self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
 
     def open_view(self, trigger_id: str, view: dict) -> None:

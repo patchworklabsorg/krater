@@ -1199,16 +1199,16 @@ def test_a_decision_is_posted_anew_when_the_team_channel_was_deleted(
     revision.outcome = RevisionOutcome.APPROVED
     db_session.flush()
 
-    for _ in range(2):  # a repeat changes the same message
+    for _ in range(2):  # a repeat posts nothing new
         slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     channel_id = revision.project.slack_channel_id
     assert channel_id != gone
-    (notice,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
-    assert "Outcome" in str(notice["blocks"])
+    (decision,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+    assert "is approved" in decision["text"]
 
 
-def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
+def test_a_decision_is_posted_when_someone_deleted_the_teams_notice(
     db_session: Session, member: Actor, weave: StubWeaveClient
 ) -> None:
     slack_client, revision = _submitted_with_channels(db_session, member, weave)
@@ -1219,7 +1219,8 @@ def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
 
     slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
-    assert "Outcome" in str(slack_client.messages[(channel_id, revision.slack_team_message_ts)]["blocks"])
+    (decision,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+    assert "is approved" in decision["text"]
 
 
 class _DropsSlack(FakeSlackClient):

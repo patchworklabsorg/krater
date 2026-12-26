@@ -1115,9 +1115,10 @@ def _try_again(task, attempt: int = 0, **arguments: str) -> None:
 
 @app.task(name="slack_notify_decision")
 def slack_notify_decision(revision_id: str, attempt: int = 0) -> None:
-    """Update the review message to show a revision's decided outcome. A no-op if the revision is
-    still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
-    unconditionally after any decision (web, Slack, or admin override). Tried again later if Slack or Weave is down."""
+    """Post a revision's decision to its channels, and show the outcome on its review message. A no-op if the revision
+    is still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
+    unconditionally after any decision (web, Slack, or admin override). Tried again later if Slack or Weave is down; the
+    periodic Slack reconcile posts any decision this misses (`slack_notify.sync_missed_decisions`)."""
     session = get_sessionmaker()()
     try:
         revision = session.get(ProjectRevision, uuid.UUID(revision_id))
@@ -1316,7 +1317,8 @@ SLACK_RECONCILE_LOCK = "slack_reconcile"
 @app.task(name="slack_reconcile", lock=SLACK_RECONCILE_LOCK, queueing_lock=SLACK_RECONCILE_LOCK)
 def slack_reconcile(timestamp: int) -> None:
     """Invite newly-added reviewers to open project channels, post any missed budget warning/teardown
-    notifications, archive any finished project's channel that was missed, and post any missed review message.
+    notifications, archive any finished project's channel that was missed, and post any missed review message or
+    decision.
     Thin wrapper around `krater.services.slack_notify.reconcile`."""
     del timestamp
     session = get_sessionmaker()()

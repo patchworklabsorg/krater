@@ -99,7 +99,7 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     submitted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     # The review message posted for this revision (see `krater.services.slack_notify`), so a later
-    # decision can update it in place rather than posting a new one. Both null until it's posted.
+    # decision can take its buttons away and show the outcome there too. Both null until it's posted.
     slack_message_channel_id: Mapped[str | None] = mapped_column(sa.String(64), nullable=True)
     slack_message_ts: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     # When the review message is in the reviewers-only channel: the notice in the team's channel (the project's
@@ -113,6 +113,12 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         default=RevisionOutcome.PENDING,
         server_default=RevisionOutcome.PENDING.value,
     )
+    # When it was approved or rejected. Null while it's pending, and on decisions from before this was recorded.
+    decided_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When the decision was posted as a message of its own in the reviewers' and the team's channel, or found to have
+    # nowhere to go there (`krater.services.slack_notify.notify_decision`). Null: not yet.
+    slack_review_decision_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    slack_team_decision_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     project: Mapped[Project] = relationship(foreign_keys=[project_id], back_populates="revisions")
     reviews: Mapped[list[Review]] = relationship(back_populates="revision")
