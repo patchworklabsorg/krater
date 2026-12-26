@@ -206,6 +206,22 @@ def test_a_providers_stop_doesnt_use_up_the_max_wait(db_session, admin, member, 
     assert job.state is ComputeJobState.STARTING and job.held_since is None
 
 
+def test_time_held_twice_is_given_back_once(db_session, admin, member, project, client, fake, cloud) -> None:  # noqa: F811
+    at = lambda minutes: NOW + timedelta(minutes=minutes)  # noqa: E731
+    job = _on_cloud(db_session, member, project)
+    queued = job.queued_at
+    provider_settings.pause(db_session, admin, "cloud", reason="Odd bills", now=at(10))
+    _run(db_session, client, cloud, at(10))
+    compute_halt.pause(db_session, admin, reason="Everything", now=at(20))
+    _run(db_session, client, cloud, at(20))
+    compute_halt.resume(db_session, admin, reason="Fine", now=at(50))
+    _run(db_session, client, cloud, at(50))
+    provider_settings.resume(db_session, admin, "cloud", reason="Fine", now=at(60))
+    _run(db_session, client, cloud, at(60))
+
+    assert job.queued_at == queued + timedelta(minutes=50)
+
+
 def test_the_global_stop_holds_every_provider(db_session, admin, member, project, client, fake, cloud) -> None:  # noqa: F811
     compute_halt.pause(db_session, admin, reason="Everything", now=NOW - timedelta(minutes=1))
     on_vast = _on_vast(db_session, member, project)
