@@ -904,6 +904,12 @@ a.stat .stat__value {
   margin: 0 0 var(--space-2);
 }
 
+.notice blockquote {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--warn);
+}
+
 .compute-hint {
   border-left-color: var(--accent);
   background: var(--surface-sunken);

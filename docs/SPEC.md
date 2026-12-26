@@ -810,7 +810,9 @@ No override clears a team member (see "Verification before funding"): the budget
 grants is held, and the compute waits, until Weave clears the team.
 
 Every override writes an `AuditEvent` with who, what, when and a required reason. Budget changes also write a
-`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them.
+`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them. A decision is
+also listed under its revision on the project page, with its reason, and the team reads why an application came back at the
+top of that page.
 
 ### Admin changes to the compute asked for
 
