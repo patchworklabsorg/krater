@@ -8,7 +8,7 @@ See `krater.partner.agent`.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -22,6 +22,7 @@ from krater.partner.agent import poll as agent_poll
 from krater.partner.sites import SitesError, current
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import get_job_image_store
+from krater.web.routers.runner import JsonBody
 from krater.worker.app import kick_compute
 
 router = APIRouter(prefix="/partner/v1", include_in_schema=False)
@@ -32,18 +33,10 @@ def _token(request: Request) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-async def _body(request: Request) -> dict[str, Any]:
-    try:
-        data = await request.json()
-    except (ValueError, RecursionError):  # the second for one that is too deep
-        data = None
-    return data if isinstance(data, dict) else {}
-
-
 @router.post("/poll")
 def poll(
     request: Request,
-    body: Annotated[dict[str, Any], Depends(_body)],
+    body: JsonBody,
     db_session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> JSONResponse:
@@ -73,7 +66,7 @@ def poll(
 @router.post("/token")
 def token(
     request: Request,
-    body: Annotated[dict[str, Any], Depends(_body)],
+    body: JsonBody,
     db_session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> JSONResponse:
