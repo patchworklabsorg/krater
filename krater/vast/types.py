@@ -133,19 +133,9 @@ class Offer(neutral.Offer):
     the GPU price alone. Never compare one with the other: use `gpu_price` and `full_hourly` instead.
     """
 
-    gpu_frac: float | None
     dph_base: Decimal
     dph_total: Decimal
     min_bid: Decimal | None
-    storage_cost: Decimal  # dollars per GB-month
-    inet_up_cost: Decimal  # dollars per GB
-    inet_down_cost: Decimal  # dollars per GB
-    dlperf_per_dphtotal: float | None
-    cuda_max_good: float | None
-    direct_port_count: int
-    disk_space: float | None  # GB free on the host
-    geolocation: str | None
-    verified: bool
 
     @classmethod
     def from_json(cls, raw: dict[str, Any]) -> Offer:
@@ -157,7 +147,6 @@ class Offer(neutral.Offer):
         inet_up_cost = _price(raw, "inet_up_cost")
         inet_down_cost = _price(raw, "inet_down_cost")
         dlperf_per_dphtotal = _float(raw.get("dlperf_per_dphtotal"))
-        geolocation = raw.get("geolocation")
         return cls(
             id=str(int(raw["id"])),
             machine_id=_id(raw.get("machine_id")),
@@ -175,23 +164,13 @@ class Offer(neutral.Offer):
             perf=dlperf_per_dphtotal * float(dph_total) if dlperf_per_dphtotal else None,
             inet_down_mbps=_float(raw.get("inet_down")),
             inet_up_mbps=_float(raw.get("inet_up")),
-            location=geolocation,
+            location=raw.get("geolocation"),
             cpu_cores=_int(raw.get("cpu_cores_effective")),
             # `cpu_ram` is MB, like `gpu_ram`.
             memory_gb=cpu_ram / 1000 if (cpu_ram := _float(raw.get("cpu_ram"))) is not None else None,
-            gpu_frac=_float(raw.get("gpu_frac")),
             dph_base=dph_base,
             dph_total=dph_total,
             min_bid=min_bid,
-            storage_cost=storage_cost,
-            inet_up_cost=inet_up_cost,
-            inet_down_cost=inet_down_cost,
-            dlperf_per_dphtotal=dlperf_per_dphtotal,
-            cuda_max_good=_float(raw.get("cuda_max_good")),
-            direct_port_count=_int(raw.get("direct_port_count")) or 0,
-            disk_space=_float(raw.get("disk_space")),
-            geolocation=geolocation,
-            verified=raw.get("verification") == "verified" if "verification" in raw else bool(raw.get("verified")),
         )
 
 
@@ -250,7 +229,7 @@ class CreateInstance:
     """What to start on an offer (`PUT /api/v0/asks/{offer}/`). `bid_price` set means an interruptible
     rental at that bid; `None` means on demand.
 
-    `env` and `ports` become Vast's `env` string of Docker flags. The runner gets its start through `onstart`
+    `env` becomes Vast's `env` string of Docker flags. The runner gets its start through `onstart`
     (a shell script, at most `ONSTART_MAX_CHARS`) or `args` (the image entrypoint's arguments).
     """
 
@@ -259,7 +238,6 @@ class CreateInstance:
     label: str
     bid_price: Decimal | None = None
     env: dict[str, str] = field(default_factory=dict)
-    ports: tuple[int, ...] = ()
     onstart: str | None = None
     args: tuple[str, ...] | None = None
     runtype: str | None = None
@@ -277,9 +255,7 @@ class CreateInstance:
                 raise ValueError(f"not a valid environment variable name: {key!r}")
 
     def env_string(self) -> str:
-        flags = [f"-e {shlex.quote(f'{key}={value}')}" for key, value in self.env.items()]
-        flags += [f"-p {port}:{port}" for port in self.ports]
-        return " ".join(flags)
+        return " ".join(f"-e {shlex.quote(f'{key}={value}')}" for key, value in self.env.items())
 
     def to_body(self) -> dict[str, Any]:
         body: dict[str, Any] = {"image": self.image, "disk": self.disk_gb, "label": self.label}
@@ -305,7 +281,7 @@ class CreateInstance:
         # a log line.
         return (
             f"CreateInstance(image={self.image!r}, disk_gb={self.disk_gb}, label={self.label!r}, "
-            f"bid_price={self.bid_price}, env_keys={sorted(self.env)}, ports={self.ports})"
+            f"bid_price={self.bid_price}, env_keys={sorted(self.env)})"
         )
 
 
@@ -339,14 +315,8 @@ class Instance(neutral.Instance):
     cur_state: str | None
     next_state: str | None
     gpu_util: float | None
-    cpu_util: float | None
     dph_total: Decimal | None
-    dph_base: Decimal | None
     min_bid: Decimal | None
-    is_bid: bool
-    gpu_name: str | None
-    num_gpus: int | None
-    disk_space: float | None
     #: When the contract started (not when the machine last started running, so not `started_at`).
     start_date: datetime | None
 
@@ -374,14 +344,8 @@ class Instance(neutral.Instance):
             cur_state=cur_state,
             next_state=raw.get("next_state"),
             gpu_util=_float(raw.get("gpu_util")),
-            cpu_util=_float(raw.get("cpu_util")),
             dph_total=_maybe_price(raw.get("dph_total")),
-            dph_base=_maybe_price(raw.get("dph_base")),
             min_bid=min_bid,
-            is_bid=bool(raw.get("is_bid")),
-            gpu_name=raw.get("gpu_name"),
-            num_gpus=_int(raw.get("num_gpus")),
-            disk_space=_float(raw.get("disk_space")),
             start_date=_timestamp(raw.get("start_date")),
         )
 

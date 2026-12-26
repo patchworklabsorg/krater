@@ -124,12 +124,12 @@ def test_search_never_asks_for_more_than_vasts_cap(client: VastClient, fake: Fak
 
 
 def test_create_returns_only_the_id_and_drops_the_instance_key(client: VastClient, fake: FakeVast) -> None:
-    instance_id = _create(client, bid_price=Decimal("0.055"), env={"HF_TOKEN": "hf_secret value"}, ports=(22,))
+    instance_id = _create(client, bid_price=Decimal("0.055"), env={"HF_TOKEN": "hf_secret value"})
 
     assert isinstance(instance_id, str) and instance_id.isdigit()
     assert fake.instances[instance_id]["label"] == "krater-test"
     # Env values are shell-quoted Docker flags.
-    assert fake.instances[instance_id]["env"] == "-e 'HF_TOKEN=hf_secret value' -p 22:22"
+    assert fake.instances[instance_id]["env"] == "-e 'HF_TOKEN=hf_secret value'"
     assert fake.instances[instance_id]["is_bid"] is True
 
 

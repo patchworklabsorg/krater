@@ -251,7 +251,7 @@ class VastClient:
 
     def list_ssh_keys(self) -> list[dict[str, Any]]:
         """SSH keys on the account. Krater keeps none: Vast may install them in every instance."""
-        data = self._request_any("GET", "/api/v0/ssh/")
+        data = self._request("GET", "/api/v0/ssh/", allow_list=True, repeat=True)
         if isinstance(data, list):
             return data
         keys = data.get("keys") if isinstance(data, dict) else None
@@ -302,10 +302,6 @@ class VastClient:
             if str(after) in seen or len(seen) >= MAX_PAGES:
                 raise VastUnavailableError(f"Vast's pages for GET {path} never end")
             seen.add(str(after))
-
-    def _request_any(self, method: str, path: str) -> Any:
-        """Like `_request`, for the few reads that answer with a bare JSON list."""
-        return self._request(method, path, allow_list=True, repeat=True)
 
     def _request(self, method: str, path: str, *, repeat: bool = False, **options: Any) -> Any:
         """One call, tried again after `RETRY_WAITS` when Vast doesn't answer, fails or rate-limits it. Without
