@@ -298,7 +298,7 @@ go test -c -o runner.test . && (cd ../relay && go build -o krater-relay .)
 KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test krater-relay
 ```
 
-It takes about 10 minutes and ends with `PASS`. CI runs the same. The first line of the output has the kernel's version: a fault
+It takes about 10 minutes and ends with `PASS`. CI runs the same, split over five machines (`runner/shard.sh`). The first line of the output has the kernel's version: a fault
 can be in some kernels only, so for a partner's machine, use a virtual machine with the same kernel.
 
 - It gives the machine two more networks and a route in a table of its own, with a web server on each, and proves that
