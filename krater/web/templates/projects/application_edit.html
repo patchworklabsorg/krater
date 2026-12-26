@@ -34,7 +34,7 @@
 
     <fieldset class="form-fieldset">
       <legend>The project</legend>
-      {{ application.text_field("title", "Project name", values, errors, maxlength=200) }}
+      {{ application.text_field("title", "Project name", values, errors, maxlength=255) }}
       {{ application.text_field("summary", "What is it, in one sentence?", values, errors, maxlength=summary_max) }}
       {{ application.text_field("write_up", "What it is, what it builds on, and why it matters", values, errors,
                                 rows=10, limit=word_limits.write_up) }}
