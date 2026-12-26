@@ -17,7 +17,6 @@ from krater.models import ComputeInstance, ComputeInstanceState, ComputeJobState
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
 from krater.storage import FakeObjectStore, StorageUnavailableError
 from krater.storage.live import S3ObjectStore
-from krater.web.app import create_app
 from tests.compute.test_scheduler import _submit
 
 INDEX = "sha256:" + "a" * 64
@@ -40,8 +39,7 @@ def store(monkeypatch) -> FakeObjectStore:
 
 
 @pytest.fixture
-def http(db_session):
-    app = create_app()
+def http(app, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app, follow_redirects=False) as test_client:
         yield test_client

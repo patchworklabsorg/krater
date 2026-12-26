@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, event, select, text  # noqa: E402
 from sqlalchemy.engine import URL, Engine  # noqa: E402
@@ -35,11 +36,13 @@ from sqlalchemy.orm import Session  # noqa: E402
 from sqlalchemy.pool import NullPool  # noqa: E402
 
 from alembic import command  # noqa: E402
+from krater.config import get_settings  # noqa: E402
 from krater.db import get_engine, get_session  # noqa: E402
 from krater.models import User  # noqa: E402
 from krater.registry import FakeRegistry, get_registry  # noqa: E402
 from krater.weave import StubWeaveClient, get_weave_client  # noqa: E402
 from krater.web.app import create_app  # noqa: E402
+from krater.web.logging_config import configure_logging  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -150,11 +153,28 @@ def weave_stub() -> StubWeaveClient:
     return StubWeaveClient()
 
 
+@pytest.fixture(scope="session")
+def _one_app(engine: Engine) -> FastAPI:
+    """FastAPI works out each route's parameters at an app's first request, which takes longer than most tests. So the
+    tests share one app. It comes after `engine`: Alembic's `fileConfig` disables loggers that already exist."""
+    return create_app()
+
+
 @pytest.fixture
-def client(db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestClient, None, None]:
+def app(_one_app: FastAPI) -> Generator[FastAPI, None, None]:
+    """The app, as `create_app` left it: no overrides, and its middleware made anew. A test of what `create_app` does
+    with its settings calls it itself."""
+    configure_logging(get_settings())  # a test of other settings replaces the log handler
+    _one_app.dependency_overrides.clear()
+    _one_app.middleware_stack = None
+    yield _one_app
+    _one_app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(app: FastAPI, db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestClient, None, None]:
     """A FastAPI `TestClient` with `get_session` overridden to the per-test transactional session, and
     `get_weave_client` to this test's `weave_stub`."""
-    app = create_app()
     app.dependency_overrides[get_session] = lambda: db_session
     app.dependency_overrides[get_weave_client] = lambda: weave_stub
     # No test reaches a real registry. This one knows no image, so a submit goes ahead as when a registry can't say;
@@ -163,8 +183,6 @@ def client(db_session: Session, weave_stub: StubWeaveClient) -> Generator[TestCl
 
     with TestClient(app) as test_client:
         yield test_client
-
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture
