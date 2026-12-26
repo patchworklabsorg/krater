@@ -833,8 +833,9 @@ def _deliver_outage(
             row.notified_at = now  # quiet while the outage alert covers it
         covered = {row.key for row in members}
         return [row for row in rows if row.key not in covered], True
-    if open_before:
-        # Every alert it covered has cleared (or none is left open): one cleared post for all of them.
+    if open_before or (net is not None and net.notified_at is not None):
+        # Every alert it covered has cleared (or none is left open): one cleared post for all of them. Slack may have
+        # refused it in an earlier run.
         net.opened_at = None
         if net.notified_at is not None and _post(
             slack_client, channel_id, _cleared_text(net), cleared=True, key=OUTAGE
