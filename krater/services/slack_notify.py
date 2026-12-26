@@ -546,95 +546,187 @@ def _grant_reason(revision: ProjectRevision) -> str | None:
     return max(choosing, key=lambda review: review.created_at).reason
 
 
-def _tell_team(
-    session: Session,
-    slack_client: SlackClient,
-    weave_client: WeaveClient,
-    revision: ProjectRevision,
-    *,
-    blocks: list[dict],
-    text: str,
-) -> None:
-    """Turn the team's notice of `revision` into its outcome, or post the outcome when that notice is gone: deleted, or
-    lost with its channel, which is then replaced."""
+def _noun(revision: ProjectRevision) -> str:
+    """What was decided, in a sentence."""
+    if revision.kind is RevisionKind.COMPLETION:
+        return "completion write-up"
+    if revision.kind is RevisionKind.AMENDMENT:
+        return "top-up request" if revision.topup is not None else "amendment"
+    return "proposal"
+
+
+def _decision_details(revision: ProjectRevision) -> tuple[str | None, str | None]:
+    """The line on the amount, when the approvers granted another one than was asked for, and the reason to show."""
+    if revision.outcome is not RevisionOutcome.APPROVED or not revision.granted_other_amount:
+        return None, _latest_reject_reason(revision)
+    what = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
+    of_the = ", more than the" if revision.granted_more else " of the"
+    granted = (
+        f"Approved for {what}{_format_cents(revision.budget_approved_cents)}{of_the} "
+        f"{_format_cents(revision.budget_requested_cents)} asked for."
+    )
+    return granted, _grant_reason(revision)
+
+
+def _detail_blocks(granted: str | None, reason: str | None) -> list[dict]:
+    blocks = _text_block(f"*Budget:* {granted}") if granted else []
+    return blocks + (_text_block(f"*Reason:* {_escape_mrkdwn(reason)}") if reason else [])
+
+
+def _outcome_message(revision: ProjectRevision, hold: str | None) -> tuple[list[dict], str]:
+    """What the review message and the team's notice turn into. Neither has the Approve/Reject buttons: Slack has no
+    disabled state for one, so dropping the `actions` block is the equivalent."""
     project = revision.project
-    channel_id = project.slack_channel_id
-    if channel_id is None or project.slack_channel_archived or channel_id == revision.slack_message_channel_id:
-        return  # nowhere to post, or (before reviewer channels) the review message itself is in the team's channel
-    if revision.slack_team_message_ts is not None:
-        try:
-            slack_client.update_message(channel_id, revision.slack_team_message_ts, blocks=blocks, text=text)
-            return
-        except SlackRequestFailedError as exc:
-            logger.warning("krater.slack team notice of revision %s: %s; posting its outcome", revision.id, exc)
+    stage = _stage_label(revision)
+    granted, reason = _decision_details(revision)
+    blocks = [
+        *_text_block(f"*{stage}: {_escape_mrkdwn(project.title)}* (revision {revision.number})"),
+        *_text_block(f"*Outcome:* {_outcome_label(revision, hold)}"),
+        *_detail_blocks(granted, reason),
+    ]
+    # Top-level fallback text isn't parsed as mrkdwn -- the raw title is fine here.
+    text = f"{stage} for {project.title}: {_outcome_label(revision, hold)}"
+    return blocks, f"{text}. {granted}" if granted else text
+
+
+def _decision_message(
+    session: Session, revision: ProjectRevision, hold: str | None, *, mention: str | None = None
+) -> tuple[list[dict], str]:
+    """The decision as a message of its own, which Slack tells people about, as it doesn't for an edited one."""
+    project = revision.project
+    granted, reason = _decision_details(revision)
+    if revision.outcome is RevisionOutcome.APPROVED:
+        icon, result = ":white_check_mark:", "is approved"
+        if revision.kind is not RevisionKind.COMPLETION:
+            if granted is None and not grants.partner_funded(session, project):
+                total = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
+                result += f" for {total}{_format_cents(revision.approved_budget_cents)}"
+            if hold is not None:
+                result += f" ({hold.lower()})"
+        result += "."
+    else:
+        icon, result = ":x:", "was not approved."
+        if revision.kind is not RevisionKind.AMENDMENT:
+            result += " The team can edit it and submit it again."
+    noun = _noun(revision)
+    who = f"<@{mention}> " if mention else ""
+    link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}"
+    blocks = [
+        *_text_block(f"{icon} {who}The {noun} for *{_escape_mrkdwn(project.title)}* {result}"),
+        *_detail_blocks(granted, reason),
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{link}|On the project page>"}]},
+    ]
+    text = f"The {noun} for {project.title} {result}"
+    return blocks, f"{text} {granted}" if granted else text
+
+
+def _show_outcome(
+    slack_client: SlackClient, channel_id: str, ts: str, revision: ProjectRevision, hold: str | None
+) -> SlackError | None:
+    """Turn the message at `ts` into `revision`'s outcome. Never raises, so it can't keep the decision itself from being
+    posted: returns the error if trying again may help, and `None` for a message or channel that's gone."""
+    blocks, text = _outcome_message(revision, hold)
     try:
-        revision.slack_team_message_ts = slack_client.post_message(channel_id, blocks=blocks, text=text)
+        slack_client.update_message(channel_id, ts, blocks=blocks, text=text)
+    except SlackError as exc:
+        logger.warning("krater.slack couldn't show the outcome of revision %s in %s: %s", revision.id, channel_id, exc)
+        gone = isinstance(exc, SlackChannelMissingError) or getattr(exc, "code", None) == "message_not_found"
+        return None if gone else exc
+    return None
+
+
+def _tell_reviewers(
+    session: Session, slack_client: SlackClient, weave_client: WeaveClient, revision: ProjectRevision, hold: str | None
+) -> SlackError | None:
+    """The reviewers' side of `notify_decision`. Returns the error of an edit worth trying again."""
+    project = revision.project
+    channel_id = revision.slack_message_channel_id
+    failed_edit = None
+    if channel_id is not None and revision.slack_message_ts is not None:
+        failed_edit = _show_outcome(slack_client, channel_id, revision.slack_message_ts, revision, hold)
+    if revision.slack_review_decision_at is not None:
+        return failed_edit
+    # From before reviewer channels, the review message is in the team's channel, which gets one message, not two.
+    in_team_channel = channel_id is not None and channel_id == project.slack_channel_id
+    if not in_team_channel and not project.slack_review_channel_archived:
+        blocks, text = _decision_message(session, revision, hold)
+        try:
+            if channel_id is None:  # the submission never reached Slack, or not as far as Krater knows
+                channel_id = ensure_review_channel(session, slack_client, weave_client, project=project)
+            slack_client.post_message(channel_id, blocks=blocks, text=text)
+        except SlackChannelMissingError:
+            # Someone deleted it. The next submission makes a new one; a decision alone isn't worth one.
+            logger.warning("krater.slack reviewer channel for revision %s is gone; not told", revision.id)
+    revision.slack_review_decision_at = datetime.now(UTC)
+    return failed_edit
+
+
+def _tell_team(
+    session: Session, slack_client: SlackClient, weave_client: WeaveClient, revision: ProjectRevision, hold: str | None
+) -> SlackError | None:
+    """The team's side of `notify_decision`: its message mentions the lead. Returns the error of an edit worth trying
+    again."""
+    project = revision.project
+    if project.slack_channel_archived:
+        revision.slack_team_decision_at = revision.slack_team_decision_at or datetime.now(UTC)
+        return None
+    failed_edit = None
+    if project.slack_channel_id is not None and revision.slack_team_message_ts is not None:
+        ts = revision.slack_team_message_ts
+        failed_edit = _show_outcome(slack_client, project.slack_channel_id, ts, revision, hold)
+    if revision.slack_team_decision_at is not None:
+        return failed_edit
+    lead = slack_id_for(session, slack_client, project.submitter)
+    blocks, text = _decision_message(session, revision, hold, mention=lead)
+    channel_id = project.slack_channel_id
+    if channel_id is None:
+        channel_id = ensure_channel(session, slack_client, weave_client, project=project)
+    try:
+        slack_client.post_message(channel_id, blocks=blocks, text=text)
     except SlackChannelMissingError:
         channel_id = ensure_channel(session, slack_client, weave_client, project=project)
-        revision.slack_team_message_ts = slack_client.post_message(channel_id, blocks=blocks, text=text)
-    session.flush()
+        slack_client.post_message(channel_id, blocks=blocks, text=text)
+    revision.slack_team_decision_at = datetime.now(UTC)
+    return failed_edit
 
 
 def notify_decision(
     session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, revision: ProjectRevision
 ) -> None:
-    """Update `revision`'s review message to show its outcome, with the Approve/Reject buttons removed
-    (Slack has no per-button disabled state; dropping the `actions` block is the equivalent).
+    """Tell the reviewers' and the team's channel that `revision` was approved or rejected: a new message in each, once,
+    and its review message and the team's notice show the outcome from then on.
 
-    Idempotent, and safe to call for any revision: a no-op unless it has both a message to update
-    (`slack_message_channel_id`/`slack_message_ts` set) and a resolved outcome.
+    The two channels don't wait for each other: what fails in one is raised only after the other was told. Commits after
+    each, so another try (the job's own, or `sync_missed_decisions`) never posts again where it was posted.
+
+    Safe to call for any revision: a no-op without a decision, and for an admin's test project, which has no channels.
     """
-    if revision.slack_message_channel_id is None or revision.slack_message_ts is None:
+    if revision.outcome not in (RevisionOutcome.APPROVED, RevisionOutcome.REJECTED) or revision.project.admin_test:
         return
-    if revision.outcome is RevisionOutcome.PENDING:
-        return
-
-    project = revision.project
-    stage = _stage_label(revision)
-    hold = funding_holds.approval_label(
-        project,
-        verification_held=grants.pending(session, project) is not None,
-        ospool=ospool_grants.for_project(session, project) is not None,
-        # Posted to the project's own channels, which only its team and reviewers read.
-        ospool_named=ospool_grants.names_ospool(None, project),
-    )
-    blocks = [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"*{stage}: {_escape_mrkdwn(project.title)}* (revision {revision.number})",
-            },
-        },
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*Outcome:* {_outcome_label(revision, hold)}"}},
-    ]
-    reason = _latest_reject_reason(revision)
-    granted = None
-    if revision.outcome is RevisionOutcome.APPROVED and revision.granted_other_amount:
-        what = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
-        of_the = ", more than the" if revision.granted_more else " of the"
-        granted = (
-            f"Approved for {what}{_format_cents(revision.budget_approved_cents)}{of_the} "
-            f"{_format_cents(revision.budget_requested_cents)} asked for."
-        )
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Budget:* {granted}"}})
-        reason = _grant_reason(revision)
-    if reason:
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Reason:* {_escape_mrkdwn(reason)}"}})
-    # Top-level fallback text isn't parsed as mrkdwn -- the raw title/reason are fine here.
-    text = f"{stage} for {project.title}: {_outcome_label(revision, hold)}"
-    if granted:
-        text = f"{text}. {granted}"
-
-    try:
-        slack_client.update_message(
-            revision.slack_message_channel_id, revision.slack_message_ts, blocks=blocks, text=text
-        )
-    except SlackChannelMissingError:
-        # The reviewer channel is gone, and its message with it. The team's notice below still gets the outcome.
-        logger.warning("krater.slack review message of revision %s is gone with its channel", revision.id)
-    # The review message is in the reviewers-only channel: the team's notice shows the same outcome and reason.
-    _tell_team(session, slack_client, weave_client, revision, blocks=blocks, text=text)
+    failures: list[Exception] = []
+    for tell in (_tell_reviewers, _tell_team):
+        try:
+            # Locked until the commit, so the decision's own job and the reconcile can't both post it.
+            session.refresh(revision, with_for_update=True)
+            project = revision.project
+            hold = funding_holds.approval_label(
+                project,
+                verification_held=grants.pending(session, project) is not None,
+                ospool=ospool_grants.for_project(session, project) is not None,
+                # Posted to the project's own channels, which only its team and reviewers read.
+                ospool_named=ospool_grants.names_ospool(None, project),
+            )
+            failed_edit = tell(session, slack_client, weave_client, revision, hold)
+            session.commit()
+        except (SlackError, WeaveUnavailableError) as exc:
+            logger.exception("krater.slack %s for revision %s failed", tell.__name__.strip("_"), revision.id)
+            session.rollback()
+            failures.append(exc)
+        else:
+            if failed_edit is not None:
+                failures.append(failed_edit)
+    if failures:
+        raise failures[0]
 
 
 def post_admin_override(
@@ -1228,6 +1320,42 @@ def sync_missed_review_messages(
         raise failures[0]
 
 
+def sync_missed_decisions(
+    session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, now: datetime | None = None
+) -> None:
+    """Post each decision that a channel wasn't told of, because its own job was lost or gave up. Only those made
+    between `MISSED_REVIEW_MESSAGE_WINDOW` and `MISSED_REVIEW_MESSAGE_GRACE` ago, as for a missed review message.
+
+    One that Slack refuses (a channel archived by hand) is logged and tried again until then, without holding up the
+    others or counting towards the `slack` alert; the step raises at the end if Slack or Weave couldn't be reached."""
+    now = now or datetime.now(UTC)
+    ids = session.scalars(
+        sa.select(ProjectRevision.id)
+        .join(Project, ProjectRevision.project_id == Project.id)
+        .where(
+            ProjectRevision.outcome.in_((RevisionOutcome.APPROVED, RevisionOutcome.REJECTED)),
+            ProjectRevision.decided_at < now - MISSED_REVIEW_MESSAGE_GRACE,
+            ProjectRevision.decided_at > now - MISSED_REVIEW_MESSAGE_WINDOW,
+            sa.or_(
+                ProjectRevision.slack_review_decision_at.is_(None), ProjectRevision.slack_team_decision_at.is_(None)
+            ),
+            Project.status != ProjectStatus.WITHDRAWN,
+            Project.admin_test.is_(False),
+        )
+        .order_by(ProjectRevision.decided_at)
+    ).all()
+    failures: list[Exception] = []
+    for revision_id in ids:
+        try:
+            notify_decision(session, slack_client, weave_client, revision=session.get(ProjectRevision, revision_id))
+        except SlackRequestFailedError:
+            continue  # `notify_decision` logged it
+        except (SlackUnavailableError, WeaveUnavailableError) as exc:
+            failures.append(exc)
+    if failures:
+        raise failures[0]
+
+
 #: How long after it was posted a progress update is still sent to Slack, if its own job failed.
 PROJECT_UPDATE_WINDOW = timedelta(days=3)
 _MAX_UPDATE_EXCERPT_LENGTH = 2500
@@ -1386,7 +1514,6 @@ def _local_time(at: datetime) -> str:
 
 
 def _text_block(text: str) -> list[dict]:
-
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
@@ -1407,6 +1534,7 @@ def reconcile(
             "sync_missed_review_messages",
             lambda: sync_missed_review_messages(session, slack_client, weave_client, feed_channel_id=feed_channel_id),
         ),
+        ("sync_missed_decisions", lambda: sync_missed_decisions(session, slack_client, weave_client)),
         ("sync_project_updates", lambda: sync_project_updates(session, slack_client)),
     )
     failed = []
@@ -1440,6 +1568,7 @@ __all__ = [
     "sync_budget_notifications",
     "sync_project_updates",
     "sync_missed_archives",
+    "sync_missed_decisions",
     "sync_missed_review_messages",
     "sync_reviewer_invites",
 ]

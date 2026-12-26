@@ -28,7 +28,7 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
     review, and then the decision.
   - `ganymede-rev-<project>-…`, reviewers only, never anyone on the team: talk among yourselves here. The review
     message is posted here: the stage, the amount asked for, the one-sentence summary, and **Approve** and **Reject**
-    buttons. Reject asks for a reason in a dialog. If you join or are invited to the team, you're taken out of it.
+    buttons. Reject asks for a reason in a dialog. Krater posts the decision in both channels, however it was made. If you join or are invited to the team, you're taken out of it.
 
   Accounts an admin lists in `KRATER_SLACK_EXTRA_MEMBER_IDS` (a bot, a shared account) are in both, with no say in
   reviews.

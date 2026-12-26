@@ -473,13 +473,14 @@ job archives them then. Projects that finished before `finished_at` existed are 
 **Per-project reviewers-only channel** (`ganymede-rev-<slug>-<id>`): created with the first review message posted
 after it came in (never for older projects all at once) and reused after that. Members are every current reviewer
 **except** anyone the project's lead or has invited to its team, accepted or not: they may never review it. The review
-message and its buttons are posted here; the team's channel gets a notice that the revision is in review, which the
-decision then updates with the outcome and any reason. The periodic job invites new reviewers and takes out a reviewer
+message and its buttons are posted here; the team's channel gets a notice that the revision is in review. A decision
+posts a new message in both channels, with the amount and any reason; the team's mentions the lead. The review message
+and the notice then show the outcome too. The periodic job invites new reviewers and takes out a reviewer
 who has joined or been invited to the team (accepting an invitation does it at once). It's archived with the project
 channel. A revision whose review message was posted before this keeps it in the team channel, and is decided there.
 If the job that posts a submission's review message fails (Slack down, a bad bot token), the periodic job posts it
 later, with the channel, the invites and the feed line. It waits 10 minutes after the submission, so it doesn't race
-the submission's own job.
+the submission's own job. It does the same for a decision that didn't reach one of the channels, for a week.
 
 **Extra members** (`KRATER_SLACK_EXTRA_MEMBER_IDS`, empty by default): Slack accounts that belong in every project
 channel of both kinds without being reviewers or on a team, such as the community's bot or a shared admin account.
