@@ -208,11 +208,18 @@
       });
     }
 
+    function renewed(tries) {
+      return options.refresh().catch(function (error) {
+        if (tries <= 1 || error.kind === "final") throw error;
+        return wait(2000 * (TRIES - tries + 1)).then(function () { return renewed(tries - 1); });
+      });
+    }
+
     // `isNew`: its address has just been asked for, so a refusal isn't for its age.
     function fetchFile(each, entry, start, tries, isNew) {
       return fetchInto(each, entry, start).catch(function (error) {
         if (error.status === 403 && !isNew) {
-          return options.refresh().then(function (fresh) {
+          return renewed(TRIES).then(function (fresh) {
             var urls = new Map(fresh.map(function (one) { return [one.path, one.url]; }));
             options.files.forEach(function (old) { old.url = urls.get(old.path) || old.url; });
             return fetchFile(each, entry, start, tries, true);
@@ -289,7 +296,11 @@
     // Signed out, the answer is a redirect to Weave, which a script can't follow.
     var options = { credentials: "same-origin", redirect: "manual", headers: { Accept: "application/json" } };
     return fetch(url, options).then(function (answer) {
-      if (answer.type === "opaqueredirect") throw new Error("You're signed out. Load the page again and sign in.");
+      if (answer.type === "opaqueredirect") {
+        var error = new Error("You're signed out. Load the page again and sign in.");
+        error.kind = "final"; // asking again won't help
+        throw error;
+      }
       return answer.json().catch(function () { return {}; }).then(function (data) {
         if (!answer.ok || !data.files) throw new Error(data.error || "Krater didn't answer. Load the page again.");
         return data.files;

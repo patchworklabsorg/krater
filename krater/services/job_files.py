@@ -41,10 +41,17 @@ class Loaded:
 # -- Reading ---------------------------------------------------------------------------------------------------------
 
 
+def _written(key: str, value: Any) -> str:
+    try:
+        return str(value)
+    except ValueError:  # Python writes no whole number of more than 4,300 digits
+        raise _wrong(f"{key} has a number that is far too long.") from None
+
+
 def _text(key: str, value: Any) -> str:
     if isinstance(value, dict | list | bool):
         raise _wrong(f"{key} must be a single value.")
-    return str(value)
+    return _written(key, value)
 
 
 def _whole(key: str, value: Any) -> str:
@@ -165,7 +172,7 @@ def load(session: Session, project: Project, text: str) -> Loaded:
         raise _wrong(f"A job file can be up to {MAX_BYTES // 1024} KB.")
     try:
         raw = tomllib.loads(text.replace("\r\n", "\n"))
-    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:  # a ValueError also for a number of thousands of digits
         raise _wrong(f"This isn't valid TOML: {str(exc) or 'it nests too deep'}.") from None
     data: dict[str, Any] = {}
     for key, value in raw.items():
@@ -251,9 +258,9 @@ def _sweep(table: Any) -> str:
         if not items or not all(isinstance(v, str | int | float) and not isinstance(v, bool) for v in items):
             raise _wrong(f"[sweep] {name} must be a list of values.")
         try:
-            values[sweeps.check_name(name)] = tuple(str(v) for v in items)
+            values[sweeps.check_name(name)] = tuple(_written(name, v) for v in items)
         except ValidationFailed as exc:
-            raise _wrong(exc.errors["sweep"]) from None
+            raise _wrong(" ".join(exc.errors.values())) from None
     return sweeps.as_text(values)
 
 

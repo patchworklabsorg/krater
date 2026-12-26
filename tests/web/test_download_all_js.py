@@ -52,7 +52,11 @@ if (given.to === "file") {
   });
 } else out = kraterZip.intoMemory((blob) => { saved = blob; });
 kraterZip.zip({
-  files: listed(), top: "job-1", out, progress() {}, refresh: async () => { refreshed += 1; return listed(); },
+  files: listed(), top: "job-1", out, progress() {}, refresh: async () => {
+    refreshed += 1;
+    if (refreshed <= (given.noList || 0)) throw new TypeError("Failed to fetch");
+    return listed();
+  },
 }).then(async (done) => {
   if (saved) fs.writeFileSync(target, Buffer.from(await saved.arrayBuffer()));
   console.log(JSON.stringify({ done, refreshed }));
@@ -132,6 +136,12 @@ def test_a_break_right_after_the_addresses_ran_out_is_waited_out(tmp_path) -> No
     assert page["done"]["files"] == 2 and page["refreshed"] == 2
     with zipfile.ZipFile(tmp_path / "a.zip") as archive:
         assert archive.read("job-1/b") == b"bbbb" and archive.testzip() is None
+
+
+def test_a_break_while_new_addresses_are_asked_for_is_waited_out(tmp_path) -> None:
+    page = _zip(tmp_path / "a.zip", [_file("a", "a")], to="file", answers={"a": [403]}, noList=3)
+    assert page["done"]["files"] == 1 and page["refreshed"] == 4
+    assert _zip(tmp_path / "a.zip", [_file("a", "a")], to="file", answers={"a": [403]}, noList=9)["error"]
 
 
 @pytest.mark.parametrize("to", ["file", "memory"])
