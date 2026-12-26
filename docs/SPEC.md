@@ -620,6 +620,13 @@ served publicly.
   instead. Machines that finish are kept free for the
   cluster next in line. Krater may stop smaller jobs to replace a lost machine, and only if an admin allows it to start a
   cluster; never a job with a higher priority. Machines' addresses go only to the same cluster's runners.
+- **Models** (added Dec 25, 2026; [compute/models.md](compute/models.md)). A job can name a public model on Hugging Face,
+  or a folder of its project's inputs, and finds it on the machine before its command starts. Krater checks each download,
+  and refuses a model that asks for a licence, because it can't accept one for a member. Partner machines keep models
+  for the next job. On a cluster job, each machine can get only its own layers.
+- **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
+  checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
+  within one project. The earlier job's files stay as they are, and use no storage quota a second time.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how
@@ -933,4 +940,3 @@ Designed for, not built now:
 - **Multi-approval policy:** new `ApprovalPolicy` rows with `min_approvals > 1`.
 - **Reviewer tiers by budget size:** `ApprovalPolicy.min_budget_cents` plus `required_group`.
 - **Comment mirroring from Slack,** if the channel link turns out not to be enough.
-- **Project secrets** (such as a Hugging Face token) stored encrypted for jobs, and a member CLI.

@@ -15,7 +15,6 @@ from krater.services import compute_inputs, compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
 from krater.storage import FakeObjectStore
-from krater.web.app import create_app
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _token
 
@@ -28,12 +27,10 @@ def store(monkeypatch) -> FakeObjectStore:
 
 
 @pytest.fixture
-def http(db_session):
-    app = create_app()
+def http(app, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture
