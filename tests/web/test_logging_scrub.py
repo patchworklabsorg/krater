@@ -115,6 +115,25 @@ def test_scrub_redacts_quoted_values_and_url_passwords(line: str, scrubbed: str)
     assert scrub(line) == scrubbed
 
 
+@pytest.mark.parametrize(
+    ("line", "scrubbed"),
+    [
+        ("AuthorizationError: Bearer abc123SECRET", "AuthorizationError: Bearer ***"),
+        ("InvalidTokenError: eyJhbGciOiJIUzI1NiJ9.e30.sig", "InvalidTokenError: ***"),
+        ("{'token': ['abc123SECRET', 'def']}", "{'token': ***"),
+        ("{'session': {'id': 'abc123SECRET'}}", "{'session': ***"),
+        ("http://localhost:8000?email=bob@example.com", "http://localhost:8000?email=bob@example.com"),
+        (
+            '{"url":"http://a.com:8080","email":"x@example.com"}',
+            '{"url":"http://a.com:8080","email":"x@example.com"}',
+        ),
+        ("Bearer authentication is missing", "Bearer authentication is missing"),
+    ],
+)
+def test_scrub_covers_errors_lists_and_ports(line: str, scrubbed: str) -> None:
+    assert scrub(line) == scrubbed
+
+
 def test_scrub_survives_percent_signs_in_the_redacted_text() -> None:
     """A query string with URL-encoded characters (`%20`, `%3D`, ...) next to a token must not blow up
     `%`-style log formatting once scrubbed -- see `ScrubbingFilter`'s docstring on why `args` gets
