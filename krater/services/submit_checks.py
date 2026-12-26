@@ -33,6 +33,7 @@ from krater.services import repo_access, slack_membership
 from krater.services.actor import Actor
 from krater.services.projects import application_errors
 from krater.slack import SlackClient
+from krater.stash.access import NEEDS_ACCESS, READABLE
 from krater.weave.links import demographics_form_url, profile_url
 
 logger = logging.getLogger(__name__)
@@ -41,10 +42,6 @@ DONE = "done"
 TODO = "todo"
 #: Not known yet (the repository before the page asks) or couldn't be asked (Slack down): not a blocker on its own.
 UNKNOWN = "unknown"
-
-#: Stash's answer that refuses a link (`krater.stash.access.NEEDS_ACCESS`).
-_NEEDS_ACCESS = "needs_access"
-_READABLE = "readable"
 
 #: What a team can still do after a submit, by the draft's kind (docs/SPEC.md "Proposal & review workflow"). Some teams
 #: held their draft because they took a submit for their last chance.
@@ -170,11 +167,11 @@ def repository_item(project: Project, answer: repo_access.AccessAnswer | None) -
         return None
     if answer is None:
         return Item("repository", UNKNOWN, "Repository: checking whether Krater can read it")
-    if answer.result == _NEEDS_ACCESS:
+    if answer.result == NEEDS_ACCESS:
         return Item(
             "repository", TODO, "Krater can't read your repository", repo_access.needs_access_message(answer.bot)
         )
-    if answer.result == _READABLE:
+    if answer.result == READABLE:
         return Item("repository", DONE, "Krater can read your repository")
     # Stash not set up, down, or busy: the submit takes the link unchecked too.
     return Item("repository", DONE, "Repository: not checked now", "Krater asks again when you submit.")
