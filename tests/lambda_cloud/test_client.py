@@ -10,6 +10,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
+from krater import lambda_cloud
 from krater.config import Settings
 from krater.lambda_cloud import build_lambda_client
 from krater.lambda_cloud.client import LambdaClient
@@ -465,3 +466,20 @@ def test_a_pull_login_in_lambdas_words_is_hidden() -> None:
     with pytest.raises(LambdaRequestFailedError) as refused:
         client.list_instances()
     assert "s3cr-et" not in str(refused.value) and "s3cr-et" not in refused.value.error
+
+
+def test_a_key_file_that_cannot_be_read_for_a_moment_keeps_the_client(tmp_path, monkeypatch) -> None:
+    key = tmp_path / "key"
+    key.write_text("k1", encoding="utf-8")
+    settings = Settings(lambda_mode="live", lambda_api_key_file=str(key), lambda_ssh_key_name="krater")
+    monkeypatch.setattr(lambda_cloud, "get_settings", lambda: settings)
+    monkeypatch.setattr(lambda_cloud, "_cached", None)
+    first = lambda_cloud.get_lambda_client()
+    assert first is not None
+
+    key.unlink()
+    assert lambda_cloud.get_lambda_client() is first
+
+    key.write_text("k2", encoding="utf-8")
+    rotated = lambda_cloud.get_lambda_client()
+    assert rotated is not None and rotated is not first

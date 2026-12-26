@@ -90,6 +90,10 @@ def get_lambda_client() -> LambdaClient | None:
             _cached = ("fake", client)
         return _cached[1]
     api_key = _read_api_key(settings)
+    if not api_key and settings.lambda_ssh_key_name and _cached is not None and _cached[0] != "fake":
+        # Seconds of a file being replaced, or a disk error: without a client the running machines go unwatched.
+        logger.error("krater.lambda: the Lambda API key can't be read; going on with the one read before")
+        return _cached[1]
     if not api_key or not settings.lambda_ssh_key_name:
         logger.error("krater.lambda: KRATER_LAMBDA_MODE=live without a readable API key and an SSH key name")
         _cached = None
