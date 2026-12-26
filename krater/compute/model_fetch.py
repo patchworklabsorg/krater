@@ -56,6 +56,8 @@ BLOCK = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
 #: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
+#: How often the worker's log does.
+LOG_SECONDS = 60.0
 
 
 class Stopped(Exception):
@@ -138,7 +140,13 @@ class _Download:
                             self.arrived += len(chunk)
                 if at < end:
                     raise HubError("The download from Hugging Face ended early.")
-            except HubError:
+            except HubError as exc:
+                logger.info(
+                    "krater.model_fetch: %s, a connection ended after %.1f MB (%s)",
+                    self.model.id,
+                    (at - before) / 1e6,
+                    exc,
+                )
                 broken = 0 if at - before >= WORTH_RESUMING else broken + 1
                 if broken >= RESUMES:
                     raise
@@ -233,6 +241,13 @@ def _needed(session: Session, model_id) -> bool:
     return session.scalar(jobs.limit(1)) is not None
 
 
+def _reason(exc: Exception) -> str:
+    """For the worker's log. A storage error or a damaged file names the model's files, so of those only the types."""
+    if isinstance(exc, HubError):
+        return str(exc)
+    return type(exc).__name__ + (f" from {type(exc.__cause__).__name__}" if exc.__cause__ else "")
+
+
 def _stored_bytes(model: StoredModel) -> int:
     """The size of its files that are stored whole. What came of another one is gone when its download ends early."""
     return sum(f["size"] for f in model.files if f["name"] in model.done)
@@ -322,7 +337,14 @@ def run_next(
         return model
     except Exception as exc:
         session.rollback()
-        logger.warning("krater.model_fetch: %s, try %d failed (%s)", model.id, model.attempts + 1, type(exc).__name__)
+        logger.warning(
+            "krater.model_fetch: %s, try %d failed at %.1f of %.1f GB: %s",
+            model.id,
+            model.attempts + 1,
+            model.fetched_bytes / 1e9,
+            model.total_bytes / 1e9,
+            _reason(exc),
+        )
         if not isinstance(exc, HubError | StorageError | Damaged):
             logger.exception("krater.model_fetch: %s", model.id)
         why = str(exc) if isinstance(exc, HubError | Damaged) else "Krater couldn't store it."
@@ -382,14 +404,18 @@ def _fetch(
         if should_stop():
             raise Stopped
         before = _stored_bytes(model)
-        said = [time.monotonic(), 0]
+        said, logged = [time.monotonic(), 0], [time.monotonic()]
 
-        def came(arrived: int, before=before, said=said) -> None:
+        def came(arrived: int, before=before, said=said, logged=logged) -> None:
             if time.monotonic() - said[0] < PROGRESS_SECONDS:
                 return
             if arrived > said[1]:
                 model.fetched_bytes, model.progress_at = before + arrived, clock()
             said[:] = time.monotonic(), arrived
+            if time.monotonic() - logged[0] >= LOG_SECONDS:
+                logged[0] = time.monotonic()
+                done, total = (before + arrived) / 1e9, model.total_bytes / 1e9
+                logger.info("krater.model_fetch: %s, %.1f of %.1f GB came", model.id, done, total)
             needed = _needed(session, model.id)
             session.commit()
             if not needed:

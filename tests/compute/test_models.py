@@ -415,6 +415,22 @@ def test_a_download_that_stalls_fails_and_says_so(db_session, submit, fetch, hub
     assert fetch(model.next_try_at).ready and model.error is None
 
 
+def test_the_log_says_how_far_it_came_and_why_it_ended(submit, fetch, hub, monkeypatch) -> None:
+    submit()
+    lines = []
+    for level in ("info", "warning"):
+        monkeypatch.setattr(model_fetch.logger, level, lambda text, *rest: lines.append(text % rest))
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(model_fetch, "LOG_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    fetch()
+    text = "\n".join(lines)
+    assert "begins, 0.0 of" in text and "GB came" in text
+    assert text.count("a connection ended after 0.0 MB (The download from Hugging Face broke off (ReadTimeout).)") == 5
+    assert "try 1 failed at 0.0 of 0.0 GB: The download from Hugging Face broke off (ReadTimeout)." in lines[-1]
+    assert TINY not in text and ".safetensors" not in text
+
+
 def test_the_page_counts_a_block_that_is_not_whole_yet(submit, fetch, hub, monkeypatch) -> None:
     model, let_go = submit().model, threading.Event()
     monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
