@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from krater.compute import runner_api
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobKind, ComputeJobState
+from krater.models import ComputeEvent, ComputeInstanceState, ComputeJob, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
@@ -214,6 +214,32 @@ def test_moving_a_stopped_box_starts_it_elsewhere_resumed(db_session, member, pr
     new = _instance(db_session, job)
     assert new.attempt == 2 and new.provider_instance_id in fake.instances
     assert "KRATER_RESUMED=1" in fake.instances[new.provider_instance_id]["env"]
+
+
+def test_a_box_cancelled_while_it_is_being_stopped_stays_cancelled(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    job, row = _running_box(db_session, member, project, client, fake)
+    row.stop_requested_at, row.stop_reason = NOW + timedelta(minutes=3), "idle for 60 minutes"
+    row.last_synced_at = NOW + timedelta(minutes=4)
+    db_session.flush()
+    stop = client.stop_instance
+
+    def cancelled_meanwhile(instance_id):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return stop(instance_id)
+
+    monkeypatch.setattr(client, "stop_instance", cancelled_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=5))
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
 
 
 def test_a_box_cancelled_while_moving_stays_cancelled(db_session, member, project, client, fake) -> None:  # noqa: F811

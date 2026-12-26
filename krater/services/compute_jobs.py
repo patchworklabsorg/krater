@@ -1081,15 +1081,18 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
-def _others_held(session: Session, job: ComputeJob) -> int:
-    rows = session.execute(
-        sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-            ComputeJob.project_id == job.project_id,
-            ComputeJob.state.in_(ACTIVE_JOB_STATES),
-            ComputeJob.id != job.id,
-        )
+def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
+    """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
+    stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(ACTIVE_JOB_STATES)
     )
-    return sum(max(0, hold - (spent or 0)) for hold, spent in rows)
+    if besides is not None:
+        stmt = stmt.where(ComputeJob.id != besides.id)
+    return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
+
+
+def _others_held(session: Session, job: ComputeJob) -> int:
+    return held_cents(session, job.project_id, besides=job)
 
 
 def _ran_minutes(jobs: list[ComputeJob]) -> int:
@@ -1098,6 +1101,10 @@ def _ran_minutes(jobs: list[ComputeJob]) -> int:
     rows = [one for job in jobs if (one := _live_instance(job)) is not None]
     seconds = [row.run_seconds or 0 for row in rows if row.state is not ComputeInstanceState.STOPPED]
     return math.ceil(max(seconds, default=0) / 60)
+
+
+#: A job in one of these has a machine that is billed as a run.
+_RUNS_ON = (ComputeJobState.STARTING, ComputeJobState.RUNNING, ComputeJobState.PAUSED)
 
 
 def change_limits(
@@ -1153,8 +1160,13 @@ def change_limits(
         capped.max_spend_cents = max_spend_cents
     note = ""
     rate = _rate_microusd(job)
-    if rate is not None and max_runtime_minutes is not None and cluster is None:
-        wanted = math.ceil(rate * max_runtime_minutes / 60 / MICROUSD_PER_CENT)
+    # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
+    if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
+        # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
+        # row lock, so that two jobs can't hold the same dollars.
+        session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        minutes_left = max_runtime_minutes - _ran_minutes([job])
+        wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
         free = budget.remaining_cents(session, job.project) - _others_held(session, job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:

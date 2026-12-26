@@ -4,6 +4,7 @@ pauses, moves, runtime limits and cancelling."""
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -22,6 +23,7 @@ from krater.models import (
     ComputeInstance,
     ComputeInstanceState,
     ComputeJob,
+    ComputeJobKind,
     ComputeJobState,
     ComputeOutbid,
     ProjectStatus,
@@ -2054,6 +2056,103 @@ def test_raising_a_running_jobs_runtime_raises_its_hold(db_session, member, proj
     assert job.max_runtime_minutes == 120 and job.max_spend_cents == 500
     assert job.hold_cents > before
     assert "limits_changed" in _events(db_session, job)
+
+
+def test_a_changed_runtime_holds_what_was_spent_and_the_rest_of_the_run(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+) -> None:
+    """What it cost on earlier machines counts too; else the project's other jobs could hold the same dollars."""
+    job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
+    job.spend_cents, job.hold_cents, row.run_seconds = 200, 210, 30 * 60
+
+    compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=10 * 60)
+
+    rest = math.ceil(row.full_microusd * (10 * 60 - 30) / 60 / 10_000)
+    assert job.hold_cents == 200 + rest
+
+
+def test_a_stopped_boxs_new_runtime_holds_nothing_until_it_is_resumed(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+) -> None:
+    job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
+    job.kind, job.state, row.state = ComputeJobKind.BOX, ComputeJobState.STOPPED, ComputeInstanceState.STOPPED
+    job.hold_cents = 7
+
+    assert compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=10 * 60)
+
+    assert job.hold_cents == 7
+
+
+@pytest.mark.parametrize("why", ["runtime", "spend", "silent", "paused", "withdrawn"])
+def test_a_job_that_ends_during_the_pass_keeps_its_own_end(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+    monkeypatch,
+    why: str,
+) -> None:
+    """The pass read the job before its runner reported the end, and then finds a reason of its own to stop it."""
+    limits = {"runtime": {"max_runtime_minutes": 10}, "spend": {"max_spend_cents": 3}}.get(why, {})
+    job, row = _running_job(db_session, member, project, client, fake, **limits)
+    if why == "paused":
+        fake.set_status(row.provider_instance_id, "stopped")
+    if why == "withdrawn":
+        project.status = ProjectStatus.WITHDRAWN
+        db_session.flush()
+    if why == "silent":
+        row.last_seen_at = NOW + timedelta(minutes=59)  # Krater wasn't away, so the runner's deadline stands
+        db_session.flush()
+    record_ssh = scheduler.Scheduler._record_ssh
+
+    def finished_meanwhile(self, *args):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.SUCCEEDED, state_reason=None, exit_code=0)
+            .execution_options(synchronize_session=False)
+        )
+        return record_ssh(self, *args)
+
+    monkeypatch.setattr(scheduler.Scheduler, "_record_ssh", finished_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=6 if why in ("paused", "withdrawn") else 60))
+
+    db_session.refresh(job)
+    assert (job.state, job.state_reason, job.exit_code) == (ComputeJobState.SUCCEEDED, None, 0)
+    assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
+    assert not {"paused", "cancelled"} & set(_events(db_session, job))
+
+
+def test_the_watch_sees_what_happened_since_the_pass_began(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    client,  # noqa: F811
+    fake,  # noqa: F811
+) -> None:
+    """A heartbeat that arrived while other machines were watched counts: this runner isn't silent."""
+    job, row = _running_job(db_session, member, project, client, fake)
+    now = NOW + timedelta(minutes=60)
+    db_session.execute(
+        sa.update(ComputeInstance)
+        .where(ComputeInstance.id == row.id)
+        .values(last_heartbeat_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    row.last_seen_at = now - timedelta(minutes=1)
+
+    _pass(db_session, client, now)
+
+    assert job.state is ComputeJobState.RUNNING
 
 
 def test_limits_refuse_a_cap_under_what_it_cost_and_a_smoke_tests_runtime(
