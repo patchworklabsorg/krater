@@ -212,8 +212,6 @@ def _submit_checklist(
     )
 
 
-_TERMINAL_STATUSES = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
-
 #: `docs/SPEC.md` "Roles & authentication" -- shown when the Slack membership gate blocks a
 #: submission. Plain text (flash messages aren't rendered as HTML), with the Weave URL spelled out so
 #: it still reads as a link.
@@ -307,6 +305,25 @@ def _invalid_state_redirect(
     db_session.rollback()
     flash(request, exc.message, "error")
     return _redirect_to_project(project_id)
+
+
+def _detail_with_errors(
+    request: Request,
+    db_session: Session,
+    weave_client: WeaveClient,
+    project: Project,
+    actor: Actor,
+    *,
+    errors: dict[str, str],
+    form: str,
+    posted: dict[str, str] | None = None,
+):
+    """The project page again, with `errors` and what was `posted` in the form they came from (`form`)."""
+    db_session.rollback()
+    context = _build_detail_context(
+        db_session, weave_client, project, actor, errors=errors, error_form=form, posted=posted
+    )
+    return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
 
 def _success_redirect(
@@ -498,7 +515,7 @@ def _flash_draft_saved(request: Request, posted: application_form.Posted) -> Non
 def _require_editable_draft(project: Project) -> ProjectRevision | None:
     """The project's current draft, or `None` if there's nothing to edit right now."""
     draft = project.current_revision
-    if draft is None or draft.submitted_at is not None or project.status in _TERMINAL_STATUSES:
+    if draft is None or draft.submitted_at is not None or project.status in teams.CLOSED_STATUSES:
         return None
     return draft
 
@@ -900,7 +917,7 @@ _AMENDMENT_NOTICE = timedelta(days=14)
 def _sent_back(project: Project, admin_decisions: dict[uuid.UUID, list[AuditEvent]]) -> dict | None:
     """What the team must read before it does anything else: the newest decision was a rejection. Its revision and its
     reasons, with who gave each, or `None` when nothing was sent back, or the team went on to something else."""
-    if project.status in _TERMINAL_STATUSES:
+    if project.status in teams.CLOSED_STATUSES:
         return None
     newest_first = sorted(project.revisions, key=lambda revision: revision.number, reverse=True)
     decided = next((revision for revision in newest_first if revision.submitted_at is not None), None)
@@ -967,7 +984,7 @@ def _build_detail_context(
     my_invitation = next((m for m in project.members if m.user_id == actor.user.id and not m.accepted), None)
     current = project.current_revision
     # A draft left open when the project was withdrawn is history, not work to carry on.
-    has_draft = current is not None and current.submitted_at is None and project.status not in _TERMINAL_STATUSES
+    has_draft = current is not None and current.submitted_at is None and project.status not in teams.CLOSED_STATUSES
     current_is_pending = (
         current is not None and current.submitted_at is not None and current.outcome is RevisionOutcome.PENDING
     )
@@ -992,7 +1009,9 @@ def _build_detail_context(
     # and starting compute check Weave fresh. `held_grant` is the budget an approval granted that is waiting for that.
     # The page lists the whole team while anyone is waiting, so who is already verified shows too.
     verification_team = (
-        clearance.team_for_display(session, weave_client, project) if project.status not in _TERMINAL_STATUSES else []
+        clearance.team_for_display(session, weave_client, project)
+        if project.status not in teams.CLOSED_STATUSES
+        else []
     )
     verification_pending = (
         None if verification_team is None else [member for member in verification_team if not member.cleared]
@@ -1121,7 +1140,7 @@ def _build_detail_context(
         and project.status is ProjectStatus.APPROVED
         and not has_draft
         and not project_service.amendment_in_review(project),
-        "can_withdraw": is_lead and not project.admin_test and project.status not in _TERMINAL_STATUSES,
+        "can_withdraw": is_lead and not project.admin_test and project.status not in teams.CLOSED_STATUSES,
         "can_review": can_review,
         # A proposal or amendment approval may be held for funding (`krater.services.funding_holds`).
         # A partner-funded project takes no Krater budget, so there's nothing to hold.
@@ -1144,7 +1163,7 @@ def _build_detail_context(
             ospool_named=ospool_named,
         ),
         "funding_hold_explanation": funding_holds.EXPLANATIONS[project.funding_hold]
-        if project.funding_hold is not None and project.status not in _TERMINAL_STATUSES
+        if project.funding_hold is not None and project.status not in teams.CLOSED_STATUSES
         else None,
         "can_admin_set_funding_hold": actor.is_admin and project.status in funding_holds.HOLDABLE_STATUSES,
         # Admin overrides on your own project: deciding it is off entirely, and adding budget is refused by the
@@ -1154,7 +1173,7 @@ def _build_detail_context(
         "can_admin_adjust_budget": actor.is_admin
         and project.status in (ProjectStatus.APPROVED, ProjectStatus.PENDING_COMPLETION_REVIEW),
         "can_admin_reclaim": actor.is_admin and summary.ceiling_cents > 0,
-        "can_admin_withdraw": actor.is_admin and not project.admin_test and project.status not in _TERMINAL_STATUSES,
+        "can_admin_withdraw": actor.is_admin and not project.admin_test and project.status not in teams.CLOSED_STATUSES,
         "hourly_cap_cents": hourly_cap_cents(project, get_settings()),
         "live_jobs": compute_jobs.count_live(session, project.id),
         "hourly_cap_is_default": project.max_hourly_cost_cents is None,
@@ -1162,7 +1181,7 @@ def _build_detail_context(
         if project.max_hourly_cost_cents is None
         else cents_to_input(project.max_hourly_cost_cents),
         "default_hourly_cap_cents": get_settings().compute_max_hourly_cost_cents,
-        "can_admin_set_hourly_cap": actor.is_admin and project.status not in _TERMINAL_STATUSES,
+        "can_admin_set_hourly_cap": actor.is_admin and project.status not in teams.CLOSED_STATUSES,
         "edited_revision": edited_revision,
         "can_admin_adjust_compute": can_adjust_compute,
         "compute_inputs": _compute_inputs(edited_revision) if can_adjust_compute else {},
@@ -1491,11 +1510,9 @@ def withdraw_project(
     try:
         project_service.withdraw(db_session, actor, project=project, reason=reason or None)
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=exc.errors, error_form="withdraw"
+        return _detail_with_errors(
+            request, db_session, weave_client, project, actor, errors=exc.errors, form="withdraw"
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -1527,11 +1544,9 @@ def invite_team_member(
     try:
         teams.invite(db_session, actor, weave_client, project=project, query=member)
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=exc.errors, error_form="team", posted={"member": member}
+        return _detail_with_errors(
+            request, db_session, weave_client, project, actor, errors=exc.errors, form="team", posted={"member": member}
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except WeaveUnavailableError:
         db_session.rollback()
         flash(request, "Weave isn't answering, so Krater can't look that person up. Try again shortly.", "error")
@@ -1645,11 +1660,9 @@ def record_review(
     try:
         decision_enum = ReviewDecision(decision)
     except ValueError:
-        db_session.rollback()
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors={"decision": "Unknown decision."}, error_form="review"
+        return _detail_with_errors(
+            request, db_session, weave_client, project, actor, errors={"decision": "Unknown decision."}, form="review"
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
     revision = project.current_revision
     # The approve and reject forms post here separately; the error goes back to the form it came from.
@@ -1668,17 +1681,16 @@ def record_review(
             budget_cents=_grant_amount(budget) if decision_enum is ReviewDecision.APPROVE else None,
         )
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors,
-            error_form=error_form,
+            form=error_form,
             posted={"reason": reason, "budget": budget},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -1715,16 +1727,15 @@ def admin_decide(
     try:
         decision_enum = ReviewDecision(decision)
     except ValueError:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors={"decision": "Unknown decision."},
-            error_form="admin_decide",
+            form="admin_decide",
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
     revision = project.current_revision
     hold = None
@@ -1743,17 +1754,16 @@ def admin_decide(
             budget_cents=_grant_amount(budget) if decision_enum is ReviewDecision.APPROVE else None,
         )
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors,
-            error_form="admin_decide",
+            form="admin_decide",
             posted={"reason": reason, "budget": budget},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -1801,17 +1811,16 @@ def admin_funding_hold(
             now=datetime.now(UTC),
         )
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors,
-            error_form="funding_hold",
+            form="funding_hold",
             posted={"reason": reason},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except NotAllowed as exc:
         if not actor.is_admin:
             raise
@@ -1848,24 +1857,6 @@ def _parse_ospool_rate(raw: str, errors: dict[str, str]) -> int | None:
     except ValueError as exc:
         errors["rate"] = str(exc).replace("card-hour", "GPU-hour")
         return None
-
-
-def _ospool_form_errors(
-    request: Request,
-    db_session: Session,
-    weave_client: WeaveClient,
-    project: Project,
-    actor: Actor,
-    *,
-    errors: dict[str, str],
-    form: str,
-    posted: dict[str, str],
-):
-    db_session.rollback()
-    context = _build_detail_context(
-        db_session, weave_client, project, actor, errors=errors, error_form=form, posted=posted
-    )
-    return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
 
 @router.post("/projects/{project_id}/admin-ospool-grant", dependencies=[Depends(verify_csrf_token)])
@@ -1915,7 +1906,7 @@ def admin_record_ospool_grant(
             form_errors=errors,
         )
     except ValidationFailed as exc:
-        return _ospool_form_errors(
+        return _detail_with_errors(
             request, db_session, weave_client, project, actor, errors=exc.errors, form="ospool_grant", posted=posted
         )
     except NotAllowed as exc:
@@ -1974,7 +1965,7 @@ def admin_ospool_valuation(
             form_errors=errors,
         )
     except ValidationFailed as exc:
-        return _ospool_form_errors(
+        return _detail_with_errors(
             request, db_session, weave_client, project, actor, errors=exc.errors, form="ospool_valuation", posted=posted
         )
     except NotAllowed as exc:
@@ -2018,16 +2009,16 @@ def admin_adjust_budget(
         errors["amount_cents"] = str(exc)
 
     if errors:
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=errors,
-            error_form="admin_budget",
+            form="admin_budget",
             posted={"amount": amount, "reason": reason},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
     try:
         result = project_service.admin_adjust_budget(
@@ -2038,17 +2029,16 @@ def admin_adjust_budget(
         # is plain lack of permission.
         if isinstance(exc, NotAllowed) and not actor.is_admin:
             raise
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors if isinstance(exc, ValidationFailed) else {"amount_cents": exc.message},
-            error_form="admin_budget",
+            form="admin_budget",
             posted={"amount": amount, "reason": reason},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -2092,31 +2082,30 @@ def admin_reclaim_budget(
         errors["amount_cents"] = str(exc)
 
     if errors:
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=errors,
-            error_form="admin_reclaim",
+            form="admin_reclaim",
             posted={"amount": amount, "reason": reason},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
     try:
         project_service.reclaim_budget(db_session, actor, project=project, amount_cents=amount_cents, reason=reason)
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors,
-            error_form="admin_reclaim",
+            form="admin_reclaim",
             posted={"amount": amount, "reason": reason},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -2148,17 +2137,16 @@ def save_reviewer_notes(
             db_session, actor, project, internal=reviewer_notes_text, ospool=ospool_notes_text
         )
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
+        return _detail_with_errors(
+            request,
             db_session,
             weave_client,
             project,
             actor,
             errors=exc.errors,
-            error_form="reviewer_notes",
+            form="reviewer_notes",
             posted={"reviewer_notes": reviewer_notes_text, "ospool_notes": ospool_notes_text},
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     return _success_redirect(
         db_session, request, project.id, "Reviewer notes saved." if changed else "Nothing changed in the notes."
     )
@@ -2295,16 +2283,16 @@ def admin_set_hourly_cap(
         try:
             cap_cents = parse_dollars(amount)
         except InvalidDollarAmount as exc:
-            context = _build_detail_context(
+            return _detail_with_errors(
+                request,
                 db_session,
                 weave_client,
                 project,
                 actor,
                 errors={"cap_cents": str(exc)},
-                error_form="admin_hourly_cap",
+                form="admin_hourly_cap",
                 posted=posted,
             )
-            return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
 
     default_cap_cents = get_settings().compute_max_hourly_cost_cents
     try:
@@ -2317,10 +2305,9 @@ def admin_set_hourly_cap(
             raise
         db_session.rollback()
         errors = exc.errors if isinstance(exc, ValidationFailed) else {"cap_cents": exc.message}
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=errors, error_form="admin_hourly_cap", posted=posted
+        return _detail_with_errors(
+            request, db_session, weave_client, project, actor, errors=errors, form="admin_hourly_cap", posted=posted
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
 
@@ -2404,50 +2391,12 @@ def admin_adjust_compute(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
-    poc_gpu: Annotated[str, Form()] = "",
-    poc_gpu_count: Annotated[str, Form()] = "",
-    poc_cpu_cores: Annotated[str, Form()] = "",
-    poc_memory_gb: Annotated[str, Form()] = "",
-    poc_instances: Annotated[str, Form()] = "",
-    poc_hours: Annotated[str, Form()] = "",
-    full_gpu: Annotated[str, Form()] = "",
-    full_gpu_count: Annotated[str, Form()] = "",
-    full_cpu_cores: Annotated[str, Form()] = "",
-    full_memory_gb: Annotated[str, Form()] = "",
-    full_instances: Annotated[str, Form()] = "",
-    full_hours: Annotated[str, Form()] = "",
-    reason: Annotated[str, Form()] = "",
-):
-    form = {
-        "poc_gpu": poc_gpu,
-        "poc_gpu_count": poc_gpu_count,
-        "poc_cpu_cores": poc_cpu_cores,
-        "poc_memory_gb": poc_memory_gb,
-        "poc_instances": poc_instances,
-        "poc_hours": poc_hours,
-        "full_gpu": full_gpu,
-        "full_gpu_count": full_gpu_count,
-        "full_cpu_cores": full_cpu_cores,
-        "full_memory_gb": full_memory_gb,
-        "full_instances": full_instances,
-        "full_hours": full_hours,
-        "reason": reason,
-    }
-    return _admin_adjust_compute(request, project_id, db_session, actor, weave_client, form)
-
-
-def _admin_adjust_compute(
-    request: Request,
-    project_id: uuid.UUID,
-    db_session: Session,
-    actor: Actor,
-    weave_client: WeaveClient,
-    form: dict[str, str],
+    form: PostedForm,
 ):
     project = _get_visible_project(db_session, actor, project_id)
     if not actor.is_admin:
         raise NotAllowed("Only an admin may change the compute a team asked for.")
-    posted = form
+    posted = {field: str(form.get(field, "")) for field in (*_compute_inputs(None), "reason")}
     errors: dict[str, str] = {}
     poc = _parse_ask(posted, "poc", errors)
     full = _parse_ask(posted, "full", errors)
@@ -2458,11 +2407,9 @@ def _admin_adjust_compute(
             db_session, actor, project, poc=poc, full=full, reason=posted["reason"]
         )
     except ValidationFailed as exc:
-        db_session.rollback()
-        context = _build_detail_context(
-            db_session, weave_client, project, actor, errors=exc.errors, error_form="admin_compute", posted=posted
+        return _detail_with_errors(
+            request, db_session, weave_client, project, actor, errors=exc.errors, form="admin_compute", posted=posted
         )
-        return templates.TemplateResponse(request, "projects/detail.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)
     if not changed:
