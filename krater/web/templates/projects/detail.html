@@ -195,7 +195,12 @@
 
   {% if compute_on %}
     <p class="compute-hint">
-      <a href="/projects/{{ project.id }}/compute">Compute</a>: run jobs and SSH boxes on this project's budget.
+      {% if live_jobs %}
+        <a href="/projects/{{ project.id }}/compute">Jobs and boxes</a>:
+        {% for state, count in live_jobs %}<strong>{{ count }} {{ state }}</strong>{% if not loop.last %}, {% endif %}{% endfor %}.
+      {% else %}
+        <a href="/projects/{{ project.id }}/compute">Compute</a>: run jobs and SSH boxes on this project's budget.
+      {% endif %}
       Each machine is capped at {{ hourly_cap_cents | dollars }}/hour.
     </p>
   {% elif show_compute_off_notice %}

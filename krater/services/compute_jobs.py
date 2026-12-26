@@ -41,7 +41,7 @@ from krater.models import (
     Project,
     SifUpload,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, one_row_each
 from krater.providers import gpus
 from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
@@ -432,6 +432,26 @@ def validate_spec(
     _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     own = _own_sif(session, project, spec)
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
+
+
+def default_name(kind: ComputeJobKind, command: str | None) -> str:
+    """What the web form calls a job whose name was left blank: the program that its command runs, so `train` for
+    `python src/train.py --lr 3e-4`."""
+    if kind is ComputeJobKind.BOX:
+        return "box"
+    program = re.search(r"([\w-][\w.-]*)\.(?:py|sh|ipynb|jl|R|js)\b", command or "")
+    return program[1][:200] if program else "job"
+
+
+def count_live(session: Session, project_id: uuid.UUID) -> list[tuple[str, int]]:
+    """How many of the project's jobs and boxes run, wait, are paused or stopped: `[("running", 2), ("queued", 1)]`."""
+    states = [ComputeJobState.RUNNING, ComputeJobState.STARTING, ComputeJobState.QUEUED]
+    states += [ComputeJobState.PAUSED, ComputeJobState.STOPPED]
+    stmt = sa.select(ComputeJob.state, sa.func.count()).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(states), one_row_each()
+    )
+    found = {state: count for state, count in session.execute(stmt.group_by(ComputeJob.state))}
+    return [(state.value, found[state]) for state in states if state in found]
 
 
 def _runtime_error(minutes: int, longest: int) -> str | None:

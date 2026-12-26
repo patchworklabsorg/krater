@@ -198,6 +198,49 @@ def test_a_bad_form_is_shown_again_with_the_errors(client: TestClient, login_as,
     assert db_session.scalars(sa.select(ComputeJob)).all() == []
 
 
+@pytest.mark.parametrize(
+    ("kind", "command", "name"),
+    [
+        ("job", "python src/train.py --lr 3e-4", "train"),
+        ("job", "pip install x\nbash ./run-all.v2.sh a.json", "run-all.v2"),
+        ("job", "nvidia-smi", "job"),
+        ("job", None, "job"),
+        ("box", "python train.py", "box"),
+    ],
+)
+def test_a_blank_name_comes_from_the_command(kind, command, name) -> None:
+    assert compute_jobs.default_name(ComputeJobKind(kind), command) == name
+
+
+def test_a_job_can_be_queued_without_a_name(client: TestClient, login_as, project, db_session) -> None:
+    login_as(MEMBER_SUB)
+    token = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+    form = {**FORM, "name": " ", "command": "python train.py", "csrf_token": token}
+
+    response = client.post(f"/projects/{project.id}/compute", data=form, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert db_session.scalars(sa.select(ComputeJob.name)).all() == ["train"]
+
+
+def test_the_project_page_says_what_runs_now(client: TestClient, login_as, project, db_session) -> None:
+    member = login_as(MEMBER_SUB)
+    assert "run jobs and SSH boxes on this project" in client.get(f"/projects/{project.id}").text
+    for state in ("running", "queued", "queued", "failed"):
+        _job(db_session, project, member).state = ComputeJobState(state)
+    db_session.commit()
+
+    page = " ".join(client.get(f"/projects/{project.id}").text.split())
+
+    assert "<strong>1 running</strong>, <strong>2 queued</strong>." in page
+    assert "failed</strong>" not in page
+
+
+def test_the_address_of_all_projects_leads_home(client: TestClient) -> None:
+    response = client.get("/projects", follow_redirects=False)
+    assert (response.status_code, response.headers["location"]) == (303, "/")
+
+
 def test_the_form_starts_with_a_public_image(client: TestClient, login_as, project) -> None:
     login_as(MEMBER_SUB)
 

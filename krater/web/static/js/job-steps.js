@@ -161,7 +161,7 @@
         return applies(el) ? el.value.trim() : "";
       }).filter(Boolean);
       var facts = [
-        [box ? "Box" : "Job", value("name")],
+        [box ? "Box" : "Job", value("name") || (box ? "box" : "Named after the program that it runs")],
         // A definition file or a SIF runs instead of the image.
         ["Image", chosen("definition") || chosen("sif") ? "" : value("image")],
         ["Definition file", chosen("definition")],

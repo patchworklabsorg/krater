@@ -33,6 +33,12 @@ from krater.web.templates import templates
 router = APIRouter()
 
 
+@router.get("/projects")
+def projects() -> RedirectResponse:
+    """A project's address without its end. The home page lists the member's projects."""
+    return RedirectResponse("/", status_code=303)
+
+
 @router.get("/", response_class=HTMLResponse)
 def home(
     request: Request,

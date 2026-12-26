@@ -873,8 +873,9 @@ def submit_job(
             on_outbid = ComputeOutbid.MOVE
         if holds and posted.get("on_outbid"):  # not as the order does by itself
             on_outbid = ComputeOutbid(posted["on_outbid"])
+        posted["name"] = posted.get("name", "").strip() or compute_jobs.default_name(kind, posted.get("command"))
         spec = JobSpec(
-            name=posted.get("name", ""),
+            name=posted["name"],
             image=posted.get("image", "").strip(),
             command=posted.get("command") or None,
             machines=_int(posted.get("machines", "1"), "machines", "machines"),

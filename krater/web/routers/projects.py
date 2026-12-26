@@ -41,6 +41,7 @@ from krater.models import (
 from krater.services import (
     application_edits,
     clearance,
+    compute_jobs,
     compute_requests,
     definition_files,
     demographics,
@@ -1156,6 +1157,7 @@ def _build_detail_context(
         "can_admin_reclaim": actor.is_admin and summary.ceiling_cents > 0,
         "can_admin_withdraw": actor.is_admin and not project.admin_test and project.status not in _TERMINAL_STATUSES,
         "hourly_cap_cents": hourly_cap_cents(project, get_settings()),
+        "live_jobs": compute_jobs.count_live(session, project.id),
         "hourly_cap_is_default": project.max_hourly_cost_cents is None,
         "hourly_cap_input": ""
         if project.max_hourly_cost_cents is None
