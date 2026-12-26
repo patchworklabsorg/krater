@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from krater import providers
 from krater.config import get_settings
 from krater.models import ComputeJob
 from krater.services import provider_settings
@@ -172,7 +173,11 @@ def anywhere(project, login_as, db_session, monkeypatch) -> None:  # noqa: F811
 @pytest.mark.parametrize(
     ("text", "said", "gone"),
     [
-        ('machines = 2\n[command-for]\n1 = "bash one.sh"', "asks for several machines", "bash one.sh"),
+        (
+            'machines = 2\n[command-for]\n1 = "bash one.sh"',
+            "The commands for single machines are left out.",
+            "bash one.sh",
+        ),
         ('provider = "lambda"\nbox = true', "starts a box", 'value="box" checked'),
         ('provider = "vast"\ncpu-only = true', "asks for no GPU", 'value="cpu" checked'),
         ('provider = "azure"\ngpu = "RTX 3090"', "asks for GPUs", 'value="RTX 3090" checked'),
@@ -186,5 +191,16 @@ def test_what_the_provider_cant_do_is_said(client: TestClient, project, anywhere
 
 def test_what_the_provider_can_do_needs_no_note(client: TestClient, project, anywhere) -> None:  # noqa: F811
     path = f"/projects/{project.id}/compute/new"
-    for text in ('box = true\ngpu = "RTX 3090"', "machines = 1", 'provider = "azure"\ncpu-only = true'):
+    for text in (
+        'provider = "lambda"\ngpu = ["B200", "A100 SXM4"]',
+        'box = true\ngpu = "RTX 3090"',
+        "machines = 1",
+        'provider = "azure"\ncpu-only = true',
+    ):
         assert "<li>The file" not in _post(client, path, job_file=text).text
+
+
+def test_the_form_offers_every_gpu_that_a_provider_lists(client: TestClient, project, anywhere) -> None:  # noqa: F811
+    listed = next(each for each in providers.enabled(get_settings()) if each.name == "lambda").gpu_names
+    page = _post(client, f"/projects/{project.id}/compute/new", job_file='provider = "lambda"\ngpu = "B200"').text
+    assert all(f'name="gpu" value="{name}"' in page for name in listed) and 'value="B200" checked' in page

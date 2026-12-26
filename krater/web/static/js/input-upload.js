@@ -19,8 +19,12 @@
   var BATCH_FILES = 200;
   var BATCH_BYTES = 1024 * 1024 * 1024;
 
-  function wait(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  // `signal`, where there is one, ends the wait.
+  function wait(ms, signal) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+      if (signal) signal.addEventListener("abort", resolve);
+    });
   }
 
   function failure(message, kind) {
@@ -30,10 +34,13 @@
   }
 
   // Again after an outage, never after an answer that says no.
-  function again(attempt, tries) {
+  function again(attempt, tries, signal) {
     return attempt().catch(function (error) {
       if (error.kind || tries <= 1) throw error;
-      return wait(error.wait || 2000 * (TRIES - tries + 1)).then(function () { return again(attempt, tries - 1); });
+      return wait(error.wait || 2000 * (TRIES - tries + 1), signal).then(function () {
+        if (signal && signal.aborted) throw failure("Stopped.", "final"); // the page shows what failed first
+        return again(attempt, tries - 1, signal);
+      });
     });
   }
 
@@ -65,10 +72,10 @@
         if (response.status === 403) throw failure(message, "expired");
         throw response.status >= 500 || response.status === 429 ? new Error(message) : failure(message, "final");
       }, function () {
-        if (signal.aborted) throw failure("Stopped.", "final"); // the page shows what failed first
+        if (signal.aborted) throw failure("Stopped.", "final");
         throw new Error("The connection to the storage failed, or the file changed on this computer.");
       });
-    }, TRIES);
+    }, TRIES, signal);
   }
 
   // `action(item, signal)` on each of `items`, a few at a time. Stops at the first that fails, and waits until those

@@ -485,6 +485,7 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         models = partner_usage.gpu_models(session) or None
     elif info.gpu_names is not None:
         models = [name for name in settings.price_history_gpus if gpu_catalog.canonical(name) in info.gpu_names]
+        models += sorted(info.gpu_names - {gpu_catalog.canonical(name) for name in models})
     has = {
         f"is-{choice.name}": True,
         "cluster": most_machines > 1,
@@ -520,9 +521,10 @@ def _left_out(posted: dict, shape: dict) -> list[str]:
         posted["kind"] = "job"
         notes.append(f"The file starts a box, and {title} has none: this is a job now.")
     if "cluster" not in has and (posted.get("machines", "1") != "1" or posted.get("commands")):
+        own = " The commands for single machines are left out." if posted.get("commands") else ""
         posted.pop("machines", None)
         posted.pop("commands", None)
-        notes.append(f"The file asks for several machines, and {title} runs each job on one: this job has one.")
+        notes.append(f"The file asks for several machines, and {title} runs each job on one: this job has one.{own}")
     if posted.get("machine") == "cpu" and "cpu" not in has:
         del posted["machine"]
         notes.append(f"The file asks for no GPU, and {title} has no CPU-only machines: choose a GPU.")
@@ -546,11 +548,10 @@ def _left_out(posted: dict, shape: dict) -> list[str]:
 
 
 def _form_gpus(settings: Settings, shapes: dict[str, dict]) -> list[str]:
-    """The GPU models to tick: the ones Krater keeps prices of, and a fixed-price provider's own."""
+    """The GPU models to tick: the ones Krater keeps prices of, and those of each provider with a list of its own."""
     names = list(settings.price_history_gpus)
     for shape in shapes.values():
-        if shape["fixed"]:
-            names += [name for name in shape["gpus"] or [] if name not in names]
+        names += [name for name in shape["gpus"] or [] if name not in names]
     return names
 
 

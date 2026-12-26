@@ -17,11 +17,12 @@ from tests.keys import private_key
 JS = Path(krater.web.__file__).parent / "static" / "js"
 #: `given`: files [[path, text]], as, allowKeys, stored {name: size}, partBytes, and `answers`: for "begin", "put" and
 #: "complete", statuses for the calls in turn (200 after them; 0 for no answer). `hang`: no upload ever ends.
+#: `slow`: no wait before another try ever ends.
 HARNESS = """
 const [scan, script, given] = [process.argv[1], process.argv[2], JSON.parse(process.argv[3])];
 const calls = [], saved = {}, said = [], waits = [];
 const later = setTimeout;
-globalThis.setTimeout = (run, ms) => { waits.push(ms); return later(run, 0); };
+globalThis.setTimeout = (run, ms) => { waits.push(ms); return given.slow ? 0 : later(run, 0); };
 const respond = (status, body, headers) => new Response(JSON.stringify(body), { status, headers });
 let putting = 0, most = 0;
 globalThis.fetch = async (url, options = {}) => {
@@ -160,6 +161,11 @@ def test_an_error_stops_what_is_under_way_and_shows_at_once() -> None:
     page = _run([[f"d/{n}", "x"] for n in range(20)], answers={"put": [400]}, hang=True)
     assert page["error"] == "The storage refused the file (400)." and page["saved"] == {}
     assert _calls(page).count("put") == 4 and page["waits"] == []
+
+
+def test_an_error_ends_the_waits_of_the_others() -> None:
+    page = _run([[f"d/{n}", "x"] for n in range(4)], answers={"put": [503, 503, 503, 400]}, slow=True)
+    assert page["error"] == "The storage refused the file (400)." and _calls(page).count("put") == 4
 
 
 def test_it_says_that_it_is_uploading_before_anything_has_arrived() -> None:
