@@ -558,7 +558,7 @@ def submit(session: Session, actor: Actor, *, project: Project, criteria_read: b
         raise ValidationFailed(errors)
 
     draft.submitted_at = datetime.now(UTC)
-    _supersede_other_pending_revisions(session, project, keep=draft)
+    _supersede_pending_revisions(session, project, exclude=draft.id)
 
     if draft.kind is RevisionKind.PROPOSAL:
         project.status = ProjectStatus.PENDING_REVIEW
@@ -612,18 +612,11 @@ def application_errors(project: Project, draft: ProjectRevision) -> dict[str, st
     return errors
 
 
-def _supersede_other_pending_revisions(session: Session, project: Project, *, keep: ProjectRevision) -> None:
-    """Mark every revision of `project` other than `keep` that's still `pending` as `superseded`.
-
-    In the normal flow this is a no-op (older revisions are already `rejected`/`approved` by the time a
-    new one is submitted), but it's the safety net `docs/SPEC.md` calls for: "a new revision marks
-    earlier pending ones as superseded", so only the current revision's reviews are ever counted.
-    """
-    _supersede_pending_revisions(session, project, exclude=keep.id)
-
-
 def _supersede_pending_revisions(session: Session, project: Project, *, exclude: uuid.UUID | None = None) -> None:
-    """Mark every `pending` revision of `project` (other than `exclude`, if given) as `superseded`."""
+    """Mark every `pending` revision of `project` (other than `exclude`, if given) as `superseded`.
+
+    On a submit there is normally none left to mark, but only the current revision's reviews may ever count
+    (docs/SPEC.md: "a new revision marks earlier pending ones as superseded")."""
     stmt = sa.select(ProjectRevision).where(
         ProjectRevision.project_id == project.id,
         ProjectRevision.outcome == RevisionOutcome.PENDING,
@@ -779,14 +772,11 @@ def submit_completion(session: Session, actor: Actor, *, project: Project) -> Pr
     if project.status not in (ProjectStatus.APPROVED, ProjectStatus.COMPLETION_CHANGES_REQUESTED):
         raise InvalidState(f"Cannot submit completion from status {project.status.value!r}.")
 
-    errors: dict[str, str] = {}
     if not draft.write_up.strip():
-        errors["write_up"] = "Write-up is required."
-    if errors:
-        raise ValidationFailed(errors)
+        raise ValidationFailed({"write_up": "Write-up is required."})
 
     draft.submitted_at = datetime.now(UTC)
-    _supersede_other_pending_revisions(session, project, keep=draft)
+    _supersede_pending_revisions(session, project, exclude=draft.id)
     project.status = ProjectStatus.PENDING_COMPLETION_REVIEW
 
     session.flush()
@@ -1580,7 +1570,6 @@ class ProjectSummary:
     project: Project
     status: ProjectStatus
     current_revision: ProjectRevision | None
-    approved_revision: ProjectRevision | None
     ceiling_cents: int
     spend_cents: int
     remaining_cents: int
@@ -1609,7 +1598,6 @@ def project_summaries(session: Session, projects: list[Project]) -> list[Project
             project=project,
             status=project.status,
             current_revision=project.current_revision,
-            approved_revision=project.approved_revision,
             ceiling_cents=money[project.id][0],
             spend_cents=money[project.id][1],
             remaining_cents=money[project.id][0] - money[project.id][1],
@@ -1633,7 +1621,6 @@ def project_summary(session: Session, *, project: Project) -> ProjectSummary:
         project=project,
         status=project.status,
         current_revision=current,
-        approved_revision=project.approved_revision,
         ceiling_cents=ceiling,
         spend_cents=spend,
         remaining_cents=ceiling - spend,
