@@ -5,7 +5,7 @@
  *   1. Every name and every small file is checked first (private-keys.js), so nothing is sent from a folder that would
  *      be refused half-way.
  *   2. GET <url>/stored: files already there at the same size are skipped, which is also how an interrupted upload goes
- *      on: choose the same folder again.
+ *      on: choose the same folder again. Not with `replace`: a file can change and keep its size.
  *   3. POST <url>/begin with a batch of names and sizes: a presigned address for each file, or one for each 64 MB part.
  *      In batches because the addresses last an hour, and because Krater takes 120 posts a minute from one person.
  *   4. PUT straight to the object storage, another origin (docs/dev/storage.md, "CORS").
@@ -143,7 +143,7 @@
     });
   }
 
-  // options: url, token, pattern (of a usable name), files ([{name, file}]), allowKeys, say(text), progress(percent).
+  // options: url, token, pattern (of a usable name), files ([{name, file}]), allowKeys, replace, say(text), progress(percent).
   // Gives {sent, skipped, bytes}, or an error with a message for the member.
   function upload(options) {
     var say = options.say || function () {};
@@ -247,7 +247,9 @@
       say("Looking at what is there already…");
       return json(options.url + "/stored", { headers: { Accept: "application/json" } });
     }).then(function (answer) {
-      todo = options.files.filter(function (each) { return answer.files[each.name] !== each.file.size; });
+      todo = options.files.filter(function (each) {
+        return options.replace || answer.files[each.name] !== each.file.size;
+      });
       todo.queue = todo.slice();
       totalBytes = todo.reduce(function (sum, each) { return sum + each.file.size; }, 0);
       return options.allowKeys ? null : refuseKeys(todo, say);
@@ -255,8 +257,8 @@
       return { sent: sent, skipped: options.files.length - todo.length, bytes: totalBytes };
     }).catch(function (error) {
       if (sent) {
-        error.message += " " + count(sent, "file") + " of " + todo.length + " arrived. Choose the same ones again to go " +
-          "on: Krater skips what is there.";
+        error.message += " " + count(sent, "file") + " of " + todo.length + " arrived. Choose the same ones again" +
+          (options.replace ? "." : " to go on: Krater skips what is there.");
       }
       throw error;
     });
@@ -321,13 +323,14 @@
         pattern: widget.getAttribute("data-name-pattern"),
         files: named(chosen, inFolder, as),
         allowKeys: part("allow-keys").checked,
+        replace: part("replace").checked,
         say: say,
         progress: function (percent) { bar.value = percent; }
       }).then(function (done) {
         say((done.sent ? "Uploaded " + count(done.sent, "file") + " (" + size(done.bytes) + ")." : "") +
           (done.skipped ? " " + count(done.skipped, "file") + " already there at the same size, skipped." : ""));
         files.value = folder.value = part("as").value = "";
-        part("allow-keys").checked = false;
+        part("allow-keys").checked = part("replace").checked = false;
       }, function (error) {
         say(error.message, true);
       }).then(function () {

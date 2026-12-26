@@ -63,7 +63,8 @@ const files = given.files.map(([path, text]) => Object.assign(new Blob([text], {
   { name: path.split("/").pop(), webkitRelativePath: path.includes("/") ? path : "" }));
 const folder = files.filter((file) => file.webkitRelativePath);
 kraterInputs.upload({
-  url: "/inputs", token: "t", pattern: given.pattern, allowKeys: !!given.allowKeys, say: (text) => said.push(text),
+  url: "/inputs", token: "t", pattern: given.pattern, allowKeys: !!given.allowKeys,
+  replace: !!given.replace, say: (text) => said.push(text),
   files: kraterInputs.named(files.filter((file) => !file.webkitRelativePath), folder, given.as || ""),
 }).then((done) => ({ done }), (error) => ({ error: error.message })).then((end) => {
   for (const name in saved) saved[name] = saved[name].join("");
@@ -109,6 +110,11 @@ def test_what_is_there_at_the_same_size_is_skipped() -> None:
     assert sorted(page["saved"]) == ["d/b", "d/c"] and page["done"]["skipped"] == 1
     page = _run([["d/a", "aa"]], stored={"d/a": 2})
     assert _calls(page) == ["stored"] and page["done"] == {"sent": 0, "skipped": 1, "bytes": 0}
+
+
+def test_a_changed_file_of_the_same_size_can_be_sent_again() -> None:
+    page = _run([["d/a", "ab"], ["d/b", "bb"]], stored={"d/a": 2, "d/b": 2}, replace=True)
+    assert page["saved"] == {"d/a": "ab", "d/b": "bb"} and page["done"]["skipped"] == 0
 
 
 def test_a_big_file_goes_in_parts() -> None:
