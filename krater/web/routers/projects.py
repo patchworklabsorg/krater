@@ -68,6 +68,7 @@ from krater.services import projects as project_service
 from krater.services import screenshots as screenshot_service
 from krater.services import users as user_service
 from krater.services.actor import Actor
+from krater.services.budget import format_cents
 from krater.services.budget_alerts import current_budget_flag
 from krater.services.errors import (
     DemographicsCheckUnavailable,
@@ -91,7 +92,7 @@ from krater.web.csrf import verify_csrf_token
 from krater.web.deps import current_user, fresh_actor
 from krater.web.flash import flash
 from krater.web.forms import PostedForm, parse_tags
-from krater.web.money import InvalidDollarAmount, cents_to_input, format_cents, parse_dollars
+from krater.web.money import InvalidDollarAmount, cents_to_input, parse_dollars
 from krater.web.routers.gallery import primary_image_url, public_team
 from krater.web.templates import templates
 from krater.worker.app import (

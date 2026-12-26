@@ -63,6 +63,7 @@ from krater.services import (
     teams,
 )
 from krater.services.actor import Actor
+from krater.services.budget import format_cents
 from krater.services.errors import DraftChanged, InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.weave import WeaveClient
 
@@ -958,7 +959,7 @@ def _check_budget(
         if revision.budget_requested_cents <= ceiling:
             raise ValidationFailed({"budget_cents": "This amendment doesn't add budget, so it's approved as asked."})
         if amount <= ceiling:
-            now = _dollars(ceiling)
+            now = format_cents(ceiling)
             raise ValidationFailed(
                 {"budget_cents": f"Enter a new total above the {now} approved now, or reject the amendment."}
             )
@@ -1333,19 +1334,15 @@ def _require_spend_floor(session: Session, project: Project, *, cut_cents: int) 
         return
     unspent = max(0, ceiling - spent)
     if unspent == 0:
-        message = f"Nothing is unspent: the project has spent {_dollars(spent)} of its {_dollars(ceiling)} budget."
+        message = (
+            f"Nothing is unspent: the project has spent {format_cents(spent)} of its {format_cents(ceiling)} budget."
+        )
     else:
         message = (
-            f"At most {_dollars(unspent)} is unspent: the project has spent {_dollars(spent)} of its "
-            f"{_dollars(ceiling)} budget, and spent money can't be taken back."
+            f"At most {format_cents(unspent)} is unspent: the project has spent {format_cents(spent)} of its "
+            f"{format_cents(ceiling)} budget, and spent money can't be taken back."
         )
     raise ValidationFailed({"amount_cents": message})
-
-
-def _dollars(cents: int) -> str:
-    sign = "-" if cents < 0 else ""
-    whole, remainder = divmod(abs(cents), 100)
-    return f"{sign}${whole:,}.{remainder:02d}"
 
 
 def reclaim_budget(

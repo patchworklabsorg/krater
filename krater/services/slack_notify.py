@@ -54,6 +54,7 @@ from krater.services import (
     teams,
 )
 from krater.services.actor import GROUP_REVIEWER
+from krater.services.budget import format_cents
 from krater.services.budget_alerts import AUDIT_BUDGET_TEARDOWN, AUDIT_BUDGET_WARNING
 from krater.services.compute_jobs import (
     AUDIT_BOX_DESTROY_SOON,
@@ -124,14 +125,6 @@ def _escape_mrkdwn(text: str) -> str:
     introduces into `&lt;`/`&gt;`. Only for `mrkdwn` text -- a message's own top-level `text` fallback
     (used for notifications/previews) isn't parsed as mrkdwn, so it's left as-is."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _format_cents(cents: int) -> str:
-    """A tiny, Slack-message-only formatter -- deliberately not importing `krater.web.money` (services
-    don't depend on the web layer; see CLAUDE.md)."""
-    sign = "-" if cents < 0 else ""
-    whole, remainder = divmod(abs(cents), 100)
-    return f"{sign}${whole:,}.{remainder:02d}"
 
 
 def _funding_hold_label(value: str | None) -> str | None:
@@ -359,16 +352,16 @@ def _budget_fields(revision: ProjectRevision) -> list[dict]:
     topup = revision.topup
     if topup is not None:
         # A top-up request: what it adds, the total that makes, and how much of the budget is used.
-        used = f"{_format_cents(topup.spent_cents)} of {_format_cents(topup.ceiling_cents)}"
+        used = f"{format_cents(topup.spent_cents)} of {format_cents(topup.ceiling_cents)}"
         return [
-            {"type": "mrkdwn", "text": f"*Asks for:*\n{_format_cents(topup.topup_cents or 0)} more"},
-            {"type": "mrkdwn", "text": f"*New total:*\n{_format_cents(revision.budget_requested_cents)}"},
+            {"type": "mrkdwn", "text": f"*Asks for:*\n{format_cents(topup.topup_cents or 0)} more"},
+            {"type": "mrkdwn", "text": f"*New total:*\n{format_cents(revision.budget_requested_cents)}"},
             {"type": "mrkdwn", "text": f"*Spent when asked:*\n{used}"},
         ]
     label = "Proof of concept" if revision.kind is RevisionKind.PROPOSAL else "Requested budget"
-    fields = [{"type": "mrkdwn", "text": f"*{label}:*\n{_format_cents(revision.budget_requested_cents)}"}]
+    fields = [{"type": "mrkdwn", "text": f"*{label}:*\n{format_cents(revision.budget_requested_cents)}"}]
     if revision.kind is not RevisionKind.COMPLETION and revision.full_budget_cents:
-        amount = _format_cents(revision.full_budget_cents)
+        amount = format_cents(revision.full_budget_cents)
         fields.append({"type": "mrkdwn", "text": f"*Finished product (not requested yet):*\n~{amount}"})
     return fields
 
@@ -614,8 +607,8 @@ def notify_decision(
         what = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
         of_the = ", more than the" if revision.granted_more else " of the"
         granted = (
-            f"Approved for {what}{_format_cents(revision.budget_approved_cents)}{of_the} "
-            f"{_format_cents(revision.budget_requested_cents)} asked for."
+            f"Approved for {what}{format_cents(revision.budget_approved_cents)}{of_the} "
+            f"{format_cents(revision.budget_requested_cents)} asked for."
         )
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Budget:* {granted}"}})
         reason = _grant_reason(revision)
@@ -818,7 +811,7 @@ def _budget_event_message(event: AuditEvent) -> tuple[list[dict], str]:
     payload = event.payload or {}
     if event.action == AUDIT_GRANT_HELD:
         link = f"{get_settings().base_url.rstrip('/')}/projects/{event.project_id}"
-        amount = _format_cents(payload.get("amount_cents", 0))
+        amount = format_cents(payload.get("amount_cents", 0))
         hold = _funding_hold_label(payload.get("funding_hold"))
         if hold:
             # A funding hold holds every grant whatever the team's verification (`grants._not_cleared`), and Weave
@@ -836,25 +829,25 @@ def _budget_event_message(event: AuditEvent) -> tuple[list[dict], str]:
     elif event.action == AUDIT_GRANT_RELEASED:
         text = (
             ":white_check_mark: *Budget released*: every team member has passed ID verification in Weave, so the held "
-            f"{_format_cents(payload.get('amount_cents', 0))} is now this project's to use."
+            f"{format_cents(payload.get('amount_cents', 0))} is now this project's to use."
         )
     elif event.action == AUDIT_BUDGET_TEARDOWN:
         text = (
             ":octagonal_sign: *Budget teardown*: this project's machines have been "
-            f"torn down. Ceiling: {_format_cents(payload.get('ceiling_cents', 0))}, "
-            f"spend: {_format_cents(payload.get('spend_cents', 0))}."
+            f"torn down. Ceiling: {format_cents(payload.get('ceiling_cents', 0))}, "
+            f"spend: {format_cents(payload.get('spend_cents', 0))}."
         )
     elif payload.get("final"):
         text = (
             f":rotating_light: *Final budget warning*: this project has used {payload.get('percent', 0)}% of its "
-            f"ceiling ({_format_cents(payload.get('spend_cents', 0))} of "
-            f"{_format_cents(payload.get('ceiling_cents', 0))}). Krater stops every job and machine just before 100%. "
+            f"ceiling ({format_cents(payload.get('spend_cents', 0))} of "
+            f"{format_cents(payload.get('ceiling_cents', 0))}). Krater stops every job and machine just before 100%. "
             "Save your work now."
         )
     else:
         text = (
             f":warning: *Budget warning*: this project has used {payload.get('percent', 0)}% of its ceiling "
-            f"({_format_cents(payload.get('spend_cents', 0))} of {_format_cents(payload.get('ceiling_cents', 0))})."
+            f"({format_cents(payload.get('spend_cents', 0))} of {format_cents(payload.get('ceiling_cents', 0))})."
         )
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}], text
 
@@ -985,11 +978,11 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
     if event.action == AUDIT_JOB_ENDED:
         icon, title = _ENDED.get(payload.get("state", ""), (":information_source:", "Job ended"))
         reason = (payload.get("reason") or "").strip()
-        spent = _format_cents(payload.get("spend_cents") or 0)
+        spent = format_cents(payload.get("spend_cents") or 0)
         parts = payload.get("cost_parts") or {}
         split = (
-            f" (GPU {_format_cents(parts.get('gpu', 0))}, disk {_format_cents(parts.get('disk', 0))}, "
-            f"data {_format_cents(parts.get('data', 0))})"
+            f" (GPU {format_cents(parts.get('gpu', 0))}, disk {format_cents(parts.get('disk', 0))}, "
+            f"data {format_cents(parts.get('data', 0))})"
             if parts and payload.get("spend_cents")
             else ""
         )
@@ -1032,8 +1025,8 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
     elif event.action == AUDIT_TRANSFER_WARNING:
         text = (
             f":warning: *Data transfer cost*: {who}, data in and out of *{name}*'s machine has cost "
-            f"{_format_cents(payload.get('transfer_cents', 0))} so far, {payload.get('percent', 0)}% of this "
-            f"project's {_format_cents(payload.get('budget_cents', 0))} budget. Vast bills it per GB on top of the "
+            f"{format_cents(payload.get('transfer_cents', 0))} so far, {payload.get('percent', 0)}% of this "
+            f"project's {format_cents(payload.get('budget_cents', 0))} budget. Vast bills it per GB on top of the "
             f"hourly price. <{link}|Check the job>, and cancel it if that's more than you expected."
         )
     elif event.action == AUDIT_BOX_SAVE_FAILING:
@@ -1051,7 +1044,7 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
         disk = payload.get("disk_microusd")  # absent from notices queued before Krater sent it
         cost = (
             f" While it's stopped only its disk bills: ${Decimal(int(disk)) / Decimal(1_000_000):.4f}/h, about "
-            f"{_format_cents(boxes.per_day_cents(int(disk)))} a day; end it to stop that sooner."
+            f"{format_cents(boxes.per_day_cents(int(disk)))} a day; end it to stop that sooner."
             if disk is not None
             else ""
         )
@@ -1241,7 +1234,7 @@ def _update_message(session: Session, slack_client: SlackClient, update: Project
     title = _escape_mrkdwn(project.title)
     if update.is_topup:
         header = f":moneybag: *Top-up request* on *{title}* from {who}"
-        text = f"Top-up request on {project.title}: {_format_cents(update.topup_cents or 0)} more"
+        text = f"Top-up request on {project.title}: {format_cents(update.topup_cents or 0)} more"
     else:
         header = f":memo: *Progress update* on *{title}* from {who}"
         text = f"Progress update on {project.title}"
@@ -1253,12 +1246,12 @@ def _update_message(session: Session, slack_client: SlackClient, update: Project
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _escape_mrkdwn(body)}})
     if update.is_topup:
         ask = (
-            f"*Asks for {_format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"
+            f"*Asks for {format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"
             "Reviewers decide it like an amendment; the outcome shows here."
         )
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": ask}})
     link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}#updates"
-    used = f"Spent {_format_cents(update.spent_cents)} of {_format_cents(update.ceiling_cents)}"
+    used = f"Spent {format_cents(update.spent_cents)} of {format_cents(update.ceiling_cents)}"
     if update.ceiling_cents > 0:
         used += f" ({round(update.spent_cents * 100 / update.ceiling_cents)}%)"
     jobs = "1 job or box" if update.jobs_since == 1 else f"{update.jobs_since} jobs and boxes"
