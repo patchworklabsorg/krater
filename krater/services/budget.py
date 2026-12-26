@@ -38,13 +38,8 @@ def latest_snapshot(session: Session, project: Project) -> SpendSnapshot | None:
 
 def latest_spend_cents(session: Session, project: Project) -> int:
     """The project's most recent estimated spend, or 0 if no `SpendSnapshot` has been taken yet."""
-    latest = session.scalar(
-        sa.select(SpendSnapshot.estimated_spend_cents)
-        .where(SpendSnapshot.project_id == project.id)
-        .order_by(SpendSnapshot.taken_at.desc())
-        .limit(1)
-    )
-    return int(latest or 0)
+    latest = latest_snapshot(session, project)
+    return latest.estimated_spend_cents if latest else 0
 
 
 def ceilings_and_spends(session: Session, project_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
