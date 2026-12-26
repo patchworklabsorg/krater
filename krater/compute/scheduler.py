@@ -1460,13 +1460,18 @@ class Scheduler:
         return None
 
     def _hold_queue(self, reason: str) -> None:
-        """Compute is halted, or the account is out of credit: queued jobs wait, without searching, and say why."""
+        """Compute is halted, or the account is out of credit: queued jobs wait, without searching, and say why. Their
+        max wait is for offers, so it stands still meanwhile (`may_start`); a halt of all compute gives the time back
+        when it ends (`compute_halt.end_halt`)."""
+        halted = compute_halt.halt_reason(self.session, self.now) is not None
         stmt = sa.select(ComputeJob).where(
             ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name
         )
         for job in list(self.session.scalars(stmt)):
             if job.state_reason != reason:
                 job.state_reason = reason
+            if not halted:
+                job.held_since = job.held_since or self.now
             if job.cluster is not None and job.cluster.state is ComputeClusterState.QUEUED:
                 job.cluster.state_reason = reason
         self.session.commit()
