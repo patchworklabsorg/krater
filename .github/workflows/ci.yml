@@ -153,6 +153,18 @@ jobs:
           (cd ../relay && go build -o krater-relay .)
           KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test ../relay/krater-relay
 
+  agent-update:
+    # The updates of partner machines without a person (docs/compute/partner.md), with real systemd. It changes the
+    # machine, which is thrown away. Not on main: it needs Ubuntu's and Apptainer's servers, and a deploy waits for every
+    # check there. Everywhere else, so that no skipped run stands in for a failed one.
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the updates
+        working-directory: runner
+        run: sudo KRATER_DISPOSABLE=1 bash test-update.sh
+
   image:
     # The portal's image for weft, built here rather than on weft, whose builds starved the host for minutes
     # (2026-11-12). Pushed for each commit on main as ghcr.io/patchworklabsorg/krater:<full sha>; the infra
