@@ -207,5 +207,5 @@ def test_the_form_offers_every_gpu_that_a_provider_lists(client: TestClient, pro
     page = _post(
         client, f"/projects/{project.id}/compute/new", job_file='provider = "lambda"\ngpu = ["B200", "v100"]'
     ).text
-    assert all(f'name="gpu" value="{name}"' in page for name in listed) and "has no" not in page
+    assert all(f'name="gpu" value="{name}"' in page for name in listed) and "choose another GPU" not in page
     assert 'value="B200" checked' in page and 'value="Tesla V100" checked' in page  # in the form's spelling
