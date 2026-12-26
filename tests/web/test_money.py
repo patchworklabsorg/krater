@@ -18,13 +18,16 @@ from krater.web.money import InvalidDollarAmount, format_cents, parse_dollars
         ("0.1", 10),
         ("1,000,000", 100_000_000),
         (" $12,345 ", 1_234_500),
+        (".50", 50),
+        ("$.5", 50),
+        ("$ 5", 500),
     ],
 )
 def test_parse_dollars_accepts_common_formats(raw: str, expected_cents: int) -> None:
     assert parse_dollars(raw) == expected_cents
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "abc", "1.234", "$", "--5", "5.", "."])
+@pytest.mark.parametrize("raw", ["", "   ", "abc", "1.234", "$", "--5", "5.", ".", "$ ", "5 0", "12.345"])
 def test_parse_dollars_rejects_invalid_input(raw: str) -> None:
     with pytest.raises(InvalidDollarAmount):
         parse_dollars(raw)

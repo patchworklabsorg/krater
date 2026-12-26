@@ -86,7 +86,7 @@ def test_the_form_queues_a_job_with_a_spend_cap(client: TestClient, login_as, pr
     assert db_session.query(ComputeJob).filter_by(project_id=project.id).one().max_spend_cents == 1250
 
 
-@pytest.mark.parametrize("typed", ["lots", "12,50"])
+@pytest.mark.parametrize("typed", ["lots", "12,50", "5.", "12.345"])
 def test_the_form_says_what_is_wrong_with_a_spend_cap(client: TestClient, login_as, project, typed: str) -> None:
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new")
