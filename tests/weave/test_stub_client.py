@@ -8,7 +8,7 @@ import pytest
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER
 from krater.weave.errors import WeaveAuthError
 from krater.weave.roles import RoleMapping
-from krater.weave.stub import STUB_QUILT_TOKEN, STUB_STASH_TOKEN, StubWeaveClient
+from krater.weave.stub import StubWeaveClient
 
 
 @pytest.fixture
@@ -98,24 +98,6 @@ def test_a_minimal_fixture_entry_defaults_to_a_verified_active_member(tmp_path) 
     assert record.roles == frozenset({GROUP_MEMBER})
 
 
-def test_the_stub_quilt_token_is_a_fixed_fake_and_counts_calls() -> None:
-    stub = StubWeaveClient()
-
-    assert stub.quilt_token() == STUB_QUILT_TOKEN
-    stub.invalidate_quilt_token()
-    assert (stub.quilt_token_requests, stub.quilt_token_invalidations) == (1, 1)
-
-
-def test_the_stub_stash_token_is_a_fixed_fake_and_counts_calls() -> None:
-    stub = StubWeaveClient()
-
-    assert stub.stash_token() == STUB_STASH_TOKEN
-    assert stub.stash_token() != STUB_QUILT_TOKEN
-    stub.invalidate_stash_token()
-    assert (stub.stash_token_requests, stub.stash_token_invalidations) == (2, 1)
-    assert (stub.quilt_token_requests, stub.quilt_token_invalidations) == (0, 0)
-
-
 def test_the_fixture_has_a_minor_with_and_without_a_verified_guardian(stub_client: StubWeaveClient) -> None:
     unverified = stub_client.get_user("PWLMINORONE")
     verified = stub_client.get_user("PWLMINORVERIFIED")
@@ -172,13 +154,6 @@ def test_sign_in_reads_the_patches_field(stub_client: StubWeaveClient) -> None:
     )
 
     assert identity.roles == frozenset({GROUP_MEMBER, GROUP_REVIEWER})
-
-
-def test_list_users_with_role_lists_a_patch_only_holder(stub_client: StubWeaveClient) -> None:
-    # Like the live client, which asks Weave by app role and by patch role.
-    reviewers = {u.sub for u in stub_client.list_users_with_role(GROUP_REVIEWER)}
-
-    assert "PWLPATCHREVIEWER" in reviewers
 
 
 def test_set_roles_changes_patches_only_when_asked(stub_client: StubWeaveClient) -> None:

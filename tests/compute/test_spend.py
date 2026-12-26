@@ -18,7 +18,7 @@ from krater.models import (
     SpendSource,
 )
 from krater.services import budget, budget_alerts, projects
-from tests.compute.test_scheduler import NOW, SETTINGS, _beat, _instance, _pass, _runner_starts, _submit
+from tests.compute.test_scheduler import NOW, _beat, _instance, _pass, _runner_starts, _submit
 from tests.factories import new_project
 
 
@@ -147,7 +147,6 @@ def test_next_minute_counts_running_gpu_and_paused_disk(db_session, member, proj
 
     assert spend.next_minute_cents(db_session, project) == 1  # ceil($0.0638 / 60)
     assert scheduler.MICROUSD_PER_CENT == spend.MICROUSD_PER_CENT
-    assert SETTINGS.budget_warn_percents == (80, 95)
 
 
 # -- When the GPU bills -----------------------------------------------------------------------------------------

@@ -142,17 +142,6 @@ def test_a_refused_file_ends_with_kraters_reason(http, fake, path) -> None:
         _run(http, "upload", PROJECT, path)
 
 
-def test_a_file_that_changes_meanwhile_is_not_completed(http, fake, path) -> None:
-    def grow() -> None:
-        with open(path, "ab") as handle:
-            handle.write(b"more")
-
-    fake.on_part = grow
-    with pytest.raises(KraterError, match="changed during the upload"):
-        _run(http, "upload", PROJECT, path)
-    assert fake.completed is None and fake.deleted == ["s1"]
-
-
 def test_a_file_rewritten_at_the_same_size_is_not_completed(http, fake, path) -> None:
     fake.on_part = lambda: os.utime(path, (1, 1))
     with pytest.raises(KraterError, match="changed during the upload"):

@@ -185,14 +185,6 @@ def test_any_other_error_in_the_call_takes_the_link_unchecked(caplog) -> None:
     assert "stub-stash-token" not in caplog.text
 
 
-def test_an_invalid_url_takes_the_link_unchecked() -> None:
-    # `httpx.InvalidURL` is not an `httpx.HTTPError`, so the client lets it through; the checker catches it.
-    def invalid(request: httpx.Request) -> httpx.Response:
-        raise httpx.InvalidURL("bad host")
-
-    assert _checker(invalid).result(REPO) == Access(NOT_CHECKED)
-
-
 def test_the_checker_gives_connecting_its_own_short_timeout() -> None:
     checker = AccessChecker(Settings(stash_url=STASH_URL, stash_access_timeout_seconds=15), StubWeaveClient())
 

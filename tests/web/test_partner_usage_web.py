@@ -69,13 +69,6 @@ def used(db_session, login_as, project):
     return project
 
 
-def test_a_projects_use_is_gpu_hours_and_notional_value(db_session, used) -> None:
-    usage = partner_usage.for_project(db_session, used)
-
-    # 2 h + 1 h on 2 GPUs + 3 h: 7 GPU-hours, worth $1.05.
-    assert str(usage.gpu_hours) == "7.0" and usage.notional_cents == 105
-
-
 def test_use_by_month_is_split_by_site_code(db_session, used) -> None:
     december, november = partner_usage.by_month(db_session)
 

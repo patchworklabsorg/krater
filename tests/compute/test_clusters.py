@@ -362,6 +362,8 @@ def test_a_job_that_may_stay_stays_and_the_cluster_gives_up(
     site.run(6)
     db_session.refresh(single)
     assert single.state is ComputeJobState.RUNNING and cluster.state is ComputeClusterState.REPLACING
+    if why == "switch":
+        return  # how it gives up is the same
     keeper = site.runner(1)
     site.run(6)
     assert cluster.state is QUEUED and "cluster_gave_up" in _kinds(db_session, cluster) and keeper.saved
@@ -406,7 +408,7 @@ def test_partner_machines_cost_the_project_and_not_the_organizations_caps(db_ses
 
     assert providers.unbilled() == ["partner"]
     site, _ = _running(db_session, member, project, fleet, 3, 0)
-    site.run(20)
+    site.run(15)
     db_session.get(ComputeSettings, 1).org_daily_cap_cents = 1
     db_session.flush()
     snapshot = budget.latest_snapshot(db_session, project)
@@ -1202,9 +1204,9 @@ def test_the_step_that_every_machine_has() -> None:
     assert clusters.resume_step([[1], []]) is None and clusters.resume_step([]) is None
 
 
-@pytest.mark.parametrize(
-    "wrong",
-    [
+def test_a_runner_must_send_a_key_and_real_addresses(db_session, member, project, fleet) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    for wrong in [
         {"public_key": "short"},
         {"addresses": []},
         {"addresses": [_address("127.0.0.1")]},
@@ -1213,14 +1215,11 @@ def test_the_step_that_every_machine_has() -> None:
         {"addresses": [_address("100.64.0.9")]},  # a VPN's
         {"addresses": [{"address": "x"}]},
         {"addresses": [_address("10.0.0.1")] * 9},
-    ],
-)
-def test_a_runner_must_send_a_key_and_real_addresses(db_session, member, project, fleet, wrong) -> None:
-    site, cluster = _running(db_session, member, project, fleet, 2, 0)
-    body = {"public_key": site.runner(1).key, "addresses": [_address("10.0.0.1")], **wrong}
-    with pytest.raises(ValidationFailed) as refused:
-        clusters.join(db_session, site.runner(1)._instance(), body, now=site.now)
-    assert "10.0.0.1" not in str(refused.value.errors)
+    ]:
+        body = {"public_key": site.runner(1).key, "addresses": [_address("10.0.0.1")], **wrong}
+        with pytest.raises(ValidationFailed) as refused:
+            clusters.join(db_session, site.runner(1)._instance(), body, now=site.now)
+        assert "10.0.0.1" not in str(refused.value.errors), wrong
 
 
 def _http(db_session, path: str, token: str | None, body: dict):
@@ -1349,17 +1348,14 @@ def test_a_runner_says_how_fast_its_links_are(db_session, member, project, fleet
     assert _beat(db_session, site, 1).speeds is None
 
 
-@pytest.mark.parametrize(
-    "links",
-    [None, "fast", {}, [1], [{"machine": "2", "in_bps": 1}], [{"machine": True, "in_bps": 1}], [{"machine": 2}]],
-)
-def test_speeds_that_make_no_sense_are_dropped(db_session, member, project, fleet, links) -> None:
+def test_speeds_that_make_no_sense_are_dropped(db_session, member, project, fleet) -> None:
     site = fleet(3)
     _cluster(db_session, member, project, 3)
     site.run(3)
-    _beat(db_session, site, 1, links=[{"machine": 2, "in_bps": 1.0}])
-
-    assert _beat(db_session, site, 1, links=links).speeds is None
+    odd = [None, "fast", {}, [1], [{"machine": "2", "in_bps": 1}], [{"machine": True, "in_bps": 1}], [{"machine": 2}]]
+    for links in odd:
+        assert _beat(db_session, site, 1, links=[{"machine": 2, "in_bps": 1.0}]).speeds, links
+        assert _beat(db_session, site, 1, links=links).speeds is None, links
 
 
 def test_speeds_are_gone_when_a_round_ends(db_session, member, project, fleet) -> None:

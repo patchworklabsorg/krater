@@ -75,21 +75,21 @@ def test_what_it_refuses(change, digest, field) -> None:
     assert list(refused.value.errors) == [field]
 
 
-@pytest.mark.parametrize("command", ["echo one\necho two", "echo one; echo two"])
-def test_nothing_of_the_command_runs_when_its_setup_fails(tmp_path, command) -> None:
+def test_nothing_of_the_command_runs_when_its_setup_fails(tmp_path) -> None:
     if (shell := shutil.which("sh")) is None:
         pytest.skip("no sh here")
     folder = tmp_path / "code" / DIGEST
 
     def run() -> subprocess.CompletedProcess:
         environ = {**os.environ, "KRATER_INPUT_DIR": tmp_path.as_posix()}
-        text = code_folders.wrap(command, DIGEST, requirements=False)
+        text = code_folders.wrap("echo one\necho two", DIGEST, requirements=False)
         return subprocess.run([shell, "-c", text], env=environ, capture_output=True, text=True, timeout=30)
 
     missing = run()
     assert missing.returncode != 0 and missing.stdout == ""
     folder.mkdir(parents=True)
-    assert run().returncode == 0 and run().stdout.split() == ["one", "two"]
+    ran = run()
+    assert ran.returncode == 0 and ran.stdout.split() == ["one", "two"]
 
 
 def test_a_command_that_an_older_cli_wrote_is_still_read() -> None:

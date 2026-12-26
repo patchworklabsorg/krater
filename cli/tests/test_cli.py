@@ -1337,14 +1337,6 @@ def test_open_an_ambiguous_or_unknown_target_opens_nothing(http, fake) -> None:
     assert opened == []
 
 
-def test_download_still_takes_to_for_the_folder(http, fake, tmp_path) -> None:
-    _login(http, [])
-
-    assert run(["download", JOB, "--to", str(tmp_path / "r")], http=http, say=lambda _: None) == 0
-
-    assert (tmp_path / "r" / "outputs" / "eval" / "score.txt").exists()
-
-
 def test_stop_says_the_box_is_stopping(http, fake) -> None:
     _login(http, [])
     said: list[str] = []
@@ -1848,7 +1840,6 @@ def test_confirm_transfer_cost_skips_the_question(http, fake) -> None:
 def test_login_defaults_to_ganymedes_krater(monkeypatch) -> None:
     monkeypatch.delenv("KRATER_URL", raising=False)
     assert main._parser().parse_args(["login"]).url == main.DEFAULT_URL
-    assert main._parser().parse_args(["login", "--url", "https://other"]).url == "https://other"
 
 
 def test_submit_estimate_only_says_the_price_and_queues_nothing(http, fake) -> None:

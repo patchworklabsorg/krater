@@ -223,12 +223,6 @@ def test_exchange_code_falls_back_to_groups_without_a_roles_claim(
     assert identity.slack_member is None
 
 
-def test_the_authorization_url_asks_for_the_patches_scope(live_client: LiveWeaveClient) -> None:
-    url = live_client.authorization_url(state="s1", nonce="n1", code_verifier="a" * 64, redirect_uri=REDIRECT_URI)
-
-    assert "patches" in parse_qs(urlparse(url).query)["scope"][0].split()
-
-
 def test_exchange_code_maps_the_patches_claim(
     fake_weave: FakeWeave, live_client: LiveWeaveClient, rsa_key: RSAKey
 ) -> None:

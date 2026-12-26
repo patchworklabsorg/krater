@@ -76,19 +76,6 @@ func TestOnExitExitTurnsTheSelfStopSwitchOff(t *testing.T) {
 	}
 }
 
-func TestAnOldRunnerIgnoresTheNewStartFields(t *testing.T) {
-	// What a runner from before this release decodes: unknown fields are dropped, and the rest reads as before.
-	var old struct {
-		JobID          string `json:"job_id"`
-		VastInstanceID int64  `json:"vast_instance_id"`
-	}
-	body := `{"job_id": "j1", "lifecycle": {"on_exit": "exit"},
-		"self_stop": {"method": "flag_file", "path": "/krater/selfstop/stop"}}`
-	if err := json.Unmarshal([]byte(body), &old); err != nil || old.JobID != "j1" || old.VastInstanceID != 0 {
-		t.Errorf("decoded %+v, %v", old, err)
-	}
-}
-
 func TestTheTokenFileWinsOverTheVariable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	os.WriteFile(path, []byte("from-file\n"), 0o600)

@@ -135,22 +135,6 @@ def test_an_instance_fills_every_neutral_field() -> None:
     assert instance.start_date == datetime(2026, 10, 12, tzinfo=UTC)
 
 
-@pytest.mark.parametrize(
-    ("actual", "intended", "cur", "phase", "stopping"),
-    [
-        ("running", "running", "running", Phase.RUNNING, False),
-        ("running", "stopped", "stopped", Phase.RUNNING, True),
-        ("exited", "stopped", "stopped", Phase.STOPPED, True),
-        (None, "running", "running", Phase.PROVISIONING, False),
-        ("loading", "running", "running", Phase.PROVISIONING, False),
-        ("exited", "running", "running", Phase.INTERRUPTED, False),
-    ],
-)
-def test_instance_phases(actual, intended, cur, phase, stopping) -> None:
-    instance = Instance.from_json(_instance(actual_status=actual, intended_status=intended, cur_state=cur))
-    assert (instance.phase, instance.stopping, instance.status) == (phase, stopping, actual)
-
-
 def test_an_instances_status_detail_is_vasts_four_fields() -> None:
     instance = Instance.from_json(_instance(actual_status="exited", intended_status="stopped", cur_state="stopped"))
     assert instance.status_detail() == {

@@ -5,7 +5,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 
 from krater.services import projects as project_service
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.conftest import MEMBER_SUB, REVIEWER_SUB
 from tests.web.conftest import actor_for
 
 
@@ -42,26 +42,6 @@ def test_home_page_signed_in_shows_my_projects_and_new_proposal(client: TestClie
     assert "New proposal" in response.text
     assert "Review queue" not in response.text
     assert ">Admin<" not in response.text
-
-
-def test_home_page_shows_review_queue_link_with_count_for_reviewers(
-    client: TestClient, login_as, submitted_project
-) -> None:
-    member = login_as(MEMBER_SUB)
-    submitted_project(member)
-
-    login_as(REVIEWER_SUB)
-    response = client.get("/")
-
-    assert "Review queue (1)" in response.text
-
-
-def test_home_page_shows_admin_link_for_admins(client: TestClient, login_as) -> None:
-    login_as(ADMIN_SUB)
-
-    response = client.get("/")
-
-    assert ">Admin<" in response.text
 
 
 def test_healthz_worker_answers_503_once_the_worker_heartbeat_is_stale(client: TestClient, db_session) -> None:

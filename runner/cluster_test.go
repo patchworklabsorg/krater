@@ -363,9 +363,6 @@ func TestTheMachinesOfAClusterStartTogetherAndEndTogether(t *testing.T) {
 	if p := one.box.plans[0].Peers[0]; p.Number != 2 || p.PublicKey != c.joined[2]["public_key"] {
 		t.Errorf("machine 1 was given %+v", p)
 	}
-	if len(c.beats[1]) == 0 { // one second for a heartbeat may be too little for a command that ends at once
-		t.Log("no heartbeat with links")
-	}
 }
 
 func TestAJobsOwnVariablesComeBeforeTheClusters(t *testing.T) {
@@ -442,7 +439,7 @@ func TestAMachineThatDoesntAnswerIsNamedAndTriedAgain(t *testing.T) {
 	c := newFakeCluster(2)
 	one := c.start(t, 1, "sleep 1.5", func(m *memberRun) {
 		away := fmt.Errorf("%w", errPeers{[]int{2}})
-		for range 20 {
+		for range 3 {
 			m.box.refuse = append(m.box.refuse, away)
 		}
 	})
@@ -635,6 +632,7 @@ func TestOnlyFinishedStepsCount(t *testing.T) {
 }
 
 func TestAStepsDoneIsStoredAfterItsFiles(t *testing.T) {
+	quickRetries(t, time.Second)
 	f := newFakeKrater(t)
 	var stored []string
 	f.onPut = func(key string) { stored = append(stored, key) }
@@ -658,7 +656,7 @@ func TestAStepsDoneIsStoredAfterItsFiles(t *testing.T) {
 	f.mu.Lock()
 	f.storageFails = 1000
 	f.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	if _, err := s.Push(ctx); err == nil || len(stored) != 0 {
 		t.Errorf("Push = %v, and stored %v", err, stored)

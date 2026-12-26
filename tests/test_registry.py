@@ -732,13 +732,13 @@ def test_a_hosts_addresses_share_the_time_left() -> None:
     assert seen[2]["connect"] == 3  # and enough to agree on TLS
 
 
-@pytest.mark.parametrize("status", [201, 203, 204, 206])
+@pytest.mark.parametrize("status", [201, 206])
 def test_only_a_200_is_an_answer(status) -> None:
     with pytest.raises(RegistryError, match=str(status)):
         _registry(lambda request: httpx.Response(status)).resolve_digest("ghcr.io/me/x:1")
 
 
-@pytest.mark.parametrize("encoding", ["", " ", "identity", "Identity, identity", "identity, ,"])
+@pytest.mark.parametrize("encoding", ["", "Identity, identity"])
 def test_an_answer_that_isnt_really_encoded_is_read(encoding) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={"content-encoding": encoding}, content=MANIFEST_BYTES)

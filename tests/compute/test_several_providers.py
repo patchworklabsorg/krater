@@ -334,15 +334,17 @@ def lambda_job(db_session, member, project, client, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("status", "reason", "says"),
+    ("status", "minutes", "reason", "says"),
     [
-        ("active", scheduler.RUNNER_NOT_STARTED, "Krater's runner didn't start"),
-        ("unhealthy", scheduler.HOST_FAILED, "couldn't start the container"),
+        ("active", 100, scheduler.RUNNER_NOT_STARTED, "Krater's runner didn't start"),
+        ("unhealthy", 40, scheduler.HOST_FAILED, "couldn't start the container"),
     ],
 )
-def test_a_job_that_never_starts_on_lambda_fails_after_three_machines(lambda_job, status, reason, says) -> None:
+def test_a_job_that_never_starts_on_lambda_fails_after_three_machines(
+    lambda_job, status, minutes, reason, says
+) -> None:
     job, _, run = lambda_job
-    run(0, 120, status)  # time for more machines than it may have
+    run(0, minutes, status)  # time for more machines than it may have
     assert [row.destroy_reason for row in job.instances] == [reason] * scheduler.MAX_HOST_FAILURES
     assert job.state is ComputeJobState.FAILED and says in job.state_reason
 

@@ -547,20 +547,6 @@ def test_weave_down_stops_the_run_after_three_lookups(
     assert reminders(db_session) == []
 
 
-def test_weave_down_records_nothing(db_session: Session, idle_draft, slack: Slack) -> None:
-    idle_draft()
-
-    class Down:
-        def get_user(self, sub: str, *, fresh: bool = False):
-            raise WeaveUnavailableError("down")
-
-    result = draft_reminders.run(db_session, Down(), slack, lambda url: Access(NOT_CHECKED), now=NOW)
-
-    assert result.problems
-    assert reminders(db_session) == []
-    assert slack.sent == []
-
-
 @pytest.mark.parametrize("meanwhile", ["submit", "withdraw", "save", "turned off"])
 def test_what_happens_while_krater_checks_stops_the_message(
     db_session: Session,

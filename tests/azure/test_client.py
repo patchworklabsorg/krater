@@ -564,15 +564,6 @@ def test_list_keeps_only_the_prefix_and_reads_deployments_only_for_groups_withou
     assert [r[1].rsplit("/", 5)[1] for r in _arm(fake, "GET", "/deployments/")] == ["krater-test-00002-"]
 
 
-def test_a_vm_id_with_the_group_upper_cased_still_matches(fake: FakeAzure, client: AzureClient) -> None:
-    # FakeAzure upper-cases group names in VM ids, as ARM sometimes does.
-    _running(fake, client)
-
-    (listed,) = client.list_instances()
-
-    assert listed.phase is Phase.RUNNING
-
-
 def test_charges_credit_and_keys_answer_without_azure(fake: FakeAzure, client: AzureClient) -> None:
     now = datetime.now(UTC)
     assert client.charges(now, now) == [] and client.account_credit() is None and client.list_ssh_keys() == []

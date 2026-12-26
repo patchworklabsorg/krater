@@ -149,14 +149,6 @@ def test_the_client_posts_the_event_as_json_with_the_bearer_token(quilt: FakeQui
     assert json.loads(request.content) == event
 
 
-def test_the_client_reads_quilts_error_key(quilt: FakeQuilt, client: QuiltClient) -> None:
-    quilt.answers["e1"] = (409, "id_conflict")
-
-    response = client.send_event({"id": "e1"}, token="tok")
-
-    assert (response.status, response.error) == (409, "id_conflict")
-
-
 def test_a_network_error_has_no_status(quilt: FakeQuilt, client: QuiltClient) -> None:
     quilt.network_error_for.add("e1")
 

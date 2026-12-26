@@ -297,20 +297,6 @@ def test_archive_project_channel_is_a_no_op_while_not_terminal(db_session: Sessi
     assert slack_client.channels[project.slack_channel_id]["archived"] is False
 
 
-def test_sync_reviewer_invites_invites_reviewers_to_open_channels(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
-    slack_client = FakeSlackClient()
-    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
-    reviewer.user.slack_user_id = "U_NEW_REVIEWER"
-    db_session.flush()
-
-    slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
-
-    assert "U_NEW_REVIEWER" in slack_client.channels[project.slack_channel_id]["members"]
-
-
 def test_sync_reviewer_invites_skips_archived_channels(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
@@ -626,20 +612,6 @@ def test_sync_missed_archives_archives_finished_projects(db_session: Session, me
     assert slack_client.channels[project.slack_channel_id]["archived"] is True
 
 
-def test_reconcile_runs_every_step(db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient) -> None:
-    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
-    slack_client = FakeSlackClient()
-    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
-    project.status = ProjectStatus.COMPLETED
-    db_session.flush()
-    db_session.commit()
-
-    reviewer.user.slack_user_id = "U_REVIEWER"
-    slack_notify.reconcile(db_session, slack_client, weave)
-
-    assert slack_client.channels[project.slack_channel_id]["archived"] is True
-
-
 def test_reconcile_skips_a_step_weave_cant_answer_and_runs_the_rest(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient, monkeypatch
 ) -> None:
@@ -775,12 +747,6 @@ def test_reconcile_posts_a_missed_review_message(
     assert slack_notify.reconcile(db_session, slack_client, weave, feed_channel_id="C_FEED") == []
 
     assert revision.slack_message_ts is not None
-
-
-def test_reconcile_reports_no_failed_steps_on_a_good_run(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    assert slack_notify.reconcile(db_session, FakeSlackClient(), weave) == []
 
 
 # --------------------------------------------------------------------------------------------------

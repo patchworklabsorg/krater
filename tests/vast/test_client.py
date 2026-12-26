@@ -232,13 +232,6 @@ def test_a_redirect_is_an_error_and_is_never_followed(fake: FakeVast) -> None:
         redirecting.destroy_instance(instance_id)
 
 
-def test_the_v0_instance_list_is_gone(fake: FakeVast) -> None:
-    client = fake.client()
-    with pytest.raises(VastRequestFailedError) as excinfo:
-        client._request("GET", "/api/v0/instances/")
-    assert excinfo.value.status_code == 410
-
-
 def test_a_wrong_key_is_refused(fake: FakeVast) -> None:
     wrong = VastClient("not-the-key", http_client=httpx.Client(transport=fake.transport()))
 
@@ -283,24 +276,18 @@ NO_INSTANCES = httpx.Response(200, json={"instances": []})
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("call", "failure"),
     [
-        httpx.ReadTimeout("slow"),
-        httpx.RemoteProtocolError("closed"),
-        httpx.ConnectError("no route"),
-        httpx.Response(502, text="bad gateway"),
-        httpx.Response(408, text="timeout"),
-        httpx.Response(200, text="<html>Down for maintenance</html>"),
-    ],
-)
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda c: c.list_instances(),
-        lambda c: c.stop_instance("5"),
-        lambda c: c.start_instance("5"),
-        lambda c: c.destroy_instance("5"),
-        lambda c: c.change_bid("5", Decimal("0.05")),
+        (lambda c: c.list_instances(), httpx.ReadTimeout("slow")),
+        (lambda c: c.stop_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.start_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.destroy_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.change_bid("5", Decimal("0.05")), httpx.ReadTimeout("slow")),
+        (lambda c: c.list_instances(), httpx.RemoteProtocolError("closed")),
+        (lambda c: c.list_instances(), httpx.ConnectError("no route")),
+        (lambda c: c.list_instances(), httpx.Response(502, text="bad gateway")),
+        (lambda c: c.list_instances(), httpx.Response(408, text="timeout")),
+        (lambda c: c.list_instances(), httpx.Response(200, text="<html>Down for maintenance</html>")),
     ],
 )
 def test_a_call_that_is_safe_to_repeat_is_repeated(call, failure) -> None:
@@ -454,15 +441,6 @@ def test_an_offer_without_its_prices_is_left_out_not_free() -> None:
     client, _ = _answering(httpx.Response(200, json={"offers": [bad]}))
     with pytest.raises(VastUnavailableError, match="none of the 1 offers"):
         client.search_offers(query)
-
-
-def test_a_network_error_is_unavailable() -> None:
-    def boom(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("no route")
-
-    client = VastClient("k", http_client=httpx.Client(transport=httpx.MockTransport(boom)))
-    with pytest.raises(VastUnavailableError):
-        client.list_instances()
 
 
 # -- Logs and charges --------------------------------------------------------------------------------

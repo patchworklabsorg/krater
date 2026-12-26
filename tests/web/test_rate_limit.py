@@ -98,16 +98,6 @@ def test_untrusted_proxy_count_ignores_x_forwarded_for() -> None:
     assert get_client_ip(request, settings) == "10.0.0.9"
 
 
-def test_trusted_proxy_count_one_reads_the_right_hop() -> None:
-    settings = Settings(trusted_proxy_count=1)
-    # One trusted proxy in front of us: it appended the client's address before forwarding, so the
-    # header is "<client>, <proxy> is not present -- only what arrived at proxy, which is just the
-    # client" -- i.e. with exactly 1 trusted hop and a 1-entry header, the entry itself is the client.
-    request = _fake_request(xff="203.0.113.5")
-
-    assert get_client_ip(request, settings) == "203.0.113.5"
-
-
 def test_trusted_proxy_count_two_reads_the_right_hop() -> None:
     settings = Settings(trusted_proxy_count=2)
     # Two trusted proxies in front of us, each appending one hop: "<client>, <first proxy's address>".

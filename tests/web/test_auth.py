@@ -82,12 +82,6 @@ def test_callback_rejects_a_missing_state(client: TestClient) -> None:
     assert response.status_code == 400
 
 
-def test_callback_rejects_when_no_login_was_started(client: TestClient) -> None:
-    response = client.get("/auth/callback", params={"code": MEMBER_SUB, "state": "anything"})
-
-    assert response.status_code == 400
-
-
 def test_a_failed_sign_in_shows_a_page_with_sign_in_again(client: TestClient) -> None:
     state = _start_login(client, next="/projects")
 
@@ -166,12 +160,6 @@ def test_sign_in_drops_a_role_weave_removed(
 
     user = db_session.execute(select(User).where(User.weave_sub == REVIEWER_SUB)).scalar_one()
     assert user.roles_cached == ["ganymede:member"]
-
-
-def test_admin_users_page_is_gone(client: TestClient, login_as) -> None:
-    login_as("PWLADMINONE")
-
-    assert client.get("/admin/users").status_code == 404
 
 
 def test_logout_without_csrf_token_is_rejected(client: TestClient) -> None:

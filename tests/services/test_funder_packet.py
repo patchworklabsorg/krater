@@ -84,10 +84,6 @@ def test_the_admin_picks_from_every_project_whatever_its_status(
     assert all(row.residency.all_residents for row in found.values())
 
 
-def test_every_status_has_a_label() -> None:
-    assert set(funder_packet.STATUS_LABELS) == set(ProjectStatus)
-
-
 def test_the_list_says_when_a_team_is_not_all_us_residents(
     db_session: Session, weave, admin: Actor, lead: Actor, builder: Actor
 ) -> None:

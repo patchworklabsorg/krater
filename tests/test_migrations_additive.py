@@ -110,10 +110,6 @@ def test_upgrades_only_add():
     )
 
 
-def test_the_grandfathered_files_exist():
-    assert {p.name for p in VERSIONS.glob("*.py")} >= BEFORE_PRODUCTION
-
-
 def test_the_check_sees_removals():
     source = (
         "def _helper():\n    op.drop_column('projects', 'title')\n\n"

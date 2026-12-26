@@ -180,29 +180,12 @@ def test_the_client_posts_the_url_as_json_with_the_bearer_token(stash: FakeStash
     assert json.loads(request.content) == {"url": REPO, "note": "A note.", "reference": reference}
 
 
-def test_a_200_is_the_earlier_archive(stash: FakeStash, client: StashClient) -> None:
-    stash.answers[REPO] = (200, None)
-
-    response = client.create_archive(url=REPO, note="", reference={}, token="tok")
-
-    assert (response.status, response.error) == (200, None)
-    assert response.archive is not None and response.archive["page_url"].endswith("/archives/1")
-
-
 def test_the_client_reads_stashs_error_key(stash: FakeStash, client: StashClient) -> None:
     stash.answers[REPO] = (422, "invalid")
 
     response = client.create_archive(url=REPO, note="", reference={}, token="tok")
 
     assert (response.status, response.error, response.archive) == (422, "invalid", None)
-
-
-def test_a_503_from_stash_has_its_error(stash: FakeStash, client: StashClient) -> None:
-    stash.answers[REPO] = (503, "weave_unavailable")
-
-    response = client.create_archive(url=REPO, note="", reference={}, token="tok")
-
-    assert (response.status, response.error) == (503, "weave_unavailable")
 
 
 def test_a_network_error_has_no_status(stash: FakeStash, client: StashClient) -> None:

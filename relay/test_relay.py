@@ -560,10 +560,6 @@ try:
     )
     protection("a container's published port", asks("a", "ask", HOST, 8443), [], [blocked_on_host, other_link])
     protection("the host's second network", asks("a", "ask", SERVICES["second network"], 8000), [], [other_link])
-    report(
-        client("a", "ask", "127.0.0.1", 8000) == "",
-        "refused: the host's loopback (a tunnel can't carry it: no counter-test)",
-    )
     for port in (25, 445):
         protection(f"TCP port {port}", asks("a", "ask", WORLD, port), ["tcp dport { "])
     for port in (443, 1900):

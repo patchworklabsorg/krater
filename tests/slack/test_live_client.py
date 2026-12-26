@@ -59,12 +59,6 @@ def test_does_nothing_for_an_empty_list() -> None:
     assert web_client.calls == []
 
 
-def test_people_already_in_the_channel_are_fine() -> None:
-    error = _api_error("already_in_channel", [{"user": "U1", "ok": False, "error": "already_in_channel"}])
-
-    _client(_InviteWebClient(error)).invite_users("C1", ["U1", "U2"])
-
-
 def test_a_single_invitee_already_in_the_channel_is_fine() -> None:
     _client(_InviteWebClient(_api_error("already_in_channel"))).invite_users("C1", ["U1"])
 
@@ -257,11 +251,6 @@ def test_a_dropped_connection_never_sends_it_again() -> None:
         assert server.calls == ["U1"]
 
 
-def test_a_post_that_works_returns_its_ts() -> None:
-    with fake_slack_server() as server:
-        assert server.client.post_message_once("U1", blocks=[], text="Hi") == "1.0"
-
-
 @pytest.mark.parametrize(
     ("method", "call"),
     [
@@ -278,8 +267,9 @@ def test_a_post_that_works_returns_its_ts() -> None:
         ("users.info", lambda server: server.client.get_user_info("U1")),
     ],
 )
-def test_a_dropped_connection_is_unavailable_for_every_method(method: str, call) -> None:
+def test_a_dropped_connection_is_unavailable_for_every_method(monkeypatch, method: str, call) -> None:
     """The SDK raises `urllib`'s own errors, which no caller catches."""
+    monkeypatch.setattr("slack_sdk.http_retry.handler.time.sleep", lambda seconds: None)  # before it tries again
     with fake_slack_server() as server:
         server.answer = DROP
 

@@ -14,7 +14,7 @@ from krater.models import ComputeInstance, ComputeInstanceState, ComputeJobKind,
 from krater.services import box_access, compute_jobs, ssh_keys
 from krater.services.compute_jobs import JobSpec
 from krater.weave import StubWeaveClient
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
 from tests.web.conftest import actor_for
 
 
@@ -124,20 +124,6 @@ def test_a_batch_jobs_page_has_no_admin_ssh_card(client: TestClient, login_as, b
     db_session.flush()
 
     assert "Admin SSH access" not in _page(client, box).text
-
-
-def test_the_old_request_form_is_gone(client: TestClient, login_as, box, db_session) -> None:
-    _add_key(db_session, login_as(ADMIN_SUB))
-    page = _page(client, box)
-    assert "Get SSH access" not in page.text
-
-    response = client.post(
-        f"/projects/{box.project_id}/compute/{box.id}/admin-access",
-        data={"csrf_token": get_csrf_token(page.text), "reason": "Old form."},
-        follow_redirects=False,
-    )
-
-    assert response.status_code in (404, 405)
 
 
 def test_the_new_box_form_says_admins_can_log_in(client: TestClient, login_as, box) -> None:

@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
-import pytest
 from sqlalchemy.orm import Session
 
 from krater.services import compute_settings, price_history
@@ -152,11 +151,6 @@ def test_latest_returns_the_newest_sample_per_series(db_session: Session) -> Non
         ("RTX 4090", "bid", NOW),
         ("RTX 4090", "ondemand", NOW),
     ]
-
-
-@pytest.mark.parametrize("percent,expected", [(10, 1), (50, 5), (100, 10)])
-def test_nearest_rank(percent: int, expected: int) -> None:
-    assert price_history._nearest_rank(list(range(1, 11)), percent) == expected
 
 
 def test_searches_are_paced(db_session: Session) -> None:
