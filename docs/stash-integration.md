@@ -51,6 +51,7 @@ Code map:
 | `krater.services.stash_archives` | Which links of a submission or an update get a row, the backfill, and what the page says about each |
 | `krater.backfill_stash_archives` | The one-off command that runs the backfill |
 | `krater.backfill_stash_follows` | The one-off command that starts the follows of projects approved before this release |
+| `krater.repair_stash_links` | The one-off command that repairs links to `localhost:3000` ("Links to localhost") |
 | `krater.models.StashFollow` | The `stash_follows` table: one row per project and followed URL |
 | `krater.models.StashLastArchive` | The `stash_last_archives` table: one row for each stop of a follow ("The last archive") |
 | `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
@@ -523,6 +524,20 @@ It runs `stash_follows.sync` on each project that is `approved`, `pending_comple
 `completion_changes_requested`. A project with an open draft follows the repository of its last submission, from its
 `repo_url` archive row; a project without such a row is skipped, and gets its follow at its next submission. The
 worker sends the rows within the follows' half of each run. It is safe to run again: a second run adds nothing.
+
+### Links to localhost
+
+Until its pull request #119 (2026-12-26), a deployed Stash named `localhost:3000` in the `page_url` and `timeline_url` of
+its API, and Krater stored those links. Krater does not read a final archive again, so its link stays wrong. After Stash
+is deployed with that change, run this once where the portal runs, on staging and on production:
+
+```sh
+python -m krater.repair_stash_links
+```
+
+It puts `KRATER_STASH_URL` in place of `https://localhost:3000` (and `http://`) at the start of `stash_archives.page_url`,
+`stash_last_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
+`KRATER_STASH_URL` is blank, local or not `https`.
 
 ## Limits
 
