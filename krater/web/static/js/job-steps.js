@@ -106,6 +106,17 @@
       return count % 60 ? count + " min" : count / 60 + " h";
     }
 
+    // Under a field of minutes, what a longer time comes to: "That's 8 h." for 480.
+    function longer() {
+      form.querySelectorAll("[data-minutes-of]").forEach(function (hint) {
+        var count = Number(form.querySelector('[name="' + hint.dataset.minutesOf + '"]').value);
+        var parts = [[Math.floor(count / 1440), "d"], [Math.floor(count / 60) % 24, "h"], [count % 60, "min"]];
+        hint.hidden = !(count > 60 && count % 1 === 0);
+        hint.textContent = hint.hidden ? "" : "That's " + parts.filter(function (part) { return part[0]; })
+          .map(function (part) { return part.join(" "); }).join(" ") + ".";
+      });
+    }
+
     // An amount as people write one: $0.50 for 0.5, but $0.125 as it is.
     function dollars(text) {
       var amount = Number(text);
@@ -253,6 +264,8 @@
     ["change", "krater:shown"].forEach(function (what) {
       form.addEventListener(what, function () { if (!whole && current === last) summary(); });
     });
+    ["change", "input"].forEach(function (what) { form.addEventListener(what, longer); });
+    longer();
     // Filled in: its "missing" note goes at once. The GPU one stands apart from the memory field that answers it too.
     form.addEventListener("input", function (event) {
       var field = event.target.name === "min_vram" ? form.querySelector("[data-needs-one]") : event.target.closest(".field");

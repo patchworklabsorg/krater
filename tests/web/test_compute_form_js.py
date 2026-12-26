@@ -114,6 +114,7 @@ const now = () => Object.assign(Object.fromEntries(["provider", "kind", "machine
   return [name, el && !el.disabled ? el.value : null];
 })), {
   gpu: form.querySelectorAll('[name="gpu"]').filter((el) => el.checked && !el.disabled).map((el) => el.value),
+  times: form.querySelectorAll("[data-minutes-of]").map((el) => (el.hidden ? null : el.textContent)),
   summary: form.querySelector('[data-role="job-summary"]').childNodes.map((each) => each.textContent).join(" | "),
 });
 const said = [];
@@ -233,6 +234,13 @@ def test_the_summary_says_the_most_that_it_can_cost(after) -> None:
     assert "Costs at most | $5.00, and data transfer on top" in said[1]
     assert "Costs at most | $15.00 for all of them, and" in said[2] and "$6.00 for all of them" in said[3]
     assert "Costs at most" not in said[4]
+
+
+def test_a_time_in_minutes_says_what_it_comes_to(after) -> None:
+    typed = ("600", "60", "1500", "10080", "90.5", "soon")
+    pages = after(*[("max_runtime_minutes", each) for each in typed])
+    assert [page["times"][1] for page in pages] == ["That's 10 h.", None, "That's 1 d 1 h.", "That's 7 d.", None, None]
+    assert {page["times"][0] for page in pages} == {"That's 12 h."}  # the wait, as the form gives it
 
 
 def test_the_summary_says_whose_checkpoints_it_starts_from_and_not_for_a_box(after) -> None:
