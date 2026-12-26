@@ -28,11 +28,13 @@ from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from alembic import command  # noqa: E402
+from krater.config import get_settings  # noqa: E402
 from krater.db import get_engine, get_session  # noqa: E402
 from krater.models import User  # noqa: E402
 from krater.registry import FakeRegistry, get_registry  # noqa: E402
 from krater.weave import StubWeaveClient, get_weave_client  # noqa: E402
 from krater.web.app import create_app  # noqa: E402
+from krater.web.logging_config import configure_logging  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -140,9 +142,10 @@ def _one_app() -> FastAPI:
 
 
 @pytest.fixture
-def app(_one_app: FastAPI) -> Generator[FastAPI, None, None]:
+def app(_one_app: FastAPI, engine: Engine) -> Generator[FastAPI, None, None]:
     """The app, as `create_app` left it: no overrides, and its middleware made anew. A test of what `create_app` does
     with its settings calls it itself."""
+    configure_logging(get_settings())  # Alembic (`engine`) and tests of other settings replace the log handler
     _one_app.dependency_overrides.clear()
     _one_app.middleware_stack = None
     yield _one_app
