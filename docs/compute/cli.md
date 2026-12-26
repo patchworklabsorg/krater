@@ -112,7 +112,7 @@ submit.
   Krater sees separate jobs; there is no sweep object. If Krater refuses one part-way, the CLI says which were queued.
 - `krater inputs upload <project> PATH...` asks `POST /api/v1/projects/{id}/inputs/upload` for presigned URLs (one
   PUT up to 64 MB, else 64 MB parts finished with `/inputs/complete`), the same quota check a machine's uploads get,
-  and skips files already stored at the same size. `list` and `rm` (a folder ends in /) complete it; `submit --input`
+  and skips files already stored at the same size, unless `--replace`. `list` and `rm` (a folder ends in /) complete it; `submit --input`
   names them.
 - `submit --input job:ID/outputs/` names another job's files, and `--checkpoints-from ID` starts from its checkpoints.
   Krater looks the ids up. An older Krater refuses the first, and ignores the second, so the CLI then cancels the job.

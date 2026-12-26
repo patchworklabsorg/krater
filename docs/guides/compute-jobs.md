@@ -684,6 +684,7 @@ For one model over several machines, see [Several machines](#several-machines).
 Inputs are files the team uploads to the project once, for any job to copy in: a dataset, a tokenizer, starting
 weights. Upload them on the project's **Inputs** page (from **Compute**), whole folders too, or from a terminal. A folder
 keeps its name, and files already there at the same size are skipped, so doing it again finishes an interrupted upload.
+If you changed a file and its size stayed the same, delete the stored one first, or add `--replace` in a terminal.
 As with a folder of code, a file that holds a private key stops the upload:
 
 ```bash

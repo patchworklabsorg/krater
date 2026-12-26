@@ -2145,7 +2145,23 @@ def test_inputs_upload_skips_what_is_already_there_and_names_one_with_as(http, f
 
     run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin"], http=http, say=said.append)
 
-    assert fake.put_bodies == {} and said == ["1 already there at the same size, skipped."]
+    told = "1 already there at the same size, skipped. If you changed one, --replace sends it again."
+    assert fake.put_bodies == {} and said == [told]
+
+    run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin", "--replace"], http=http, say=said.append)
+
+    assert fake.put_bodies == {"/put/train.bin": b"abc"}
+
+
+def test_inputs_upload_names_this_folder_as_it_is_called(http, fake, tmp_path, monkeypatch) -> None:
+    _login(http, [])
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.csv").write_bytes(b"1")
+    monkeypatch.chdir(tmp_path / "data")
+
+    run(["inputs", "upload", PROJECT, "."], http=http, say=lambda _: None)
+
+    assert fake.put_bodies == {"/put/data/a.csv": b"1"}
 
 
 def test_a_big_input_goes_up_in_parts(http, fake, tmp_path) -> None:

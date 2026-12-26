@@ -19,7 +19,7 @@
 {% if can_change %}
 <section class="card form-card" id="upload">
   <h2>Upload</h2>
-  <p class="muted">Files already there at the same size are skipped, so after an interruption choose the same ones again.
+  <p class="muted">Files already there at the same size are skipped, so after an interruption choose the same ones again. If you changed a file and its size stayed the same, delete the stored one first.
     Put no tokens or keys in them: use the project's <a href="/projects/{{ project.id }}/compute#secrets">secrets</a>.</p>
   {% include "compute/_input_upload.html" %}
 </section>
