@@ -254,7 +254,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         if job.kind is ComputeJobKind.BOX:
             policy = compute_settings.effective_policy(session, job.project)
             data["box"] = {
-                "destroy_at": _iso(boxes.destroy_at(row, policy.box_destroy_hours)),
+                "destroy_at": _iso(boxes.destroy_at(session, row, policy.box_destroy_hours, now=datetime.now(UTC))),
                 "destroy_after_hours": policy.box_destroy_hours,
                 "workspace_saved_at": _iso(boxes.last_saved(job)),
                 "workspace_save_minutes": boxes.WORKSPACE_SAVE_MINUTES,

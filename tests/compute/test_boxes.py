@@ -12,8 +12,15 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from krater.compute import runner_api
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJob, ComputeJobKind, ComputeJobState
-from krater.services import compute_jobs, compute_settings, ssh_keys
+from krater.models import (
+    ComputeEvent,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobKind,
+    ComputeJobState,
+    ProjectStatus,
+)
+from krater.services import boxes, compute_jobs, compute_settings, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
@@ -289,6 +296,61 @@ def test_a_stopped_box_is_destroyed_after_the_destroy_time_with_a_warning_first(
 
     assert row.state is ComputeInstanceState.DESTROYED
     assert job.state is ComputeJobState.CANCELLED and "its saved /workspace stays" in job.state_reason
+
+
+def _stopped_at_minute_3(db_session, member, project, client, fake):
+    job, row = _running_box(db_session, member, project, client, fake)
+    compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
+    runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=10))
+    _pass(db_session, client, NOW + timedelta(minutes=4))
+    assert row.stopped_at == NOW + timedelta(minutes=4)
+    return job, row
+
+
+@pytest.mark.parametrize("late", ["worker down", "shorter destroy time"])
+def test_a_late_warning_still_gives_a_full_hour(db_session, member, admin, project, client, fake, late: str) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    hours = 24
+    if late == "worker down":
+        warned = NOW + timedelta(hours=30)
+    else:
+        warned = NOW + timedelta(hours=10)
+        _pass(db_session, client, warned - timedelta(minutes=1))
+        hours = 5
+        compute_settings.set_project_overrides(
+            db_session, admin, project=project, overrides={"box_destroy_hours": hours}, reason="storage costs"
+        )
+    # Before the warning, the pages already count the hour that it will give.
+    assert boxes.destroy_at(db_session, row, hours, now=warned) == warned + timedelta(hours=1)
+
+    _pass(db_session, client, warned)
+    (soon,) = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)
+    assert soon.payload["destroy_at"] == (warned + timedelta(hours=1)).isoformat()
+    _pass(db_session, client, warned + timedelta(minutes=59))
+    assert row.state is ComputeInstanceState.STOPPED
+    assert boxes.destroy_at(db_session, row, hours, now=warned + timedelta(minutes=59)) == warned + timedelta(hours=1)
+
+    # Nothing posted the notice to Slack, and that keeps no box.
+    _pass(db_session, client, warned + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED and job.state is ComputeJobState.CANCELLED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 1
+
+
+@pytest.mark.parametrize("why", ["cancelled", "project ended"])
+def test_a_box_ended_for_another_reason_waits_for_no_warning(
+    db_session, member, project, client, fake, why: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    if why == "cancelled":
+        compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=5))
+    else:
+        project.status = ProjectStatus.COMPLETED
+        db_session.flush()
+
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+
+    assert row.state is ComputeInstanceState.DESTROYED
+    assert _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON) == []
 
 
 def test_a_longer_destroy_time_gets_a_new_warning(db_session, member, admin, project, client, fake) -> None:

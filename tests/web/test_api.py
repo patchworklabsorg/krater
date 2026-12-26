@@ -131,6 +131,9 @@ def test_a_stopped_box_says_what_it_costs_now_when_it_is_destroyed_and_when_it_w
             last_synced_at=datetime(2026, 11, 13, 9, 29, tzinfo=UTC),
         )
     )
+    db_session.add(  # it was warned on time, so it is destroyed on time
+        ComputeEvent(job_id=job.id, kind="destroy_soon", message="", at=datetime(2026, 11, 14, 8, 30, tzinfo=UTC))
+    )
     db_session.flush()
 
     detail = client.get(f"/api/v1/jobs/{job.id}", headers=_as(MEMBER_SUB)).json()

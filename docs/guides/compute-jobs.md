@@ -955,8 +955,8 @@ while it's stopped, and that cost counts against your project's budget like any 
   stays. The job page and `krater show` say when.
 
 Krater posts in the project's Slack channel, mentioning you, when it stops your box for being idle (with what it
-costs while stopped and when it will be destroyed) and an hour before it destroys a stopped one. A stop you asked for
-posts nothing.
+costs while stopped and when it will be destroyed) and an hour before it destroys a stopped one. When that second
+notice is late, the box stays until an hour after it. A stop you asked for posts nothing.
 
 ### Ending a box
 

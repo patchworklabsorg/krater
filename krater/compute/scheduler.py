@@ -98,6 +98,7 @@ from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, RentalType
 from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
+    boxes,
     budget,
     budget_alerts,
     clearance,
@@ -216,8 +217,6 @@ IDLE_CPU_PERCENT = 10
 #: Krater's network down): what it last said about the GPU is no longer true, and the heartbeat timeout, which
 #: knows about the network, decides about the silence.
 IDLE_BEAT_STALE = timedelta(minutes=5)
-#: The warning before a stopped box is destroyed.
-DESTROY_WARNING = timedelta(hours=1)
 #: A live instance Krater hasn't looked at for this long (Krater itself was down) restarts its runner deadlines.
 WATCH_GAP = timedelta(minutes=5)
 #: While a network hold lasts, its event is written again this often (`Scheduler._hold_for_network`).
@@ -2266,41 +2265,34 @@ class Scheduler:
                 instance=row,
             )
             return
-        stopped_for = self.now - (row.stopped_at or self.now)
-        destroy_after = timedelta(hours=policy.box_destroy_hours)
-        if stopped_for >= destroy_after:
+        hours = policy.box_destroy_hours
+        destroy_at = boxes.destroy_at(self.session, row, hours, now=self.now)
+        if destroy_at is None:
+            return
+        if boxes.destroy_warned_at(self.session, row, hours) is None:
+            if self.now < row.stopped_at + timedelta(hours=hours) - boxes.DESTROY_WARNING:
+                return
+            _event(
+                self.session,
+                job,
+                boxes.DESTROY_SOON,
+                "This stopped box will be destroyed in about an hour unless it's resumed.",
+                now=self.now,
+                instance=row,
+            )
+            self._box_notice(compute_jobs.AUDIT_BOX_DESTROY_SOON, job, destroy_at=destroy_at.isoformat())
+        elif self.now >= destroy_at:
             if self._ended_meanwhile(row, job):
                 return
             _finish(
                 job,
                 ComputeJobState.CANCELLED,
-                f"Destroyed after {policy.box_destroy_hours} hours stopped: its machine and disk are gone; its "
+                f"Destroyed after {hours} hours stopped: its machine and disk are gone; its "
                 "saved /workspace stays in its workspace.",
                 now=self.now,
             )
             self._destroy(row, "stopped too long")
             self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job)
-        elif stopped_for >= destroy_after - DESTROY_WARNING and not self._warned_of_destroy(row, destroy_after):
-            _event(
-                self.session,
-                job,
-                "destroy_soon",
-                "This stopped box will be destroyed within the hour unless it's resumed.",
-                now=self.now,
-                instance=row,
-            )
-            destroy_at = (row.stopped_at or self.now) + destroy_after
-            self._box_notice(compute_jobs.AUDIT_BOX_DESTROY_SOON, job, destroy_at=destroy_at.isoformat())
-
-    def _warned_of_destroy(self, row: ComputeInstance, destroy_after: timedelta) -> bool:
-        """Whether the box had its warning for this destroy time. One from before the present warning window doesn't
-        count: it was for an earlier stop (a box resumed and stopped again keeps its job and its machine), or for a
-        shorter destroy time."""
-        window = (row.stopped_at or self.now) + destroy_after - DESTROY_WARNING
-        stmt = sa.select(ComputeEvent.id).where(
-            ComputeEvent.job_id == row.job_id, ComputeEvent.kind == "destroy_soon", ComputeEvent.at >= window
-        )
-        return self.session.scalar(stmt.limit(1)) is not None
 
     def _account_has_ssh_keys(self) -> bool:
         """Checked once per pass: any SSH key on the Vast account may be installed in every instance, which would let
