@@ -548,7 +548,7 @@ func TestTheMachineIsFreeAtTheStopTimeWithoutKrater(t *testing.T) {
 	if !p.stopped || p.killed > 0 {
 		t.Errorf("3 minutes before the end: stopped %v, killed %d", p.stopped, p.killed)
 	}
-	h.set(func() { h.process2(job2).stuck = true })
+	h.set(func() { h.started[job2].stuck = true })
 	a.enforce(now.Add(20*time.Minute + time.Second))
 	until(t, "both are killed", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return p.killed > 0 && h.started[job2].killed > 0 })
 }
@@ -567,8 +567,6 @@ func TestAStoppedJobGetsNoLongerThanItNeedsToSave(t *testing.T) {
 	a.enforce(time.Now().Add(stopLead + 31*time.Second)) // hours before the machine is needed
 	until(t, "it is killed", killed)
 }
-
-func (h *fakeHost) process2(id string) *fakeProcess { return h.started[id] } // under h.mu
 
 func TestAWindowThatClosesNowGivesTimeToSaveOnce(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
@@ -999,9 +997,7 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		t.Error("not back")
 	}
 	// An assignment that names another one says the same, also one that waits for its image.
-	a.jobs["x"] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
-	a.jobs[job3] = a.jobs["x"]
-	delete(a.jobs, "x")
+	a.jobs[job3] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
 	a.dontFit(sha("NEW RUNNER"))
 	a.assign(a.machines[0], assignment{ID: job3, RunnerSHA256: sha("THIRD RUNNER")})
 	if a.misfit != "" {

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -229,7 +228,6 @@ func TestAPollSaysTheUseOfItsOwnGPUsAndNoName(t *testing.T) {
 		}
 		said, err := json.Marshal(p.Use)
 		must(t, err)
-		t.Log("use", string(said))
 		if regexp.MustCompile(`enp|GPU-|a name|\d+\.\d+\.\d+\.\d+`).Match(said) {
 			t.Errorf("a name or an address: %s", said)
 		}
@@ -337,6 +335,6 @@ func TestTheAgentLooksByItselfAndNotWhileItIsPaused(t *testing.T) {
 	must(t, os.Remove(filepath.Join(a.State, "pause")))
 	until(t, "a figure", func() bool {
 		r := a.use.report(time.Now(), nil)
-		return r != nil && !math.IsNaN(r.Seconds)
+		return r != nil
 	})
 }

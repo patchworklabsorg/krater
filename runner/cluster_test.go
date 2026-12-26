@@ -641,7 +641,6 @@ func TestAStepsDoneIsStoredAfterItsFiles(t *testing.T) {
 	for _, name := range []string{"DONE", "a", "z"} {
 		must(t, os.WriteFile(filepath.Join(s.Dir, "step-1", name), []byte("x"), 0o644))
 	}
-	f.unreadable = ""
 	if n, err := s.Push(context.Background()); n != 3 || err != nil {
 		t.Fatalf("Push = %d, %v", n, err)
 	}
@@ -719,24 +718,18 @@ func TestAStepThatTheJobDeletedLeavesStorageOnceALaterOneIsThere(t *testing.T) {
 				must(t, os.WriteFile(filepath.Join(s.Dir, name), []byte("x"), 0o644))
 			}
 		}
-		push := func() {
-			t.Helper()
-			if _, err := s.Push(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-		}
 		write("best.pt", "step-1/model", "step-1/DONE", "step-2/model", "step-2/DONE")
-		push()
+		pushed(t, s)
 		must(t, os.RemoveAll(filepath.Join(s.Dir, "step-1")))
 		must(t, os.RemoveAll(filepath.Join(s.Dir, "step-2")))
 		must(t, os.Remove(filepath.Join(s.Dir, "best.pt")))
 		write("step-3/model")
-		push()
+		pushed(t, s)
 		if len(f.deleted) != 0 {
 			t.Errorf("no later step is whole, and %v went", f.deleted)
 		}
 		write("step-3/DONE")
-		push()
+		pushed(t, s)
 		want := []string{"best.pt", "step-3/DONE", "step-3/model"}
 		if !cluster {
 			want = append(want, "step-1/DONE", "step-1/model", "step-2/DONE", "step-2/model")

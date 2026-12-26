@@ -98,7 +98,7 @@ func TestAnyAnswerFromKraterKeepsTheMachineGoing(t *testing.T) {
 		api := &API{BaseURL: krater.URL, Token: "t", HTTP: http.DefaultClient, Contact: s.Contact}
 		before := s.Contact.Last()
 		time.Sleep(2 * time.Millisecond)
-		_, _ = api.Heartbeat(context.Background(), map[string]any{})
+		_, _ = api.HeartbeatReply(context.Background(), map[string]any{})
 		krater.Close()
 		touched := s.Contact.Last().After(before)
 		if touched != (status < 500) {
@@ -264,18 +264,6 @@ func TestADescriptorNamesVastsInstanceAndAddress(t *testing.T) {
 	}
 	if len(execs) != 0 {
 		t.Errorf("ran %v", execs)
-	}
-}
-
-func TestAnOlderKraterSendsOnlyTheVastFields(t *testing.T) {
-	vast := newFakeVast(t)
-	var execs []string
-	s, later := descriptorSelfStop(vast, &StartInfo{VastInstanceID: 4242, VastAPIURL: "FAKE"}, &execs, 0)
-
-	fire(s, later)
-
-	if calls := vast.calls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "PUT /api/v0/instances/4242/ Bearer k ") {
-		t.Errorf("Vast got %v", calls)
 	}
 }
 

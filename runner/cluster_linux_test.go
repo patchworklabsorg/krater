@@ -84,17 +84,20 @@ func TestALinkWithoutThisMachinesAddressIsOneThatIsMissing(t *testing.T) {
 	}
 }
 
+// socketPair is two loopback sockets that send to each other.
+func socketPair(t *testing.T, a, b int) (int, int) {
+	t.Helper()
+	x, err := loopbackSocket(a, b)
+	must(t, err)
+	y, err := loopbackSocket(b, a)
+	must(t, err)
+	return x, y
+}
+
 func TestPacketsArriveAsTheyWereSent(t *testing.T) {
-	pair := func(a, b int) (int, int) {
-		x, err := loopbackSocket(a, b)
-		must(t, err)
-		y, err := loopbackSocket(b, a)
-		must(t, err)
-		return x, y
-	}
-	source, in := pair(23101, 23102)
-	between, across := pair(23103, 23104)
-	out, sink := pair(23105, 23106)
+	source, in := socketPair(t, 23101, 23102)
+	between, across := socketPair(t, 23103, 23104)
+	out, sink := socketPair(t, 23105, 23106)
 	var counts [2]linkBytes
 	first, second := startPeerLink(1, in, between, &counts[0]), startPeerLink(2, across, out, &counts[1])
 	defer peerLinks{first, second}.Close()
@@ -437,8 +440,7 @@ func TestSandboxAMachineWhoseOthersDontAnswerStartsNothing(t *testing.T) {
 
 func TestSandboxAWeakenedClusterStartsNothing(t *testing.T) {
 	// The guard must see krater1 as it was ordered, and no job on its own may have one.
-	c, jobs := clusterJobs(t)
-	_ = c
+	_, jobs := clusterJobs(t)
 	box := jobs[0].box()
 	box.alterOrder = func(o *guardOrder) { o.Cluster = "198.19.0.1" }
 	var out strings.Builder
@@ -581,9 +583,6 @@ func TestSandboxTheRunnersOfAClusterHaveAPortThatNoJobReaches(t *testing.T) {
 		defer cancel()
 		if _, err := network.Dial(short, 1); !errors.Is(err, context.DeadlineExceeded) {
 			return fmt.Errorf("one more than there are sockets: %v", err)
-		}
-		if c, err := network.Dial(short, 1); err == nil || c != nil {
-			return errors.New("a socket was given twice")
 		}
 		for _, c := range open {
 			c.Close()

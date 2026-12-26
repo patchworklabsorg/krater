@@ -384,5 +384,3 @@ func (k *fileKeep) inUse() map[string]bool {
 	}
 	return ids
 }
-
-var _ fileKeeper = (*fileKeep)(nil)

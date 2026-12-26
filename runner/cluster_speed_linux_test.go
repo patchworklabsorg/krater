@@ -129,16 +129,9 @@ func TestTheSpeedOfTheRunnersCopying(t *testing.T) {
 	if os.Getenv("KRATER_TEST_LINKS") == "" {
 		t.Skip("KRATER_TEST_LINKS isn't set")
 	}
-	pair := func(a, b int) (int, int) {
-		x, err := loopbackSocket(a, b)
-		must(t, err)
-		y, err := loopbackSocket(b, a)
-		must(t, err)
-		return x, y
-	}
-	source, in := pair(23001, 23002)
-	between, across := pair(23003, 23004)
-	out, sink := pair(23005, 23006)
+	source, in := socketPair(t, 23001, 23002)
+	between, across := socketPair(t, 23003, 23004)
+	out, sink := socketPair(t, 23005, 23006)
 	first, second := startPeerLink(1, in, between, &linkBytes{}), startPeerLink(2, across, out, &linkBytes{})
 	defer first.Close()
 	defer second.Close()

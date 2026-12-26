@@ -199,15 +199,6 @@ func (a *API) Start(ctx context.Context, before Preparing) (*StartInfo, error) {
 	return &info, nil
 }
 
-// Heartbeat reports the machine's state; it returns true when Krater wants the job stopped.
-func (a *API) Heartbeat(ctx context.Context, beat map[string]any) (bool, error) {
-	reply, err := a.HeartbeatReply(ctx, beat)
-	if err != nil {
-		return false, err
-	}
-	return reply.Stop, nil
-}
-
 // HeartbeatReply reports the machine's state and returns all of Krater's answer.
 func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, error) {
 	if links := a.Cluster.beat(); links != nil {
