@@ -110,6 +110,8 @@ def test_a_machine_without_a_command_is_refused_with_a_sweep_too() -> None:
     assert _refused(lambda: sweeps.expand(spec, sweeps.Sweep(count=2))) == {
         "machine_commands": "Enter the command of machine 2."
     }
+    with pytest.raises(CLI.JobFileError, match="Machine 2 has an empty command"):
+        CLI.expand({"name": "x", "command": "y", "machine_commands": {"1": "z", "2": " "}}, {}, 2)
 
 
 def test_a_box_or_a_job_without_a_command_cant_be_swept() -> None:

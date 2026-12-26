@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from datetime import UTC, datetime
 
 import boto3
 import pytest
@@ -307,6 +308,19 @@ def test_list_prefix_and_multipart_round_trip(clients) -> None:
 
     assert [(o.key, o.size_bytes) for o in listed] == [("p/a.pt", 10), ("p/b.pt", 20)]
     assert upload_id == "u9"
+
+
+def test_when_the_newest_part_of_an_upload_arrived(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, bucket="krater-compute", internal_client=internal, public_client=public)
+    asked = {"Bucket": "krater-compute", "Key": "k", "UploadId": "u"}
+    first, second = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)
+    with Stubber(internal) as stub:
+        parts = [{"PartNumber": 1, "LastModified": second}, {"PartNumber": 2, "LastModified": first}]
+        stub.add_response("list_parts", {"Parts": parts, "IsTruncated": False}, asked)
+        stub.add_response("list_parts", {"IsTruncated": False}, asked)
+        stub.add_client_error("list_parts", "NoSuchUpload")
+        assert [store.last_part_at("k", upload_id="u") for _ in range(3)] == [second, None, None]
 
 
 def test_presigned_puts_and_parts_sign_their_content_length(clients) -> None:

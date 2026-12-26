@@ -2,8 +2,9 @@
 Also delete old `--code` folders no unfinished job uses (`prune_code_inputs`).
 
 SeaweedFS (4.47) doesn't say when an upload started, so age alone can't decide. An upload is abandoned once its job
-has ended (with a grace for a final upload still finishing), or its key belongs to no job Krater knows. Where the
-backend does report a start time, uploads older than a day are aborted too.
+has ended (with a grace for a final upload still finishing), or its key belongs to no job Krater knows. A member's
+upload to the project's inputs belongs to no job: that one is abandoned a day after its newest part. Where the backend
+does report a start time, uploads older than a day are aborted too.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from krater.models import ComputeJob
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import result_archive
 from krater.storage import ObjectStore
+from krater.storage.types import MultipartUpload
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,19 @@ MAX_AGE = timedelta(days=1)
 _JOB_KEY = re.compile(r"^projects/[0-9a-f-]{36}/jobs/(?P<job>[0-9a-f-]{36})/")
 
 
-def _abandoned(session: Session, key: str, initiated: datetime | None, *, now: datetime) -> bool:
+_INPUT_KEY = re.compile(r"^projects/[0-9a-f-]{36}/inputs/")
+
+
+def _abandoned(session: Session, store: ObjectStore, upload: MultipartUpload, *, now: datetime) -> bool:
+    if _INPUT_KEY.match(upload.key):
+        newest = store.last_part_at(upload.key, upload_id=upload.upload_id)
+        # Before its first part it takes no space, and only some backends say when it started.
+        last = newest or upload.initiated
+        return last is not None and now - last > MAX_AGE
+    return _of_no_job(session, upload.key, upload.initiated, now=now)
+
+
+def _of_no_job(session: Session, key: str, initiated: datetime | None, *, now: datetime) -> bool:
     if initiated is not None and now - initiated > MAX_AGE:
         return True
     match = _JOB_KEY.match(key)
@@ -45,7 +59,7 @@ def _abandoned(session: Session, key: str, initiated: datetime | None, *, now: d
 def abort_abandoned_uploads(session: Session, store: ObjectStore, *, now: datetime) -> int:
     aborted = 0
     for upload in store.list_multipart_uploads("projects/"):
-        if _abandoned(session, upload.key, upload.initiated, now=now):
+        if _abandoned(session, store, upload, now=now):
             store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
             aborted += 1
     return aborted

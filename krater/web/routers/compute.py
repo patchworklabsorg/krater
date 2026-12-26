@@ -146,6 +146,8 @@ def _starter_posted(folder: str) -> dict:
         "max_runtime_minutes": "45",
         "checkpoint_upload_minutes": "5",
         "inputs": folder,
+        "interruptible": "on",
+        "data_out_gb": "1",
         "smoke": "on",
     }
 
@@ -483,6 +485,7 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         models = partner_usage.gpu_models(session) or None
     elif info.gpu_names is not None:
         models = [name for name in settings.price_history_gpus if gpu_catalog.canonical(name) in info.gpu_names]
+        models += sorted(info.gpu_names - {gpu_catalog.canonical(name) for name in models})
     has = {
         f"is-{choice.name}": True,
         "cluster": most_machines > 1,
@@ -510,12 +513,48 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
     }
 
 
+def _left_out(posted: dict, shape: dict) -> list[str]:
+    """Take out of a job file's fields what its provider can't do, and say so: the form hides those fields, so the job
+    would run without them and nobody would know."""
+    has, title, notes = shape["has"], shape["title"], []
+    if posted["kind"] == "box" and "boxes" not in has:
+        posted["kind"] = "job"
+        notes.append(f"The file starts a box, and {title} has none: this is a job now.")
+    if "cluster" not in has and (posted.get("machines", "1") != "1" or posted.get("commands")):
+        own = " The commands for single machines are left out." if posted.get("commands") else ""
+        posted.pop("machines", None)
+        posted.pop("commands", None)
+        notes.append(f"The file asks for several machines, and {title} runs each job on one: this job has one.{own}")
+    if posted.get("machine") == "cpu" and "cpu" not in has:
+        del posted["machine"]
+        notes.append(f"The file asks for no GPU, and {title} has no CPU-only machines: choose a GPU.")
+    elif "gpu" not in has:
+        if posted.get("machine") != "cpu" and (
+            posted["gpu"] or posted.get("min_vram") or posted.get("num_gpus", "1") != "1"
+        ):
+            notes.append(f"The file asks for GPUs, and {title} has none: this job is CPU only.")
+        posted["gpu"] = []
+        posted.pop("min_vram", None)
+        posted.pop("num_gpus", None)
+    elif shape["gpus"] is not None:
+        # In the form's own spelling, which its boxes go by.
+        offered = {gpu_catalog.canonical(name) or name: name for name in shape["gpus"]}
+        asked = {name: offered.get(gpu_catalog.canonical(name) or name) for name in posted["gpu"]}
+        posted["gpu"] = [found for found in asked.values() if found]
+        if missing := [name for name, found in asked.items() if not found]:
+            notes.append(f"{title} has no {', '.join(missing)}: choose another GPU.")
+    for name, what in (("definition", "a definition file"), ("sif", "an uploaded SIF")):
+        if posted.get(name) and "own-software" not in has:
+            del posted[name]
+            notes.append(f"The file runs {what}, and {title} runs only container images: give one.")
+    return notes
+
+
 def _form_gpus(settings: Settings, shapes: dict[str, dict]) -> list[str]:
-    """The GPU models to tick: the ones Krater keeps prices of, and a fixed-price provider's own."""
+    """The GPU models to tick: the ones Krater keeps prices of, and those of each provider with a list of its own."""
     names = list(settings.price_history_gpus)
     for shape in shapes.values():
-        if shape["fixed"]:
-            names += [name for name in shape["gpus"] or [] if name not in names]
+        names += [name for name in shape["gpus"] or [] if name not in names]
     return names
 
 
@@ -613,11 +652,19 @@ def new_job_from_file(
     else:
         posted, shown["notes"] = code_folders.as_posted(loaded.posted), loaded.notes
         wanted = posted.get("provider")
-        if wanted and wanted not in {
-            each.name for each in provider_settings.choices(db_session, weave_client, project)
-        }:
+        choices = provider_settings.choices(db_session, weave_client, project)
+        if wanted and wanted not in {each.name for each in choices}:
             del posted["provider"]
-            shown["notes"].append(f"The file asks for the provider “{wanted}”, which Krater doesn't have here.")
+            shown["notes"].append(
+                f"The file asks for the provider “{wanted}”, which Krater doesn't have here. Check where the job runs."
+            )
+        # Where it runs: as asked, or else the form's own first choice.
+        usable = [each for each in choices if each.refused is None]
+        runs = next((each for each in usable if each.name == posted.get("provider")), None)
+        if runs is None and "provider" not in posted and usable:
+            runs = usable[0]
+        if runs is not None:
+            shown["notes"] += _left_out(posted, _provider_shape(db_session, runs, get_settings()))
     return _form_page(
         request,
         db_session,
@@ -1288,6 +1335,7 @@ def project_files_page(
         {
             "project": project,
             "files": files,
+            "is_team": _is_team(actor, project),
             "areas": project_files.JOB_AREAS,
             "finished_files_days": compute_settings.org_limits(db_session).finished_files_days,
             # The notice for a project still going, and for one that finished: only a completed one is archived.

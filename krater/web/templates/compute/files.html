@@ -9,7 +9,7 @@
     <h1>Stored files</h1>
     <p class="page-subtitle">
       Everything this project keeps in Krater's storage: its inputs, its boxes' workspaces, and what its jobs left.
-      Everyone on the team can see and download all of it.
+      Everyone on the team can see all of it, and download the workspaces and what jobs left.
       {% if project.files_delete_on %}It's all deleted on {{ project.files_delete_on | day }}.
       {% elif finished_files_days %}It's all deleted {{ finished_files_days }} days after the project finishes.{% endif %}
       {% if results_archived %}When a project is completed, Krater's admins keep a private copy of its jobs' results.
@@ -40,8 +40,8 @@
     <div class="card-head"><h2>Workspaces</h2></div>
     <p class="muted">
       Each box saves <code>/workspace</code> into a workspace, which stays after the box ends. Open one to browse and
-      download its files; continue it in a new box from <a href="/projects/{{ project.id }}/compute/new">New job or
-      box</a>.
+      download its files; continue it in a new box from {% if is_team %}<a href="/projects/{{ project.id }}/compute/new">New
+      job or box</a>{% else %}New job or box{% endif %}.
     </p>
     {% if files.workspaces %}
       <div class="table-scroll">

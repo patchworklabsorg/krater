@@ -171,7 +171,11 @@ def delete(
     except StorageError:
         flash(request, NO_ANSWER, "error")
     else:
-        flash(request, f"Deleted {name}" + (f" ({count:,} files)." if name.endswith("/") else "."), "success")
+        flash(
+            request,
+            f"Deleted {name}" + (f" ({count:,} {'file' if count == 1 else 'files'})." if name.endswith("/") else "."),
+            "success",
+        )
     parent = name.rstrip("/").rpartition("/")[0]
     query = f"?path={quote(parent + '/', safe='/')}" if parent else ""
     return RedirectResponse(f"/projects/{project.id}/inputs{query}", status_code=303)

@@ -10,11 +10,14 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from krater import providers
 from krater.config import get_settings
 from krater.models import ComputeJob
+from krater.services import provider_settings
 from krater.storage import FakeObjectStore
 from tests.cli_modules import cli_module
-from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.web.conftest import actor_for
 from tests.web.test_api import _as
 from tests.web.test_compute_pages import FORM, project, vast_mode  # noqa: F401
 
@@ -156,3 +159,53 @@ def test_who_may_use_them(client: TestClient, login_as, project, db_session) -> 
     assert client.get(f"{base}/{job.id}/job.toml").status_code == 404
     assert client.get(f"{base}/starter.zip").status_code == 404
     assert _post(client, f"{base}/new", job_file="name = 'x'").status_code == 404
+
+
+@pytest.fixture
+def anywhere(project, login_as, db_session, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "lambda", "azure"])
+    every = ["vast", "lambda", "azure"]
+    provider_settings.set_allowed(db_session, actor_for(login_as(ADMIN_SUB)), project, every, reason="All.")
+    db_session.flush()
+    login_as(MEMBER_SUB)
+
+
+@pytest.mark.parametrize(
+    ("text", "said", "gone"),
+    [
+        (
+            'machines = 2\n[command-for]\n1 = "bash one.sh"',
+            "The commands for single machines are left out.",
+            "bash one.sh",
+        ),
+        ('provider = "lambda"\nbox = true', "starts a box", 'value="box" checked'),
+        ('provider = "vast"\ncpu-only = true', "asks for no GPU", 'value="cpu" checked'),
+        ('provider = "azure"\ngpu = "RTX 3090"', "asks for GPUs", 'value="RTX 3090" checked'),
+        ('provider = "azure"\nmin-vram = 24\ngpus = 2', "asks for GPUs", 'value="24"'),
+        ('provider = "lambda"\ngpu = "Nonsense"', "has no Nonsense", 'value="Nonsense"'),
+        ('provider = "lambda"\ngpu = "RTX 3090"', "has no RTX 3090", 'value="RTX 3090" checked'),
+    ],
+)
+def test_what_the_provider_cant_do_is_said(client: TestClient, project, anywhere, text, said, gone) -> None:  # noqa: F811
+    page = _post(client, f"/projects/{project.id}/compute/new", job_file=text).text
+    assert said in page and gone not in page.split('id="job-file"')[1].split("</details>", 1)[1]
+
+
+def test_what_the_provider_can_do_needs_no_note(client: TestClient, project, anywhere) -> None:  # noqa: F811
+    path = f"/projects/{project.id}/compute/new"
+    for text in (
+        'provider = "lambda"\ngpu = ["B200", "A100 SXM4"]',
+        'box = true\ngpu = "RTX 3090"',
+        "machines = 1",
+        'provider = "azure"\ncpu-only = true',
+    ):
+        assert "<li>The file" not in _post(client, path, job_file=text).text
+
+
+def test_the_form_offers_every_gpu_that_a_provider_lists(client: TestClient, project, anywhere) -> None:  # noqa: F811
+    listed = next(each for each in providers.enabled(get_settings()) if each.name == "lambda").gpu_names
+    page = _post(
+        client, f"/projects/{project.id}/compute/new", job_file='provider = "lambda"\ngpu = ["B200", "v100"]'
+    ).text
+    assert all(f'name="gpu" value="{name}"' in page for name in listed) and "choose another GPU" not in page
+    assert 'value="B200" checked' in page and 'value="Tesla V100" checked' in page  # in the form's spelling

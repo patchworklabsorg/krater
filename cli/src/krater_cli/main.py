@@ -1144,6 +1144,8 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
             f"{code_mod.DEFAULT_IMAGE.replace('-runtime', '-devel')}) with --image, or a prebuilt wheel."
         )
     args.job_command = found.command(args.job_command)
+    if getattr(args, "command_for", None):  # an empty one stays empty, and is refused
+        args.command_for = [(n, found.command(text) if text.strip() else text) for n, text in args.command_for]
     args.input = [*args.input, found.input_name]
     return found
 

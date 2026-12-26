@@ -230,7 +230,9 @@
       event.preventDefault();
       go(current + 1);
     });
-    form.addEventListener("change", function () { if (!whole && current === last) summary(); });
+    ["change", "krater:shown"].forEach(function (what) {
+      form.addEventListener(what, function () { if (!whole && current === last) summary(); });
+    });
     // Filled in: its "missing" note goes at once. The GPU one stands apart from the memory field that answers it too.
     form.addEventListener("input", function (event) {
       var field = event.target.name === "min_vram" ? form.querySelector("[data-needs-one]") : event.target.closest(".field");

@@ -92,8 +92,9 @@ krater submit vision --name train --code . --command "python train.py" --gpu "RT
 
 - The folder is uploaded as a project [input](#inputs) named `code/<hash>/`. The hash is of its contents, so an
   unchanged folder isn't sent again, and each job page shows exactly which version ran.
-- The command runs inside it (`cd "$KRATER_INPUT_DIR/code/<hash>" && ...`), on
-  `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` unless you give `--image`.
+- The command runs inside it (`cd "$KRATER_INPUT_DIR/code/<hash>" || exit; ...`), on
+  `pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime` unless you give `--image`. So does a machine's own command
+  (`--command-for`).
 - A `requirements.txt` at the top of the folder is installed first (`pip install -r requirements.txt`), on every
   start of the job.
 - It leaves out `.git`, virtual environments, caches, `checkpoints/`, `outputs/` and `krater-local/`. A folder over

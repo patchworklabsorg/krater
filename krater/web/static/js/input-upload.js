@@ -19,8 +19,12 @@
   var BATCH_FILES = 200;
   var BATCH_BYTES = 1024 * 1024 * 1024;
 
-  function wait(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  // `signal`, where there is one, ends the wait.
+  function wait(ms, signal) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+      if (signal) signal.addEventListener("abort", resolve);
+    });
   }
 
   function failure(message, kind) {
@@ -30,10 +34,13 @@
   }
 
   // Again after an outage, never after an answer that says no.
-  function again(attempt, tries) {
+  function again(attempt, tries, signal) {
     return attempt().catch(function (error) {
       if (error.kind || tries <= 1) throw error;
-      return wait(error.wait || 2000 * (TRIES - tries + 1)).then(function () { return again(attempt, tries - 1); });
+      return wait(error.wait || 2000 * (TRIES - tries + 1), signal).then(function () {
+        if (signal && signal.aborted) throw failure("Stopped.", "final"); // the page shows what failed first
+        return again(attempt, tries - 1, signal);
+      });
     });
   }
 
@@ -57,27 +64,32 @@
     }, TRIES);
   }
 
-  function put(url, blob) {
+  function put(url, blob, signal) {
     return again(function () {
-      return fetch(url, { method: "PUT", body: blob, credentials: "omit" }).then(function (response) {
+      return fetch(url, { method: "PUT", body: blob, credentials: "omit", signal: signal }).then(function (response) {
         if (response.ok) return response.headers.get("ETag");
         var message = "The storage refused the file (" + response.status + ").";
         if (response.status === 403) throw failure(message, "expired");
         throw response.status >= 500 || response.status === 429 ? new Error(message) : failure(message, "final");
       }, function () {
+        if (signal.aborted) throw failure("Stopped.", "final");
         throw new Error("The connection to the storage failed, or the file changed on this computer.");
       });
-    }, TRIES);
+    }, TRIES, signal);
   }
 
-  // `action` on each of `items`, a few at a time. Stops at the first that fails, once those under way are through: what
-  // they say must not come after the error.
+  // `action(item, signal)` on each of `items`, a few at a time. Stops at the first that fails, and waits until those
+  // under way have stopped too: what they say must not come after the error.
   function pool(items, action) {
     var next = 0;
     var failed = null;
+    var stop = new AbortController();
     function worker() {
       if (failed || next >= items.length) return Promise.resolve();
-      return action(items[next++]).then(worker, function (error) { failed = failed || error; });
+      return action(items[next++], stop.signal).then(worker, function (error) {
+        failed = failed || error;
+        stop.abort();
+      });
     }
     var workers = [];
     for (var i = 0; i < AT_ONCE; i++) workers.push(worker());
@@ -123,8 +135,8 @@
     }, Promise.resolve()).then(function () {
       if (!found.length) return;
       throw failure(
-        "Nothing was uploaded: there's a private key in " + list(found) + ". Everyone on the project's team could " +
-          "download it. Move it out of the folder, and use the project's secrets if the job needs a key. If it's only " +
+        "Nothing was uploaded: there's a private key in " + list(found) + ". Any job of the project's team could " +
+          "read it. Move it out of the folder, and use the project's secrets if the job needs a key. If it's only " +
           "a test key, tick the box to upload it anyway.",
         "final"
       );
@@ -169,13 +181,14 @@
           var state = { each: each, given: given, etags: [], left: urls.length, bytes: 0 };
           urls.forEach(function (url, part) { pieces.push({ state: state, url: url, part: part }); });
         });
-        return pool(pieces, function (piece) {
+        show();
+        return pool(pieces, function (piece, signal) {
           var state = piece.state;
           if (state.expired) return Promise.resolve();
           var file = state.each.file;
           var bytes = state.given.part_bytes || file.size;
           var blob = file.slice(piece.part * bytes, Math.min(file.size, (piece.part + 1) * bytes));
-          return put(piece.url, blob).then(function (etag) {
+          return put(piece.url, blob, signal).then(function (etag) {
             if (state.expired) return; // sent again with the rest of its file
             state.etags[piece.part] = etag;
             state.left -= 1;

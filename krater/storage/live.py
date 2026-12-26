@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -383,6 +384,17 @@ class S3ObjectStore:
             ]
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not list uploads under {prefix!r}: {exc}") from exc
+
+    def last_part_at(self, key: str, *, upload_id: str) -> datetime | None:
+        try:
+            pages = self._internal.get_paginator("list_parts").paginate(
+                Bucket=self._bucket, Key=key, UploadId=upload_id
+            )
+            return max((part["LastModified"] for page in pages for part in page.get("Parts", [])), default=None)
+        except self._internal.exceptions.NoSuchUpload:
+            return None  # finished or aborted since it was listed
+        except (ClientError, BotoCoreError) as exc:
+            raise StorageUnavailableError(f"could not list the parts of {key!r}: {exc}") from exc
 
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:
         try:

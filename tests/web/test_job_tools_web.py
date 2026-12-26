@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -97,6 +99,25 @@ def test_metrics_that_cant_be_read_are_said(client, project, queue, store, conte
     _put(store, job, "outputs/metrics.json", content)
     page = client.get(f"/projects/{project.id}/compute/compare?job={job.id}")
     assert page.status_code == 200 and says in page.text.replace("isn't", "isn&#39;t")
+
+
+def test_the_runtime_counts_from_when_the_runner_started() -> None:
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def said(started: int | None, *runners: int | None, exit_code: int | None = 0, state="failed", whole=None) -> str:
+        rows = [SimpleNamespace(runner_started_at=None if m is None else at + timedelta(minutes=m)) for m in runners]
+        begun = None if started is None else at + timedelta(minutes=started)
+        ended = {"ended_at": at + timedelta(minutes=70), "exit_code": exit_code}
+        job = SimpleNamespace(started_at=begun, instances=rows, cluster=whole, state=ComputeJobState(state), **ended)
+        return job_compare.runtime(job, now=at)
+
+    assert [said(None, 3), said(9, 8, 30), said(5)] == ["1h07m", "1h02m", "1h05m"]
+    assert [said(None, None), said(None)] == ["-", "-"]
+    assert said(None, 3, exit_code=None) == "-"  # its machine was lost, and then it waited
+    assert said(None, 3, exit_code=None, state="succeeded") == "1h07m"  # a smoke test
+    # Several machines: from when all of them were ready.
+    assert said(1, 2, whole=SimpleNamespace(started_at=at + timedelta(minutes=40))) == "30m"
+    assert said(1, 2, whole=SimpleNamespace(started_at=None)) == "-"
 
 
 def test_text_that_no_page_can_hold(client, project, queue, store) -> None:  # noqa: F811

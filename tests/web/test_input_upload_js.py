@@ -16,12 +16,13 @@ from tests.keys import private_key
 
 JS = Path(krater.web.__file__).parent / "static" / "js"
 #: `given`: files [[path, text]], as, allowKeys, stored {name: size}, partBytes, and `answers`: for "begin", "put" and
-#: "complete", statuses for the calls in turn (200 after them; 0 for no answer).
+#: "complete", statuses for the calls in turn (200 after them; 0 for no answer). `hang`: no upload ever ends.
+#: `slow`: no wait before another try ever ends.
 HARNESS = """
 const [scan, script, given] = [process.argv[1], process.argv[2], JSON.parse(process.argv[3])];
 const calls = [], saved = {}, said = [], waits = [];
 const later = setTimeout;
-globalThis.setTimeout = (run, ms) => { waits.push(ms); return later(run, 0); };
+globalThis.setTimeout = (run, ms) => { waits.push(ms); return given.slow ? 0 : later(run, 0); };
 const respond = (status, body, headers) => new Response(JSON.stringify(body), { status, headers });
 let putting = 0, most = 0;
 globalThis.fetch = async (url, options = {}) => {
@@ -38,7 +39,10 @@ globalThis.fetch = async (url, options = {}) => {
   if (what === "complete") return respond(200, { ok: true });
   if (what === "put") {
     putting += 1; most = Math.max(most, putting);
-    await new Promise((resolve) => later(resolve, 1));
+    await new Promise((resolve, reject) => { // as `fetch` ends when its signal says so
+      options.signal.addEventListener("abort", () => reject(new TypeError("aborted")));
+      if (!given.hang) later(resolve, 1);
+    });
     putting -= 1;
     const [, , name, part] = url.split("/").map(decodeURIComponent);
     if (options.body.type) throw new Error("a Content-Type isn't signed for");
@@ -153,10 +157,20 @@ def test_a_big_file_whose_addresses_ran_out_is_sent_again() -> None:
     assert "100% of" in page["said"][-1] and not any("-" in text for text in page["said"])
 
 
-def test_nothing_is_said_after_an_error() -> None:
-    page = _run([[f"d/{n}", "x"] for n in range(20)], answers={"put": [400]})
-    # What was under way when it failed counts, and is through by then.
-    assert "refused the file (400). 3 files of 20 arrived" in page["error"] and len(page["saved"]) == 3
+def test_an_error_stops_what_is_under_way_and_shows_at_once() -> None:
+    page = _run([[f"d/{n}", "x"] for n in range(20)], answers={"put": [400]}, hang=True)
+    assert page["error"] == "The storage refused the file (400)." and page["saved"] == {}
+    assert _calls(page).count("put") == 4 and page["waits"] == []
+
+
+def test_an_error_ends_the_waits_of_the_others() -> None:
+    page = _run([[f"d/{n}", "x"] for n in range(4)], answers={"put": [503, 503, 503, 400]}, slow=True)
+    assert page["error"] == "The storage refused the file (400)." and _calls(page).count("put") == 4
+
+
+def test_it_says_that_it_is_uploading_before_anything_has_arrived() -> None:
+    page = _run([["big.bin", "aabbc"]], partBytes=2, answers={"put": [400, 400, 400]})
+    assert page["said"][-1].startswith("Uploading: 0 of 1 file, 0%")
 
 
 @pytest.mark.parametrize("what", ["stored", "begin"])

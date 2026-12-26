@@ -7,7 +7,7 @@
     <input type="file" id="job-code" webkitdirectory data-role="folder" hidden>
     <p class="field-hint">Krater uploads it and runs the command inside it, so you need no image of your own. It installs a <code>requirements.txt</code> first. Up to 100 MB: put data in the project's <a href="/projects/{{ project.id }}/inputs">inputs</a>.</p>
     <p class="field-hint" data-role="status" role="status">{% if posted.code and not errors.code %}The job runs in the folder <code>code/{{ posted.code }}/</code>, which is uploaded.{% endif %}</p>
-    <label class="choice" data-role="keys" hidden><input type="checkbox" data-role="allow-keys"> <span>Upload even if a file holds a private key. The whole team can download it.</span></label>
+    <label class="choice" data-role="keys" hidden><input type="checkbox" data-role="allow-keys"> <span>Upload even if a file holds a private key. Any job of the team can read it.</span></label>
     <button type="button" class="link-button" data-role="clear" hidden>Don't use a folder</button>
     {% if errors.code %}<p class="field-error">{{ errors.code }}</p>{% endif %}
     <noscript><p class="field-hint">An upload from the browser needs JavaScript.</p></noscript>

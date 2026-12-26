@@ -14,6 +14,10 @@
   var IN_MEMORY = 2 * 1024 * 1024 * 1024;
   var TRIES = 4;
   var BIG = 0xffffffff;
+  // Files up to this size are fetched some at a time, ahead of their turn: with thousands of them, the time goes into
+  // asking for each. They are kept in memory until then.
+  var SMALL = 1024 * 1024;
+  var AHEAD = 16;
   // From here on a file gets the fields for sizes over 4 GB. Below 4 GB, as it may have grown since it was listed.
   var MAYBE_BIG = 0xf0000000;
 
@@ -179,6 +183,22 @@
     var count = 0; // of files, without folders and symlinks
     var central = [];
 
+    var early = new Map(); // by path: the bytes, or null for one to fetch in its turn, with all its tries
+
+    function fetchAhead(index) {
+      for (; index < files.length && early.size < AHEAD; index++) {
+        var each = files[index];
+        if (each.type !== "file" || !(each.size <= SMALL)) return;
+        if (!early.has(each.path)) early.set(each.path, whole(each.url));
+      }
+    }
+
+    function whole(url) {
+      return fetch(url, { credentials: "omit" }).then(function (response) {
+        return response.ok ? response.arrayBuffer().then(function (bytes) { return new Uint8Array(bytes); }) : null;
+      }).catch(function () { return null; });
+    }
+
     function fetchInto(each, entry, start) {
       return fetch(each.url, { credentials: "omit" }).then(function (response) {
         if (!response.ok) {
@@ -208,11 +228,18 @@
       });
     }
 
+    function renewed(tries) {
+      return options.refresh().catch(function (error) {
+        if (tries <= 1 || error.kind === "final") throw error;
+        return wait(2000 * (TRIES - tries + 1)).then(function () { return renewed(tries - 1); });
+      });
+    }
+
     // `isNew`: its address has just been asked for, so a refusal isn't for its age.
     function fetchFile(each, entry, start, tries, isNew) {
       return fetchInto(each, entry, start).catch(function (error) {
         if (error.status === 403 && !isNew) {
-          return options.refresh().then(function (fresh) {
+          return renewed(TRIES).then(function (fresh) {
             var urls = new Map(fresh.map(function (one) { return [one.path, one.url]; }));
             options.files.forEach(function (old) { old.url = urls.get(old.path) || old.url; });
             return fetchFile(each, entry, start, tries, true);
@@ -225,7 +252,18 @@
       });
     }
 
-    function add(each) {
+    function add(each, index) {
+      if (each.type === "link") return write(each, encoder.encode(each.target || ""));
+      if (each.type === "dir") return write(each, null);
+      fetchAhead(index);
+      return Promise.resolve(early.get(each.path)).then(function (bytes) {
+        early.delete(each.path);
+        return write(each, bytes || null);
+      });
+    }
+
+    // `content`: what goes in, where it is here already.
+    function write(each, content) {
       var isFolder = each.type === "dir";
       var kind = { dir: 0x4000, file: 0x8000, link: 0xa000 }[each.type];
       var entry = {
@@ -238,15 +276,14 @@
         crc: 0,
         offset: at
       };
-      var body = at + localHeader(entry).length;
-      var target = each.type === "link" ? encoder.encode(each.target || "") : null;
-      if (target) {
-        entry.size = target.length;
-        entry.crc = (crc32(0xffffffff, target) ^ 0xffffffff) >>> 0;
+      if (content) {
+        entry.size = content.length;
+        entry.crc = (crc32(0xffffffff, content) ^ 0xffffffff) >>> 0;
       }
-      return out.write(at, localHeader(entry)).then(function () {
-        if (target) return out.write(body, target);
-        if (isFolder) return null;
+      var header = localHeader(entry);
+      var body = at + header.length;
+      return out.write(at, content ? joined([header, content]) : header).then(function () {
+        if (content || isFolder) return null;
         return fetchFile(each, entry, body, TRIES, false).then(function () {
           return out.write(entry.offset, localHeader(entry), true);
         });
@@ -260,8 +297,8 @@
     }
 
     var files = inOrder(options.files);
-    return files.reduce(function (before, each) {
-      return before.then(function () { return add(each); });
+    return files.reduce(function (before, each, index) {
+      return before.then(function () { return add(each, index); });
     }, Promise.resolve()).then(function () {
       var headers = joined(central.map(centralHeader));
       var end = ending(central.length, at, headers.length);
@@ -289,7 +326,11 @@
     // Signed out, the answer is a redirect to Weave, which a script can't follow.
     var options = { credentials: "same-origin", redirect: "manual", headers: { Accept: "application/json" } };
     return fetch(url, options).then(function (answer) {
-      if (answer.type === "opaqueredirect") throw new Error("You're signed out. Load the page again and sign in.");
+      if (answer.type === "opaqueredirect") {
+        var error = new Error("You're signed out. Load the page again and sign in.");
+        error.kind = "final"; // asking again won't help
+        throw error;
+      }
       return answer.json().catch(function () { return {}; }).then(function (data) {
         if (!answer.ok || !data.files) throw new Error(data.error || "Krater didn't answer. Load the page again.");
         return data.files;
