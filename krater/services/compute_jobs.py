@@ -43,7 +43,7 @@ from krater.models import (
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, one_row_each
 from krater.providers import gpus
-from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
+from krater.registry import DOCKER_HUB, ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
     audit,
     budget,
@@ -106,7 +106,11 @@ _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: cheapest offers) has no kernels in older PyTorch builds ("no kernel image is available"); this one ran on an RTX
 #: 5060 Ti in the 2026-11-19 staging test.
 DEFAULT_IMAGE = "pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime"
-_EXAMPLE_IMAGES = f"such as {DEFAULT_IMAGE} or ubuntu:24.04"
+_EXAMPLE_IMAGES = f"such as {DEFAULT_IMAGE} or python:3.12-slim"
+#: Docker Hub's images with none of curl, wget and Python in any tag: a job's machine can't fetch Krater's runner there
+#: (`krater.compute.launch`), so the job never starts, and costs money until Krater gives up. A box is set up by
+#: the provider, which installs what it needs.
+_BARE_IMAGES = frozenset({"library/ubuntu", "library/debian"})
 #: A web address someone pasted for an image: Docker Hub's and GitHub's pages, or any URL.
 _LINK_RE = re.compile(r"^(?:[a-z]+://|(?:www\.)?(?:hub\.docker\.com|github\.com)/)", re.IGNORECASE)
 
@@ -147,6 +151,18 @@ def image_error(image: str) -> str | None:
     except RegistryError:
         return f"{image} isn't an image name Docker can read. Enter one {_EXAMPLE_IMAGES}."
     return None
+
+
+def bare_image_error(image: str) -> str | None:
+    """Says so when a job can't start on `image`, whose name `image_error` found fine."""
+    named = parse_reference(image)
+    if named.registry != DOCKER_HUB or named.repository not in _BARE_IMAGES:
+        return None
+    return (
+        f"A job can't start on plain {named.repository.removeprefix('library/')}: it has none of curl, wget and "
+        "Python, and Krater needs one of them. Use python:3.12-slim, or build an image of your own on it. (A box can "
+        "use it.)"
+    )
 
 
 def check_image(
@@ -479,6 +495,8 @@ def _validate(spec: JobSpec, *, cap_microusd: int, session: Session | None = Non
             errors["definition"] = "A definition file is for jobs, not boxes."
     elif (image_problem := image_error(spec.image)) is not None:
         errors["image"] = image_problem
+    elif spec.kind is ComputeJobKind.JOB and (bare := bare_image_error(spec.image)) is not None:
+        errors["image"] = bare
     if spec.kind is ComputeJobKind.JOB and (spec.workspace_id is not None or spec.workspace_name or spec.end_holder):
         errors["workspace"] = "Only a box has a workspace."
     if spec.workspace_name:

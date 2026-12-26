@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from krater.models import ComputeJobKind
 from krater.registry import FakeRegistry, ImageDetails
 from krater.services import compute_jobs
 from krater.services.errors import ValidationFailed
@@ -57,6 +58,29 @@ def test_a_pasted_docker_pull_gets_just_the_name() -> None:
     assert compute_jobs.image_error("docker pull pytorch/pytorch:latest") == (
         "Enter only the image's name: pytorch/pytorch:latest."
     )
+
+
+@pytest.mark.parametrize(
+    ("image", "starts"),
+    [
+        ("ubuntu:24.04", False),
+        ("docker.io/library/debian", False),
+        ("ghcr.io/you/ubuntu:1", True),
+        ("python:3.12-slim", True),
+        (compute_jobs.DEFAULT_IMAGE, True),
+    ],
+)
+def test_an_image_that_a_job_cant_start_on_is_said_at_once(image, starts) -> None:
+    """Staging, 2026-12-26: a job on ubuntu:24.04 ran for minutes and never started. For a box it is fine."""
+    given = {"name": "t", "image": image, "target_microusd": 1, "max_microusd": 1, "gpu_names": ("RTX 3060",)}
+    for kind, fine in ((ComputeJobKind.JOB, starts), (ComputeJobKind.BOX, True)):
+        command = "python train.py" if kind is ComputeJobKind.JOB else None
+        try:
+            compute_jobs._validate(compute_jobs.JobSpec(**given, kind=kind, command=command), cap_microusd=10)
+        except ValidationFailed as exc:
+            assert not fine and "can't start on plain" in exc.errors["image"]
+        else:
+            assert fine
 
 
 @pytest.mark.parametrize("image", ["", "Ubuntu:24.04", "my image", "a//b", "ghcr.io/x:", "x" * 501])
