@@ -61,7 +61,13 @@ sif=$images/python.sif
 work=$(mktemp -d)
 build() { # name, what to build from
   sudo test -e "$images/$1.sif" && return
-  apptainer --quiet build --force "$work/$1.sif" "$2" >"$work/$1.log" 2>&1 || { cat "$work/$1.log" >&2; exit 1; }
+  local try
+  for try in 1 2 3; do # Docker Hub sometimes gives no answer, or half of one
+    apptainer --quiet build --force "$work/$1.sif" "$2" >"$work/$1.log" 2>&1 && break
+    cat "$work/$1.log" >&2
+    [ "$try" -lt 3 ] || exit 1
+    sleep $((try * 10))
+  done
   sudo install -m 644 "$work/$1.sif" "$images/$1.sif"
 }
 build python "$image" & build ubuntu "$ubuntu" & wait
@@ -266,7 +272,7 @@ run_tests() { # a pattern, then more settings for the service
     -p "Environment='KRATER_TEST_RELAY=$test_relay'" -p Environment=KRATER_TEST_RESOLVER=44.30.0.3 \
     -p "Environment=KRATER_TEST_IMAGES=$images" -p "BindReadOnlyPaths=$images" \
     -p 'Environment="KRATER_TEST_PEERS=10.77.0.2:8099 44.10.2.2:8099 45.55.1.1:8099"' "$@" \
-    "$images/runner.test" -test.v -test.run "$pattern" -test.timeout 20m
+    "$images/runner.test" -test.v -test.paniconexit0 -test.run "$pattern" -test.timeout 20m
 }
 run_tests "${KRATER_TESTS:-Sandbox}"
 run_tests AServiceWithoutItsFilter -p RestrictSUIDSGID=no -p Environment=KRATER_TEST_WEAK_SERVICE=1
