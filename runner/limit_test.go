@@ -71,6 +71,23 @@ func TestALimitThatWasRaisedMeanwhileStopsNothing(t *testing.T) {
 	}
 }
 
+func TestACommandThatEndsWhileKraterIsAskedReportsItsOwnExit(t *testing.T) {
+	quickLimits(t)
+	f := newFakeKrater(t)
+	f.limit = in(1)
+	f.slowBeat = 2 // the question before the stop
+	f.command = "sleep 0.7"
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 0 || fmt.Sprint(f.exitCodes) != "[0]" || len(f.limitStops) != 0 {
+		t.Fatalf("Run = %d, %v, exits %v, limit stops %v; want its own 0", code, err, f.exitCodes, f.limitStops)
+	}
+	if len(f.heartbeats) < 2 {
+		t.Error("Krater was never asked, so this tested nothing")
+	}
+}
+
 func TestAnOlderKraterNamesNoLimit(t *testing.T) {
 	quickLimits(t)
 	f := newFakeKrater(t)

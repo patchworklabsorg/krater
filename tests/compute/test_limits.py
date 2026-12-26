@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from krater.compute import limits, runner_api
+from krater.compute import limits, runner_api, spend
 from krater.models import ComputeClusterState, ComputeInstanceState, ComputeJobKind, ComputeJobState
 from tests.compute.test_clusters import _running, fleet, on, partner  # noqa: F401
 from tests.compute.test_scheduler import NOW, _pass, _running_job
@@ -32,6 +32,21 @@ def test_a_heartbeat_says_how_long_the_job_has(db_session, member, project, clie
     rate = row.gpu_microusd + row.disk_microusd
     left = (20_000 - row.accrued_microusd) * 3600 / rate - 20
     assert said["in"] == pytest.approx(left, abs=2)
+
+
+def test_a_pause_doesnt_count_as_running(db_session, member, project, client, fake) -> None:  # noqa: F811
+    _, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
+    paused = NOW + timedelta(minutes=15)
+    _pass(db_session, client, paused)
+    before = _beat(db_session, row, paused)["in"]
+    row.state = ComputeInstanceState.PAUSED
+
+    # It is back before the scheduler has seen that, and once it has.
+    back = paused + timedelta(hours=2)
+    assert _beat(db_session, row, back)["in"] == before
+    spend.accrue(db_session, now=back)
+    row.state = ComputeInstanceState.RUNNING
+    assert _beat(db_session, row, back + timedelta(seconds=20))["in"] == before - 20
 
 
 def test_a_short_job_is_stopped_at_most_a_quarter_ahead(db_session, member, project, client, fake) -> None:  # noqa: F811

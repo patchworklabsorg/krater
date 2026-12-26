@@ -102,6 +102,7 @@ type fakeKrater struct {
 	smokeStops []bool
 	// What each heartbeat is answered about the job's limit (nil: nothing), and what each exit said about it.
 	limit      func(beat int) map[string]any
+	slowBeat   int // this heartbeat is answered only after a second and a half
 	limitStops []string
 	starts     int
 	// The bodies of the workspace save reports, and how many of them were answered 404.
@@ -189,6 +190,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			f.onBeat()
 		}
 		n := len(f.heartbeats)
+		if n == f.slowBeat {
+			time.Sleep(1500 * time.Millisecond)
+		}
 		if f.home != "" {
 			seen, _ := os.ReadFile(filepath.Join(f.home, ".ssh", "authorized_keys"))
 			f.keysSeen = append(f.keysSeen, string(seen))
