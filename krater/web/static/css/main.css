@@ -837,7 +837,8 @@ img {
   padding: var(--space-3);
 }
 
-.stats--compact dd {
+.stats--compact dd,
+.stats--compact .stat__value {
   font-size: var(--text-lg);
 }
 
@@ -2739,6 +2740,11 @@ h1 .badge {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: var(--space-4);
+}
+
+/* A field as tall as its row keeps its input at its own height. */
+.form-grid > .field {
+  align-content: start;
 }
 
 .field-label {
