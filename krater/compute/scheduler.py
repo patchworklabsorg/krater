@@ -2280,7 +2280,7 @@ class Scheduler:
             )
             self._destroy(row, "stopped too long")
             self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job)
-        elif stopped_for >= destroy_after - DESTROY_WARNING and not self._warned_of_destroy(row):
+        elif stopped_for >= destroy_after - DESTROY_WARNING and not self._warned_of_destroy(row, destroy_after):
             _event(
                 self.session,
                 job,
@@ -2292,11 +2292,13 @@ class Scheduler:
             destroy_at = (row.stopped_at or self.now) + destroy_after
             self._box_notice(compute_jobs.AUDIT_BOX_DESTROY_SOON, job, destroy_at=destroy_at.isoformat())
 
-    def _warned_of_destroy(self, row: ComputeInstance) -> bool:
-        """Whether this stop of the box had its warning. A box resumed and stopped again keeps its job and its machine,
-        so a warning from an earlier stop doesn't count."""
+    def _warned_of_destroy(self, row: ComputeInstance, destroy_after: timedelta) -> bool:
+        """Whether the box had its warning for this destroy time. One from before the present warning window doesn't
+        count: it was for an earlier stop (a box resumed and stopped again keeps its job and its machine), or for a
+        shorter destroy time."""
+        window = (row.stopped_at or self.now) + destroy_after - DESTROY_WARNING
         stmt = sa.select(ComputeEvent.id).where(
-            ComputeEvent.job_id == row.job_id, ComputeEvent.kind == "destroy_soon", ComputeEvent.at >= row.stopped_at
+            ComputeEvent.job_id == row.job_id, ComputeEvent.kind == "destroy_soon", ComputeEvent.at >= window
         )
         return self.session.scalar(stmt.limit(1)) is not None
 

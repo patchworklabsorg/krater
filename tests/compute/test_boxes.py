@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from krater.compute import runner_api
 from krater.config import get_settings
 from krater.models import ComputeEvent, ComputeInstanceState, ComputeJob, ComputeJobKind, ComputeJobState
-from krater.services import compute_jobs, ssh_keys
+from krater.services import compute_jobs, compute_settings, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
@@ -291,6 +291,30 @@ def test_a_stopped_box_is_destroyed_after_the_destroy_time_with_a_warning_first(
     assert job.state is ComputeJobState.CANCELLED and "its saved /workspace stays" in job.state_reason
 
 
+def test_a_longer_destroy_time_gets_a_new_warning(db_session, member, admin, project, client, fake) -> None:
+    job, row = _running_box(db_session, member, project, client, fake)
+    compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
+    runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=10))
+    _pass(db_session, client, NOW + timedelta(minutes=4))
+
+    def warnings() -> int:
+        return len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON))
+
+    _pass(db_session, client, NOW + timedelta(minutes=4, hours=23, seconds=30))
+    assert warnings() == 1
+
+    compute_settings.set_project_overrides(
+        db_session, admin, project=project, overrides={"box_destroy_hours": 48}, reason="more time"
+    )
+    _pass(db_session, client, NOW + timedelta(hours=46))
+    assert warnings() == 1 and row.state is ComputeInstanceState.STOPPED  # not within the hour yet
+    for minute in (0, 1):
+        _pass(db_session, client, NOW + timedelta(hours=47, minutes=5 + minute))
+    assert warnings() == 2 and row.state is ComputeInstanceState.STOPPED
+    _pass(db_session, client, NOW + timedelta(hours=48, minutes=5))
+    assert row.state is ComputeInstanceState.DESTROYED
+
+
 def test_a_box_resumed_and_stopped_again_gets_a_new_destroy_warning(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_box(db_session, member, project, client, fake)
 
@@ -550,8 +574,6 @@ def test_a_stopped_box_holds_only_its_disk_so_the_projects_other_jobs_can_start(
 ) -> None:  # noqa: F811
     # Production, 2026-11-20: a box stopped by the network outage kept its week's hold, all its project had left, and
     # the project's next job and box waited with "$0.00 is free".
-    from krater.services import compute_settings
-
     monkeypatch.setattr("krater.services.budget.remaining_cents", lambda session, project: 1000)
     job, row = _running_box(db_session, member, project, client, fake)
     assert job.hold_cents == 1000  # a week's run costs more than the budget: it holds all of it
