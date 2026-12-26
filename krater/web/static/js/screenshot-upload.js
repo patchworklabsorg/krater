@@ -23,14 +23,6 @@
   var ALLOWED_TYPES = { "image/png": true, "image/jpeg": true, "image/webp": true };
   var ALT_PLACEHOLDER = "Describe the image";
 
-  function formBody(fields) {
-    var params = new URLSearchParams();
-    Object.keys(fields).forEach(function (name) {
-      params.append(name, fields[name]);
-    });
-    return params;
-  }
-
   // fetch, with words of our own for no answer at all: the browser's are "Failed to fetch" or the like.
   function send(url, options, noAnswer) {
     return fetch(url, options).catch(function () {
@@ -42,7 +34,7 @@
     return send(url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: formBody(fields),
+      body: new URLSearchParams(fields),
     }, "Krater didn't answer.").then(function (response) {
       return response
         .json()
@@ -270,13 +262,5 @@
     else setupInline();
   }
 
-  function init() {
-    Array.prototype.forEach.call(document.querySelectorAll("[data-image-widget]"), setup);
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
-  } else {
-    init();
-  }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-image-widget]"), setup);
 })();
