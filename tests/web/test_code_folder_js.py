@@ -74,7 +74,8 @@ def test_a_folder_has_the_same_files_and_hash_as_with_the_cli(tmp_path) -> None:
             "a/.env.local": "TOKEN=no",
             "a/Prod.env": "TOKEN=no",
             "a/environment.py": "yes",
-            "a/.envrc": "yes",
+            "a/.envrc": "TOKEN=no",
+            "a/.envrc.example": "X=1",
             "kernel.cu": "",
             "requirements.txt": "torch\n  DeepSpeed==1\nxformers2\n",
             ".git/config": "no",
@@ -89,8 +90,8 @@ def test_a_folder_has_the_same_files_and_hash_as_with_the_cli(tmp_path) -> None:
     ours = _read(tmp_path)
     assert ours["files"] == [rel for _, rel in theirs.files]
     assert ours["digest"] == theirs.digest
-    assert ".env.example" in ours["files"] and "a/.envrc" in ours["files"]
-    assert ours["env"] == sorted(theirs.env_files) == [".env", "a/.env.local", "a/Prod.env"]
+    assert ".env.example" in ours["files"] and "a/.envrc.example" in ours["files"]
+    assert ours["env"] == sorted(theirs.env_files) == [".env", "a/.env.local", "a/.envrc", "a/Prod.env"]
     assert ours["builds"] == theirs.builds_cuda() and len(ours["builds"]) == 3
 
 

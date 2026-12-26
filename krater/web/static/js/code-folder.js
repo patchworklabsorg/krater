@@ -14,7 +14,7 @@
     ".pytest_cache", ".ruff_cache", ".tox", "krater-local", "checkpoints", "outputs", "wandb"
   ];
   // Passwords and API keys, which the whole team could read. Not a template such as `.env.example`.
-  var ENV_FILE = /^(?:\.env(?:\.(?!(?:example|sample|template|dist)$).+)?|.+\.env)$/i;
+  var ENV_FILE = /^(?:\.env(?:rc)?(?:\.(?!(?:example|sample|template|dist)$).+)?|.+\.env)$/i;
   var MAX_BYTES = 100 * 1024 * 1024;
   var MAX_FILES = 5000;
   var BUILDS_CODE = /load_inline|cpp_extension|_compile_kernel|\bnvrtc\b|CUDAExtension/;

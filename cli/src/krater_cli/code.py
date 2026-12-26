@@ -45,8 +45,8 @@ SKIP_DIRS = frozenset(
     }
 )
 SKIP_SUFFIXES = (".pyc", ".pyo")
-#: `.env`, `.env.local`, `prod.env` and the like, but not a template such as `.env.example`.
-_ENV_FILE = re.compile(r"(?:\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]+)?|[^/]+\.env)", re.IGNORECASE)
+#: `.env`, `.env.local`, `prod.env`, direnv's `.envrc` and the like, but not a template such as `.env.example`.
+_ENV_FILE = re.compile(r"(?:\.env(?:rc)?(?:\.(?!(?:example|sample|template|dist)$)[^/]+)?|[^/]+\.env)", re.IGNORECASE)
 #: Code, not data: a folder bigger than this is almost always a dataset or weights that belong in inputs.
 MAX_BYTES = 100 * 1024 * 1024
 MAX_FILES = 5000
