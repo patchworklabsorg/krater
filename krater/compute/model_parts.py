@@ -33,6 +33,17 @@ def stored(session: Session, model: StoredModel, file_id: str) -> int:
     return session.scalar(there.where(StoredModelPart.model_id == model.id, StoredModelPart.file_id == file_id))
 
 
+def drop(session: Session, store: ObjectStore, model: StoredModel, file_id: str) -> None:
+    """Forget the file's parts: they aren't what Hugging Face says. Commits, first: nobody gets one that is gone."""
+    count = stored(session, model, file_id)
+    session.execute(
+        sa.delete(StoredModelPart).where(StoredModelPart.model_id == model.id, StoredModelPart.file_id == file_id)
+    )
+    session.commit()
+    for number in range(count):
+        store.delete(key(model, file_id, number))
+
+
 def answer(session: Session, store: ObjectStore, model: StoredModel | None, asked: dict[str, Any]) -> dict[str, Any]:
     """The parts of the file `asked["file"]` from number `asked["first"]` on: where each is, for an hour, and the sums
     of its blocks. `coming`: more will come. Raises `ValidationFailed` when they never will."""
@@ -66,4 +77,4 @@ def answer(session: Session, store: ObjectStore, model: StoredModel | None, aske
     }
 
 
-__all__ = ["MOST", "PART", "answer", "key", "stored"]
+__all__ = ["MOST", "PART", "answer", "drop", "key", "stored"]
