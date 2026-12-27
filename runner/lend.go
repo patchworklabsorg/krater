@@ -52,8 +52,8 @@ type loan struct {
 
 func (a *Agent) askPath() string { return filepath.Join(a.State, "lend") }
 
-// ask is on the disk before it counts: one that can't be written leaves the machine without jobs, and is tried again.
-func (a *Agent) ask(lend bool) {
+// The ask is on the disk before it counts: one that can't be written leaves the machine without jobs, and is tried again.
+func (a *Agent) askLoan(lend bool) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
 		return
@@ -98,14 +98,14 @@ func (a *Agent) lending(why string, now time.Time) string {
 			}
 		// Only when no job, test or download is here, and none can begin: busy says so since the last look.
 		case a.busy == saysLent && a.idle() && !a.proving && a.ahead.coming == "":
-			a.ask(true)
+			a.askLoan(true)
 		default:
 			l.state = loanLeaving
 		}
 		return saysLent
 	}
 	if l.lend || l.id == "" {
-		a.ask(false)
+		a.askLoan(false)
 		word = ""
 	}
 	if word == loanHome {
