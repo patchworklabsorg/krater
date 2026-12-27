@@ -69,7 +69,7 @@ from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
-from krater.worker.app import after_copy, kick_compute, kick_model_fetch, slack_post_project_update
+from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch, slack_post_project_update
 
 logger = logging.getLogger(__name__)
 
@@ -1082,15 +1082,22 @@ _ACTIONS = {
 @router.post("/jobs/{job_id}/limits")
 def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     """Change an unfinished job's `max_runtime_minutes` and `max_spend_cents` (null removes the cap); a field left
-    out stays as it is."""
+    out stays as it is. An admin who isn't on the team gives a `reason`."""
     job = _job(db_session, actor, job_id)
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
         runtime = _int(body, "max_runtime_minutes", None)
         spend = _int(body, "max_spend_cents", None) if "max_spend_cents" in body else compute_jobs.UNCHANGED
+        reason = _reason(body)
         changed = compute_jobs.change_limits(
-            db_session, actor, job=job, now=datetime.now(UTC), max_runtime_minutes=runtime, max_spend_cents=spend
+            db_session,
+            actor,
+            job=job,
+            now=datetime.now(UTC),
+            max_runtime_minutes=runtime,
+            max_spend_cents=spend,
+            reason=reason,
         )
     except ValidationFailed as exc:
         db_session.rollback()
@@ -1102,7 +1109,16 @@ def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
+    if changed:
+        after_override(job, actor, "limits", reason=reason, changed="; ".join(changed))
     return {**_job_json(job), "changed": changed}
+
+
+def _reason(body: dict | None) -> str:
+    reason = (body or {}).get("reason") or ""
+    if not isinstance(reason, str):
+        raise ValidationFailed({"reason": "Give the reason as a string."})
+    return reason
 
 
 @router.post("/jobs/{job_id}/copy", status_code=201)
@@ -1120,9 +1136,9 @@ def copy_job(
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
-        command, reason = body.get("command"), body.get("reason") or ""
-        if not isinstance(command, str | None) or not isinstance(reason, str):
-            raise ValidationFailed({"command": "Give the command and the reason as strings."})
+        command, reason = body.get("command"), _reason(body)
+        if not isinstance(command, str | None):
+            raise ValidationFailed({"command": "Give the command as one string."})
         changes = job_copies.Changes(
             machines=_int(body, "machines", None),
             disk_gb=_int(body, "disk_gb", None),
@@ -1176,14 +1192,20 @@ def job_action(
     actor: Me,
     db_session: Db,
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    body: ApiBody,
 ):
+    """The body is only for an admin who isn't on the team, who gives a `reason`."""
     if action not in _ACTIONS:
         return _error(404, f"No action {action!r}.")
     job = _job(db_session, actor, job_id)
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
-        _ACTIONS[action](db_session, actor, job=job, now=datetime.now(UTC), **extra)
+        reason = _reason(body)
+        _ACTIONS[action](db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, " ".join(exc.errors.values()), fields=exc.errors)
     except NotAllowed as exc:
         db_session.rollback()
         return _error(403, exc.message)
@@ -1191,6 +1213,7 @@ def job_action(
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
+    after_override(job, actor, action, reason=reason)
     return _job_json(job)
 
 

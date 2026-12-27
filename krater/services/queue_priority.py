@@ -8,10 +8,19 @@ a running job keeps its machine whatever waits behind it.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeCluster, ComputeJob, ComputeJobState, Project, ProjectComputeSettings
+from krater.models import (
+    ComputeCluster,
+    ComputeEvent,
+    ComputeJob,
+    ComputeJobState,
+    Project,
+    ProjectComputeSettings,
+)
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit
 from krater.services.actor import Actor
@@ -115,8 +124,20 @@ def set_for_job(session: Session, actor: Actor, job: ComputeJob, priority: int |
     before = job.queue_priority
     if before == priority:
         return False
+    was = LEVELS[of_job(session, job)]
     for row in rows:
         row.queue_priority = priority
+    # Where the job's page has its history: a cluster's is its first machine's.
+    message = f"Its priority was changed by an admin: {was} → {LEVELS[of_job(session, job)]}. Reason: {reason}"
+    session.add(
+        ComputeEvent(
+            job_id=rows[0].id,
+            kind="priority_changed",
+            message=message,
+            payload={"by": str(actor.user.id)},
+            at=datetime.now(UTC),
+        )
+    )
     payload = {"job_id": str(job.id), "before": before, "after": priority}
     audit.record(session, actor, AUDIT_JOB, project=job.project, payload=payload, reason=reason)
     session.flush()

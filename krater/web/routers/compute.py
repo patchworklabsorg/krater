@@ -87,7 +87,7 @@ from krater.web.forms import PostedForm
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
-from krater.worker.app import after_copy, kick_compute, kick_model_fetch
+from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
 OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
@@ -1266,8 +1266,13 @@ def job_page(
             "can_go_on": is_team and actor.is_member and _can_go_on(job, files),
             "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
             and result_archive.can_mark(db_session, actor, job),
-            "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
-            "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
+            "can_stop": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.RUNNING,
+            "override": compute_jobs.is_override(actor, job),
+            "can_resume": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,
             "can_read_files": can_read_files,
             "files": files,
@@ -1654,6 +1659,7 @@ def job_limits(
             now=datetime.now(UTC),
             max_runtime_minutes=runtime,
             max_spend_cents=_spend_cap(raw_cap) if raw_cap else None,
+            reason=str(form.get("reason", "")),
         )
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
@@ -1661,6 +1667,8 @@ def job_limits(
         flash(request, text, "error")
     else:
         db_session.commit()
+        if changed:
+            after_override(job, actor, "limits", reason=str(form.get("reason", "")), changed="; ".join(changed))
         flash(request, ("Changed: " + "; ".join(changed) + ".") if changed else "Nothing to change.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
@@ -1674,7 +1682,9 @@ def job_action(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    reason: Annotated[str, Form()] = "",
 ):
+    """`reason`: an admin's, for the team's job."""
     _require_compute()
     if action not in _ACTIONS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -1684,12 +1694,17 @@ def job_action(
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            extra["reason"] = reason
         service(db_session, actor, job=job, now=datetime.now(UTC), **extra)
-    except InvalidState as exc:
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        flash(request, exc.message, "error")
+        text = "; ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
+        flash(request, text, "error")
     else:
         db_session.commit()
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            after_override(job, actor, action, reason=reason)
         flash(request, message, "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
