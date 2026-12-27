@@ -40,6 +40,7 @@ type aSite struct {
 	file    largeFile
 	stored  atomic.Int64 // bytes that left the store
 	machine []*siteMachine
+	parts   func(context.Context, partsAsk) (partsAnswer, error)
 }
 
 type siteMachine struct {
@@ -121,6 +122,9 @@ func (s *aSite) loader(m *siteMachine, project string, from func(siteAsk) *peerF
 	urls := &storedURLs{ask: func(context.Context) (map[string]string, error) { return map[string]string{"m": s.store.URL}, nil }}
 	l := newLoader(http.DefaultClient, nil, m.keep(s.t, project), urls, "models")
 	l.site = &site{ask: func(_ context.Context, q siteAsk) (siteAnswer, error) { return siteAnswer{from(q)}, nil }}
+	if s.parts != nil {
+		l.parts = newStoredParts(s.parts)
+	}
 	return l
 }
 

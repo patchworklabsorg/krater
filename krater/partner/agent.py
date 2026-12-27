@@ -34,7 +34,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, machine_use, relays, sif
+from krater.compute import clusters, machine_use, model_parts, relays, sif
 from krater.models import (
     ComputeCluster,
     ComputeInstance,
@@ -115,6 +115,8 @@ class Poll:
     images: tuple[str, ...] | None = None
     #: Its agent can download a model before the job that needs it comes.
     fetches_models: bool = False
+    #: It can also get one that is stored in parts (from 1.6.0).
+    model_parts: bool = False
     #: Its agent can pass models on to the site's other machines, and how they reach it, once it does.
     shares_models: bool = False
     share: dict[str, Any] | None = None
@@ -234,6 +236,7 @@ def parse(body: dict[str, Any]) -> Poll:
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
         fetches_models=body.get("fetches_models") is True,
+        model_parts=body.get("model_parts") is True,
         shares_models=body.get("shares_models") is True,
         share=model_sharing.parse(body.get("share")),
         relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
@@ -405,7 +408,11 @@ def poll(
     lend = loans.answer(machine, empty=not live and not stopping and not reported, now=now)
     stays = takes_jobs and closes is not None and machine.lend_kind is None
     ahead = _prefetch(session, machine, store) if report.images is not None and stays else []
-    model = models_ahead.for_machine(session, store, machine, now=now) if report.fetches_models and stays else None
+    model = (
+        models_ahead.for_machine(session, store, machine, now=now, in_parts=report.model_parts)
+        if report.fetches_models and stays
+        else None
+    )
     forget = model_sharing.spare_files(session, machine, now=now)  # last: it takes a lock
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
@@ -446,6 +453,17 @@ def source(session: Session, sites: Sites, token: str, body: dict[str, Any], *, 
     answer = model_sharing.source(session, machine, model, body, now=now)
     session.commit()
     return answer
+
+
+def parts(session: Session, store: ObjectStore, sites: Sites, token: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The stored parts of a file of the model that the machine with this `token` downloads for a job that waits
+    (`model_parts.answer`). Raises `NotAllowed` and `ValidationFailed`."""
+    signed = machine_tokens.machine_for(session, sites, token)
+    if signed is None:
+        raise NotAllowed("No live partner machine has this token.")
+    file_id = body.get("file")
+    model = model_sharing.model_ahead(session, signed[1], file_id) if isinstance(file_id, str) else None
+    return model_parts.answer(session, store, model, body)
 
 
 def _partner_job_waits(session: Session) -> bool:
@@ -590,4 +608,15 @@ def _machine(session: Session, code: str, report: Poll, now: datetime) -> Partne
     return session.scalar(locked)
 
 
-__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "ask_for_token", "parse", "poll", "polling", "source"]
+__all__ = [
+    "MACHINE_KEY_RE",
+    "POLL_SECONDS",
+    "Poll",
+    "Report",
+    "ask_for_token",
+    "parse",
+    "parts",
+    "poll",
+    "polling",
+    "source",
+]

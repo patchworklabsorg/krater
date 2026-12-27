@@ -88,6 +88,7 @@ type fakeKrater struct {
 	// What /start says of the job's model, and its manifest. Its files are the objects "model/<name>".
 	model    map[string]any
 	public   bool
+	parts    func(partsAsk) (partsAnswer, bool)
 	manifest map[string]any
 	reads    []string // "<key> <range>" of each GET of storage
 
@@ -173,6 +174,14 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle}
 		if f.model != nil {
 			answer["model"] = f.model
+		}
+		f.writeJSON(w, answer)
+	case path == "/runner/v1/model/parts":
+		first, _ := body["first"].(float64)
+		file, _ := body["file"].(string)
+		answer, ok := f.parts(partsAsk{file, int64(first)})
+		if !ok {
+			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
 		f.writeJSON(w, answer)
 	case path == "/runner/v1/model":

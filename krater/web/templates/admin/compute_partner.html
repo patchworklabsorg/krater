@@ -172,8 +172,9 @@
                         <button type="submit" name="action" value="release" class="button">Release to staging</button>
                       </form>
                     </details>
-                  {% endif %}{% if machine.cluster_benched_at %}
-                    <div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again. Other jobs still run on it.</span></div>
+                  {% endif %}{% if machine.cluster_benched_at or line.kept_out_until %}
+                    {% if line.kept_out_until %}<div><span class="badge badge--bad">Left out</span> <span class="muted">until {{ line.kept_out_until | when }}: a job failed to start on it. No new job starts there before that.</span></div>{% endif %}
+                    {% if machine.cluster_benched_at %}<div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again.{% if not line.kept_out_until %} Other jobs still run on it.{% endif %}</span></div>{% endif %}
                     <details>
                       <summary>Use it again</summary>
                       <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/clear" class="form">
@@ -182,7 +183,7 @@
                           <label for="clear-{{ machine.id }}">Reason (required)</label>
                           <input type="text" id="clear-{{ machine.id }}" name="reason" required>
                         </div>
-                        <button type="submit" class="button">Use it for clusters again</button>
+                        <button type="submit" class="button">Use this machine again</button>
                       </form>
                     </details>
                   {% endif %}</td>

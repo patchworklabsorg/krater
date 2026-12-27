@@ -448,7 +448,7 @@ after the next such job in a row for 20, then 40, then 60. So a job can't use up
 on that machine (`Room` in `krater/partner/room.py`):
 
 - **`free_gb`** is the free disk, the images that no job needs and, from 1.5.0, the public models that none uses, less `reserve_disk_gb` and all that the jobs here may
-  still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
+  still need: their disk (from 1.5.2 without what they have written already), the checkpoint copies of their clusters, images on their way, and what their projects' shared
   folders may still grow by.
 - **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
   that by project, and a project that isn't there needs all of `shared_gb`. A project with a job here
@@ -462,6 +462,10 @@ on that machine (`Room` in `krater/partner/room.py`):
 The agent checks each job that comes by the same rule (`Agent.spare`), in the order in which Krater names them: the first
 gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent counts the folders again,
 and removes images that no job needs until everything is free that the jobs here may still write.
+
+The agent counts what the running jobs have written once a minute. A job may delete files and write them again, so what
+gets free after the count is taken off it, and the count is dropped when a job or a download ends. Until the next one, all
+of each job's disk is off `free_gb`. So it can be too low for a minute, never too high.
 
 The agent counts a shared folder when its last job or download has ended, which can take a minute. While a job is here
 or a model comes, and until it is counted, the folder needs all of `shared_gb`. So a second job of a project beside
@@ -533,7 +537,9 @@ and polls and stops go on without it.
 For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's
 runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
-and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
+and no job of it runs here, or after 14 days without a job of it. The copies may take as much as the job's disk, but
+only what is free beside all that the jobs here may still need. The cluster's next job on the machine still fits then:
+it needs what this one gives back when it ends. It also downloads the images in `prefetch`
 ([clusters.md](clusters.md#the-image-in-advance)) and, from 1.3.0, the model in `prefetch_model`. None has a setting.
 
 ### The machine's own use
@@ -767,6 +773,12 @@ each machine. The notional value is what the rental accrued at its stored rate.
   total and by site code. A rental that ran past a month's end counts in each month for the time it ran in it, and its
   notional value is shared out in the same way. A partner's GPU totals leave out machines that aren't approved, which
   get no jobs. The price of a machine is at the top.
+- **A machine that Krater leaves out** says so there, and until when: for 6 hours after a job failed to start on it
+  (`BAD_HOST_WINDOW`), or for an hour after it couldn't be had. **Use this machine again**, with a reason, ends that at once,
+  also for the job that failed there, and lets clusters use it again if they lost it too often
+  (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
+  start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
+  taken back by the partner.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

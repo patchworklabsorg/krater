@@ -61,7 +61,7 @@ from krater.web.deps import require_admin
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.templates import templates
-from krater.worker.app import kick_compute
+from krater.worker.app import after_override, kick_compute
 
 router = APIRouter()
 
@@ -766,15 +766,15 @@ def clear_partner_machine(
     actor: Annotated[Actor, Depends(require_admin)],
     reason: Annotated[str, Form()] = "",
 ):
-    """Let clusters use a machine again that they lost too often."""
+    """Let jobs use a machine again that Krater keeps them from."""
     try:
-        machine = partner_usage.clear_for_clusters(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
+        machine = partner_usage.clear(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
         flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
     else:
         db_session.commit()
-        flash(request, f"Jobs on several machines may use {machine.name} again.", "success")
+        flash(request, f"Jobs may use {machine.name} again.", "success")
     return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
@@ -965,13 +965,17 @@ def update_job_priority(
     if job is None:
         raise NotFound("No such job.")
     try:
-        queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
+        before = queue_priority.of_job(db_session, job)
+        changed = queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
         flash(request, " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message, "error")
     else:
         db_session.commit()
         level = queue_priority.LEVELS[queue_priority.of_job(db_session, job)]
+        if changed:
+            was = queue_priority.LEVELS[before]
+            after_override(job, actor, "priority", reason=reason, changed=f"{was} → {level}")
         flash(request, f"Saved: {job.whole.name} has {level} priority.", "success")
     return RedirectResponse("/admin/compute/queue", status_code=303)
 

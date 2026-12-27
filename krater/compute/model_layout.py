@@ -263,11 +263,18 @@ def manifest(
         }
         for each in files
     ]
-    for each in every_file:
+    for each, file in zip(every_file, files, strict=True):
+        if file.get("part_bytes"):  # with the sums that come with its parts
+            each.update(part_bytes=file["part_bytes"], block_bytes=SUM_BLOCK)
         if blocks := (sums or {}).get(each["name"]):
             each.update(block_bytes=SUM_BLOCK, blocks=blocks)
     layers = count if whole else None
     return {"version": 1, "layers": layers, "files": every_file, "pieces": pieces}, layers
+
+
+def file_id(source: str, file: dict[str, Any]) -> str:
+    """The `id` of a whole file of the model with this `source`."""
+    return as_done(Piece(file["name"], file["name"], 0, file["size"]), sha256=file.get("sha256"), source=source)["id"]
 
 
 def as_done(piece: Piece, *, sha256: str | None, source: str) -> dict[str, Any]:
