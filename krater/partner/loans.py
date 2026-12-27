@@ -54,8 +54,7 @@ WINDOW_LEFT = timedelta(hours=2)
 BACK_WITHIN = timedelta(minutes=20)
 
 HOURS_MAX = 7 * 24
-#: How long after the order its jobs must be gone. The scheduler asks them to save when the policy's box sync deadline
-#: is left of it, so at once when that is 15 minutes or more.
+#: How long after the order its jobs must be gone. They are asked to save at once.
 SAVES_WITHIN = timedelta(minutes=15)
 
 

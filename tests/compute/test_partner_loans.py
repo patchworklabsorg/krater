@@ -49,7 +49,7 @@ def test_a_running_job_saves_and_moves_and_then_the_machine_goes(db_session, mem
 
     assert runner.saved and "save_requested" in _kinds(site, job)
     lent = site.machines[was]
-    assert lent.loan == "lent" and lent.lent_at - released <= loans.SAVES_WITHIN
+    assert lent.loan == "lent" and lent.lent_at - released <= timedelta(minutes=3)
     assert job.state is ComputeJobState.RUNNING and site.where(job) not in (None, was)
 
 

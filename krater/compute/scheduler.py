@@ -1286,7 +1286,7 @@ class Scheduler:
         # At most `ENDING_LEAD_MAX` ahead, below the hour a partner offer needs left (`MIN_WINDOW_LEFT`): a longer box
         # sync deadline would end each new job in the pass after it starts.
         lead = min(timedelta(minutes=policy.box_sync_deadline_minutes), ENDING_LEAD_MAX)
-        if seen.ends_at - self.now > lead:
+        if seen.ends_at - self.now > lead and not seen.leave:
             return False
         # No clock time: when a partner's machines are free is private.
         why = f"{self.provider.title_for(self.session, job.project)} takes the machine back soon"
