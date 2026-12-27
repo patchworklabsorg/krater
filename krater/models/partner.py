@@ -92,6 +92,10 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     lend_kind: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
     lend_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     lend_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: When the last order ended: staging gives the machine back soon after.
+    lend_ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: When its agent last said that something was on it: a job, the partner's own work or staging.
+    busy_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
     #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
     #: admin clears it. Other jobs still run on it.

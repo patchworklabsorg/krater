@@ -151,6 +151,8 @@ class ClusterMachine:
     clusters: frozenset[str] = frozenset()
     #: The SIF files on its disk, by their sha256.
     images: frozenset[str] = frozenset()
+    #: Another Krater uses it, and gives it back when this one asks (`ClusterProvider.recall`).
+    lent: bool = False
 
     @property
     def free(self) -> bool:

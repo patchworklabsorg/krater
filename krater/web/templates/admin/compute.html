@@ -249,6 +249,20 @@
               {% if row.errors.share_copies %}<p class="field-error">{{ row.errors.share_copies }}</p>{% endif %}
             </div>
           {% endif %}
+          {% if row.clusters %}
+            <div class="field">
+              <label for="{{ row.name }}-lend-most">Idle machines to lend to staging</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-lend-most" name="lend_most" value="{{ row.lend_most }}" placeholder="Off">
+              <p class="field-hint">The most that are lent at once, with those that an admin released. Krater lends a machine after 30 minutes without a job, and takes it back when a job waits for one. Blank: only admins lend machines.</p>
+              {% if row.errors.lend_most %}<p class="field-error">{{ row.errors.lend_most }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="{{ row.name }}-lend-keep">Free machines to keep here</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-lend-keep" name="lend_keep" value="{{ row.lend_keep }}" placeholder="2">
+              <p class="field-hint">When fewer are free, Krater takes back machines that it lent by itself. Blank: 2.</p>
+              {% if row.errors.lend_keep %}<p class="field-error">{{ row.errors.lend_keep }}</p>{% endif %}
+            </div>
+          {% endif %}
           {% if row.free %}
             <div class="field">
               <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>

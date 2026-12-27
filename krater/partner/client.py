@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -195,24 +195,31 @@ class PartnerClient:
         found.sort(key=lambda offer: offer.interruptible_price)
         return found[: query.limit]
 
-    def _usable(self, session: Session, query: OfferQuery) -> list[PartnerMachine]:
-        """The machines that could take a job of this shape now, whatever is on them."""
+    def _usable(self, session: Session, query: OfferQuery, *, away: bool = False) -> list[PartnerMachine]:
+        """The machines that could take a job of this shape now, whatever is on them. `away`: instead those that are
+        with staging and could take it once they are back: production may take them back, or they are on their way."""
         now = self._clock()
         rate = notional.machine_hour_microusd(session)
         if query.max_price_microusd is not None and rate > query.max_price_microusd:
             return []
         found = []
+        here = (PartnerMachine.available.is_(True), PartnerMachine.lend_kind.is_(None))
+        lent = sa.or_(
+            PartnerMachine.lend_kind.in_(loans.RECALLABLE),
+            sa.and_(PartnerMachine.lend_kind.is_(None), PartnerMachine.loan != loans.HOME),
+        )
         for machine in session.scalars(
             sa.select(PartnerMachine)
             .where(
-                PartnerMachine.available.is_(True),
-                PartnerMachine.lend_kind.is_(None),
+                *((lent,) if away else here),
                 PartnerMachine.trusted,
                 PartnerMachine.last_seen_at >= now - AGENT_FRESH,
             )
             .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
         ):
             if query.machine_id is not None and machine.name != query.machine_id:
+                continue
+            if away and machine.lend_kind is None and not loans.comes_back(machine, now=now):
                 continue
             if not fits_shape(machine, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
                 continue
@@ -259,7 +266,55 @@ class PartnerClient:
                         images=frozenset(machine.images),
                     )
                 )
+            found += [
+                ClusterMachine(
+                    offer=_offer(machine, machine.num_gpus, rate),
+                    site=machine.site_code,
+                    labels=(),
+                    clearing=True,
+                    clusters=frozenset(machine.clusters),
+                    images=frozenset(machine.images),
+                    lent=True,
+                )
+                for machine in self._usable(session, query, away=True)
+                if machine.num_gpus >= query.num_gpus and machine.cluster_benched_at is None
+            ]
             return found
+
+    def recall(self, machine_ids: Iterable[str]) -> None:
+        names = set(machine_ids)
+        with self._db() as session:
+            lent = session.scalars(sa.select(PartnerMachine).where(PartnerMachine.lend_kind.in_(loans.RECALLABLE)))
+            ids = [machine.id for machine in lent if machine.name in names]
+            loans.recall(session, ids, why="a job on several machines needs it", now=self._clock())
+
+    def recall_for(self, query: OfferQuery, *, skip: set[str], promised: dict[str, int]) -> bool:
+        if query.rental_type != "bid" or query.num_gpus < 1:
+            return False
+        with self._db() as session:
+            away = [machine for machine in self._usable(session, query, away=True) if machine.name not in skip]
+            # First those that come back anyway, last those that an admin lent.
+            order = (None, loans.IDLE, loans.ADMIN)
+            for machine in sorted(away, key=lambda each: (order.index(each.lend_kind), each.name)):
+                if promised.get(machine.name, 0) + query.num_gpus > machine.num_gpus:
+                    continue
+                promised[machine.name] = promised.get(machine.name, 0) + query.num_gpus
+                loans.recall(session, [machine.id], why="a job waits for a machine", now=self._clock())
+                return True
+        return False
+
+    def balance_loans(self, *, most: int | None, keep: int | None, lend: bool) -> None:
+        now = self._clock()
+        with self._db() as session:
+            loans.balance(
+                session,
+                most=most,
+                keep=keep,
+                lend=lend,
+                fresh_since=now - AGENT_FRESH,
+                open_until=lambda machine: self._open_until(self.sites.get(machine.site_code), now, starting=True),
+                now=now,
+            )
 
     def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
         """How many machines have the GPUs free for it, and lack only the disk."""

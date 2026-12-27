@@ -140,7 +140,7 @@
                 <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.machine_key }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
                 <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
                 <td class="num">{{ line.jobs }}</td>
-                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.lend_kind or machine.loan in ("lent", "returning", "leaving") %}<span class="badge badge--info">{% if not machine.lend_kind %}Coming back{% elif machine.loan == "lent" %}Lent to staging{% else %}Going to staging{% endif %}</span> <span class="muted">{% if not machine.lend_kind %}staging's jobs save first{% else %}{% if line.jobs %}once its jobs have saved, {% endif %}until {{ machine.lend_until | when }}{% if machine.lend_kind == "forced" %}, also when a job waits here{% endif %}{% endif %}</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.lend_kind %}
+                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.lend_kind or machine.loan in ("lent", "returning", "leaving") %}<span class="badge badge--info">{% if not machine.lend_kind %}Coming back{% elif machine.loan == "lent" %}Lent to staging{% else %}Going to staging{% endif %}</span> <span class="muted">{% if not machine.lend_kind %}staging's jobs save first{% else %}{% if line.jobs %}once its jobs have saved, {% endif %}until {% if machine.lend_until %}{{ machine.lend_until | when }}{% if machine.lend_kind == "forced" %}, also when a job waits here{% else %} or until a job needs it{% endif %}{% else %}a job needs it{% endif %}{% endif %}</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.lend_kind %}
                     <details>
                       <summary>Take it back</summary>
                       <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/lend" class="form">
@@ -152,9 +152,9 @@
                         <button type="submit" name="action" value="take_back" class="button">Take it back from staging</button>
                       </form>
                     </details>
-                  {% elif machine.loan and machine.trusted %}
+                  {% endif %}{% if machine.loan and machine.trusted %}
                     <details>
-                      <summary>Release to staging</summary>
+                      <summary>{% if machine.lend_kind %}Change the loan{% else %}Release to staging{% endif %}</summary>
                       <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/lend" class="form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <div class="field">

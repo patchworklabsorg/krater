@@ -119,12 +119,12 @@ def test_the_time_is_over(db_session, sites, admin, site_client, machine) -> Non
 
 def test_taking_it_back(db_session, sites, admin, machine) -> None:
     with pytest.raises(InvalidState, match="isn't lent"):
-        loans.take_back(db_session, admin, machine.id, reason="x")
+        loans.take_back(db_session, admin, machine.id, reason="x", now=NOW)
     _release(db_session, admin, machine, keep=True)
     assert machine.lend_kind == loans.FORCED
     with pytest.raises(ValidationFailed):
-        loans.take_back(db_session, admin, machine.id, reason=" ")
-    loans.take_back(db_session, admin, machine.id, reason="a job needs it")
+        loans.take_back(db_session, admin, machine.id, reason=" ", now=NOW)
+    loans.take_back(db_session, admin, machine.id, reason="a job needs it", now=NOW)
     assert poll(db_session, sites, NOW, available=False, loan="lent")["lend"] is False
 
     audits = db_session.scalars(
@@ -155,9 +155,9 @@ def test_who_and_what(db_session, sites, login_as, admin, machine) -> None:
     with pytest.raises(NotAllowed):
         _release(db_session, reviewer, machine)
     with pytest.raises(NotAllowed):
-        loans.take_back(db_session, reviewer, machine.id, reason="x")
+        loans.take_back(db_session, reviewer, machine.id, reason="x", now=NOW)
     with pytest.raises(NotFound):
-        loans.take_back(db_session, admin, uuid.uuid4(), reason="x")
+        loans.take_back(db_session, admin, uuid.uuid4(), reason="x", now=NOW)
     machine.token_sha256, machine.site_token_ok = None, False
     db_session.flush()
     with pytest.raises(InvalidState, match="isn't approved"):

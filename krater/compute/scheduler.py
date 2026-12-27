@@ -450,6 +450,9 @@ class Scheduler:
         self.only_clusters = only_clusters
         # The machines held for a cluster this pass, and when it can start at the latest (`cluster_schedule`).
         self.held_machines: dict[str, datetime | None] = {}
+        # A job of this pass waits for nothing but a machine, and the GPUs it gets on one that is lent now.
+        self.lacks_machines = False
+        self.promised: dict[str, int] = {}
         # Asked whether a box's direct SSH port takes connections (`_record_ssh`). Without one (tests, one-off
         # passes), the direct port is trusted, as Vast lists it.
         self.ssh_check = ssh_check
@@ -570,6 +573,8 @@ class Scheduler:
             )
         else:
             self._start_queued()
+            if not self.only_clusters:
+                self._balance_loans()
         if not self.only_clusters:
             self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
@@ -584,6 +589,18 @@ class Scheduler:
             self.session.rollback()
             logger.exception("krater.compute: naming the clusters' spare machines failed")
             self._note_error("naming the clusters' spare machines", exc)
+
+    def _balance_loans(self) -> None:
+        """Lend idle machines to staging, or take some back (docs/compute/partner.md "Shared with staging")."""
+        if not self.provider.clusters:  # it knows its machines
+            return
+        own = self.provider_settings
+        try:
+            self.client.balance_loans(most=own.lend_most, keep=own.lend_keep, lend=not self.lacks_machines)
+        except Exception as exc:
+            self.session.rollback()
+            logger.exception("krater.compute: lending machines failed")
+            self._note_error("lending machines", exc)
 
     def _settle_clusters(self) -> None:
         for cluster_id in clusters.unsettled(self.session):
@@ -2838,6 +2855,10 @@ class Scheduler:
             if self.provider.clusters:  # it knows its machines
                 query = self._query_for(job, rental_type=rental_type, limit=limit, policy=policy)
                 job.state_reason += self.client.without_room(query, cluster=False).words(job.disk_gb)
+                self.lacks_machines = True
+                # One that got a job in this pass may have room left: the next pass knows.
+                if not any(offer.id in taken for offer in found):
+                    self.client.recall_for(query, skip=failed | set(self.held_machines), promised=self.promised)
             return False
         if choice is None:
             low = offers.cheapest(
