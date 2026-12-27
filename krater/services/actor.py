@@ -42,9 +42,6 @@ class Actor:
         """The actor's name, else their Patchwork ID."""
         return self.name or self.user.weave_sub
 
-    def in_group(self, group: str) -> bool:
-        return group in self.groups
-
     @property
     def is_member(self) -> bool:
         return GROUP_MEMBER in self.groups

@@ -358,9 +358,6 @@ class LiveRegistry:
         #: The last digest found, and where. The scheduler asks for that image's size next.
         self._found: tuple[tuple[str, bool], str] | None = None
 
-    def close(self) -> None:
-        self._http.close()
-
     def check_host(self, image: str) -> None:
         _require_public(f"https://{parse_reference(image).api_host}/v2/", self._resolve)
 
@@ -594,7 +591,7 @@ class LiveRegistry:
         _, body = self._registry_request("GET", ref, path, accept=accept, limit=MAX_MANIFEST_BYTES, deadline=deadline)
         return "sha256:" + hashlib.sha256(body).hexdigest()
 
-    def _manifest(self, ref: ImageRef, reference: str, deadline: float) -> tuple[str, dict, str]:
+    def _manifest(self, ref: ImageRef, reference: str, deadline: float) -> tuple[str, dict, str, bytes]:
         response, body = self._registry_request(
             "GET",
             ref,
@@ -608,11 +605,11 @@ class LiveRegistry:
             raise RegistryError("The registry's manifest doesn't match its digest.")
         manifest = _object(body, "manifest")
         media_type = manifest.get("mediaType") or response.headers.get("content-type", "").split(";")[0]
-        return digest, manifest, media_type
+        return digest, manifest, media_type, body
 
     def _platform_manifest(self, ref: ImageRef, deadline: float) -> tuple[str, str | None, dict]:
         """(the digest asked for, the linux/amd64 manifest's digest when that differs, that manifest)."""
-        digest, manifest, media_type = self._manifest(ref, ref.reference, deadline)
+        digest, manifest, media_type, _ = self._manifest(ref, ref.reference, deadline)
         platform_digest = None
         if media_type in _INDEX_TYPES or "manifests" in manifest:
             wanted = platform_entry(manifest)
@@ -625,7 +622,7 @@ class LiveRegistry:
                 )
             if not _DIGEST_RE.match(str(wanted.get("digest"))):
                 raise RegistryError("The registry's manifest names an image Krater can't read.")
-            platform_digest, manifest, _ = self._manifest(ref, wanted["digest"], deadline)
+            platform_digest, manifest, _, _ = self._manifest(ref, wanted["digest"], deadline)
         return digest, platform_digest, manifest
 
     def pull_manifests(self, image: str) -> PulledImage:
@@ -656,20 +653,7 @@ class LiveRegistry:
         return PulledImage(manifests, list(blobs.values()))
 
     def _pulled_manifest(self, ref: ImageRef, digest: str) -> PulledManifest:
-        response, body = self._registry_request(
-            "GET",
-            ref,
-            f"manifests/{digest}",
-            accept=", ".join(MANIFEST_TYPES),
-            limit=MAX_MANIFEST_BYTES,
-            deadline=time.monotonic() + ANSWER_SECONDS,
-        )
-        if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-            raise RegistryError("The registry's manifest doesn't match its digest.")
-        try:
-            media_type = json.loads(body).get("mediaType") or response.headers.get("content-type", "").split(";")[0]
-        except (ValueError, AttributeError):
-            raise RegistryError("The registry's manifest isn't JSON.") from None
+        _, _, media_type, body = self._manifest(ref, digest, time.monotonic() + ANSWER_SECONDS)
         if media_type not in MANIFEST_TYPES:
             raise RegistryError("The image's manifest is of a kind Krater can't copy.")
         return PulledManifest(digest, media_type, body)

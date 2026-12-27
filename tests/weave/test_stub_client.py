@@ -75,13 +75,13 @@ def test_set_roles_and_remove_user_change_later_lookups(stub_client: StubWeaveCl
 
 def test_a_custom_role_mapping_is_applied(tmp_path) -> None:
     fixture = tmp_path / "users.json"
-    fixture.write_text('[{"sub": "PWLX", "name": "X", "email": "x@example.com", "roles": ["krater-member"]}]')
+    fixture.write_text('[{"sub": "PWLX", "name": "X", "email": "x@example.com", "roles": ["krater-checker"]}]')
     default = RoleMapping.default()
-    mapping = RoleMapping(role_keys={**default.role_keys, GROUP_MEMBER: "krater-member"}, group_slugs={})
+    mapping = RoleMapping(role_keys={**default.role_keys, GROUP_REVIEWER: "krater-checker"}, group_slugs={})
 
     record = StubWeaveClient(fixture, role_mapping=mapping).get_user("PWLX")
 
-    assert record is not None and record.roles == frozenset({GROUP_MEMBER})
+    assert record is not None and record.roles == frozenset({GROUP_MEMBER, GROUP_REVIEWER})
 
 
 def test_a_minimal_fixture_entry_defaults_to_a_verified_active_member(tmp_path) -> None:

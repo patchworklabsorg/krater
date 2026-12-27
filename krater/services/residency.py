@@ -26,12 +26,11 @@ from sqlalchemy.orm import Session
 
 from krater.models import Project, User
 from krater.services.errors import UsResidencyCheckUnavailable, UsResidencyRequired
-from krater.services.guardian import team_users
+from krater.services.guardian import REASON_NOT_IN_WEAVE, team_users
 from krater.weave import WeaveClient, WeaveUnavailableError
 
 #: Why a team member is not counted, as shown to reviewers and admins.
 REASON_NOT_RESIDENT = "not a verified US resident in Weave"
-REASON_NOT_IN_WEAVE = "not available in Weave (no access to Krater)"
 
 
 @dataclass(frozen=True)

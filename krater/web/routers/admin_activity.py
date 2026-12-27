@@ -19,10 +19,10 @@ from krater.models.compute_job import ACTIVE_JOB_STATES
 from krater.models.enums import ComputeJobState
 from krater.services import budget, partner_usage, people
 from krater.services.actor import Actor
+from krater.services.budget import format_cents
 from krater.services.errors import NotFound
 from krater.weave import WeaveClient, get_weave_client
 from krater.web.deps import require_admin
-from krater.web.money import format_cents
 from krater.web.templates import templates
 
 router = APIRouter()

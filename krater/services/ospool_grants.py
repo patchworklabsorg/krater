@@ -70,13 +70,6 @@ def names_ospool(actor: Actor | None, project: Project) -> bool:
     return actor.is_admin or actor.is_reviewer or teams.has_conflict(project, actor.user.id)
 
 
-def named_for(session: Session, project: Project, actor: Actor | None) -> bool:
-    """Whether what `actor` sees of `project` names the OSPool: only a project with a recorded grant, and only to
-    those `names_ospool` allows. Admins see the name on their own pages whatever the project. Everywhere else says
-    "partner"."""
-    return for_project(session, project) is not None and names_ospool(actor, project)
-
-
 def project_ids_with_grants(session: Session, project_ids: list) -> set:
     """Which of `project_ids` have an OSPool grant, in one query (for badges on lists)."""
     if not project_ids:
@@ -403,7 +396,6 @@ class Summary:
     unvalued_days: int
     #: The last 30 days that have rows, newest first.
     recent: list[OspoolUsageDay]
-    first_day: date | None
     last_day: date | None
     #: The part of `core_hours` from jobs that used no GPU, valued at Krater's CPU price.
     cpu_core_hours: Decimal = Decimal(0)
@@ -422,7 +414,6 @@ def summary(grant: OspoolGrant) -> Summary:
             if (row.gpu_hours and row.value_cents is None) or (row.cpu_core_hours and row.core_value_cents is None)
         ),
         recent=days[::-1][:30],
-        first_day=days[0].day if days else None,
         last_day=days[-1].day if days else None,
         cpu_core_hours=sum((row.cpu_core_hours or Decimal(0) for row in days), Decimal(0)),
     )
@@ -476,7 +467,6 @@ __all__ = [
     "SOURCE_ADMIN",
     "Summary",
     "all_grants",
-    "named_for",
     "names_ospool",
     "for_project",
     "import_all",

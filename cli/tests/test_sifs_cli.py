@@ -8,7 +8,7 @@ import os
 
 import httpx
 import pytest
-from test_cli import PROJECT, SUBMIT, Fake, _login
+from test_cli import PROJECT, SUBMIT, Fake, _login, _without_image
 
 from krater_cli.api import KraterError
 from krater_cli.main import run
@@ -229,11 +229,6 @@ def test_rm_takes_a_name_or_an_id(http, fake) -> None:
         with pytest.raises(ResolveError, match=message):
             _run(http, "rm", PROJECT, ref)
     assert fake.deleted == ["s1", "s3"]
-
-
-def _without_image(argv: list[str]) -> list[str]:
-    at = argv.index("--image")
-    return argv[:at] + argv[at + 2 :]
 
 
 def test_a_job_names_a_sif_and_no_image(http, fake, tmp_path) -> None:

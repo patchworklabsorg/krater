@@ -17,8 +17,7 @@ from krater.services import provider_settings
 from krater.storage import FakeObjectStore
 from tests.cli_modules import cli_module
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
-from tests.web.test_api import _as
+from tests.web.conftest import _as, actor_for
 from tests.web.test_compute_pages import FORM, project, vast_mode  # noqa: F401
 
 CLI, JOBFILE = cli_module("main"), cli_module("jobfile")

@@ -38,11 +38,6 @@ def fake() -> ClusterFake:
     return ClusterFake()
 
 
-@pytest.fixture
-def http(fake: ClusterFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_machines_and_a_command_for_one_are_sent(http, fake) -> None:
     _login(http, [])
     lines: list[str] = []

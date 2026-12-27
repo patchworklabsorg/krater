@@ -431,25 +431,18 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
         provider=_provider(body),
-        checkpoints_from=_checkpoints_from(body),
-        model=_model(body),
+        checkpoints_from=_optional_str(body, "checkpoints_from", "Give the job's id as a string."),
+        model=_optional_str(body, "model", "Give the model's name as a string, such as Qwen/Qwen3-8B."),
         split_model=body.get("split_model") is True,
         **_workspace_spec(body, session, project),
     )
 
 
-def _checkpoints_from(body: dict) -> str | None:
-    job = body.get("checkpoints_from")
-    if job is not None and not isinstance(job, str):
-        raise ValidationFailed({"checkpoints_from": "Give the job's id as a string."})
-    return job or None
-
-
-def _model(body: dict) -> str | None:
-    model = body.get("model")
-    if model is not None and not isinstance(model, str):
-        raise ValidationFailed({"model": "Give the model's name as a string, such as Qwen/Qwen3-8B."})
-    return model or None
+def _optional_str(body: dict, field: str, message: str) -> str | None:
+    value = body.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValidationFailed({field: message})
+    return value or None
 
 
 def _machine_commands(body: dict) -> dict[int, str]:
@@ -474,14 +467,14 @@ def _bids(body: dict, session: Session, project: Project, weave_client: WeaveCli
     return chosen is None or chosen.capabilities.bids
 
 
-def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+def _definition(body: dict, session: Session, project: Project) -> uuid.UUID | None:
     """The definition file a submit names: a version number of `project`, or a file's id."""
     value = body.get("definition")
     if value is None:
         return None
     if body.get("image"):
         raise ValidationFailed({"definition": "Give an image or a definition file, not both."})
-    if isinstance(value, int) and not isinstance(value, bool) and session is not None and project is not None:
+    if isinstance(value, int) and not isinstance(value, bool):
         found = [each.id for each in definition_files.for_project(session, project) if each.version == value]
         if not found:
             raise ValidationFailed({"definition": f"The project has no definition file version {value}."})
@@ -492,14 +485,14 @@ def _definition(body: dict, session: Session | None, project: Project | None) ->
         raise ValidationFailed({"definition": "Give a definition file's version number or id."}) from None
 
 
-def _sif(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+def _sif(body: dict, session: Session, project: Project) -> uuid.UUID | None:
     """The uploaded SIF a submit names: its id, or the name of a ready one of `project`."""
     ref = body.get("sif")
     if ref is None:
         return None
     if body.get("image") or body.get("definition") is not None:
         raise ValidationFailed({"sif": "Give one of an image, a definition file and an uploaded SIF."})
-    if not isinstance(ref, str) or session is None or project is None:
+    if not isinstance(ref, str):
         raise ValidationFailed({"sif": "Give an uploaded SIF's name or id."})
     return sif_upload.find(session, project, ref)
 
@@ -514,7 +507,7 @@ def _provider(body: dict) -> str | None:
     return value.strip().lower()
 
 
-def _workspace_spec(body: dict, session: Session | None, project: Project | None) -> dict:
+def _workspace_spec(body: dict, session: Session, project: Project) -> dict:
     ref, name = body.get("workspace"), body.get("workspace_name")
     if ref is None and name is None:
         return {}
@@ -524,7 +517,7 @@ def _workspace_spec(body: dict, session: Session | None, project: Project | None
         if not isinstance(name, str):
             raise ValidationFailed({"workspace_name": "Give the workspace's name as a string."})
         return {"workspace_name": name}
-    if not isinstance(ref, str) or session is None or project is None:
+    if not isinstance(ref, str):
         raise ValidationFailed({"workspace": "Give a workspace's id or name."})
     found = workspaces.find(session, project, ref)
     if found is None:
@@ -791,9 +784,6 @@ def begin_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_sessi
             size=size,
             now=datetime.now(UTC),
         )
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the upload.", fields=exc.errors)
@@ -818,8 +808,6 @@ def complete_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_se
             upload_id=str(body.get("upload_id", "")),
             etags=etags,
         )
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         return _error(422, "Check the upload.", fields=exc.errors)
     except StorageError:
@@ -832,8 +820,6 @@ def delete_input(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
         deleted = compute_inputs.delete_input(get_compute_store(), actor, project=project, name=name)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         return _error(404, exc.errors.get("name", "No such input."))
     except StorageError:
@@ -854,8 +840,6 @@ def job_logs(job_id: uuid.UUID, actor: Me, db_session: Db, attempt: int | None =
         tail = compute_files.log_tail(
             get_compute_store(), actor, job=job, attempt=attempt, max_bytes=max(1, min(bytes, 1024 * 1024))
         )
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     # The newest attempt, so a client can say when it has no output yet and an earlier one's is shown.
@@ -891,8 +875,6 @@ def job_files(job_id: uuid.UUID, actor: Me, db_session: Db):
         return {
             "files": [{"area": f.area, "name": f.name, "size_bytes": f.size_bytes, "url": url} for f, url in downloads]
         }
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
 
@@ -910,8 +892,6 @@ def project_files_summary(project_id: uuid.UUID, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
         shown = project_files.summary(db_session, get_compute_store(), actor, project)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     return {
@@ -975,10 +955,6 @@ def workspace_files(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, d
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
         shown, urls = workspaces.downloads(get_compute_store(), workspace)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
-    except NotFound as exc:
-        return _error(404, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     return {
@@ -1005,12 +981,6 @@ def delete_workspace(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, 
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
         count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
-    except NotFound as exc:
-        db_session.rollback()
-        return _error(404, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1067,9 +1037,6 @@ def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db)
         return _error(400, 'Send a JSON object with the update as "body".')
     try:
         update = project_updates.post(db_session, actor, project=project, body=body["body"])
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1291,9 +1258,6 @@ def submit_definition(project_id: uuid.UUID, body: ApiBody, actor: Me, db_sessio
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the definition file.", fields=exc.errors)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1479,9 +1443,6 @@ def set_secret(project_id: uuid.UUID, name: str, body: ApiBody, actor: Me, db_se
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the secret.", fields=exc.errors)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1492,14 +1453,7 @@ def set_secret(project_id: uuid.UUID, name: str, body: ApiBody, actor: Me, db_se
 @router.delete("/projects/{project_id}/secrets/{name}")
 def delete_secret(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
-    try:
-        project_secrets.delete_secret(db_session, actor, project=project, name=name)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
-    except NotFound as exc:
-        db_session.rollback()
-        return _error(404, exc.message)
+    project_secrets.delete_secret(db_session, actor, project=project, name=name)
     db_session.commit()
     return {"deleted": name}
 

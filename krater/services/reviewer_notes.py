@@ -27,9 +27,9 @@ def can_use(actor: Actor, project: Project) -> bool:
     return (actor.is_reviewer or actor.is_admin) and not teams.has_conflict(project, actor.user.id)
 
 
-def _normalized(text: str) -> str:
+def normalized_text(text: str | None) -> str:
     # A browser sends a textarea's line breaks as CRLF.
-    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def update(session: Session, actor: Actor, project: Project, *, internal: str, ospool: str) -> bool:
@@ -37,7 +37,7 @@ def update(session: Session, actor: Actor, project: Project, *, internal: str, o
     commit."""
     if not can_use(actor, project):
         raise NotAllowed("Only a reviewer or an admin who isn't on the team may edit its notes.")
-    new = {"reviewer_notes": _normalized(internal), "ospool_notes": _normalized(ospool)}
+    new = {"reviewer_notes": normalized_text(internal), "ospool_notes": normalized_text(ospool)}
     errors = {key: f"Keep it under {MAX_CHARS:,} characters." for key, text in new.items() if len(text) > MAX_CHARS}
     if errors:
         raise ValidationFailed(errors)

@@ -76,7 +76,6 @@ def warn_if_due(
             "final": len(warn_percents) > 1 and threshold == max(warn_percents),
         },
     )
-    session.flush()
     return True
 
 

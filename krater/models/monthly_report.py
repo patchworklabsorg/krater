@@ -74,11 +74,6 @@ class MonthlyReport(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     detail: Mapped[str] = mapped_column(sa.String(500), nullable=False, default="", server_default="")
     sent_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
-    @property
-    def reference(self) -> str:
-        """Weave sends one email per reference, however often Krater asks."""
-        return f"{self.month:%Y-%m}/{self.kind.value}/{self.recipient}"
-
     def __repr__(self) -> str:
         return f"<MonthlyReport {self.month} {self.kind.value} {self.state.value}>"
 

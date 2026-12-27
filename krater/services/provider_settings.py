@@ -284,10 +284,8 @@ def update(
     row = _row(session, provider)
     before = {"price_multiplier_bp": row.price_multiplier_bp, "transfer_cap": row.transfer_cap_microusd_per_gb}
     after = {"price_multiplier_bp": price_multiplier_bp, "transfer_cap": transfer_cap_microusd_per_gb}
-    if max_concurrent_per_project is not UNCHANGED:
-        before["max_concurrent_per_project"] = row.max_concurrent_per_project
-        after["max_concurrent_per_project"] = max_concurrent_per_project
     own = {
+        "max_concurrent_per_project": max_concurrent_per_project,
         "machine_hour_microusd": machine_hour_microusd,
         "max_runtime_minutes": max_runtime_minutes,
         "max_cluster_machines": max_cluster_machines,
@@ -306,8 +304,6 @@ def update(
         return
     row.price_multiplier_bp = price_multiplier_bp
     row.transfer_cap_microusd_per_gb = transfer_cap_microusd_per_gb
-    if max_concurrent_per_project is not UNCHANGED:
-        row.max_concurrent_per_project = max_concurrent_per_project
     for name, value in own.items():
         if value is not UNCHANGED:
             setattr(row, name, value)

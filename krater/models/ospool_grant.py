@@ -22,7 +22,6 @@ from krater.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.project import Project
-    from krater.models.user import User
 
 
 class OspoolGrant(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -50,7 +49,6 @@ class OspoolGrant(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     last_import_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
     project: Mapped[Project] = relationship()
-    actor: Mapped[User] = relationship()
     usage_days: Mapped[list[OspoolUsageDay]] = relationship(back_populates="grant", order_by="OspoolUsageDay.day")
 
     def __repr__(self) -> str:

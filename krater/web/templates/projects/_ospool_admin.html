@@ -1,4 +1,5 @@
 {# Admin forms for OSPool grants (`krater.services.ospool_grants`), inside the project page's Admin card. #}
+{% import "_macros.html" as macros %}
 {% macro gpu_and_rate(form, prefix, gpu_value, rate_value, note_value) %}
   <div class="field">
     <label for="{{ prefix }}-gpu">GPU to value the usage as</label>
@@ -48,11 +49,7 @@
     </div>
     {{ gpu_and_rate("ospool_grant", "ospool", posted.gpu_name if mine else ospool_gpu_default,
                     posted.rate if mine else "", posted.rate_note if mine else "") }}
-    <div class="field">
-      <label for="ospool-reason">Reason (required)</label>
-      <textarea id="ospool-reason" name="reason" rows="2">{{ posted.reason if mine else "" }}</textarea>
-      {% if mine and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-    </div>
+    {{ macros.reason_field("ospool-reason", mine, posted, errors) }}
     <button type="submit" class="button">Record OSPool grant</button>
   </form>
   </div>
@@ -70,11 +67,7 @@
                     posted.gpu_name if mine else ospool_grant.gpu_name,
                     posted.rate if mine else (ospool_rate_input or ""),
                     posted.rate_note if mine else ospool_grant.rate_note) }}
-    <div class="field">
-      <label for="ospool-value-reason">Reason (required)</label>
-      <textarea id="ospool-value-reason" name="reason" rows="2">{{ posted.reason if mine else "" }}</textarea>
-      {% if mine and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-    </div>
+    {{ macros.reason_field("ospool-value-reason", mine, posted, errors) }}
     <button type="submit" class="button">Save valuation</button>
   </form>
   </div>

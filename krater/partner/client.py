@@ -79,9 +79,6 @@ STOPS_WITHIN = timedelta(minutes=30)
 #: past the time they are counted in (`krater.compute.clusters.BENCH_WINDOW`).
 BENCH_AGAIN = timedelta(hours=6)
 
-TITLE = "Partner compute"
-
-
 #: What the agent may say about a job: `exited` and `interrupted` end it.
 AGENT_PHASES = ("starting", "running", "exited", "interrupted")
 #: What Krater itself notes on a job that the agent had and no longer reports (`krater.partner.agent`): it's gone.
@@ -487,7 +484,6 @@ __all__ = [
     "AGENT_PHASES",
     "AGENT_SILENT",
     "MIN_WINDOW_LEFT",
-    "TITLE",
     "PartnerClient",
     "PartnerError",
     "PartnerRequestFailedError",

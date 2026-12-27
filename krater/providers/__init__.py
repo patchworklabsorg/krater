@@ -13,11 +13,7 @@ needs). It holds:
   each job names its own (`ComputeJob.provider`). Like the Vast key, a provider's
   credentials are read only by the worker.
 
-Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
-request, the runner's self-stop method, and the shapes the calls take and return (`krater.providers.types`: `Offer`,
-`Instance`, `Charge`, `OfferQuery`, `SearchQuota`; money helpers in `krater.providers.money`). Only a provider's own
-package imports it (`krater.vast`), apart from the registration below; docs/compute/providers.md lists what changes
-with a second provider.
+Nothing outside a provider's own package (like `krater.vast`) imports it, apart from the registration below.
 """
 
 from __future__ import annotations
@@ -319,9 +315,7 @@ def enabled(settings: Settings) -> list[ProviderInfo]:
 
 
 def active(settings: Settings) -> ProviderInfo | None:
-    """The first enabled provider, or `None` when compute is off. The scheduler, the reconciler and the runner's
-    `/start` still work one provider at a time (docs/compute/providers.md, "Several providers"); each job names its own
-    (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
+    """The first enabled provider, or `None` when compute is off. Each job names its own (`ComputeJob.provider`)."""
     found = enabled(settings)
     return found[0] if found else None
 

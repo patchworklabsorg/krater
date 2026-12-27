@@ -150,7 +150,7 @@ def test_funding_must_be_a_known_kind() -> None:
 def test_a_free_provider_accrues_and_holds_nothing(db_session, member, project, client, fake, free_cloud) -> None:  # noqa: F811
     job = _on_cloud(db_session, member, project)
     _run(db_session, client, free_cloud)
-    row = _cloud_running(db_session, free_cloud, job, NOW)
+    row = _cloud_running(db_session, free_cloud, job)
     before = db_session.scalar(sa.select(sa.func.count()).select_from(SpendSnapshot))
 
     _run(db_session, client, free_cloud, NOW + timedelta(minutes=30))
@@ -179,7 +179,7 @@ def test_a_free_provider_starts_with_no_budget_left_and_isnt_stopped_by_it(
     _run(db_session, client, free_cloud)
     assert on_cloud.state is ComputeJobState.STARTING
 
-    _cloud_running(db_session, free_cloud, on_cloud, NOW)
+    _cloud_running(db_session, free_cloud, on_cloud)
     _run(db_session, client, free_cloud, NOW + timedelta(minutes=1))
     assert on_cloud.state is not ComputeJobState.FAILED
     assert _instance(db_session, on_cloud).is_live

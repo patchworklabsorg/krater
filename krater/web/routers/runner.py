@@ -53,7 +53,8 @@ async def _body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-# The JSON body, read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
+# The JSON body, for the routers `builds` and `partner_agent` too.
+# Read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
 # their database and storage calls block, and one upload's quota check listed a 41,980-file project for 16.6 s
 # (production, 2026-12-14). Run on the event loop, that froze every request to the web process, /healthz included.
 JsonBody = Annotated[dict[str, Any], Depends(_body)]
@@ -302,7 +303,7 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
         return JSONResponse({"error": "size must be an integer"}, status_code=422)
 
     def _begin(instance: ComputeInstance) -> dict:
-        upload = runner_api.begin_upload(
+        return runner_api.begin_upload(
             db_session,
             get_compute_store(),
             instance,
@@ -312,7 +313,6 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
             quota_bytes=compute_settings.effective_policy(db_session, instance.job.project).storage_quota_gb * 1024**3,
             now=_now(),
         )
-        return upload
 
     return _files(request, db_session, _begin)
 
