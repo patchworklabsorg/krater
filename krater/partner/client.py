@@ -61,6 +61,9 @@ logger = logging.getLogger(__name__)
 AGENT_FRESH = timedelta(minutes=2)
 #: A running job whose machine's agent hasn't reported for this long is gone: the job moves.
 AGENT_SILENT = timedelta(minutes=5)
+#: A machine silent for this long is taken for dead when a moved job waits for it to stop (`PartnerClient.stopped`).
+#: Longer than a site stays without new connections (25 minutes so far).
+GIVEN_UP = timedelta(minutes=30)
 #: A site's window must stay open at least this much longer for a new job to start there.
 MIN_WINDOW_LEFT = timedelta(minutes=60)
 
@@ -413,6 +416,26 @@ class PartnerClient:
                 assignment.released_at = assignment.ended_at  # no agent ever got it: nothing runs on its GPUs
             logger.info("krater.partner: %s: ended %s", assignment.machine.site_code, assignment.label)
             return True
+
+    def stopped(self, instance_id: str) -> bool:
+        """An ended job may run on for minutes, until its machine hears of it and its processes are down. A machine that
+        has been silent for `GIVEN_UP` is taken for dead: a job must not wait for it for good."""
+        key = _uuid(instance_id)
+        with self._db() as session:
+            assignment = session.get(PartnerAssignment, key) if key is not None else None
+            if assignment is None or assignment.released_at is not None:
+                return True
+            return self._clock() - assignment.machine.last_seen_at >= GIVEN_UP
+
+    def has_image(self, machine_id: str, sha256: str) -> bool:
+        site_code, _, machine_key = machine_id.partition("/")
+        with self._db() as session:
+            images = session.scalar(
+                sa.select(PartnerMachine.images).where(
+                    PartnerMachine.site_code == site_code, PartnerMachine.machine_key == machine_key
+                )
+            )
+            return sha256 in (images or ())
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         raise PartnerRequestFailedError("partner compute takes no bids", status_code=400)

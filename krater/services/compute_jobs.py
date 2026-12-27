@@ -953,7 +953,9 @@ def _who(actor: Actor, job: ComputeJob) -> str:
 
 
 #: The audit actions for what an admin does to a job of a team they aren't on, each with a reason.
-AUDIT_OVERRIDES = {action: f"compute_job_{action}" for action in ("cancel", "end", "stop", "resume", "move", "limits")}
+AUDIT_OVERRIDES = {
+    action: f"compute_job_{action}" for action in ("cancel", "end", "stop", "resume", "move", "stay", "limits")
+}
 MAX_REASON = 1000
 
 

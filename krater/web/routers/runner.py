@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, metrics, model_parts, runner_api
+from krater.compute import clusters, metrics, model_parts, moves, runner_api
 from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -26,6 +26,7 @@ from krater.partner.model_sharing import source as source_of
 from krater.services import compute_settings, job_models
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
+from krater.worker.app import kick_compute
 
 router = APIRouter(prefix="/runner/v1", include_in_schema=False)
 
@@ -171,11 +172,15 @@ def report_metrics(request: Request, db_session: Annotated[Session, Depends(get_
 @router.post("/synced")
 def synced(request: Request, db_session: Annotated[Session, Depends(get_session)]):
     try:
-        runner_api.synced(db_session, _instance(request, db_session), now=_now())
+        instance = _instance(request, db_session)
+        runner_api.synced(db_session, instance, now=_now())
+        moving = moves.asked(instance)
     except NotAllowed as exc:
         db_session.rollback()
         return _deny(exc)
     db_session.commit()
+    if moving:
+        kick_compute()  # what the job writes from now on is lost when it leaves
     return {"ok": True}
 
 

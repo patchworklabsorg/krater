@@ -6,7 +6,7 @@
 {% block content %}
 {% set whole = job.whole %}
 {% set cluster = job.cluster %}
-{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_copy or can_end or can_mark_final %}
+{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_copy or can_end or can_mark_final or can_move or can_stay %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
@@ -590,6 +590,51 @@
           </form>
         {% endif %}
       </div>
+      {% if can_stay %}
+        <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/stay" class="form" id="stay">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if override %}
+            <div class="field">
+              <label for="stay-reason">Reason (required; the team reads it)</label>
+              <input type="text" id="stay-reason" name="reason" maxlength="1000" required>
+            </div>
+          {% endif %}
+          <button type="submit" class="button">Stop the move, stay on this machine</button>
+        </form>
+      {% endif %}
+      {% if can_move %}
+        <details class="estimator__more" id="move">
+          <summary>Move to another machine</summary>
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/move" class="form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <p class="field-hint">Krater holds another machine, has the job save its checkpoints, and only then moves it.
+              If no machine is free or the save fails, the job runs on where it is. {{ move_outputs_note }}
+              <a href="/help/compute-jobs#moving-a-job-to-another-machine">How that works</a>.</p>
+            {% if move_loss %}
+              <p><strong>{{ move_loss }}</strong></p>
+              <label class="choice"><input type="checkbox" name="confirm_loss" value="on" required> <span>Move it anyway</span></label>
+            {% endif %}
+            <label class="choice"><input type="checkbox" name="wait" value="on"> <span>If none is free now, move it when one is</span></label>
+            {% if move_machines %}
+              <div class="field">
+                <label for="move-machine">Machine (admins only see this)</label>
+                <select id="move-machine" name="machine">
+                  <option value="">Any that fits</option>
+                  {% for name in move_machines %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+                </select>
+                <p class="field-hint">The team isn't told which one you choose, so don't name it in the reason.</p>
+              </div>
+            {% endif %}
+            {% if override %}
+              <div class="field">
+                <label for="move-reason">Reason (required; the team reads it)</label>
+                <input type="text" id="move-reason" name="reason" maxlength="1000" required>
+              </div>
+            {% endif %}
+            <button type="submit" class="button">Move it</button>
+          </form>
+        </details>
+      {% endif %}
       {% if can_cancel and not job.smoke_minutes %}
         <details class="estimator__more">
           <summary>Change limits</summary>
