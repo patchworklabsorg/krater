@@ -141,6 +141,9 @@ submit.
   from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
   `krater logs` and `krater download` take `--machine N` (`krater logs --machine all` shows the end of each); `krater show` lists the machines. The API reports such a job as
   finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
+- A job whose last files weren't saved keeps its state, and `krater jobs`, `show`, `wait` and `download` warn beside it
+  (`unsaved` in the API: `message`, `certain`, `areas`; [runner.md](runner.md#when-files-werent-saved)). The exit codes stay
+  the same: they tell what the command did. Released versions show the sentence too, at the end of the job's reason.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.

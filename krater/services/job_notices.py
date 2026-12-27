@@ -8,6 +8,8 @@ posted is added to it. Slack tells nobody about an edit, so a person is mentione
   person that are warned about within `TOGETHER`. A matter that the message didn't have yet is also a reply in its
   thread, which mentions the person again.
 - **Finished jobs**: the same, without replies.
+- **Finished jobs whose files weren't all saved** (`krater.services.saved_files`) never join those: someone has to look.
+  They share a message as failed jobs do.
 - **Failed and cancelled jobs** share a message only when they ended for the same reason within `TOGETHER` of it, and
   once it is posted only those of the same sweep. Any other failure is a new message in the channel, never a reply or
   an edit: someone has to act on it.
@@ -90,7 +92,7 @@ class Message:
         if self.ts is not None and submitted is not None and submitted > self.posted_at(now):
             return False
         same = family(theirs.get("job_name", "")) in {family(e.payload.get("job_name", "")) for e in self.events}
-        if event.action == AUDIT_JOB_ENDED and theirs.get("state") != "succeeded":
+        if event.action == AUDIT_JOB_ENDED and (theirs.get("state") != "succeeded" or theirs.get("unsaved")):
             return _reason(first) == _reason(event) and age < TOGETHER and (same or self.ts is None)
         return age < (SAME_JOBS if same else TOGETHER)
 
@@ -116,7 +118,8 @@ def _kind(event: AuditEvent) -> str:
         return "warnings"
     if event.action in MACHINES:
         return "machines"
-    return f"{event.action} {event.payload.get('state')}"
+    lacks = " unsaved" if event.payload.get("unsaved") else ""
+    return f"{event.action} {event.payload.get('state')}{lacks}"
 
 
 def _reason(event: AuditEvent) -> str:
@@ -223,12 +226,19 @@ def text(
         spent = money(sum(event.payload.get("spend_cents") or 0 for event in ended))
         names = _named(ended, name)
         state = first.payload.get("state")
+        lacks = first.payload.get("unsaved")
+        if state == "succeeded" and lacks:
+            return [
+                f":warning: *{len(ended)} jobs finished, but files are missing or may be*: {who}, {names}. Each job's "
+                f"page says what Krater has and how to go on. They cost about {spent}."
+            ]
         if state == "succeeded":
             return [f":white_check_mark: *{len(ended)} jobs finished*: {who}, {names}. They cost about {spent}."]
         icon, word = (":x:", "failed") if state == "failed" else (":heavy_minus_sign:", "cancelled")
         reason = (ended[-1].payload.get("reason") or "").strip()
         why = f" The reason: {escape(reason)}" if reason else ""
-        return [f"{icon} *{len(ended)} jobs {word}*: {who}, {names}.{why} They cost about {spent}."]
+        files = " Files of them are missing or may be: each job's page says what Krater has." if lacks else ""
+        return [f"{icon} *{len(ended)} jobs {word}*: {who}, {names}.{why}{files} They cost about {spent}."]
 
     by_matter = {action: _latest(e for e in events if e.action == action) for action in WARNINGS}
     if sum(map(len, by_matter.values())) == 1:

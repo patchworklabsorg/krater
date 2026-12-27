@@ -1530,7 +1530,7 @@ def run(
             [
                 short(j["id"]),
                 j["kind"],
-                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else ""),
+                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else "") + _unsaved_mark(j),
                 _job_price(j),
                 f"${j['spend_cents'] / 100:.2f}",
                 j["name"],
@@ -1663,6 +1663,8 @@ def run(
                 f"{job['name']} ({job['kind']}): {job['state']}"
                 + (f" - {job['state_reason']}" if job["state_reason"] else "")
             )
+            if job.get("unsaved"):  # its reason, above, says what
+                say(f"  {_unsaved_help(job)}")
             say(f"  image {job['image']}; {_job_price(job, long=True)}")
             smoke = job.get("smoke_minutes")
             if smoke:
@@ -1707,7 +1709,8 @@ def run(
             for row in (job.get("cluster") or {}).get("members", []):
                 here = " (above)" if row["id"] == job["id"] else ""
                 ended = f", exit code {row['exit_code']}" if row["exit_code"] is not None else ""
-                say(f"  machine {row['number']}{here}: {row['state']}{ended}")
+                lacks = f". {row['unsaved']['message']}" if row.get("unsaved") else ""
+                say(f"  machine {row['number']}{here}: {row['state']}{ended}{lacks}")
             if job.get("cluster"):
                 say(f"  one machine's output: krater logs {resolve.short(job['id'])} --machine 2")
             box = job.get("box")
@@ -2552,11 +2555,39 @@ def _fetch_once(http: httpx.Client, url: str, target: str) -> httpx.Response | N
     return None
 
 
+def _unsaved_mark(job: dict) -> str:
+    unsaved = job.get("unsaved")
+    if not unsaved:
+        return ""
+    return " (files not saved)" if unsaved["certain"] else " (files may be missing)"
+
+
+def _unsaved_help(job: dict) -> str:
+    name = short(job["id"])
+    return (
+        f"what Krater has: `krater download {name}`. If it has checkpoints, a new job can go on from them: "
+        f"`krater submit --checkpoints-from {name} ...`"
+    )
+
+
+def _unsaved_of(krater: Krater, job_id: str, only: str | None) -> str | None:
+    """What Krater says is missing of an ended job's files, unless it is all of another kind than `only`. None from a
+    Krater that doesn't say. Never a reason not to download the rest."""
+    try:
+        unsaved = krater.get(f"/jobs/{job_id}").get("unsaved")
+    except (KraterError, httpx.HTTPError):
+        return None
+    if not unsaved or (only and unsaved["areas"] and only not in unsaved["areas"]):
+        return None
+    return follow.clean(unsaved["message"])
+
+
 def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Namespace, say) -> int:
     """`krater download`. Presigned URLs last 15 minutes, so a long download asks for fresh ones when one runs out."""
     files = _file_list(krater, job_id, args.only)
+    lacks = _unsaved_of(krater, job_id, args.only)
     if not files:
-        say("Nothing to download yet.")
+        say("Nothing to download yet." if lacks is None else f"Nothing to download. {lacks}")
         return 0
     root = os.path.abspath(args.folder or args.to or ".")
     fetched = already = failed = total = 0
@@ -2602,6 +2633,8 @@ def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Na
     saved = f"{fetched} file" + ("" if fetched == 1 else "s")
     extra = (f", {already} already here" if already else "") + (f", {failed} failed" if failed else "")
     say(f"Saved {saved}{extra}: {_size(total)} in all, under {root}.")
+    if lacks is not None:
+        say(f"These aren't all of the job's files, or may not be. {lacks}")
     return 1 if failed else 0
 
 

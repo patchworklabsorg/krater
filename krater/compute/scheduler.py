@@ -33,10 +33,8 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import uuid
 from collections.abc import Callable
-from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -68,6 +66,7 @@ from krater.compute import (
     ssh_reach,
 )
 from krater.compute.search_pacing import SearchPacer
+from krater.compute.storage_wait import within
 from krater.config import Settings
 from krater.models import (
     ComputeCluster,
@@ -116,6 +115,7 @@ from krater.services import (
     network_watch,
     provider_settings,
     queue_priority,
+    saved_files,
     smoke,
     workspaces,
 )
@@ -444,21 +444,6 @@ def _requeue_in_place(session: Session, job: ComputeJob, reason: str, *, now: da
     job.queued_at, job.wait_started_at = queued_at, wait_started_at
 
 
-def _within[T](seconds: float, ask: Callable[[], T]) -> T:
-    """What `ask` answers, or `TimeoutError` after `seconds`. S3's own limits come to minutes, and the pass is every
-    project's; the thread ends by itself at those."""
-    answer: Future[T] = Future()
-
-    def work() -> None:
-        try:
-            answer.set_result(ask())
-        except BaseException as exc:  # noqa: BLE001 - it is raised in the caller
-            answer.set_exception(exc)
-
-    threading.Thread(target=work, name="storage", daemon=True).start()
-    return answer.result(timeout=seconds)
-
-
 def _quota_reason(reset_at: datetime, provider: str) -> str:
     return (
         f"Waiting: {provider}'s daily search quota is used up until {reset_at:%H:%M} UTC. Krater searches again then."
@@ -466,6 +451,8 @@ def _quota_reason(reset_at: datetime, provider: str) -> str:
 
 
 def _finish(job: ComputeJob, state: ComputeJobState, reason: str, *, now: datetime) -> None:
+    if state is ComputeJobState.FAILED:
+        job.saved_files = saved_files.of_unreported_end(job)
     job.state = state
     job.state_reason = reason
     job.ended_at = now
@@ -1725,6 +1712,7 @@ class Scheduler:
                     "exit_code": job.exit_code,
                     "spend_cents": job.spend_cents,
                     "cost_parts": _cost_parts(job),
+                    **saved_files.notice(job),
                 },
             )
         cluster_schedule.notify_endings(self.session, now=self.now, window=END_NOTICE_WINDOW)
@@ -2724,7 +2712,7 @@ class Scheduler:
         key = row.sif_key if sif.own(job) is not None else image_copy.stored_key(row)
         self.session.commit()
         try:
-            found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
+            found = within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
         except (StorageError, TimeoutError) as exc:
             logger.warning("krater.compute: couldn't check that an image is stored (%s)", type(exc).__name__)
             self.image_store = None

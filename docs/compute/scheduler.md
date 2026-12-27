@@ -77,7 +77,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
      them, one more comes if all of them are idle. Never for a CPU-only job: it has no GPU, and its
      runner sends no `gpu_util` (without `nvidia-smi` the runner reports no GPU use rather than 0%).
 5. **Notify endings.** Every batch job that finished since the last pass gets one `compute_job_ended` audit event
-   (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
+   (state, reason, exit code, spend, and any files that weren't saved: [runner.md](runner.md#when-files-werent-saved)),
+   posted in the project's channel by `sync_box_notifications`. Cancels by a team
    member aren't posted; a job that ended over an hour ago (a backlog after downtime) is marked and skipped.
    `compute_jobs.end_notified_at` keeps it to once.
 6. **Start** queued jobs: the highest priority first, then the oldest ("Priorities" below). A job whose team Weave hasn't cleared (ID verification, and a verified

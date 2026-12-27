@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from krater.config import get_settings
-from krater.services import compute_requests, funding_holds, provider_settings, submit_checks
+from krater.services import compute_requests, funding_holds, provider_settings, saved_files, submit_checks
 from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
 from krater.web import command_bar
 from krater.web.csrf import register_csrf_template_global
@@ -75,6 +75,8 @@ templates.env.globals["nav_is_reviewer"] = nav_is_reviewer
 # Read at render time, not import time, so a test can change the setting.
 templates.env.globals["is_staging"] = lambda: get_settings().staging
 templates.env.globals["funding_hold_label"] = lambda hold: funding_holds.LABELS[hold].lower()
+templates.env.globals["unsaved_files"] = saved_files.whole_warning
+templates.env.globals["unsaved_files_of_machine"] = saved_files.warning
 templates.env.globals["submit_not_final"] = submit_checks.not_final
 templates.env.globals["submission_criteria_url"] = lambda: get_settings().submission_criteria_url
 # The apps the ⌘K command bar may ask, for the environment this deployment runs in. The server picks it, so the

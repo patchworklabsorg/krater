@@ -28,7 +28,16 @@ from krater.models import (
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.providers.types import SEARCH_RESULT_CAP, ClusterMachine, OfferQuery
-from krater.services import audit, budget, compute_jobs, job_models, provider_settings, queue_priority, smoke
+from krater.services import (
+    audit,
+    budget,
+    compute_jobs,
+    job_models,
+    provider_settings,
+    queue_priority,
+    saved_files,
+    smoke,
+)
 from krater.services.launch_rules import hourly_cap_cents
 
 if TYPE_CHECKING:
@@ -434,5 +443,6 @@ def notify_endings(session: Session, *, now: datetime, window: timedelta) -> Non
                 "exit_code": members[0].exit_code,
                 "spend_cents": sum(job.spend_cents or 0 for job in members),
                 "machines": cluster.machines,
+                **saved_files.notice(members[0]),
             },
         )
