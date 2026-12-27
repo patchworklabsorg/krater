@@ -8,6 +8,7 @@ import httpx
 import pytest
 from test_cli import JOB, JOB_C, Fake, _login
 
+from krater_cli.api import KraterError
 from krater_cli.main import run
 
 
@@ -71,8 +72,8 @@ def test_it_asks_before_each_thing_that_needs_a_yes(http, fake) -> None:
     assert run([*argv, "--yes"], http=http, say=said.append) == 0 and len(fake.sent) == 1
 
 
-def test_a_lost_answer_isnt_sent_again(http, fake, capsys) -> None:
+def test_a_lost_answer_isnt_sent_again(http, fake) -> None:
     _login(http, [])
     fake.gone = True
-    assert run(["copy", JOB, "--reason", "Again"], http=http, say=lambda _: None) != 0
-    assert "may or may not be queued" in capsys.readouterr().err
+    with pytest.raises(KraterError, match="may or may not be queued"):
+        run(["copy", JOB, "--reason", "Again"], http=http, say=lambda _: None)
