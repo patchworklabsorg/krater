@@ -378,6 +378,49 @@ def test_the_idle_warning_can_be_turned_off(db_session, member, project, client,
     assert _audits(db_session, compute_jobs.AUDIT_JOB_IDLE) == []
 
 
+def _idle_until(db_session, client, row, first: int, last: int) -> int:
+    """Beats and passes with an idle GPU; how many warnings there are then."""
+    for minute in range(first, last + 1):
+        _beat(db_session, row, minute, 1)
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+    return len(_audits(db_session, compute_jobs.AUDIT_JOB_IDLE))
+
+
+def test_idle_time_counts_from_the_commands_start(db_session, member, project, client, fake) -> None:  # noqa: F811
+    _, row = _running_job(db_session, member, project, client, fake)
+    for minute in range(2, 60):
+        beat = {"phase": "restoring", "files_bytes": minute, "files_total": 100}
+        runner_api.heartbeat(db_session, row, beat, now=NOW + timedelta(minutes=minute))
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+
+    assert _idle_until(db_session, client, row, 60, 89) == 0
+    assert _idle_until(db_session, client, row, 90, 91) == 1
+
+
+def test_idle_time_counts_anew_when_the_machine_starts_again(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_job(db_session, member, project, client, fake)
+    assert _idle_until(db_session, client, row, 2, 20) == 0
+    fake.set_status(row.provider_instance_id, "stopped")
+    _pass(db_session, client, NOW + timedelta(minutes=21))
+    assert job.state is ComputeJobState.PAUSED
+    fake.set_status(row.provider_instance_id, "running")
+    _runner_starts(db_session, fake, row, NOW + timedelta(minutes=23))
+    _pass(db_session, client, NOW + timedelta(minutes=23))
+    assert job.state is ComputeJobState.RUNNING
+
+    assert _idle_until(db_session, client, row, 24, 53) == 0
+    assert _idle_until(db_session, client, row, 54, 55) == 1
+
+
+def test_a_job_that_saves_its_results_is_not_idle(db_session, member, project, client, fake) -> None:  # noqa: F811
+    _, row = _running_job(db_session, member, project, client, fake)
+    assert _idle_until(db_session, client, row, 2, 25) == 0
+    for minute in range(26, 45):  # its command ended, and the runner uploads
+        runner_api.heartbeat(db_session, row, {"phase": "saving"}, now=NOW + timedelta(minutes=minute))
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+    assert _audits(db_session, compute_jobs.AUDIT_JOB_IDLE) == []
+
+
 # -- Job-ended notices ---------------------------------------------------------------------------------------------
 
 

@@ -1106,12 +1106,33 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             f"{took}. <{link}|See the job>."
         )
     elif event.action == AUDIT_JOB_IDLE:
-        hourly = payload.get("hourly_microusd") or 0
+        hourly = f"${(payload.get('hourly_microusd') or 0) / 1_000_000:.2f}/h"
+        span = f"under 5% use for {payload.get('minutes', 0)} minutes"
+        idle, machines = payload.get("idle_machines") or [], payload.get("machines")
+        if not idle:
+            said = (
+                f"*{name}*'s GPU has been {span} while the machine bills {hourly}. It may not be using the GPU, or it "
+                "may be stuck."
+            )
+        elif len(idle) == machines:
+            said = (
+                f"the GPUs of all {machines} machines of *{name}* have been {span} while the machines bill {hourly} "
+                "together. The job may not be using them, or it may be stuck."
+            )
+        elif len(idle) == 1:
+            said = (
+                f"the GPU of 1 of the {machines} machines of *{name}* (machine {idle[0]}) has been {span} while that "
+                f"machine bills {hourly}. The job may not be using it, or it may be stuck."
+            )
+        else:
+            numbers = f"{', '.join(map(str, idle[:-1]))} and {idle[-1]}"
+            said = (
+                f"the GPUs of {len(idle)} of the {machines} machines of *{name}* (machines {numbers}) have been {span} "
+                f"while those bill {hourly} together. The job may not be using them, or it may be stuck."
+            )
         text = (
-            f":hourglass: *GPU idle*: {who}, *{name}*'s GPU has been under 5% use for "
-            f"{payload.get('minutes', 0)} minutes while the machine bills "
-            f"${hourly / 1_000_000:.2f}/h. It may not be using the GPU, or it may be stuck. <{link}|Check its log>, "
-            "and cancel it if it isn't doing what you expect."
+            f":hourglass: *GPU idle*: {who}, {said} <{link}|Check its log>, and cancel it if it isn't doing what you "
+            "expect."
         )
     elif event.action == AUDIT_CHECKPOINT_OVERDUE:
         ago = payload.get("minutes_ago")

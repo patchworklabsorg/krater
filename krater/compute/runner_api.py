@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, job_refs, limits, sif
+from krater.compute import clusters, job_refs, limits, preparing, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -366,6 +366,7 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     kept = {k: v for k, v in payload.items() if k in _HEARTBEAT_FIELDS and isinstance(v, _HEARTBEAT_FIELDS[k])}
     if isinstance(kept.get("phase"), str):
         kept["phase"] = kept["phase"][:32]
+    before = instance.last_heartbeat
     instance.last_heartbeat_at = now
     instance.last_heartbeat = kept
     _record_net_use(instance, kept, now=now)
@@ -376,6 +377,8 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     job = instance.job
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else None
     together = clusters.beat(session, instance, payload.get("cluster"), now=now) if job.cluster_id else None
+    preparing.note(session, instance, before, now=now)
+    session.flush()
     ended = job.state not in ACTIVE_JOB_STATES
     limit = None if ended else limits.wire(session, instance, now=now)
     return HeartbeatReply(stop=ended, sync=wants_sync, ssh_keys=keys, cluster=together, limit=limit)
