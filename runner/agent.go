@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.5.1"
+const agentVersion = "1.5.2"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -81,6 +81,7 @@ type Agent struct {
 
 	shared    *sharedFolders
 	sharedUse sharedUse
+	written   writtenCount
 	clusters  *sharedFolders // by cluster: copies of checkpoints
 	images    *imageCache
 	keys      []relayKey
@@ -383,6 +384,7 @@ func (a *Agent) findMachines() error {
 func (a *Agent) Run(ctx context.Context) {
 	watching := make(chan struct{})
 	go func() { a.watch(ctx); close(watching) }()
+	go a.keepCounting(ctx)
 	defer func() { <-watching }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -598,7 +600,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	free -= a.Config.ReserveDiskGB << 30
+	free += a.writtenBytes(free) - a.Config.ReserveDiskGB<<30
 	projects, images := map[string]bool{}, map[string]int64{}
 	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
 		if !j.gone {

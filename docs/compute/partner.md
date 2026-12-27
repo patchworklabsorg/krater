@@ -444,7 +444,7 @@ after the next such job in a row for 20, then 40, then 60. So a job can't use up
 on that machine (`Room` in `krater/partner/room.py`):
 
 - **`free_gb`** is the free disk, the images that no job needs and, from 1.5.0, the public models that none uses, less `reserve_disk_gb` and all that the jobs here may
-  still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
+  still need: their disk (from 1.5.2 without what they have written already), the checkpoint copies of their clusters, images on their way, and what their projects' shared
   folders may still grow by.
 - **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
   that by project, and a project that isn't there needs all of `shared_gb`. A project with a job here
@@ -458,6 +458,10 @@ on that machine (`Room` in `krater/partner/room.py`):
 The agent checks each job that comes by the same rule (`Agent.spare`), in the order in which Krater names them: the first
 gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent counts the folders again,
 and removes images that no job needs until everything is free that the jobs here may still write.
+
+The agent counts what the running jobs have written once a minute. A job may delete files and write them again, so what
+gets free after the count is taken off it, and the count is dropped when a job or a download ends. Until the next one, all
+of each job's disk is off `free_gb`. So it can be too low for a minute, never too high.
 
 The agent counts a shared folder when its last job or download has ended, which can take a minute. While a job is here
 or a model comes, and until it is counted, the folder needs all of `shared_gb`. So a second job of a project beside
