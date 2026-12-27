@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -37,13 +37,23 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJob, PartnerAssignment, PartnerMachine
+from krater.models import PartnerAssignment, PartnerMachine
 from krater.partner import notional
+from krater.partner.room import Room, could_run, fits_shape, gpus_in_use, no_disk, short_of_disk
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
 from krater.providers.errors import ProviderError, ProviderRequestFailedError, ProviderUnavailableError
 from krater.providers.money import microusd_to_usd
-from krater.providers.types import NOT_TAKEN_UP, Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
+from krater.providers.types import (
+    NOT_TAKEN_UP,
+    Charge,
+    ClusterMachine,
+    Instance,
+    NoRoom,
+    Offer,
+    OfferQuery,
+    SearchQuota,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +74,6 @@ BENCH_AGAIN = timedelta(hours=6)
 
 TITLE = "Partner compute"
 
-#: The room (GB) that the agent keeps for an image on each free GPU (`biggestImage` in runner/agent.go).
-IMAGE_ROOM_GB = 30
-#: What the agent says when it gives back a job that its disk has no room for (runner/agentjob.go, runner/images.go).
-NO_DISK = ("the machine's disk is almost full", "no room on the disk for the image")
-#: How long a machine that said so gets no job that needs as much disk. Else it could get the same one every minute.
-NO_DISK_FOR = timedelta(minutes=10)
 
 #: What the agent may say about a job: `exited` and `interrupted` end it.
 AGENT_PHASES = ("starting", "running", "exited", "interrupted")
@@ -179,18 +183,13 @@ class PartnerClient:
         found: list[Offer] = []
         with self._db() as session:
             machines = self._usable(session, query)
-            used = _gpus_in_use(session, [m.id for m in machines])
-            staging = _disk_staging(session, [m.id for m in machines])
-            refused = _disk_refused(session, [m.id for m in machines], self._clock())
+            used = gpus_in_use(session, [m.id for m in machines])
+            room = Room(session, machines, now=self._clock())
             rate = notional.machine_hour_microusd(session)
             for machine in machines:
                 if machine.num_gpus - len(used.get(machine.id, ())) < query.num_gpus:
                     continue
-                # The agent's free disk doesn't count yet the jobs it hasn't picked up.
-                free_disk = usable_disk_gb(machine, query.num_gpus)
-                if free_disk is not None and free_disk - staging.get(machine.id, 0) < query.disk_gb:
-                    continue
-                if refused.get(machine.id, query.disk_gb + 1) <= query.disk_gb:
+                if not room.fits(machine, query.num_gpus, query.disk_gb):
                     continue
                 found.append(_offer(machine, query.num_gpus, rate))
         found.sort(key=lambda offer: offer.interruptible_price)
@@ -214,7 +213,7 @@ class PartnerClient:
         ):
             if query.machine_id is not None and machine.name != query.machine_id:
                 continue
-            if not _fits(machine, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
+            if not fits_shape(machine, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
                 continue
             closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
             if closes is None or closes - now < MIN_WINDOW_LEFT:
@@ -238,7 +237,7 @@ class PartnerClient:
                 )
             ):
                 on_it.setdefault(row.machine_id, []).append(row)
-            refused = _disk_refused(session, [m.id for m in machines], self._clock())
+            room = Room(session, machines, now=self._clock())
             found = []
             for machine in machines:
                 rows = on_it.get(machine.id, [])
@@ -247,10 +246,7 @@ class PartnerClient:
 
                 # A busy machine's free disk says little: the jobs on it give theirs back when they end.
                 # A cluster's job gets all its GPUs.
-                free_disk = usable_disk_gb(machine, machine.num_gpus)
-                if not rows and free_disk is not None and free_disk < query.disk_gb:
-                    continue
-                if refused.get(machine.id, query.disk_gb + 1) <= query.disk_gb:
+                if not rows and not room.fits(machine, machine.num_gpus, query.disk_gb):
                     continue
                 found.append(
                     ClusterMachine(
@@ -263,6 +259,18 @@ class PartnerClient:
                     )
                 )
             return found
+
+    def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
+        """How many machines have the GPUs free for it, and lack only the disk."""
+        if query.rental_type != "bid" or query.num_gpus < 1:
+            return NoRoom()
+        with self._db() as session:
+            machines = [m for m in self._usable(session, query) if not (cluster and m.cluster_benched_at)]
+            short = short_of_disk(
+                session, machines, num_gpus=query.num_gpus, disk_gb=query.disk_gb, cluster=cluster, now=self._clock()
+            )
+            closed = sum(machine.disk_free_gb == 0 for machine, _ in short)
+            return NoRoom(full=len(short) - closed, closed=closed)
 
     def bench(self, machine_ids: set[str]) -> None:
         """Keep these machines from clusters until an admin clears them, unless one did since their last loss."""
@@ -302,7 +310,7 @@ class PartnerClient:
             raise PartnerRequestFailedError("partner compute: the machine is gone", status_code=404)
         if session.scalar(sa.select(PartnerAssignment.id).where(PartnerAssignment.label == launch.label)):
             raise PartnerRequestFailedError(f"partner compute: {launch.label} is already assigned", status_code=409)
-        taken = _gpus_in_use(session, [machine.id]).get(machine.id, set())
+        taken = gpus_in_use(session, [machine.id]).get(machine.id, set())
         free = [index for index in range(machine.num_gpus) if index not in taken]
         wanted = machine.num_gpus if launch.whole_machine else max(launch.num_gpus, 1)
         if not machine.available or not machine.trusted or len(free) < wanted:
@@ -359,7 +367,7 @@ class PartnerClient:
             phase=phase,
             stopping=False,
             # A full disk says nothing about the job either, so it uses up none of its tries (`MAX_UNSTARTED_ENDS`).
-            status=NOT_TAKEN_UP if _no_disk(assignment) else assignment.agent_phase or NOT_TAKEN_UP,
+            status=NOT_TAKEN_UP if no_disk(assignment) else assignment.agent_phase or NOT_TAKEN_UP,
             status_msg=why,
             machine_id=machine.name,
             ssh_host=None,
@@ -443,106 +451,6 @@ def _offer(machine: PartnerMachine, num_gpus: int, rate: int) -> Offer:
     )
 
 
-def _gpus_in_use(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.UUID, set[int]]:
-    """The GPU indexes assignments hold, by machine: live ones, and ended ones the agent may still be stopping (until
-    its poll no longer reports them; a machine whose agent went quiet gets no offers anyway)."""
-    used: dict[uuid.UUID, set[int]] = {}
-    if not machine_ids:
-        return used
-    rows = session.execute(
-        sa.select(PartnerAssignment.machine_id, PartnerAssignment.gpu_indexes).where(
-            PartnerAssignment.machine_id.in_(machine_ids),
-            PartnerAssignment.released_at.is_(None),
-        )
-    )
-    for machine_id, indexes in rows:
-        used.setdefault(machine_id, set()).update(indexes or ())
-    return used
-
-
-def usable_disk_gb(machine: PartnerMachine, gpus: int) -> int | None:
-    """The disk that a job on `gpus` of the machine's GPUs can have there, by the agent's last report. `None`: it didn't
-    say.
-
-    The agent takes room for an image off its free disk for each free GPU, or half of the disk where that is less, since
-    each may get a job of its own (`Agent.request` in runner/agent.go). A job on several GPUs has one image, so the room
-    for the others is its own. Never more than the agent then accepts: how many GPUs were free isn't in the report, and
-    to count all of them only makes the result smaller. 0 stays 0: with that the agent takes no job at all."""
-    said = machine.disk_free_gb
-    if said is None:
-        return None
-    others = machine.num_gpus - gpus
-    return max(said, min(said + IMAGE_ROOM_GB * (gpus - 1), 2 * said - IMAGE_ROOM_GB * (others + 1)))
-
-
-def _no_disk(assignment: PartnerAssignment) -> bool:
-    """Whether the machine gave the job back before it ran because its disk has no room for it."""
-    return (
-        assignment.agent_phase == "interrupted" and assignment.running_at is None and assignment.agent_detail in NO_DISK
-    )
-
-
-def _disk_refused(session: Session, machine_ids: list[uuid.UUID], now: datetime) -> dict[uuid.UUID, int]:
-    """The smallest disk that each machine had no room for lately."""
-    rows = session.execute(
-        sa.select(PartnerAssignment.machine_id, sa.func.min(PartnerAssignment.disk_gb))
-        .where(
-            PartnerAssignment.machine_id.in_(machine_ids),
-            PartnerAssignment.agent_phase == "interrupted",
-            PartnerAssignment.running_at.is_(None),
-            PartnerAssignment.agent_detail.in_(NO_DISK),
-            PartnerAssignment.agent_seen_at > now - NO_DISK_FOR,
-        )
-        .group_by(PartnerAssignment.machine_id)
-    )
-    return dict(rows.all())
-
-
-def _disk_staging(session: Session, machine_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
-    """The disk of live assignments the agent hasn't reported yet, by machine: its free disk doesn't count them."""
-    if not machine_ids:
-        return {}
-    return dict(
-        session.execute(
-            sa.select(PartnerAssignment.machine_id, sa.func.sum(PartnerAssignment.disk_gb))
-            .where(
-                PartnerAssignment.machine_id.in_(machine_ids),
-                PartnerAssignment.ended_at.is_(None),
-                PartnerAssignment.agent_seen_at.is_(None),
-            )
-            .group_by(PartnerAssignment.machine_id)
-        ).all()
-    )
-
-
-def _fits(
-    machine: PartnerMachine, gpu_names: Sequence[str], min_gpu_ram_gb: int | None, min_cuda: float | None
-) -> bool:
-    if gpu_names and machine.gpu_name not in gpu_names:
-        return False
-    if min_gpu_ram_gb is not None and (machine.gpu_ram_mb or 0) < min_gpu_ram_gb * 1000:
-        return False
-    return min_cuda is None or _cuda_at_least(machine.cuda, min_cuda)
-
-
-def could_run(machine: PartnerMachine, job: ComputeJob) -> bool:
-    """Whether `machine` is one that `job` asks for, whatever is on it now."""
-    cuda = float(job.min_cuda_major) if job.min_cuda_major and job.num_gpus > 0 else None
-    return machine.num_gpus >= job.num_gpus and _fits(machine, job.gpu_names, job.min_gpu_ram_gb, cuda)
-
-
-def _cuda_at_least(reported: str | None, wanted: float) -> bool:
-    """Whether the machine's CUDA (`"12.4"`) is at least `wanted`. An unknown version passes: the job's image check
-    already names what it needs, and refusing every machine whose agent doesn't say would leave the site idle."""
-    if not reported:
-        return True
-    try:
-        major, _, minor = reported.partition(".")
-        return (int(major), int(minor or 0)) >= (int(wanted), round((wanted - int(wanted)) * 10))
-    except ValueError:
-        return True
-
-
 __all__ = [
     "AGENT_FRESH",
     "AGENT_PHASES",
@@ -553,6 +461,6 @@ __all__ = [
     "PartnerError",
     "PartnerRequestFailedError",
     "PartnerUnavailableError",
+    "could_run",
     "database",
-    "usable_disk_gb",
 ]

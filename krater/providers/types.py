@@ -157,6 +157,38 @@ class ClusterMachine:
         return not self.labels and not self.clearing
 
 
+@dataclass(frozen=True)
+class NoRoom:
+    """How many machines would take a job now but for their disk."""
+
+    #: With less free disk than the job needs.
+    full: int = 0
+    #: They say that they take no new jobs for now.
+    closed: int = 0
+
+    def words(self, disk_gb: int) -> str:
+        """For the job's team, to add to why it waits. Blank when there are none."""
+        said = ""
+        if self.full:
+            said += f" {self.full} more {_are(self.full)} online but {_have(self.full)} too little free disk"
+            said += f" ({disk_gb} GB needed)."
+        if self.closed:
+            said += f" {self.closed} more {_are(self.closed)} online but {_take(self.closed)} no new jobs right now."
+        return said
+
+
+def _are(n: int) -> str:
+    return "is" if n == 1 else "are"
+
+
+def _have(n: int) -> str:
+    return "has" if n == 1 else "have"
+
+
+def _take(n: int) -> str:
+    return "takes" if n == 1 else "take"
+
+
 #: Neutral kinds of charge item.
 ChargeKind = Literal["gpu", "disk", "transfer_in", "transfer_out", "other"]
 
