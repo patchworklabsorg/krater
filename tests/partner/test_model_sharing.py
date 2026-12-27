@@ -90,6 +90,18 @@ def test_one_that_fails_is_passed_over_and_no_two_wait_for_each_other(db_session
     assert ask(db_session, one) is None
 
 
+def test_one_that_lost_its_file_isnt_sent_to_itself_nor_to_one_that_waits_for_it(db_session, site) -> None:
+    one = site(1, files=[FILE])[1]  # its last poll: the runner found the file damaged since then, and removed it
+    assert ask(db_session, one) is None
+    assert ask(db_session, one, keeps=False) == "m-1"  # a job that can't keep files may still get the machine's own
+
+    db_session.execute(sa.delete(PartnerFileFetch))
+    assert ask(db_session, site(2)[1]) == "m-1"
+    assert ask(db_session, one) is None
+    site(3, files=[FILE])
+    assert ask(db_session, one) == "m-3"
+
+
 def test_whole_files_serve_many_and_the_load_is_spread(db_session, site) -> None:
     site(1, files=[FILE])
     site(2, files=[FILE])
