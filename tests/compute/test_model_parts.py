@@ -86,7 +86,7 @@ def test_a_machine_hears_of_the_parts_that_are_there(db_session, submit, store, 
         with pytest.raises(ValidationFailed):
             ask(**wrong)
     model.state = "failed"
-    with pytest.raises(ValidationFailed, match="any more"):
+    with pytest.raises(ValidationFailed, match="couldn't fetch"):
         ask(first=3)
     with pytest.raises(ValidationFailed):
         model_parts.answer(db_session, store, None, {"file": file_id, "first": 0})

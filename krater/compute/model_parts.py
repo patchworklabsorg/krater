@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from krater.compute import model_layout
 from krater.models import StoredModel, StoredModelPart
+from krater.models.stored_model import MODEL_FAILED
 from krater.services.errors import ValidationFailed
 from krater.storage import ObjectStore
 
@@ -63,6 +64,8 @@ def answer(session: Session, store: ObjectStore, model: StoredModel | None, aske
         .limit(MOST)
     ).all()
     total = -(-file["size"] // file["part_bytes"])
+    if model.state == MODEL_FAILED:
+        raise ValidationFailed({"model": f"Krater couldn't fetch the model. {model.error or ''}".strip()})
     if not rows and not (model.arriving and first < total):
         raise ValidationFailed({"model": "The job's model isn't stored any more."})
     return {

@@ -59,6 +59,12 @@ BLOCK = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
 #: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
+#: A job's machines start when the rest of its model should come within this time. They cost budget meanwhile.
+START_AHEAD = timedelta(minutes=15)
+#: What has moved so lately is still coming.
+MOVES = timedelta(minutes=2)
+#: The speed is measured over the last `PACE_SECONDS`, and isn't known before `PACE_FROM`.
+PACE_SECONDS, PACE_FROM = 300.0, 60.0
 #: How long a team's wish for a model counts, when no job names it.
 ASKED_FOR = timedelta(days=3)
 #: How often the worker's log does.
@@ -256,6 +262,41 @@ class _Download:
         return out
 
 
+class _Pace:
+    """How fast a model comes."""
+
+    def __init__(self, stored: int) -> None:
+        self._seen = deque([(time.monotonic(), stored)])
+
+    def left(self, stored: int, total: int) -> timedelta | None:
+        """How long the rest takes. `None`: can't tell."""
+        now = time.monotonic()
+        self._seen.append((now, stored))
+        while len(self._seen) > 2 and now - self._seen[1][0] >= PACE_SECONDS:
+            self._seen.popleft()
+        since, had = self._seen[0]
+        if now - since < PACE_FROM or stored <= had:
+            return None
+        return timedelta(seconds=(total - stored) * (now - since) / (stored - had))
+
+
+def comes_soon(model: StoredModel, now: datetime) -> bool:
+    """Whether machines may start now: what they need first is stored, and the rest is on its way and nearly there."""
+    return (
+        model.arriving
+        and model.error is None
+        and model.expected_at is not None
+        and model.expected_at - now <= START_AHEAD
+        and model.progress_at is not None
+        and now - model.progress_at <= MOVES
+    )
+
+
+def all_came(session: Session, model: StoredModel) -> bool:
+    """Every byte of it is stored: machines can get all of it, whether or not Krater has read it again."""
+    return model.ready or (model.arriving and _stored_bytes(session, model) >= model.total_bytes)
+
+
 def is_asked(now: datetime) -> sa.ColumnElement[bool]:
     """Of a `ModelRequest`: it still counts."""
     return sa.and_(ModelRequest.cancelled_at.is_(None), ModelRequest.requested_at >= now - ASKED_FOR)
@@ -294,7 +335,7 @@ def _stored_bytes(session: Session, model: StoredModel) -> int:
 def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
     """Delete its files. The row stays: jobs that ran with it name it. Commits first, so nobody starts with it."""
     model.state, model.done, model.fetched_bytes, model.finished_at = MODEL_REMOVED, {}, 0, None
-    model.block_sums = False
+    model.block_sums, model.expected_at = False, None
     model.files = [{key: value for key, value in file.items() if key != "part_bytes"} for file in model.files]
     session.execute(sa.delete(StoredModelPart).where(StoredModelPart.model_id == model.id))
     session.commit()
@@ -389,13 +430,14 @@ def run_next(
         return None
     except Unneeded:
         session.rollback()
-        model.fetched_bytes = _stored_bytes(session, model)
+        model.fetched_bytes, model.expected_at = _stored_bytes(session, model), None
         session.commit()
         logger.info("krater.model_fetch: %s stopped, nobody waits for it any more", model.id)
         return model  # it stays pending: the next one who names it goes on with the files that are stored
     except NoRoom as exc:
         session.rollback()
         model.error, model.next_try_at = f"Krater's storage for models is full: {exc}.", clock() + NO_ROOM_RETRY
+        model.expected_at = None
         session.commit()
         return model
     except (model_layout.Unusable, NoSuchModel, NeedsLicense) as exc:
@@ -415,6 +457,7 @@ def run_next(
         )
         if not isinstance(exc, HubError | StorageError | Damaged):
             logger.exception("krater.model_fetch: %s", model.id)
+        model.expected_at = None
         why = str(exc) if isinstance(exc, HubError | Damaged) else "Krater couldn't store it."
         model.attempts, model.fetched_bytes = model.attempts + 1, _stored_bytes(session, model)
         if model.attempts > len(RETRY_AFTER):
@@ -440,6 +483,7 @@ GONE = "It isn't public on Hugging Face any more."
 
 def _fail(session: Session, model: StoredModel, now: datetime, why: str) -> None:
     model.state, model.error, model.finished_at, model.next_try_at = MODEL_FAILED, why, now, None
+    model.expected_at = None
     model.fetched_bytes = _stored_bytes(session, model)
     session.commit()
 
@@ -557,11 +601,13 @@ def _fetch(
     until, fetched = clock() + SLICE, False  # from here: else a slow look at the storage left time for one file a run
     # An earlier try's error is over: its jobs' page would say "It tries again soon" for as long as this one runs.
     model.progress_at, model.error, model.next_try_at = clock(), None, None
+    model.expected_at = None
     session.commit()
+    pace = _Pace(model.fetched_bytes)
     for file in _in_order(model):
         if file["name"] in model.done:
             continue
-        if fetched and clock() >= until:
+        if fetched and clock() >= until and not comes_soon(model, clock()):  # else machines wait for the rest
             return False
         if should_stop():
             raise Stopped
@@ -579,6 +625,8 @@ def _fetch(
                 model.progress_at = clock()
             elif arrived > said[1]:
                 model.fetched_bytes, model.progress_at = before + arrived, clock()
+                if (left := pace.left(before + arrived, model.total_bytes)) is not None:
+                    model.expected_at = clock() + left
             said[:] = time.monotonic(), arrived
             if time.monotonic() - logged[0] >= LOG_SECONDS and not checks:
                 logged[0] = time.monotonic()
@@ -609,7 +657,7 @@ def _fetch(
     model.block_sums = all(file["name"] in sums for file in _large(model))
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")
     model.layers, model.state, model.finished_at, model.error = layers, MODEL_READY, clock(), None
-    model.next_try_at, model.attempts = None, 0
+    model.next_try_at, model.attempts, model.expected_at = None, 0, None
     session.commit()
     return True
 

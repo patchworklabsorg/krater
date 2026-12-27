@@ -17,9 +17,10 @@ site share it. And many jobs in a row use the same model.
    that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20
    and 60 minutes, after the last part that is stored. The page shows that error until the next try begins. It ends when no job
    waits for the model any more; whole files stay. One model comes at a time, and other work on the queue gets its turn
-   between two files after 8 minutes. A worker that serves the queue does one job more at a time than `--concurrency`
+   between two files after 8 minutes, unless machines wait for the rest. A worker that serves the queue does one job more at a time than `--concurrency`
    says, so a model never holds up the scheduler.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
+   Its machines start a little before that (below).
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
 
@@ -49,6 +50,19 @@ to check it and to make the sums of its pieces. A file that turns out wrong is d
 
 The parts are never put together, which would write the whole model a second time. Files that an older Krater stored whole
 stay as they are.
+
+### Machines start before all of it came
+
+A job's machines start when the rest of its model should take at most 15 minutes (`model_fetch.START_AHEAD`). They begin
+with the parts that are stored, share them as always, and wait for the others. **They cost budget meanwhile.** Krater
+measures the speed over the last 5 minutes (`stored_models.expected_at`) and says nothing in the first minute. No machine
+starts for a download that has an error or hasn't moved for 2 minutes. A job that splits its model by layers waits for all
+of it, since only the last header tells which layers there are.
+
+A machine that hasn't got all of the model 30 minutes after its runner started, because the rest still isn't stored, is
+given back (`Scheduler._model_never_came`), and a cluster gives back all of its machines. That counts as no failed try. The
+job keeps its place in line, and starts again only once the whole model is stored. If Krater gives up on the model, the job
+fails and its machines stop.
 
 **Going back to a Krater from before this:** it takes such a model for whole files, and its jobs' machines find nothing.
 Run this first, and the models are fetched again when a job names them:

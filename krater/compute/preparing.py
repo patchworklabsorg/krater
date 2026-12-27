@@ -43,7 +43,16 @@ def _coming(instance: ComputeInstance) -> str | None:
     got, total = beat.get("files_bytes"), beat.get("files_total")
     if not isinstance(got, int) or not isinstance(total, int) or not 0 <= got <= total or not total:
         return None
-    return f"The machine gets the job's model and large inputs: {got / 1e9:.1f} of {total / 1e9:.1f} GB. " + THEN
+    text = f"The machine gets the job's model and large inputs: {got / 1e9:.1f} of {total / 1e9:.1f} GB. "
+    if instance.job.model is not None and instance.job.model.arriving:
+        text += "The rest of the model is still coming from Hugging Face. "
+    return text + THEN
+
+
+def gets_files(instance: ComputeInstance) -> bool:
+    """As its last heartbeat says, so its command hasn't begun."""
+    beat = instance.last_heartbeat or {}
+    return beat.get("phase") == RESTORING or _coming(instance) is not None
 
 
 def _fetching(instance: ComputeInstance) -> bool:
