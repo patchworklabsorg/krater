@@ -98,6 +98,7 @@ func (a *Agent) findOldJobs() error {
 			a.checkShared(j)
 			a.finished(j)
 			a.emptyShared(j.Project)
+			a.countShared(j.Project)
 		}()
 	}
 	return nil
@@ -250,6 +251,7 @@ func (a *Agent) live(ctx context.Context, j *agentJob, job assignment, folder st
 	a.checkShared(j) // before the poll that frees its GPUs for the project's next job
 	a.finished(j)
 	a.emptyShared(j.Project)
+	a.countShared(j.Project)
 }
 
 var killEvery = 5 * time.Second
@@ -549,6 +551,7 @@ func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, s
 	if err := a.writeStopBy(j.ID, j.machine.over); err != nil {
 		return nil, err
 	}
+	a.sharedUse.change(j.Project)
 	proc, err := a.Host.Start(j.ID, folder, runner, spec)
 	if err != nil {
 		return nil, err
@@ -798,6 +801,7 @@ func (a *Agent) liveProjects() map[string]bool {
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
 	a.clusters.Clean(a.liveClusters)
+	a.countSharedFolders(a.shared.Names(maxProjects))
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
 		used[filepath.Base(j.runner)] = true

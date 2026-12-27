@@ -41,7 +41,7 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.providers.types import Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, ClusterMachine, Instance, NoRoom, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "FUNDING_CASH",
@@ -152,6 +152,11 @@ class ClusterProvider(ComputeProvider, Protocol):
 
     def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
         """Every machine that could take one of a cluster's places, also those that are busy now."""
+        ...
+
+    def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
+        """How many machines aren't among `search_offers` (or for a `cluster`, `cluster_machines`) only because of
+        their disk."""
         ...
 
     def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:

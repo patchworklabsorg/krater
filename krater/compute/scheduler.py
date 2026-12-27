@@ -94,7 +94,7 @@ from krater.providers import (
     pricing,
 )
 from krater.providers.money import microusd_to_usd, usd_to_microusd
-from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, RentalType
+from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, OfferQuery, RentalType
 from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
@@ -2835,6 +2835,9 @@ class Scheduler:
                 break
         if choice is None and fixed is not None:
             job.state_reason = "Waiting for a free machine."
+            if self.provider.clusters:  # it knows its machines
+                query = self._query_for(job, rental_type=rental_type, limit=limit, policy=policy)
+                job.state_reason += self.client.without_room(query, cluster=False).words(job.disk_gb)
             return False
         if choice is None:
             low = offers.cheapest(
@@ -3083,6 +3086,24 @@ class Scheduler:
         """Vast's offers for `job`'s shape under `limit`, and the key its searches are paced by. Each query is sent at
         most once a pass, and only when the pacer says it's due; `None` when it wasn't searched (paced, or Vast's
         daily search quota is used up, which the job's reason then says)."""
+        query = self._query_for(job, rental_type=rental_type, limit=limit, policy=policy)
+        key = query.cache_key()
+        # The price is part of what's paced: an escalated job (a higher limit) searches at once.
+        pace_key = f"{key}|{rental_type}|{limit}"
+        if key not in self._searches:
+            quota = self.client.search_quota
+            if quota is not None and quota.exhausted(self.now):
+                job.state_reason = _quota_reason(quota.reset_at, self.provider.title)
+                return None
+            if not self.provider.own_offers and not self.pacer.due(pace_key, now=self.now, quota=quota):
+                return None
+            # Every price from here on is what the budget pays: the provider's own times its multiplier, or nothing at
+            # all for a provider that bills nothing.
+            self._searches[key] = [self.budget_offer(offer) for offer in self.client.search_offers(query)]
+        self._searched.add(pace_key)
+        return pace_key, self._searches[key]
+
+    def _query_for(self, job: ComputeJob, *, rental_type: RentalType, limit: int, policy: ComputePolicy) -> OfferQuery:
         query = offers.shape_query(
             rental_type=rental_type,
             gpu_names=tuple(job.gpu_names),
@@ -3099,21 +3120,7 @@ class Scheduler:
             min_cpu_cores=job.cpu_cores,
             min_memory_gb=job.memory_gb,
         )
-        key = query.cache_key()
-        # The price is part of what's paced: an escalated job (a higher limit) searches at once.
-        pace_key = f"{key}|{rental_type}|{limit}"
-        if key not in self._searches:
-            quota = self.client.search_quota
-            if quota is not None and quota.exhausted(self.now):
-                job.state_reason = _quota_reason(quota.reset_at, self.provider.title)
-                return None
-            if not self.provider.own_offers and not self.pacer.due(pace_key, now=self.now, quota=quota):
-                return None
-            # Every price from here on is what the budget pays: the provider's own times its multiplier, or nothing at
-            # all for a provider that bills nothing.
-            self._searches[key] = [self.budget_offer(offer) for offer in self.client.search_offers(query)]
-        self._searched.add(pace_key)
-        return pace_key, self._searches[key]
+        return sif.on_disk(query, job) if self.provider.clusters else query
 
     def budget_offer(self, offer: Offer) -> Offer:
         """The provider's offer at what the budget pays for it."""

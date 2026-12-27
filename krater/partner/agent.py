@@ -76,6 +76,8 @@ MAX_GPUS = 16
 MAX_JOBS = 16
 MAX_CLUSTERS = 64
 MAX_IMAGES = 64
+#: The projects whose shared folders a report may name.
+MAX_PROJECTS = 256
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
@@ -120,6 +122,8 @@ class Poll:
     relays: int = 1
     #: The machine's own use. `None`: not said, or nothing usable.
     use: machine_use.Reading | None = None
+    #: The plain figures of its disk (`PartnerMachine.disk`). `None`: not said, or not usable.
+    disk: dict[str, Any] | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -151,6 +155,26 @@ def _ids(value: object, most: int) -> tuple[uuid.UUID, ...]:
 
 def _sums(value: list) -> tuple[str, ...]:
     return tuple(sorted({s for s in value[:MAX_IMAGES] if isinstance(s, str) and SHA256_RE.fullmatch(s)}))
+
+
+def _disk(value: object) -> dict[str, Any] | None:
+    """The figures of the disk, only as a whole: without one of them Krater could count too little for a job."""
+    if not isinstance(value, dict):
+        return None
+    free, shared, left = value.get("free_gb"), value.get("shared_gb"), value.get("shared_left_gb")
+    here, images = value.get("projects_here"), value.get("images_in_use")
+    if not _whole(free, 0, MAX_DISK_GB) or not _whole(shared, 0, MAX_DISK_GB) or not isinstance(left, dict):
+        return None
+    if len(left) > MAX_PROJECTS or not isinstance(images, list) or not isinstance(here, list):
+        return None
+    known = {key: gb for key, gb in left.items() if _ids([key], 1) and _whole(gb, 0, shared)}
+    return {
+        "free_gb": free,
+        "shared_gb": shared,
+        "shared_left_gb": known,
+        "projects_here": [str(each) for each in _ids(here, MAX_JOBS)],
+        "images_in_use": list(_sums(images)),
+    }
 
 
 def parse(body: dict[str, Any]) -> Poll:
@@ -212,6 +236,7 @@ def parse(body: dict[str, Any]) -> Poll:
         share=model_sharing.parse(body.get("share")),
         relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
         use=machine_use.parse(body.get("use")),
+        disk=_disk(body.get("disk")),
     )
 
 
@@ -281,7 +306,7 @@ def poll(
     takes_jobs = report.available and machine.trusted
     previous_poll = machine.last_seen_at
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
-    machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
+    machine.cuda, machine.disk_free_gb, machine.disk = report.cuda, report.disk_free_gb, report.disk
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)

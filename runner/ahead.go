@@ -96,6 +96,9 @@ func (a *Agent) lookAhead() {
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		a.ahead.coming, a.ahead.stop = item.key, stop
+		if item.model != nil {
+			a.sharedUse.change(item.model.Project)
+		}
 		go a.getAhead(ctx, item)
 		return
 	}
@@ -136,6 +139,9 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	a.ahead.stop()
 	a.ahead.coming = ""
 	a.lookAhead()
+	if item.model != nil {
+		go a.countShared(item.model.Project)
+	}
 }
 
 // modelAhead brings the model's large files to the project's shared folder, where the job's runner looks for them
