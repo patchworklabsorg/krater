@@ -23,6 +23,8 @@ type sharedFolders struct {
 	keep time.Duration
 	what string     // for the journal
 	mu   sync.Mutex // a job that starts, or a removal
+	// When set, it is told of each folder that goes.
+	changed func(project string)
 }
 
 func newSharedFolders(state string, keepDays int) (*sharedFolders, error) {
@@ -112,6 +114,9 @@ func (s *sharedFolders) setAside(project, why string) bool {
 	if err := os.Rename(filepath.Join(s.root, project), filepath.Join(s.root, away)); err != nil {
 		logf("removing %s %s: %v", s.what, project, err)
 		return false
+	}
+	if s.changed != nil {
+		s.changed(project)
 	}
 	logf("removing %s %s: %s", s.what, project, why)
 	_ = os.Remove(filepath.Join(s.used, project))

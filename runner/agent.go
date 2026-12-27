@@ -79,12 +79,13 @@ type Agent struct {
 	HTTP   *http.Client
 	Host   agentHost
 
-	shared   *sharedFolders
-	clusters *sharedFolders // by cluster: copies of checkpoints
-	images   *imageCache
-	keys     []relayKey
-	machines []*machine
-	poke     chan struct{} // poll sooner: something changed
+	shared    *sharedFolders
+	sharedUse sharedUse
+	clusters  *sharedFolders // by cluster: copies of checkpoints
+	images    *imageCache
+	keys      []relayKey
+	machines  []*machine
+	poke      chan struct{} // poll sooner: something changed
 
 	mu     sync.Mutex
 	jobs   map[string]*agentJob
@@ -157,13 +158,14 @@ type pollJob struct {
 }
 
 type pollRequest struct {
-	Machine      string    `json:"machine"`
-	GPUs         []pollGPU `json:"gpus"`
-	CUDA         string    `json:"cuda,omitempty"`
-	DiskFreeGB   int64     `json:"disk_free_gb"`
-	Available    bool      `json:"available"`
-	AgentVersion string    `json:"agent_version"`
-	Jobs         []pollJob `json:"jobs"`
+	Machine      string      `json:"machine"`
+	GPUs         []pollGPU   `json:"gpus"`
+	CUDA         string      `json:"cuda,omitempty"`
+	DiskFreeGB   int64       `json:"disk_free_gb"`   // for a Krater that can't read Disk; 0 while no new job may come
+	Disk         *diskReport `json:"disk,omitempty"` // not there while no new job may come
+	Available    bool        `json:"available"`
+	AgentVersion string      `json:"agent_version"`
+	Jobs         []pollJob   `json:"jobs"`
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
 	Images   []string `json:"images"`           // the whole ones, by their sums
@@ -237,6 +239,7 @@ func (a *Agent) Setup() error {
 	if a.shared, err = newSharedFolders(a.State, a.Config.SharedKeepDays); err != nil { // also with shared_gb 0: old ones go
 		return err
 	}
+	a.shared.changed = a.sharedUse.change
 	if a.clusters, err = keptFolders(a.State, "clusters", "the checkpoint copies of cluster", clusterKeepDays); err != nil {
 		return err
 	}
@@ -258,7 +261,13 @@ func (a *Agent) Setup() error {
 	if a.keys, err = relayKeys(a.State, places); err != nil {
 		return err
 	}
-	return a.findOldJobs()
+	if err := a.findOldJobs(); err != nil {
+		return err
+	}
+	if projects := a.shared.Names(maxProjects); a.Config.SharedGB > 0 && len(projects) > 0 {
+		go a.countSharedFolders(projects)
+	}
+	return nil
 }
 
 func (a *Agent) places() int {
@@ -573,7 +582,7 @@ const biggestImage = 30 << 30
 
 // spare is the disk for new jobs, beside all that the jobs here may still need: accept and the promise to Krater both go
 // by it, and keepFree is never more than what is taken off here. Images that no job needs make room. `more` are jobs that
-// aren't here yet. a.mu is held.
+// aren't here yet: only for them does what their shared folder holds already count (sharedLeft). a.mu is held.
 func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	free, err := a.Host.Free(a.State)
 	if err != nil {
@@ -590,12 +599,15 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 			}
 		}
 	}
-	return free + a.images.spare(images) - int64(len(projects))*a.Config.SharedGB<<30, nil
+	for project := range projects {
+		free -= a.sharedLeft(project)
+	}
+	return free + a.images.spare(images), nil
 }
 
-// request describes the machine now, and returns the jobs whose end Krater learns with it. Krater may give a job to each
-// free GPU before the next poll, and counts only their disk. So room for an image and a shared folder for each is off
-// the free disk.
+// request describes the machine now, and returns the jobs whose end Krater learns with it. A Krater that doesn't know
+// `disk` may give a job to each free GPU before the next poll, and counts only their disk. So room for an image and a
+// shared folder for each is off disk_free_gb.
 func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.look()
 	jobs := a.held(m)
@@ -624,7 +636,8 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 		}
 		return n
 	}
-	free, err := a.spare()
+	spare, err := a.spare()
+	free := spare
 	for _, each := range a.machines {
 		free -= open(each.GPUs) * a.Config.SharedGB << 30
 	}
@@ -632,6 +645,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	if err == nil && !a.relayAway && !a.relays.trying && !a.relays.recheck && a.misfit == "" && !time.Now().Before(a.heldUntil) {
 		share := max(free, 0) / int64(len(a.machines))
 		r.DiskFreeGB = max(share-max(open(m.GPUs), 1)*biggestImage, share/2) >> 30
+		r.Disk = a.disk(spare)
 	}
 	// Those with processes first: they hold GPUs, and Krater must not count them as lost.
 	slices.SortStableFunc(jobs, func(x, y agentJob) int { return btoi(x.gone) - btoi(y.gone) })

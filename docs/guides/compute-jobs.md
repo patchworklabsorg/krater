@@ -693,6 +693,16 @@ krater submit vision ... --model llama/
 The first job with a model waits until Krater has it. The job's page says how far that is. Models are for jobs: in a
 box, download what you need into `/workspace`.
 
+**Fetch a large model before you need it**, on your project's **Compute** page under **Models**, or with
+
+```bash
+krater models fetch vision Qwen/Qwen3-8B
+krater models list vision                   # how far it is
+```
+
+Then no job waits for that part. It costs nothing, and a machine still downloads the model from Krater when the job starts.
+Write the name exactly as your job will, with the same files after the colon. Models that jobs already wait for come first.
+
 - **Disk.** Krater asks for a larger disk by itself when yours is too small for the model.
 - **It's read-only** on some machines. A program that changes the model writes the new one to `$KRATER_OUTPUT_DIR`.
 - **Size.** Krater refuses a model that is too large to store, and says how large it may be. Models that no job used for
@@ -1572,6 +1582,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
+| Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |

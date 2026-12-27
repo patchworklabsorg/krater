@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
-from test_cli import JOB, SUBMIT, Fake, _login
+from test_cli import JOB, PROJECT, SUBMIT, Fake, _login
 
 from krater_cli.api import KraterError
 from krater_cli.main import run
+from krater_cli.resolve import ResolveError
 
 
 class ModelFake(Fake):
@@ -64,3 +67,39 @@ def test_an_older_krater_that_would_run_it_without_the_model_is_stopped(http, fa
     with pytest.raises(KraterError, match="doesn't take --model yet"):
         run([*SUBMIT, "--limit", "0.1", "--model", "Qwen/Qwen3-8B"], http=http, say=lambda _: None)
     assert any(r.url.path == f"/api/v1/jobs/{JOB}/cancel" for r in fake.requests)
+
+
+class WishFake(Fake):
+    """A Krater with a list of models that a team asked for."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.models: list[dict] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v1")
+        if path == f"/projects/{PROJECT}/models" and request.method == "GET":
+            return httpx.Response(200, json={"models": self.models})
+        if path == f"/projects/{PROJECT}/models":
+            row = {"id": "w1", "name": json.loads(request.content)["model"], "state": "waiting", "note": "Soon."}
+            self.models.append({**row, "fetched_bytes": 1024**3, "total_bytes": 4 * 1024**3})
+            return httpx.Response(201, json=self.models[-1])
+        if path.startswith(f"/projects/{PROJECT}/models/"):
+            self.models = [each for each in self.models if each["id"] != path.rsplit("/", 1)[1]]
+            return httpx.Response(200, json={"cancelled": "x"})
+        return super().handler(request)
+
+
+def test_models_are_fetched_listed_and_cancelled() -> None:
+    fake, said = WishFake(), []
+    http = httpx.Client(transport=httpx.MockTransport(fake.handler))
+    _login(http, [])
+    run(["models", "fetch", PROJECT, "Qwen/Qwen3-8B"], http=http, say=said.append)
+    assert said[-1].startswith("Krater fetches Qwen/Qwen3-8B (4.0 GB).")
+    run(["models", "list", PROJECT], http=http, say=said.append)
+    text = "\n".join(said)
+    assert "waiting" in text and "1.0 GB of 4.0 GB" in text and "Qwen/Qwen3-8B: Soon." in text
+    with pytest.raises(ResolveError, match="has no model"):
+        run(["models", "cancel", PROJECT, "acme/other"], http=http, say=said.append)
+    run(["models", "cancel", PROJECT, "Qwen/Qwen3-8B"], http=http, say=said.append)
+    assert fake.models == [] and said[-1] == "Qwen/Qwen3-8B is off the list."
