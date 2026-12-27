@@ -22,7 +22,8 @@ import (
 
 // The machine agent of partner compute (docs/compute/partner.md "The machine agent"). It asks Krater every half minute
 // what to do, starts each job once with the runner that Krater names, and stops jobs when Krater says so and when the
-// partner needs the machine, also when Krater can't be reached. Nothing connects to it.
+// partner needs the machine, also when Krater can't be reached. Nothing connects to it but the site's other agents and
+// runners, for models, when Krater turns that on (share.go).
 //
 // This file is the protocol, agentjob.go the life of a job, and agent_linux.go the machine: GPUs, cgroups, processes.
 
@@ -57,6 +58,8 @@ type agentHost interface {
 	Used(folders ...string) (int64, error)
 	// Counters reads the machine's own use; the disk is that of the folder.
 	Counters(folder string) hostCounters
+	// Addresses are the machine's own on its networks.
+	Addresses() ([]localAddress, error)
 	// GPUUse reads every GPU's use now, by UUID. It can hang with the driver.
 	GPUUse() map[string]gpuReading
 }
@@ -107,6 +110,7 @@ type Agent struct {
 	full map[string]bool
 
 	ahead aheadFiles
+	share *fileShare
 	use   *useSampler // the machine's own use, while it is free for jobs
 }
 
@@ -168,6 +172,9 @@ type pollRequest struct {
 	Relays   int      `json:"relays,omitempty"` // servers of the relay in this machine's settings, when there is more than one
 	// It can download a model before the job comes (pollAnswer.PrefetchModel).
 	FetchesModels bool `json:"fetches_models"`
+	// It can pass models on to the site's other machines, and how, once Krater said so (pollAnswer.Share).
+	SharesModels bool         `json:"shares_models"`
+	Share        *shareReport `json:"share,omitempty"`
 	// The machine's own use. Not there without a figure from now, and never while the partner uses the machine
 	// or outside the site's hours.
 	Use *useReport `json:"use,omitempty"`
@@ -201,6 +208,8 @@ type pollAnswer struct {
 	Relays []int `json:"relays"`
 	// The same for one model.
 	PrefetchModel *aheadModel `json:"prefetch_model"`
+	// Pass models on to the site's other machines. nil: don't.
+	Share *shareOrder `json:"share"`
 }
 
 const (
@@ -234,6 +243,11 @@ func (a *Agent) Setup() error {
 	if a.clusters, err = keptFolders(a.State, "clusters", "the checkpoint copies of cluster", clusterKeepDays); err != nil {
 		return err
 	}
+	a.share = newFileShare(func() string { return a.shared.root }, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.busy == "" && a.open(time.Now())
+	})
 	if err := a.findMachines(); err != nil {
 		return err
 	}
@@ -597,9 +611,13 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.look()
 	jobs := a.held(m)
+	var share *shareReport // before the lock: it reads folders
+	if a.Config.SharedGB > 0 {
+		share = a.share.report(a.addresses())
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
+	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
 		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0}
 	m.saying = a.relays.trying
 	if more := len(a.Config.Relay.More); more > 0 {
@@ -748,8 +766,19 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	a.relays.order = answer.Relays
 	m.told = m.told || m.saying // and the jobs of this answer have their GPUs
 	a.mu.Unlock()
+	if a.Config.SharedGB > 0 {
+		a.share.follow(m.ID, answer.Share, a.addresses())
+	}
 	a.fetchAhead(m, answer.Prefetch, answer.PrefetchModel)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)
+}
+
+func (a *Agent) addresses() []localAddress {
+	found, err := a.Host.Addresses()
+	if err != nil {
+		return nil
+	}
+	return found
 }
 
 // refusedWait: soon at first, since a refusal may be over in a moment (Krater restarts, an admin just approved this

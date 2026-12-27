@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -541,6 +543,17 @@ func TestSandboxAJobReachesNoOtherMachineOfTheSite(t *testing.T) {
 	peers := strings.Fields(os.Getenv("KRATER_TEST_PEERS"))
 	if len(peers) == 0 {
 		t.Skip("KRATER_TEST_PEERS isn't set")
+	}
+	// And the machine itself, on a port like the one on which its agent passes models on (share.go).
+	own, err := net.Listen("tcp4", "0.0.0.0:0")
+	must(t, err)
+	defer own.Close()
+	addrs, err := net.InterfaceAddrs()
+	must(t, err)
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			peers = append(peers, net.JoinHostPort(n.IP.String(), strconv.Itoa(own.Addr().(*net.TCPAddr).Port)))
+		}
 	}
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)
