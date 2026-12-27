@@ -362,7 +362,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	defer stops.close()
 	// giveUp ends the job without a run of its command.
 	giveUp := func(why error) (int, error) {
-		if err := retry(uploads, time.Minute, func() error { return api.Exit(uploads, SetupFailed) }); err != nil {
+		if err := retry(uploads, time.Minute, func() error { return api.Exit(uploads, SetupFailed, nil) }); err != nil {
 			logf("could not report that the job can't run: %v", err)
 		}
 		return SetupFailed, why
@@ -499,7 +499,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	}
 
 	if cfg.Sandbox != nil && (info.Kind == "box" || info.Command == "") {
-		_ = api.Exit(ctx, SetupFailed)
+		_ = api.Exit(ctx, SetupFailed, nil)
 		return SetupFailed, errors.New("this machine runs jobs with a command only")
 	}
 	if info.Kind == "box" {
@@ -554,7 +554,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	var logs *Syncer
 	if out, err := newLogFile(logDir, info.Attempt, LogMaxBytes); err != nil {
 		if cfg.Sandbox != nil {
-			_ = api.Exit(ctx, SetupFailed)
+			_ = api.Exit(ctx, SetupFailed, nil)
 			return SetupFailed, fmt.Errorf("can't keep the job's log: %w", err)
 		}
 		logf("can't save the command's output for Krater: %v", err)
@@ -679,7 +679,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		} else {
 			cmd = startPlain(info.Command, env)
 			if drain, err = pipeOutput(cmd, stdout, stderr); err != nil {
-				_ = api.Exit(setup, 127)
+				_ = api.Exit(setup, 127, nil)
 				return 127, fmt.Errorf("could not start the command: %w", err)
 			}
 		}
@@ -838,9 +838,11 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 
 	// A transient storage error here would lose the job's outputs while it shows as succeeded, so retry for a while.
 	// Past the window the machine still reports the exit (it mustn't bill forever), but says loudly what is missing;
-	// the log goes last so that line reaches the job's log too. The /exit wire format has no field for it.
+	// in the exit
+	// report, and in the log, which goes last so that the line reaches it too.
 	ended := time.Now()
 	var lost []string
+	var unsaved []Unsaved
 	cut := false // the machine must be clear before everything is saved
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
@@ -855,6 +857,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		if err != nil {
 			logf("final upload of %s FAILED after retrying: %v", s.Area, err)
 			lost = append(lost, s.Area)
+			unsaved = append(unsaved, s.missing())
 			cut = cut || (uploads.Err() != nil && errors.Is(err, context.Canceled))
 		} else if n > 0 {
 			logf("uploaded %d %s files", n, s.Area)
@@ -867,7 +870,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		return ExitInterrupted, errInterrupted
 	}
 	if len(lost) > 0 {
-		logf("WARNING: the %s were NOT fully saved; the job will show as finished but those files are missing from Krater",
+		logf("WARNING: the %s were NOT fully saved; those files are missing from Krater",
 			strings.Join(lost, " and "))
 	}
 	if logs != nil {
@@ -877,14 +880,17 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		})
 		if err != nil {
 			logf("final upload of the output log failed: %v", err)
+			unsaved = append(unsaved, Unsaved{Area: logs.Area})
 		}
+	} else {
+		unsaved = append(unsaved, Unsaved{Area: "logs"}) // it couldn't be kept at all
 	}
 	cfg.Metrics.Final(ctx, api) // before the exit report, after which Krater refuses the token
-	report := func() error { return api.Exit(ctx, code) }
+	report := func() error { return api.Exit(ctx, code, unsaved) }
 	if smokeStopped.Load() {
-		report = func() error { return api.ExitSmokeStopped(ctx, code) }
+		report = func() error { return api.ExitSmokeStopped(ctx, code, unsaved) }
 	} else if limitStopped.Load() {
-		report = func() error { return api.ExitLimitStopped(ctx, code, len(lost) == 0) }
+		report = func() error { return api.ExitLimitStopped(ctx, code, len(lost) == 0, unsaved) }
 	}
 	if err := retry(ctx, 10*time.Minute, report); err != nil {
 		return code, fmt.Errorf("could not report the exit code: %w", err)

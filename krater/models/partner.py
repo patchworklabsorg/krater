@@ -206,6 +206,8 @@ class PartnerAssignment(UUIDPrimaryKeyMixin, Base):
     running_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: When Krater ended it (the provider's destroy). The agent stops it on its next poll.
     ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: When its machine was first told that it ended, while it still had it (`PartnerClient.stopped`).
+    stop_told_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: When its GPUs were free again: the agent's first poll after `ended_at` that no longer reports it, or at the end
     #: when nothing ran on them.
     released_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

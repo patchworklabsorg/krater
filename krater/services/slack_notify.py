@@ -1118,10 +1118,16 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             else ""
         )
         on = f" on {payload['machines']} machines" if payload.get("machines") else ""
+        unsaved = (payload.get("unsaved") or "").strip()  # `krater.services.saved_files.notice`
+        if unsaved and payload.get("state") == "succeeded":
+            icon = ":warning:"
+            title += ", but files weren't saved" if payload.get("unsaved_certain") else ", but files may be missing"
         text = (
             f"{icon} *{title}*: {who}, *{name}*{on}"
             + (f": {_escape_mrkdwn(reason)}" if reason and payload.get("state") != "succeeded" else ".")
-            + f" It cost about {spent}{split}. <{link}|See its results and log>."
+            + (f" {_escape_mrkdwn(unsaved)}" if unsaved else "")
+            + f" It cost about {spent}{split}. "
+            + (f"<{link}|See what was saved and how to go on>." if unsaved else f"<{link}|See its results and log>.")
         )
     elif event.action == AUDIT_CLUSTER_LOST:
         text = (

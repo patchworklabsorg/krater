@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "compute/_unsaved.html" as unsaved %}
 
 {% block title %}Compute: {{ project.title or "Untitled proposal" }}{% endblock %}
 
@@ -53,8 +54,10 @@
                 <span class="cell-sub">{{ "Box" if job.kind.value == "box" else "Job" }}{% if job.machines > 1 %} on {{ job.machines }} machines{% endif %} &middot; {{ job.created_at | when }}</span>
               </td>
               <td>
-                <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span>
+                {% set trouble = unsaved_files(job) %}
+                <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span>{{ unsaved.badge(trouble) }}
                 {% if whole.state_reason %}<span class="cell-sub">{{ whole.state_reason }}</span>{% endif %}
+                {% if trouble %}<span class="cell-sub">{{ trouble.text }}</span>{% endif %}
               </td>
               <td class="num">
                 {% if job.provider in fixed_price %}{{ (job.max_microusd * job.machines) | rate }}{% elif job.is_limit_order %}limit {{ job.max_microusd | rate }}{% elif job.target_microusd == job.max_microusd %}{{ job.max_microusd | rate }}{% else %}{{ job.target_microusd | rate }} / {{ job.max_microusd | rate }}{% endif %}

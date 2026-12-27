@@ -152,7 +152,9 @@ live site.
     its checkpoints must upload in that time;
   - the partner takes the machine back (the agent says `available: false`, or reports the job `interrupted`);
   - the agent stops polling for 5 minutes, or no longer reports the job;
-  - no site is live any more (every site ended, or the sites file can't be read when the worker starts).
+  - no site is live any more (every site ended, or the sites file can't be read when the worker starts);
+  - its team or an admin asks for it ([scheduler.md](scheduler.md#moving-a-job-by-hand)). No agent or runner has to be
+    updated for that. An agent that doesn't get images in advance has the job wait for its image on the new machine.
 - **GPUs and disk.** An ended job's GPUs stay held until the agent's next poll no longer reports it, so a new job never
   shares a GPU with one still stopping. A job the agent hasn't picked up yet counts against
   the machine's free disk.

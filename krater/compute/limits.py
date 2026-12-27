@@ -118,7 +118,10 @@ def wire(session: Session, row: ComputeInstance, *, now: datetime) -> dict[str, 
     return {"in": int(max(-86_400, min(found.seconds, 366 * 86_400))), "why": found.what, "most": most}
 
 
-def stopped_reason(what: str, *, saved: bool) -> str:
+def stopped_reason(what: str, *, saved: bool | None) -> str:
+    """`saved` None: what wasn't saved is said beside it (`krater.services.saved_files`)."""
+    if saved is None:
+        return f"Stopped at its {what}."
     kept = "Its files were saved first." if saved else "Not all of its files could be saved."
     return f"Stopped at its {what}. {kept}"
 
