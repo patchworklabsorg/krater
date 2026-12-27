@@ -15,7 +15,7 @@ from krater.models import Project, ReviewDecision, ReviewSource, StashArchive, S
 from krater.services import project_updates, projects, stash_archives
 from krater.services.actor import Actor
 from krater.services.errors import ValidationFailed
-from tests.factories import new_project
+from tests.factories import approve, new_project
 
 REPO = "https://github.com/someone/rover"
 DEMO = "https://rover.example.com/"
@@ -34,19 +34,6 @@ def _links(session: Session, project: Project) -> list[tuple[str, str]]:
 
 def _project(session: Session, member: Actor, **fields) -> Project:
     return new_project(session, member, title="Rover", write_up="A rover.", budget_requested_cents=100_000, **fields)
-
-
-def _approve(session: Session, reviewer: Actor, project: Project, weave) -> Project:
-    projects.record_review(
-        session,
-        reviewer,
-        revision=project.current_revision,
-        decision=ReviewDecision.APPROVE,
-        source=ReviewSource.WEB,
-        weave_client=weave,
-    )
-    session.refresh(project)
-    return project
 
 
 def test_a_draft_has_no_rows(db_session: Session, member: Actor) -> None:
@@ -108,7 +95,7 @@ def test_a_resubmission_with_a_new_link_adds_a_row_and_keeps_the_old_one(
 def test_submitting_a_completion_adds_the_demo_link(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
 
     projects.start_completion(db_session, member, project=project)
     projects.update_draft(db_session, member, project=project, demo_url=DEMO)
@@ -165,7 +152,7 @@ def test_withdrawing_keeps_the_archives_stash_already_has(db_session: Session, m
 def test_for_project_lists_the_rows_oldest_first(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     projects.start_completion(db_session, member, project=project)
     projects.update_draft(db_session, member, project=project, demo_url=DEMO)
     projects.submit_completion(db_session, member, project=project)
@@ -304,7 +291,7 @@ def test_a_resubmission_with_the_same_link_asks_stash_again_after_a_problem_the_
 ) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     [row] = _rows(db_session, project)
     first_revision_id = row.revision_id
     row.state = StashArchiveState.ARCHIVED
@@ -342,7 +329,7 @@ def test_a_resubmission_leaves_an_archive_alone_when_the_problem_is_not_the_memb
 ) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     [row] = _rows(db_session, project)
     row.state = StashArchiveState.ARCHIVED
     row.archive_id = "arc_1"
@@ -435,7 +422,7 @@ def test_a_completion_starts_with_the_approved_links_and_archives_new_ones(
     project = _project(db_session, member)
     projects.update_draft(db_session, member, project=project, links=[SLIDES])
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
 
     draft = projects.start_completion(db_session, member, project=project)
     assert draft.links == [SLIDES]
@@ -449,7 +436,7 @@ def test_a_completion_starts_with_the_approved_links_and_archives_new_ones(
 def test_an_update_archives_its_links(db_session: Session, member: Actor, reviewer: Actor, weave) -> None:
     project = _project(db_session, member, repo_url=REPO)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
 
     project_updates.post(db_session, member, project=project, body=f"Talk slides: {SLIDES}. Repo: {REPO}.")
 
@@ -465,7 +452,7 @@ def test_backfill_adds_the_links_of_projects_submitted_before_and_only_once(
     old = _project(db_session, member, repo_url=REPO)
     projects.update_draft(db_session, member, project=old, write_up=f"Slides: {SLIDES}")
     projects.submit(db_session, member, project=old)
-    old = _approve(db_session, reviewer, old, weave)
+    old = approve(db_session, reviewer, old, weave)
     project_updates.post(db_session, member, project=old, body=f"Paper: {PAPER}")
     # As if both had happened before Krater archived these links.
     db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == old.id))
@@ -508,7 +495,7 @@ def test_odd_text_never_fails_a_submission_or_an_update(
     project = _project(db_session, member)
     projects.update_draft(db_session, member, project=project, write_up=odd)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
 
     project_updates.post(db_session, member, project=project, body=odd)
 
@@ -524,7 +511,7 @@ def test_backfill_leaves_out_a_repo_link_an_open_draft_may_have_changed(
     project = _project(db_session, member, repo_url=REPO)
     projects.update_draft(db_session, member, project=project, links=[SLIDES])
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     db_session.execute(sa.delete(StashArchive).where(StashArchive.project_id == project.id))
     projects.start_amendment(db_session, member, project=project)
     projects.update_draft(db_session, member, project=project, repo_url="https://github.com/someone/unsent")
@@ -539,7 +526,7 @@ def test_a_submission_asks_again_for_an_update_link_the_team_fixed(
 ) -> None:
     project = _project(db_session, member)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
     [row] = _rows(db_session, project)
     row.state = StashArchiveState.ARCHIVED
@@ -580,7 +567,7 @@ def test_an_update_link_asked_again_for_a_submission_takes_its_source(
 ) -> None:
     project = _project(db_session, member)
     projects.submit(db_session, member, project=project)
-    project = _approve(db_session, reviewer, project, weave)
+    project = approve(db_session, reviewer, project, weave)
     project_updates.post(db_session, member, project=project, body=f"Slides: {SLIDES}")
     [row] = _rows(db_session, project)
     row.state = StashArchiveState.ARCHIVED

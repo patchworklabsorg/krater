@@ -10,11 +10,8 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings
 from krater.models import (
-    ComputeEscalation,
     ComputeInstance,
     ComputeInstanceState,
-    ComputeJob,
-    ComputeJobKind,
     ComputeJobState,
     EdgePing,
     GpuPrice,
@@ -31,7 +28,7 @@ from krater.services import ops_alerts
 from krater.slack import SlackError
 from krater.slack.errors import SlackRequestFailedError
 from krater.slack.fake import FakeSlackClient
-from tests.factories import new_project
+from tests.factories import compute_job, new_project
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
 CHANNEL = "C_ALERTS"
@@ -163,8 +160,6 @@ def test_quilts_backlog_and_refused_events_open_an_alert(db_session: Session) ->
 
 
 def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
-    from tests.factories import new_project
-
     _fresh_prices(db_session)
     slack = FakeSlackClient()
     settings = Settings(stash_url="https://stash.example")
@@ -191,8 +186,6 @@ def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
 
 
 def test_a_last_archive_that_waits_counts_for_stashs_backlog(db_session: Session, member) -> None:
-    from tests.factories import new_project
-
     _fresh_prices(db_session)
     project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
     at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
@@ -522,27 +515,7 @@ def test_the_outages_cleared_post_is_tried_again_when_slack_refuses_it(db_sessio
 
 
 def _machine(db_session: Session, member, **fields) -> ComputeInstance:
-    job = ComputeJob(
-        project_id=new_project(db_session, member).id,
-        submitter_id=member.user.id,
-        kind=ComputeJobKind.JOB,
-        name="train",
-        image="ghcr.io/a/b:1",
-        command="python t.py",
-        gpu_names=["RTX 3060"],
-        num_gpus=1,
-        disk_gb=32,
-        target_microusd=50_000,
-        max_microusd=60_000,
-        interruptible=True,
-        max_wait_minutes=60,
-        on_max_wait=ComputeEscalation.KEEP_WAITING,
-        max_runtime_minutes=60,
-        state=ComputeJobState.RUNNING,
-        queued_at=NOW,
-    )
-    db_session.add(job)
-    db_session.flush()
+    job = compute_job(db_session, new_project(db_session, member), member, state=ComputeJobState.RUNNING, queued_at=NOW)
     fields = {"state": ComputeInstanceState.RUNNING, "provider_instance_id": "77", "created_at": NOW} | fields
     row = ComputeInstance(
         job_id=job.id,

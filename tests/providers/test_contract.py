@@ -10,7 +10,6 @@ import pytest
 
 from krater import providers
 from krater.azure.fake import FakeAzure
-from krater.lambda_cloud import launch as lambda_launch
 from krater.lambda_cloud.fake import FakeLambda
 from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer, cpu_offer
 from krater.vast.client import VastClient
@@ -80,20 +79,6 @@ def _cloud() -> Harness:
     )
 
 
-#: Lambda's capabilities as the plan gives them: on demand only, nothing else until its launch package.
-LAMBDA_CAPABILITIES = providers.Capabilities(
-    on_demand=True,
-    interruptible=False,
-    bids=False,
-    outbid_pauses=False,
-    stop_start=False,
-    ssh=False,
-    self_stop=False,
-    charges=False,
-    search_quota=False,
-)
-
-
 def _lambda() -> Harness:
     fake = FakeLambda()
     state = {"lose_create": False, "time_out": False}
@@ -113,18 +98,8 @@ def _lambda() -> Harness:
         state.update(time_out=True)
         client.forget_catalog()  # else a search answers from the last minute's instance types
 
-    info = providers.ProviderInfo(
-        name="contract-lambda",
-        title="Lambda",
-        capabilities=LAMBDA_CAPABILITIES,
-        self_stop_method=None,
-        client=lambda settings: client,
-        create_request=lambda_launch.create_request,
-        cpu_only=True,
-        machine_is_host=False,
-    )
     return Harness(
-        info=info,
+        info=providers.registered()["lambda"],
         client=client,
         missing_id="ffffffffffffffffffffffffffffffff",
         lose_next_create=lambda: state.update(lose_create=True),

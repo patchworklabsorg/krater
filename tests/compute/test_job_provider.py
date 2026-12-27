@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from krater import providers
 from krater.config import Settings, get_settings
-from krater.models import AuditEvent, ComputeJobKind, ComputeJobState
+from krater.models import AuditEvent, ComputeJobKind, ComputeJobState, ComputeOutbid
 from krater.services import provider_settings
 from krater.services.errors import NotAllowed, ValidationFailed
 from tests.compute.test_scheduler import _pass, _submit
@@ -95,14 +95,8 @@ def test_with_two_the_job_must_say_where(db_session, member, project, two) -> No
         _submit(db_session, member, project)
     assert refused.value.errors["provider"] == "Choose where the job runs: vast, cloud."
 
-    job = _submit(db_session, member, project, provider="cloud", on_outbid=_move())
+    job = _submit(db_session, member, project, provider="cloud", on_outbid=ComputeOutbid.MOVE)
     assert job.provider == "cloud"
-
-
-def _move():
-    from krater.models import ComputeOutbid
-
-    return ComputeOutbid.MOVE
 
 
 def test_an_unknown_provider_is_refused(db_session, member, project, two) -> None:  # noqa: F811
@@ -126,7 +120,7 @@ def test_a_provider_that_runs_only_sif_files_takes_no_job_yet(db_session, member
     cloud = providers.registered()["cloud"]
     monkeypatch.setitem(providers._REGISTRY, "cloud", dataclasses.replace(cloud, runs_sif=True))
     with pytest.raises(ValidationFailed) as refused:
-        _submit(db_session, member, project, provider="cloud", on_outbid=_move())
+        _submit(db_session, member, project, provider="cloud", on_outbid=ComputeOutbid.MOVE)
     assert refused.value.errors["provider"] == (
         "Test Cloud runs only Apptainer images, and Krater doesn't build them here."
     )
@@ -164,11 +158,11 @@ def test_a_gate_refuses_with_its_own_reason(db_session, member, project, two, mo
 
 def test_a_gate_that_passes_lets_it_run(db_session, member, project, two, monkeypatch) -> None:  # noqa: F811
     _gate(monkeypatch, None)
-    assert _submit(db_session, member, project, provider="cloud", on_outbid=_move()).provider == "cloud"
+    assert _submit(db_session, member, project, provider="cloud", on_outbid=ComputeOutbid.MOVE).provider == "cloud"
 
 
 def test_the_scheduler_starts_only_its_providers_jobs(db_session, member, project, client, fake, two) -> None:  # noqa: F811
-    theirs = _submit(db_session, member, project, provider="cloud", on_outbid=_move())
+    theirs = _submit(db_session, member, project, provider="cloud", on_outbid=ComputeOutbid.MOVE)
     ours = _submit(db_session, member, project, provider="vast")
 
     _pass(db_session, client)

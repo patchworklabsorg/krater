@@ -49,7 +49,6 @@ from tests.compute.scan_tools import tar
 from tests.compute.test_definition_build import _room
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_image_scan import SECRET_FOUND, Worker
 from tests.compute.test_image_scan import fake as fake
 from tests.compute.test_scheduler import NOW, _events

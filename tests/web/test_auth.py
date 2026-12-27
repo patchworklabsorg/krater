@@ -11,11 +11,8 @@ from sqlalchemy.orm import Session
 
 from krater.models import User
 from krater.weave import StubWeaveClient, WeaveUnavailableError
+from tests.conftest import MEMBER_SUB, NO_ROLE_SUB, REVIEWER_SUB
 
-# Fixture subs from krater/weave/stub_users.json.
-MEMBER_SUB = "PWLMEMBERONE"
-NO_ROLE_SUB = "PWLNOROLE"
-REVIEWER_SUB = "PWLREVIEWERONE"
 FALLBACK_REVIEWER_SUB = "PWLREVIEWERTWO"  # no `roles` field: roles come from group slugs
 
 
@@ -46,13 +43,12 @@ def test_full_stub_sign_in_flow(client: TestClient, db_session: Session) -> None
     user = db_session.execute(select(User).where(User.weave_sub == MEMBER_SUB)).scalar_one()
     assert user.roles_cached == ["ganymede:member"]
     assert user.slack_user_id == "U0001MEMBER"  # from Weave's `slack_id` claim
-    # The name lives in the session cookie only, never in Krater's database.
-    assert "Mia Member" in client.get("/").text
     assert user.last_login_at is not None
 
     # 4. The signed-in page shows the user's name and a sign-out control.
     home = client.get("/")
     assert home.status_code == 200
+    # The name lives in the session cookie only, never in Krater's database.
     assert "Mia Member" in home.text
     assert "Sign out" in home.text
 

@@ -447,10 +447,6 @@ class SpendReconciliation(UUIDPrimaryKeyMixin, Base):
     # "provider_instance_id", an integer).
     details: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
 
-    @property
-    def difference_microusd(self) -> int:
-        return self.actual_microusd - self.estimate_microusd
-
 
 class ComputeEvent(UUIDPrimaryKeyMixin, Base):
     """Append-only: what happened to a job (rented, paused, bid raised, moved, stopped, destroyed, ...)."""

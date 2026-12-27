@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from krater.config import get_settings
 from krater.models import ComputeJob, Project, ProjectUpdate, UserSshKey
 from krater.services import private_keys, ssh_keys
 from krater.weave import StubWeaveClient
@@ -29,12 +28,6 @@ def member(login_as):
 def approved(login_as, approved_project):
     owner = login_as(MEMBER_SUB)
     return approved_project(owner, login_as(REVIEWER_SUB))
-
-
-@pytest.fixture
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
 
 
 API = {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(MEMBER_SUB)}"}

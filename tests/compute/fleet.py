@@ -223,7 +223,6 @@ class Fleet:
         self.session, self.sites, self.client, self.now = session, sites, client, now
         self.machines = {f"m-{n:02}": Machine(f"m-{n:02}", n) for n in range(1, count + 1)}
         self.unheard: str | None = None  # the machine that no other machine hears, though Krater does
-        self.passes = 0
         self.copying = False  # the runners copy checkpoints
         self.stored: dict[int, dict[int, int]] = {}  # in Krater's storage: number -> step -> the round of the save
         self.broken: set[int] = set()  # nobody gets a copy from these numbers' machines
@@ -285,7 +284,6 @@ class Fleet:
 
     def a_pass(self, *, only_clusters: bool = False) -> scheduler.PassResult:
         self.client._clock.now = self.now
-        self.passes += 1
         return scheduler.run_all(
             self.session,
             RUN_SETTINGS,

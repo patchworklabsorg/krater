@@ -140,9 +140,6 @@
 
   {% if draft.kind.value == "completion" %}
     {{ images.inline_remove_forms("/projects/" ~ project.id ~ "/screenshots", csrf_token(), inline_images|default([])) }}
-  {% endif %}
-
-  {% if draft.kind.value == "completion" %}
     {{ images.primary_widget("/projects/" ~ project.id ~ "/screenshots", csrf_token(), primary_image, project.title) }}
   {% endif %}
 

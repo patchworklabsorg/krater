@@ -10,26 +10,8 @@ import pytest
 from krater.services import demographics
 from krater.services.actor import Actor
 from krater.services.errors import DemographicsCheckUnavailable, DemographicsRequired
-from krater.weave import StubWeaveClient, WeaveUnavailableError
-
-
-class _DownWeave:
-    """A Weave that can't be reached."""
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        raise WeaveUnavailableError("down")
-
-
-class _SpyWeave:
-    """Records the `fresh` flag of every directory lookup, then asks the real stub."""
-
-    def __init__(self, inner: StubWeaveClient) -> None:
-        self.inner = inner
-        self.fresh_flags: list[bool] = []
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        self.fresh_flags.append(fresh)
-        return self.inner.get_user(sub, fresh=fresh)
+from krater.weave import StubWeaveClient
+from tests.services.conftest import DownWeave, SpyWeave
 
 
 @pytest.fixture
@@ -77,12 +59,12 @@ def test_a_member_weave_does_not_return_is_refused(member: Actor, weave: StubWea
 
 def test_weave_down_fails_closed(member: Actor) -> None:
     with pytest.raises(DemographicsCheckUnavailable):
-        demographics.require_answered(_DownWeave(), member.user)
+        demographics.require_answered(DownWeave(), member.user)
 
 
 def test_the_gate_skips_the_directory_cache(member: Actor, weave: StubWeaveClient) -> None:
     weave.set_demographics_answered(member.user.weave_sub, True)
-    spy = _SpyWeave(weave)
+    spy = SpyWeave(weave)
 
     demographics.require_answered(spy, member.user)
 

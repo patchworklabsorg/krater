@@ -44,7 +44,6 @@ def get_engine() -> Engine:
     settings = get_settings()
     return create_engine(
         settings.database_url,
-        future=True,
         # Up to 20 of the portal's 40 request threads can hold a connection; the rest wait a little.
         pool_size=10,
         max_overflow=10,
@@ -58,7 +57,7 @@ def get_engine() -> Engine:
 @lru_cache
 def get_sessionmaker() -> sessionmaker[Session]:
     """Return the process-wide session factory, bound to `get_engine()`."""
-    return sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False, future=True)
+    return sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
 
 
 def get_session() -> Generator[Session, None, None]:

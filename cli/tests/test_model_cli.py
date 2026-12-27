@@ -31,11 +31,6 @@ def fake() -> ModelFake:
     return ModelFake()
 
 
-@pytest.fixture
-def http(fake: ModelFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_a_model_and_its_split_are_sent(http, fake) -> None:
     _login(http, [])
     args = [*SUBMIT, "--limit", "0.1", "--model", "Qwen/Qwen3-8B"]

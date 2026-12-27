@@ -126,10 +126,6 @@ class Instance:
     #: It counts as gone only because it stopped reporting. The other machines of a cluster may still hear it.
     silent: bool = False
 
-    @property
-    def is_running(self) -> bool:
-        return self.phase is Phase.RUNNING
-
     def status_detail(self) -> dict[str, Any]:
         """What the provider said about the machine's state, kept on a "paused" event. A provider with more to say
         (Vast's four status fields) overrides this."""
@@ -198,7 +194,6 @@ class ChargeItem:
     #: The provider's own name for the item (Vast's `gpu`, `disk`, `bwd`, `bwu`), kept as is on the instance row.
     type: str
     amount: Decimal  # dollars
-    description: str | None
     #: What the item is for, in Krater's words.
     kind: ChargeKind = "other"
 

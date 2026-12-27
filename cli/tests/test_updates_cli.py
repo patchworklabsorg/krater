@@ -47,11 +47,6 @@ def fake() -> UpdatesFake:
     return UpdatesFake()
 
 
-@pytest.fixture
-def http(fake: UpdatesFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_update_posts_the_message(http, fake) -> None:
     _login(http, [])
     said: list[str] = []

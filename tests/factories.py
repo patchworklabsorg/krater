@@ -6,7 +6,17 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
-from krater.models import GpuPrice, Project, ProjectStatus, ReviewDecision, ReviewSource
+from krater.models import (
+    ComputeEscalation,
+    ComputeJob,
+    ComputeJobKind,
+    ComputeJobState,
+    GpuPrice,
+    Project,
+    ProjectStatus,
+    ReviewDecision,
+    ReviewSource,
+)
 from krater.services import projects
 from krater.services.actor import Actor
 
@@ -63,7 +73,13 @@ def submitted_project(session: Session, actor: Actor, **fields) -> Project:
 
 def approved_project(session: Session, weave, reviewer: Actor, actor: Actor, **fields) -> Project:
     """`submitted_project`, approved by `reviewer`."""
-    project = submitted_project(session, actor, **fields)
+    project = approve(session, reviewer, submitted_project(session, actor, **fields), weave)
+    assert project.status is ProjectStatus.APPROVED
+    return project
+
+
+def approve(session: Session, reviewer: Actor, project: Project, weave) -> Project:
+    """Record `reviewer`'s approval of `project`; the approval policy may ask for more than one."""
     projects.record_review(
         session,
         reviewer,
@@ -73,8 +89,35 @@ def approved_project(session: Session, weave, reviewer: Actor, actor: Actor, **f
         weave_client=weave,
     )
     session.refresh(project)
-    assert project.status is ProjectStatus.APPROVED
     return project
+
+
+def compute_job(session: Session, project: Project, member: Actor, **fields) -> ComputeJob:
+    """A finished job's row, added without the checks of a submit."""
+    job = ComputeJob(
+        project_id=project.id,
+        submitter_id=member.user.id,
+        **{
+            "kind": ComputeJobKind.JOB,
+            "name": "train",
+            "image": "ghcr.io/a/b:1",
+            "command": "python t.py",
+            "gpu_names": ["RTX 3060"],
+            "num_gpus": 1,
+            "disk_gb": 32,
+            "target_microusd": 50_000,
+            "max_microusd": 60_000,
+            "interruptible": True,
+            "max_wait_minutes": 60,
+            "on_max_wait": ComputeEscalation.KEEP_WAITING,
+            "max_runtime_minutes": 60,
+            "state": ComputeJobState.SUCCEEDED,
+            **fields,
+        },
+    )
+    session.add(job)
+    session.flush()
+    return job
 
 
 def gpu_price(session: Session, name: str = "A100", *, median_cents: int = 100) -> GpuPrice:

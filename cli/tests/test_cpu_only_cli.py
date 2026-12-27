@@ -5,7 +5,7 @@ from __future__ import annotations
 from test_cli import PROJECT, _job_file, _login, _prices
 
 # A Krater that knows a job's provider, as one with CPU-only machines does.
-from test_provider_cli import fake, http  # noqa: F401 (fixtures)
+from test_provider_cli import fake  # noqa: F401 (fixture)
 
 from krater_cli.main import run
 

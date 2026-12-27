@@ -36,7 +36,7 @@ class BudgetEntry(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
 
     project: Mapped[Project] = relationship(back_populates="budget_entries")
-    actor: Mapped[User] = relationship(back_populates="budget_entries")
+    actor: Mapped[User] = relationship()
     revision: Mapped[ProjectRevision | None] = relationship()
 
     def __repr__(self) -> str:

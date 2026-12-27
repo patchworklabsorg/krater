@@ -41,7 +41,6 @@ Weave = Annotated[WeaveClient, Depends(get_weave_client)]
 
 def _form_context(
     session: Session,
-    actor: Actor,
     project: Project,
     *,
     topup: bool,
@@ -88,7 +87,7 @@ def new_update(
     topup: str = "",
 ):
     project = _postable_project(db_session, actor, project_id)
-    context = _form_context(db_session, actor, project, topup=topup == "1")
+    context = _form_context(db_session, project, topup=topup == "1")
     return templates.TemplateResponse(request, "projects/update_new.html", context)
 
 
@@ -113,7 +112,6 @@ def post_update(
         db_session.rollback()
         context = _form_context(
             db_session,
-            actor,
             project,
             topup=wants_topup,
             posted=posted,

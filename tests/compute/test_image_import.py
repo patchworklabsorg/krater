@@ -57,22 +57,6 @@ def registry() -> FakeRegistry:
     return registry
 
 
-@pytest.fixture
-def sif_cloud(monkeypatch):
-    vast = providers.registered()["vast"]
-    cloud = dataclasses.replace(
-        vast,
-        name="cloud",
-        title="Test Cloud",
-        capabilities=dataclasses.replace(vast.capabilities, bids=False, outbid_pauses=False, ssh=False),
-        runs_sif=True,
-    )
-    monkeypatch.setitem(providers._REGISTRY, "cloud", cloud)
-    monkeypatch.setattr(get_settings(), "compute_mode", "off")
-    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
-    return cloud
-
-
 def _submit(db_session, member, project, registry, **overrides):
     spec = {
         "name": "train",
@@ -129,7 +113,7 @@ def test_imports_need_pinning() -> None:
 # -- Submit ------------------------------------------------------------------------------------------------
 
 
-def test_a_sif_provider_takes_jobs_only_with_imports_on(db_session, member, project, registry, sif_cloud) -> None:  # noqa: F811
+def test_a_sif_provider_takes_jobs_only_with_imports_on(db_session, member, project, registry, sif_cloud) -> None:
     with pytest.raises(ValidationFailed) as refused:
         _submit(db_session, member, project, registry)
     assert refused.value.errors["provider"] == (
@@ -137,7 +121,7 @@ def test_a_sif_provider_takes_jobs_only_with_imports_on(db_session, member, proj
     )
 
 
-def test_a_sif_provider_needs_the_images_digest(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+def test_a_sif_provider_needs_the_images_digest(db_session, member, project, registry, sif_cloud, imports_on) -> None:
     registry.fail = "registry down"
     with pytest.raises(ValidationFailed) as refused:
         _submit(db_session, member, project, registry)
@@ -145,12 +129,7 @@ def test_a_sif_provider_needs_the_images_digest(db_session, member, project, reg
 
 
 def test_a_projects_jobs_on_one_digest_share_one_import(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     first = _submit(db_session, member, project, registry)
     second = _submit(db_session, member, project, registry, name="again")
@@ -162,13 +141,7 @@ def test_a_projects_jobs_on_one_digest_share_one_import(
 
 
 def test_another_project_never_gets_a_projects_sif(
-    db_session,
-    member,
-    project,
-    other_project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, other_project, registry, sif_cloud, imports_on
 ) -> None:
     mine = _submit(db_session, member, project, registry).image_import
     _import(db_session, registry)
@@ -189,12 +162,7 @@ def test_another_project_never_gets_a_projects_sif(
 
 
 def test_the_import_builds_the_sif_into_the_private_bucket(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     _submit(db_session, member, project, registry)
     builder, store = image_import.FakeBuilder(sif=b"a sif"), FakeObjectStore()
@@ -211,12 +179,7 @@ def test_the_import_builds_the_sif_into_the_private_bucket(
 
 
 def test_nothing_is_built_or_stored_while_the_bucket_is_public(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     _submit(db_session, member, project, registry)
     builder, store = image_import.FakeBuilder(), FakeObjectStore()
@@ -229,12 +192,7 @@ def test_nothing_is_built_or_stored_while_the_bucket_is_public(
 
 
 def test_a_bucket_made_public_during_the_build_gets_no_sif(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     _submit(db_session, member, project, registry)
     store = FakeObjectStore()
@@ -249,12 +207,7 @@ def test_a_bucket_made_public_during_the_build_gets_no_sif(
 
 
 def test_an_import_whose_storage_refuses_is_tried_again(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     class Down(FakeObjectStore):
         def upload_file(self, key: str, path: str) -> None:
@@ -265,7 +218,7 @@ def test_an_import_whose_storage_refuses_is_tried_again(
     assert row.state == IMPORT_PENDING and "storage down" in row.error
 
 
-def test_an_internal_host_is_never_fetched(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+def test_an_internal_host_is_never_fetched(db_session, member, project, registry, sif_cloud, imports_on) -> None:
     _submit(db_session, member, project, registry)
     registry.unsafe.add("ghcr.io")
     builder = image_import.FakeBuilder()
@@ -276,13 +229,7 @@ def test_an_internal_host_is_never_fetched(db_session, member, project, registry
 
 
 def test_any_error_counts_as_a_try_and_the_log_names_no_image(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,
-    monkeypatch,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on, monkeypatch
 ) -> None:
     logged = []
     # Alembic's logging config switches loggers off in tests, so `caplog` would see nothing.
@@ -298,7 +245,7 @@ def test_any_error_counts_as_a_try_and_the_log_names_no_image(
     assert str(row.id) in logged[0] and "alice" not in logged[0]
 
 
-def test_a_try_that_never_finished_counts(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+def test_a_try_that_never_finished_counts(db_session, member, project, registry, sif_cloud, imports_on) -> None:
     job = _submit(db_session, member, project, registry)
     row = db_session.get(ImageImport, job.image_import_id)
     row.attempts = image_import.MAX_ATTEMPTS  # the worker was stopped during each try
@@ -313,7 +260,7 @@ def test_a_try_that_never_finished_counts(db_session, member, project, registry,
 # -- The scheduler -----------------------------------------------------------------------------------------
 
 
-def test_a_build_the_worker_stopped_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+def test_a_build_the_worker_stopped_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:
     _submit(db_session, member, project, registry)
 
     class Stopping(image_import.FakeBuilder):
@@ -327,7 +274,7 @@ def test_a_build_the_worker_stopped_uses_no_try(db_session, member, project, reg
     assert _import(db_session, registry).state == IMPORT_READY
 
 
-def test_a_worker_that_isnt_ready_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:  # noqa: F811
+def test_a_worker_that_isnt_ready_uses_no_try(db_session, member, project, registry, sif_cloud, imports_on) -> None:
     _submit(db_session, member, project, registry)
     builder = image_import.FakeBuilder()
 
@@ -343,14 +290,7 @@ def test_a_worker_that_isnt_ready_uses_no_try(db_session, member, project, regis
 
 
 def test_a_job_waits_for_its_sif_then_launches_with_it(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,
-    monkeypatch,  # noqa: F811
+    db_session, member, project, fake, registry, sif_cloud, imports_on, monkeypatch
 ) -> None:
     launches = []
 
@@ -379,13 +319,7 @@ def test_a_job_waits_for_its_sif_then_launches_with_it(
 
 
 def test_the_wait_for_the_sif_doesnt_count_toward_the_max_wait(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, fake, registry, sif_cloud, imports_on
 ) -> None:
     job = _submit(db_session, member, project, registry, max_wait_minutes=10, on_max_wait=ComputeEscalation.CANCEL)
     clock = [NOW]
@@ -405,12 +339,7 @@ def test_the_wait_for_the_sif_doesnt_count_toward_the_max_wait(
 
 
 def test_a_compute_halt_after_the_build_doesnt_use_up_the_max_wait(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on
 ) -> None:
     job = _submit(db_session, member, project, registry)
     _import(db_session, registry, now=NOW + timedelta(hours=2))
@@ -420,13 +349,7 @@ def test_a_compute_halt_after_the_build_doesnt_use_up_the_max_wait(
 
 
 def test_jobs_that_waited_for_one_import_start_in_the_order_they_were_submitted(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, fake, registry, sif_cloud, imports_on
 ) -> None:
     later = _submit(db_session, member, project, registry, name="later")
     first = _submit(db_session, member, project, registry, name="first")
@@ -460,13 +383,7 @@ def test_jobs_that_waited_for_one_import_start_in_the_order_they_were_submitted(
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_run_that_another_took_over_from_changes_nothing(
-    db_session,
-    member,
-    project,
-    registry,
-    sif_cloud,
-    imports_on,
-    fails,  # noqa: F811
+    db_session, member, project, registry, sif_cloud, imports_on, fails
 ) -> None:
     _submit(db_session, member, project, registry)
     store, done = FakeObjectStore(), []
@@ -490,13 +407,7 @@ def test_a_run_that_another_took_over_from_changes_nothing(
 
 
 def test_an_import_that_keeps_failing_fails_its_jobs(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, fake, registry, sif_cloud, imports_on
 ) -> None:
     job = _submit(db_session, member, project, registry)
     builder = image_import.FakeBuilder(fail="apptainer build failed: dial tcp 10.0.0.5:443: refused")
@@ -535,13 +446,7 @@ def test_an_import_that_keeps_failing_fails_its_jobs(
 
 
 def test_with_imports_turned_off_a_waiting_job_fails(
-    db_session,
-    member,
-    project,
-    fake,
-    registry,
-    sif_cloud,
-    imports_on,  # noqa: F811
+    db_session, member, project, fake, registry, sif_cloud, imports_on
 ) -> None:
     job = _submit(db_session, member, project, registry)
     off = Settings(compute_providers=["vast", "cloud"], compute_max_hourly_cost_cents=500)

@@ -21,7 +21,6 @@ New here? Read [CLAUDE.md](CLAUDE.md) (stack, layout, conventions) and the [spec
   staging, the `production` branch to production
 - [Local staging](docs/dev/staging.md): the full stack on one machine, with a small real Vast run
 - [Future work](docs/FUTURE.md): loose ends and parked ideas
-- [Handoff](docs/HANDOFF.md): how things stood when v1 was built, kept as history
 
 ## Development
 
@@ -35,6 +34,8 @@ First-time setup is one command, given [uv](https://docs.astral.sh/uv/) and a ru
 scripts/dev/setup.sh                                               # macOS, Linux, WSL, Git Bash
 powershell -ExecutionPolicy Bypass -File scripts\dev\setup.ps1     # Windows
 ```
+
+CI runs on Linux only, so keep out what breaks on Windows: `strftime("%-d")` raises `ValueError` there (use `.day`).
 
 Or by hand, against your own Postgres:
 

@@ -87,11 +87,6 @@ def list_for(session: Session, actor: Actor, project: Project) -> list[UpdateVie
     return [UpdateView(row, _percent(row.spent_cents, row.ceiling_cents)) for row in rows]
 
 
-def for_revision(session: Session, revision: ProjectRevision) -> ProjectUpdate | None:
-    """The top-up request that opened `revision`, if one did."""
-    return session.scalar(sa.select(ProjectUpdate).where(ProjectUpdate.revision_id == revision.id))
-
-
 def post(session: Session, actor: Actor, *, project: Project, body: str) -> ProjectUpdate:
     """Post a progress update. The team only, while the project is approved or its completion is reviewed."""
     _require_post(actor, project)

@@ -10,14 +10,33 @@ from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectMember, User
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
-from krater.weave import RoleMapping, StubWeaveClient
+from krater.weave import RoleMapping, StubWeaveClient, WeaveUnavailableError
 
 _counter = itertools.count()
 
 
-#: Weave profile (name, email, email_verified) per test user's sub. Krater stores none of these on `User`
+#: Weave profile (name, email) per test user's sub. Krater stores none of these on `User`
 #: (docs/weave-integration.md), so the factory keeps them here for `register_in_weave`.
-PROFILES: dict[str, tuple[str, str, bool]] = {}
+PROFILES: dict[str, tuple[str, str]] = {}
+
+
+class DownWeave:
+    """A Weave that can't be reached."""
+
+    def get_user(self, sub: str, *, fresh: bool = False):
+        raise WeaveUnavailableError("down")
+
+
+class SpyWeave:
+    """Records the `fresh` flag of every directory lookup, then asks the real stub."""
+
+    def __init__(self, inner: StubWeaveClient) -> None:
+        self.inner = inner
+        self.fresh_flags: list[bool] = []
+
+    def get_user(self, sub: str, *, fresh: bool = False):
+        self.fresh_flags.append(fresh)
+        return self.inner.get_user(sub, fresh=fresh)
 
 
 @pytest.fixture
@@ -29,12 +48,11 @@ def make_user(db_session: Session):
         *,
         display_name: str = "Test User",
         email: str | None = None,
-        email_verified: bool = True,
         slack_user_id: str | None = None,
     ) -> User:
         n = next(_counter)
         user = User(weave_sub=f"PWLTEST{n:06d}", slack_user_id=slack_user_id)
-        PROFILES[user.weave_sub] = (display_name, email or f"user{n}@example.com", email_verified)
+        PROFILES[user.weave_sub] = (display_name, email or f"user{n}@example.com")
         db_session.add(user)
         db_session.flush()
         return user
@@ -51,18 +69,16 @@ def weave(tmp_path) -> StubWeaveClient:
     return StubWeaveClient(empty)
 
 
-def register_in_weave(weave: StubWeaveClient, user: User, groups: frozenset[str], **kwargs) -> None:
+def register_in_weave(weave: StubWeaveClient, user: User, groups: frozenset[str]) -> None:
     """Add `user` to the stub Weave holding the Krater roles `groups`. Roles with no Weave key (such as
     a reviewer tier) are left out."""
     mapping = RoleMapping.default()
-    name, email, email_verified = PROFILES.get(user.weave_sub, ("Test User", f"{user.weave_sub}@example.com", True))
+    name, email = PROFILES.get(user.weave_sub, ("Test User", f"{user.weave_sub}@example.com"))
     weave.put_user(
         user.weave_sub,
         name=name,
         email=email,
-        email_verified=email_verified,
         roles=[mapping.weave_role_key(role) for role in sorted(groups) if role in mapping.role_keys],
-        **kwargs,
     )
 
 
@@ -76,7 +92,7 @@ def make_actor(db_session: Session, make_user, weave: StubWeaveClient):
         user.roles_cached = sorted(groups)
         db_session.flush()
         register_in_weave(weave, user, groups)
-        name, email, _verified = PROFILES.get(user.weave_sub, ("Test User", None, True))
+        name, email = PROFILES.get(user.weave_sub, ("Test User", None))
         return Actor(user=user, groups=groups, name=name, email=email)
 
     return _make_actor

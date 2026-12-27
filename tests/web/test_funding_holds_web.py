@@ -9,16 +9,11 @@ from sqlalchemy.orm import Session
 from krater.models import AuditEvent, FundingHold, ProjectStatus, ReviewDecision, ReviewSource
 from krater.services import budget, funding_holds, grants, projects
 from krater.services.actor import Actor
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.factories import gpu_price
 from tests.services.conftest import add_to_team
-from tests.web.conftest import actor_for
-from tests.web.test_application_form import _create, _revision, _seed_price
-
-
-def _post(client: TestClient, url: str, page_url: str, **data):
-    csrf = get_csrf_token(client.get(page_url).text)
-    return client.post(url, data={"csrf_token": csrf, **data}, follow_redirects=False)
-
+from tests.web.conftest import _post, actor_for
+from tests.web.test_application_form import _create, _revision
 
 # -- Submission Criteria and training data ---------------------------------------------------------
 
@@ -61,7 +56,7 @@ def test_the_project_page_shows_the_training_data(client: TestClient, login_as, 
 
 def test_the_form_saves_the_training_data(client: TestClient, login_as, db_session: Session):
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, training_data="The Open Caves dataset.")
 
