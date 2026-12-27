@@ -84,7 +84,8 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
     #: admin clears it. Other jobs still run on it.
     cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    #: When an admin last cleared it: losses before that no longer count.
+    #: When an admin last cleared it, for every kind of job: losses, and jobs that failed to start there, before that no
+    #: longer count (`krater.services.partner_usage.clear`).
     cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: The images that are whole on its disk, by the sha256 of the file, as the agent said.
     images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
