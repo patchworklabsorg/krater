@@ -89,7 +89,7 @@ func agentMain(args []string) int {
 	if host.service, err = delegatedCgroup(); err != nil {
 		return fail(err)
 	}
-	agent := &Agent{Config: config, Token: token, State: *state, Host: host,
+	agent := &Agent{Config: config, Token: token, State: *state, Host: host, loan: loan{path: lendAnswer},
 		HTTP: &http.Client{Transport: storageClient().Transport}}
 	if err := agent.Setup(); err != nil {
 		return fail(err)

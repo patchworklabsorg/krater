@@ -237,6 +237,8 @@ The request:
   `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
   tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
   shows the key and the addresses nowhere.
+- `loan` (optional) says where a machine is that Krater can lend to staging (["Shared with staging"](#shared-with-staging)):
+  `home`, `leaving` (its own jobs still save), `lent` or `returning`. Only at `home` can it be `available`.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
@@ -288,6 +290,8 @@ The answer:
 - `models` in a job are the files of its public model that may be in the machine's store. An older agent ignores it.
 - `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
   agent deletes them, unless a job uses one by now.
+- `lend` is `true` while the machine should be lent to staging. Jobs that are on it save and move first. An answer without
+  it takes the machine back. Without any answer a loan ends after an hour.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -705,6 +709,11 @@ agent takes no job before it has that answer to its last ask.
 left. That needs nothing from staging's Krater or its agent. Then the helper removes staging's images, models and shared
 files, so that production has its disk back. The token, the keys and the list of jobs stay. A loan also ends when
 production's agent stops or doesn't renew its ask for 2.5 minutes, and when the helper stops.
+
+**The agent asks for a loan** when production's Krater says `lend`, and only once no job, download or escape test of its own is
+left. It asks for the machine back when Krater does, when Krater didn't answer for an hour, 7 minutes before the site's
+window ends, and at once when the partner pauses or uses the machine. So the partner needs to pause only production's
+agent. After each start it asks for the machine back first. An agent before 1.7.0 can't lend.
 
 **To install it**, first run the script as usual for production's agent, then once more:
 
