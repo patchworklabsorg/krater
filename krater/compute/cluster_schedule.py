@@ -226,12 +226,13 @@ def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_
 
 
 def _fitting(sched: Scheduler, query: OfferQuery, *, taken: set[str]) -> dict[str, ClusterMachine]:
-    """The machines that `query` finds, by id, but for those held for another cluster."""
+    """The machines that `query` finds, by id, but for those held for another cluster or for a job that moves."""
     bad = sched._bad_machines()
     return {
         machine.offer.machine_id: machine
         for machine in sched.client.cluster_machines(query)
-        if machine.offer.machine_id not in bad | set(sched.held_machines) and machine.offer.id not in taken
+        if machine.offer.machine_id not in bad | set(sched.held_machines) | set(sched.moving_to)
+        and machine.offer.id not in taken
     }
 
 

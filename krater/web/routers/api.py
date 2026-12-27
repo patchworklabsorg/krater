@@ -42,6 +42,7 @@ from krater.services import (
     job_compare,
     job_copies,
     job_costs,
+    job_moves,
     model_requests,
     people,
     price_history,
@@ -1091,6 +1092,7 @@ _ACTIONS = {
     "stop": compute_jobs.stop_box,
     "resume": compute_jobs.resume_box,
     "move": compute_jobs.move_box,
+    "stay": job_moves.stop,
 }
 
 
@@ -1209,7 +1211,8 @@ def job_action(
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     body: ApiBody,
 ):
-    """The body is only for an admin who isn't on the team, who gives a `reason`."""
+    """The body is for an admin who isn't on the team, who gives a `reason`, and for the move of a running job
+    (`krater.services.job_moves`): `wait`, `confirm_loss` and, from an admin, `machine`. `stay` stops that move."""
     if action not in _ACTIONS:
         return _error(404, f"No action {action!r}.")
     job = _job(db_session, actor, job_id)
@@ -1217,7 +1220,21 @@ def job_action(
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
         reason = _reason(body)
-        _ACTIONS[action](db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+        service = _ACTIONS[action]
+        if action == "move" and job.kind is ComputeJobKind.JOB:
+            service, body = job_moves.move, body or {}
+            if not isinstance(body.get("machine"), str | None):
+                raise ValidationFailed({"machine": "Give the machine as a string."})
+            extra = {
+                "files": job_moves.stored_files(get_compute_store(), actor, job),
+                "wait": body.get("wait") is True,
+                "machine": body.get("machine"),
+                "confirm_loss": body.get("confirm_loss") is True,
+            }
+        service(db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_loss")
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, " ".join(exc.errors.values()), fields=exc.errors)
@@ -1229,6 +1246,8 @@ def job_action(
         return _error(409, exc.message)
     db_session.commit()
     after_override(job, actor, action, reason=reason)
+    if action in ("move", "stay") and job.provider == "partner":
+        kick_compute()
     return _job_json(job)
 
 
