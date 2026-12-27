@@ -11,6 +11,8 @@ import io
 import json
 import logging
 
+import pytest
+
 from krater.config import Settings
 from krater.web.logging_config import JsonFormatter, RequestIdFilter, ScrubbingFilter, request_id_var, scrub
 
@@ -178,3 +180,28 @@ def test_configure_logging_scrubs_uvicorn_access_log_query_strings() -> None:
     assert "supersecrettoken" not in output
     assert "/internal/skypilot/policy" in output
     assert "POST" in output and "200" in output
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "logged"),
+    [
+        ("/partner/v1/poll", 200, False),
+        ("/healthz", 200, False),
+        ("/healthz/worker?from=edge", 200, False),
+        ("/partner/v1/poll", 403, True),
+        ("/healthz", 500, True),
+        ("/healthz/worker", 503, True),
+        ("/partner/v1/token", 200, True),
+        ("/projects/healthz", 200, True),
+    ],
+)
+def test_routine_requests_are_logged_only_when_they_fail(path: str, status: int, logged: bool) -> None:
+    from krater.web.logging_config import configure_logging
+
+    configure_logging(Settings(env="development"))
+    configure_logging(Settings(env="development"))  # as each create_app() does
+    access = logging.getLogger("uvicorn.access")
+    args = ("127.0.0.1:0", "POST", path, "1.1", status)
+    record = logging.LogRecord(access.name, logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+
+    assert bool(access.filter(record)) is logged

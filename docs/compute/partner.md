@@ -734,6 +734,12 @@ each machine. The notional value is what the rental accrued at its stored rate.
   total and by site code. A rental that ran past a month's end counts in each month for the time it ran in it, and its
   notional value is shared out in the same way. A partner's GPU totals leave out machines that aren't approved, which
   get no jobs. The price of a machine is at the top.
+- **A machine that Krater leaves out** says so there, and until when: for 6 hours after a job failed to start on it
+  (`BAD_HOST_WINDOW`), or for an hour after it couldn't be had. **Use this machine again**, with a reason, ends that at once,
+  also for the job that failed there, and lets clusters use it again if they lost it too often
+  (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
+  start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
+  taken back by the partner.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
