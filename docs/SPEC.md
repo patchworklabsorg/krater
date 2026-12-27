@@ -809,6 +809,8 @@ At any point an admin can:
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
+- cancel a team's job, change its limits or its place in the queue, and stop, resume, move or end its box;
+- start a changed copy of a team's queued, failed or cancelled job (see "Admin copies of a job");
 - withdraw a project.
 
 The exception is the admin's own project (they lead it, are on its team or are invited to it): they
@@ -824,6 +826,23 @@ Every override writes an `AuditEvent` with who, what, when and a required reason
 `BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them. A decision is
 also listed under its revision on the project page, with its reason, and the team reads why an application came back at the
 top of that page.
+
+### Admin copies of a job
+
+A team's job can be stuck in a way that its own settings cause: it asks for 12 machines and 10 fit. An admin can queue
+a copy with another number of machines, disk, max runtime or command (`krater.services.job_copies`), on the project's budget and
+with its secrets. Decided 2026-12-26:
+
+- **No conflict of interest.** The admin doesn't join the team, so their review of the project still counts. An admin on the
+  team or invited to it can't use this.
+- **The command may change too.** Admins can read a project's files and log in to its boxes anyway.
+- **The team is told, not asked:** in the history of both jobs, and in the channel, with the reason. It can cancel the copy.
+- **Nothing else is skipped.** Budget, caps, holds, verification, file approval and provider permissions hold as for the
+  team's own job.
+
+If the old job still waits, it is cancelled in the same transaction, and the copy gets its place in the queue (not a
+job that its max wait would cancel: the wait is counted from there, so it starts anew). The copy
+belongs to whoever queued the old job, so notices about it reach the team.
 
 ### Admin changes to the compute asked for
 
