@@ -266,8 +266,6 @@ def test_the_org_caps_dont_count_a_provider_that_bills_nothing(
     fake,
     monkeypatch,  # noqa: F811
 ) -> None:
-    from krater import providers
-
     _multiplier(db_session, 2000)
     job = _on_demand(db_session, member, project)
     _pass(db_session, client)

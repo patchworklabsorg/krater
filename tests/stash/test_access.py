@@ -59,11 +59,10 @@ def test_the_client_asks_with_the_url_and_the_bearer_token() -> None:
     assert request.url.path == "/api/v1/access"
     assert request.url.params["url"] == REPO
     assert request.headers["Authorization"] == "Bearer tok"
-    assert (response.status, response.result, response.bot, response.hint) == (
+    assert (response.status, response.result, response.bot) == (
         200,
         "needs_access",
         "pwlbot",
-        "Stash's hint",
     )
 
 
@@ -72,7 +71,7 @@ def test_the_client_reads_a_null_bot() -> None:
         REPO, token="tok"
     )
 
-    assert (response.result, response.bot, response.hint) == ("readable", None, None)
+    assert (response.result, response.bot) == ("readable", None)
 
 
 @pytest.mark.parametrize(

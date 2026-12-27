@@ -99,16 +99,12 @@ class AzureClient:
         timeout_seconds: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-        management_url: str = MANAGEMENT_URL,
-        login_url: str = LOGIN_URL,
     ) -> None:
         self._credentials = credentials
         self._regions = tuple(regions)
         self._prices = prices
         self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
         self._clock = clock
-        self._management_url = management_url.rstrip("/")
-        self._login_url = login_url.rstrip("/")
         self._retry = LookupRetry("Azure", sleep=sleep)
         #: When Azure's eviction rates are read again, and the last ones, by size and region.
         self._evictions_due = 0.0
@@ -427,7 +423,7 @@ class AzureClient:
     def _access_token(self) -> str:
         if self._token is not None and self._clock() < self._token_expires_at - TOKEN_MARGIN_SECONDS:
             return self._token
-        url = f"{self._login_url}/{self._credentials.tenant_id}/oauth2/v2.0/token"
+        url = f"{LOGIN_URL}/{self._credentials.tenant_id}/oauth2/v2.0/token"
         try:
             response = self._retry(
                 lambda: self._http.post(
@@ -490,7 +486,7 @@ class AzureClient:
             send = partial(
                 self._http.request,
                 method,
-                url if url is not None else f"{self._management_url}{path}",
+                url if url is not None else f"{MANAGEMENT_URL}{path}",
                 params=None if url is not None else {**(params or {}), "api-version": api_version},
                 json=json,
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
@@ -546,7 +542,7 @@ class AzureClient:
             next_link = data.get("nextLink")
             if not isinstance(next_link, str) or not next_link:
                 return
-            if not next_link.startswith(self._management_url + "/"):
+            if not next_link.startswith(MANAGEMENT_URL + "/"):
                 raise AzureUnavailableError(f"Azure's nextLink for GET {path} points elsewhere")
             response = self._request("GET", path, api_version=api_version, url=next_link)
 

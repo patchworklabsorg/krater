@@ -67,6 +67,7 @@ from krater.compute import (
     ssh_reach,
 )
 from krater.compute.search_pacing import SearchPacer
+from krater.compute.spend import MICROUSD_PER_CENT
 from krater.compute.storage_wait import within
 from krater.config import Settings
 from krater.models import (
@@ -213,7 +214,6 @@ BAD_HOST_WINDOW = timedelta(hours=6)
 #: answer comes when someone else rented the offer first, so the machine is kept from every job for less time.
 UNAVAILABLE = "the provider couldn't start it"
 UNAVAILABLE_WINDOW = timedelta(hours=1)
-MICROUSD_PER_CENT = 10_000
 #: A box is idle while its GPU use stays under this (percent), and its CPU use, when reported, under that.
 IDLE_GPU_PERCENT = 5
 IDLE_CPU_PERCENT = 10

@@ -184,18 +184,11 @@ class StubWeaveClient:
         active: bool = True,
         patches: object = None,
         minor: bool | None = None,
-        guardian_verified: bool | None = None,
-        demographics_answered: bool | None = None,
-        us_resident: bool | None = None,
-        verification_status: str | None = "verified",
-        slack_required: bool | None = None,
-        code_of_conduct_required: bool | None = None,
     ) -> None:
         """Add or replace a user. `roles` are Weave app role keys (`None` for no `roles` field at all),
         `groups` are group slugs, `patches` maps a patch slug to patch role keys (`None` for no `patches` field),
-        and `minor`, `guardian_verified`, `demographics_answered` or
-        `verification_status` is `None` when Weave sends no such field. A put user has passed ID verification
-        unless the test says otherwise."""
+        and `minor` is `None` when Weave sends no such field. A put user has passed ID verification; the `set_*`
+        methods change the rest."""
         self._users_by_sub[sub] = StubUser(
             sub=sub,
             name=name,
@@ -208,12 +201,7 @@ class StubWeaveClient:
             active=active,
             patches=_copy_patches(patches),
             minor=minor,
-            guardian_verified=guardian_verified,
-            demographics_answered=demographics_answered,
-            us_resident=us_resident,
-            verification_status=verification_status,
-            slack_required=slack_required,
-            code_of_conduct_required=code_of_conduct_required,
+            verification_status="verified",
         )
 
     def set_roles(

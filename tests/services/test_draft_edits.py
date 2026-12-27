@@ -73,7 +73,6 @@ def test_an_amendment_submitted_meanwhile_is_not_submitted_again_or_discarded(
 
     with pytest.raises(InvalidState, match="no draft to submit"):
         projects.submit(db_session, member, project=project, criteria_read=True)
-    db_session.execute(sa.select(ProjectRevision.id))
     with pytest.raises(InvalidState, match="no draft to discard"):
         projects.discard_draft(db_session, member, project=project)
 

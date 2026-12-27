@@ -6,10 +6,8 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 
 from krater.compute import job_refs, runner_api
-from krater.db import get_session
 from krater.models import ComputeJob, ComputeJobKind, ComputeJobState
 from krater.services import compute_inputs, compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
@@ -24,13 +22,6 @@ def store(monkeypatch) -> FakeObjectStore:
     store = FakeObjectStore()
     monkeypatch.setattr("krater.web.routers.runner.get_compute_store", lambda: store)
     return store
-
-
-@pytest.fixture
-def http(app, db_session):
-    app.dependency_overrides[get_session] = lambda: db_session
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 @pytest.fixture

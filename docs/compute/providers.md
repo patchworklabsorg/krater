@@ -127,7 +127,7 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
     word, which `compute_instances.charged_items` stores.
   - `OfferQuery.cache_key()` is what pacing and a pass's shared searches key on.
 - **A provider subclasses them** to keep its own fields. `krater.vast.Offer` adds `dph_base`, `min_bid`,
-  `cuda_max_good` ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
+  ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
   `OfferQuery` into Vast's search body.
 - **`ProviderRequestFailedError.unavailable`** says the offer can't be rented now. Vast sets it for 410,
   `no_such_ask` and "GPU conflict"; the scheduler reads only the flag.

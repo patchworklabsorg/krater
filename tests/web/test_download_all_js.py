@@ -22,7 +22,8 @@ SCRIPT = Path(krater.web.__file__).parent / "static" / "js" / "download-all.js"
 #: ahead of its turn, after which it has all its tries.
 HARNESS = """
 const fs = require("fs");
-const [script, target, given] = [process.argv[1], process.argv[2], JSON.parse(process.argv[3])];
+const [script, target] = process.argv.slice(1);
+const given = JSON.parse(fs.readFileSync(process.argv[3], "utf-8"));
 require(script);
 const later = setTimeout;
 globalThis.setTimeout = (run) => later(run, 0);
@@ -76,8 +77,10 @@ def _zip(target: Path, files: list[dict], **given) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("no Node here")
-    command = [node, "-e", HARNESS, str(SCRIPT), str(target), json.dumps({"files": files, **given})]
-    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    listed = target.with_name("given.json")  # a file: a long list doesn't fit on a command line
+    listed.write_text(json.dumps({"files": files, **given}), encoding="utf-8")
+    command = [node, "-e", HARNESS, str(SCRIPT), str(target), str(listed)]
+    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -170,7 +173,7 @@ def test_small_files_are_fetched_some_at_a_time_and_big_ones_alone(tmp_path) -> 
 
 def test_more_files_than_the_old_format_counts(tmp_path) -> None:
     entries = [{"path": f"d{n}", "type": "dir"} for n in range(66_000)]
-    _zip_from_file(tmp_path, entries)
+    assert "error" not in _zip(tmp_path / "many.zip", entries, to="memory")
     with zipfile.ZipFile(tmp_path / "many.zip") as archive:
         assert len(archive.infolist()) == 66_000
 
@@ -184,15 +187,3 @@ def test_a_file_over_4_gb_has_the_fields_for_it(tmp_path) -> None:
     assert raw[18:26] == b"\xff" * 8 and raw[4:6] == b"\x2d\x00"
     with zipfile.ZipFile(tmp_path / "a.zip") as archive:
         assert archive.read("job-1/big") == b"small now" and archive.read("job-1/next") == b"x"
-
-
-def _zip_from_file(tmp_path: Path, entries: list[dict]) -> None:
-    """As `_zip`, for a list that is too long for a command line."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("no Node here")
-    (tmp_path / "given.json").write_text(json.dumps({"files": entries, "to": "memory"}), encoding="utf-8")
-    harness = HARNESS.replace("JSON.parse(process.argv[3])", 'JSON.parse(fs.readFileSync(process.argv[3], "utf-8"))')
-    command = [node, "-e", harness, str(SCRIPT), str(tmp_path / "many.zip"), str(tmp_path / "given.json")]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0 and "error" not in done.stdout, done.stderr + done.stdout

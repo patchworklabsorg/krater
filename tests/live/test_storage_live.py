@@ -6,18 +6,8 @@ Starts `weed server -s3 ...` the same way `docker-compose.yml`'s `storage` servi
 `docs/dev/storage.md`), against a throwaway data directory, and stops it afterwards regardless of
 outcome. Skips cleanly if no `weed` binary is configured.
 
-This is the regression net for the things `docs/dev/storage.md` documents as verified against
-SeaweedFS rather than assumed from the S3 spec: that a presigned POST's `content-length-range`
-condition is actually enforced (it is), that its exact `Content-Type` match condition is actually
-enforced against the posted form field (it is -- tampering with that field breaks the signature), that
-bucket CORS set via `put-bucket-cors` is actually applied to live requests (it is), and that a ranged
-GET (`Range: bytes=0-15`, what `ObjectStore.read_prefix` sends) works against a real SeaweedFS object,
-including one shorter than the requested range. None of this makes
-`krater.services.screenshots.confirm_screenshot`'s own re-checks of the stored object redundant: the
-`Content-Type` field is trusted input, not a guarantee the bytes behind it are what they claim to be
-(that's what the magic-byte signature check via `read_prefix` catches -- see that module's docstring on
-why full decoding still isn't done), and all of it is what makes `krater.storage.ObjectStore` safe to
-implement against a future backend that enforces these conditions less strictly than SeaweedFS does.
+It checks that the findings in `docs/dev/storage.md` still hold for SeaweedFS. `confirm_screenshot` still checks the
+stored object again: another S3 server may enforce less.
 """
 
 from __future__ import annotations
@@ -43,10 +33,7 @@ from krater.storage.live import S3ObjectStore
 
 pytestmark = pytest.mark.live
 
-_WEED_BIN = os.environ.get(
-    "STORAGE_LIVE_WEED_BIN",
-    "/tmp/claude-0/-home-user/06280433-a94b-510b-a492-4d72fe20152a/scratchpad/weed/weed",
-)
+_WEED_BIN = os.environ.get("STORAGE_LIVE_WEED_BIN", "")
 _ACCESS_KEY = "krater-live-test"
 _SECRET_KEY = "krater-live-test-secret"
 _BUCKET = "krater-screenshots-live-test"

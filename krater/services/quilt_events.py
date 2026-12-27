@@ -88,7 +88,6 @@ class _Replay:
     fields: dict | None = None
     updated_count: int = 0
     remaining_cents: int = 0  # Quilt's remaining commitment: committed - released - spend drawdown
-    spend_total_cents: int | None = None  # the last total sent
     spend_high_cents: int = 0  # Quilt's spend total: the highest recorded, or the last corrected
     overspend_cents: int = 0  # spend above the commitment; Quilt's next commitment covers it first
     reported_ids: frozenset[uuid.UUID] = frozenset()
@@ -133,7 +132,6 @@ def _replay(session: Session, external_id: str) -> _Replay:
                 replay.remaining_cents -= drawdown
                 replay.overspend_cents += increase - drawdown
                 replay.spend_high_cents = total
-            replay.spend_total_cents = total
         elif row.type == SPEND_CORRECTED:
             # Quilt's rules (its docs/patch-api.md): up is like `spend.recorded`; down by D takes D off the overspend
             # first, and gives the rest back to the remaining commitment.
@@ -149,7 +147,6 @@ def _replay(session: Session, external_id: str) -> _Replay:
                 replay.overspend_cents -= from_overspend
                 replay.remaining_cents += cut - from_overspend
             replay.spend_high_cents = total
-            replay.spend_total_cents = total
     replay.reported_ids = frozenset(reported)
     return replay
 

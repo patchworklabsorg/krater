@@ -422,9 +422,7 @@ def estimate_cost(
             errors["estimator_cpu_instances"] = f"Between 1 and {MAX_CPU_INSTANCES:,} instances."
         if cpu_memory_gb is not None and not 0 < cpu_memory_gb <= MAX_CPU_MEMORY_GB:
             errors["estimator_cpu_memory_gb"] = f"Up to {MAX_CPU_MEMORY_GB:,} GB."
-    if not accelerator_name:
-        errors["estimator_gpu"] = "Choose a GPU type."
-    if accelerator_count <= 0:
+    if not accelerator_name or accelerator_count <= 0:
         errors["estimator_gpu"] = "Choose a GPU type."
     if hours <= 0:
         errors["estimator_hours"] = "Enter the number of hours."

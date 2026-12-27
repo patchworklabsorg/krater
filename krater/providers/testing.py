@@ -219,7 +219,7 @@ class FakeCloud(ComputeProvider):
                 instance_id=instance_id,
                 label=row["label"],
                 amount=Decimal(amount),
-                items=(ChargeItem("compute", Decimal(amount), None, kind="gpu"),),
+                items=(ChargeItem("compute", Decimal(amount), kind="gpu"),),
                 start=None,
                 end=None,
             )

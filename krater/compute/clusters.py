@@ -22,7 +22,6 @@ A machine's addresses go to the runners of its own cluster and to nothing else: 
 from __future__ import annotations
 
 import base64
-import binascii
 import ipaddress
 import uuid
 from collections import Counter
@@ -199,7 +198,7 @@ def _key(value: Any) -> str:
     try:
         if isinstance(value, str) and len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32:
             return value
-    except (binascii.Error, ValueError):
+    except ValueError:
         pass
     raise ValidationFailed({"public_key": "Send a WireGuard public key."})
 

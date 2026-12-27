@@ -23,7 +23,6 @@ from krater.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.project_revision import ProjectRevision
-    from krater.models.user import User
 
 
 class ProjectUpdate(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -51,7 +50,6 @@ class ProjectUpdate(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     slack_posted_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     slack_message_ts: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
 
-    author: Mapped[User] = relationship(foreign_keys=[author_id])
     revision: Mapped[ProjectRevision | None] = relationship(foreign_keys=[revision_id])
 
     @property

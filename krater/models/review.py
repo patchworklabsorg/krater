@@ -48,7 +48,7 @@ class Review(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
 
     revision: Mapped[ProjectRevision] = relationship(back_populates="reviews")
-    reviewer: Mapped[User] = relationship(back_populates="reviews")
+    reviewer: Mapped[User] = relationship()
 
     def __repr__(self) -> str:
         return f"<Review revision_id={self.revision_id} decision={self.decision.value}>"

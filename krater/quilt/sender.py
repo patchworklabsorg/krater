@@ -109,11 +109,11 @@ def _record(row: QuiltOutbox, response: QuiltResponse, outcome: Outcome, now: da
     if row.first_attempted_at is None:
         row.first_attempted_at = now
     row.last_status = response.status
+    row.last_error = response.error or (response.body[:500] if response.body else None)
     if outcome is Outcome.RETRY_CONFIG:
         # Krater's or Quilt's setup is wrong, not this event: it doesn't count as an attempt or grow the wait, so
         # the event goes on the first run after the setup is fixed. The run stops here, so Quilt gets at most one
         # request a minute meanwhile.
-        row.last_error = response.error or (response.body[:500] if response.body else None)
         return
     row.attempts += 1
     if outcome is Outcome.SENT:
@@ -122,7 +122,6 @@ def _record(row: QuiltOutbox, response: QuiltResponse, outcome: Outcome, now: da
         row.next_attempt_at = None
         row.last_error = None
         return
-    row.last_error = response.error or (response.body[:500] if response.body else None)
     if outcome is Outcome.FAILED:
         row.state = QuiltOutboxState.FAILED
         row.next_attempt_at = None

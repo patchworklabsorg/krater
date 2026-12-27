@@ -111,11 +111,6 @@ def fake() -> WorkspaceFake:
     return WorkspaceFake()
 
 
-@pytest.fixture
-def http(fake: WorkspaceFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 SUBMIT = ["submit", PROJECT, "--name", "nb2", "--image", "ubuntu:24.04", "--box", "--gpu", "RTX 3060"]
 PRICE = ["--target", "0.07", "--max", "0.10"]
 

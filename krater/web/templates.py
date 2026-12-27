@@ -9,11 +9,12 @@ from fastapi.templating import Jinja2Templates
 from krater.config import get_settings
 from krater.services import compute_requests, funding_holds, provider_settings, saved_files, submit_checks
 from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
+from krater.services.budget import format_cents
 from krater.web import command_bar
 from krater.web.csrf import register_csrf_template_global
 from krater.web.estimator_form import summary_text_from_dict
 from krater.web.flash import register_flash_template_global
-from krater.web.money import format_cents, format_per_tb, format_rate
+from krater.web.money import format_per_tb, format_rate
 from krater.web.textfmt import clock, day, duration, format_size, markdown, minutes_ago, nl2br, when
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"

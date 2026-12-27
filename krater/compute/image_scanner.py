@@ -502,13 +502,11 @@ class FakeScanner:
 
     findings: Findings = field(default_factory=lambda: Findings([], [], "Fake 1"))
     fail: str | None = None
-    not_ready: str | None = None
     scans: list[str] = field(default_factory=list)
     on_scan: Callable[[], None] = lambda: None
 
     def prepare(self, now: datetime) -> None:
-        if self.not_ready:
-            raise NotReady(self.not_ready)
+        pass
 
     def scan_layers(self, folder: str, manifest: dict) -> Findings:
         for each in [manifest["config"], *manifest["layers"]]:

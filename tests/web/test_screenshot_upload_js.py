@@ -14,10 +14,10 @@ import krater.web
 
 SCRIPT = Path(krater.web.__file__).parent / "static" / "js" / "screenshot-upload.js"
 #: `answers`: what Krater and then the storage give, a status with a body, or null for no answer. Prints the last
-#: message.
+#: message, then the form posted first.
 HARNESS = """
 const [script, answers] = [process.argv[1], JSON.parse(process.argv[2])];
-const said = [];
+const said = [], posted = [];
 const element = () => ({ classList: { toggle() {} }, on: {}, addEventListener(name, run) { this.on[name] = run; } });
 const input = element(), form = element(), controls = element();
 const status = Object.defineProperty(element(), "textContent", { set(text) { said.push(text); } });
@@ -27,7 +27,8 @@ const widget = {
     "[data-role=controls]": controls, "[data-role=remove-form]": form })[role],
 };
 globalThis.document = { getElementById: () => null, querySelectorAll: () => [widget] };
-globalThis.fetch = async () => {
+globalThis.fetch = async (url, options) => {
+  posted.push(String(options.body));
   const answer = answers.shift();
   if (!answer) throw new TypeError("Failed to fetch");
   return new Response(JSON.stringify(answer[1]), { status: answer[0] });
@@ -35,7 +36,7 @@ globalThis.fetch = async () => {
 require(script);
 input.files = [new File(["x"], "a.png", { type: "image/png" })];
 input.on.change();
-const done = () => input.disabled ? setTimeout(done, 1) : console.log(said.pop());
+const done = () => input.disabled ? setTimeout(done, 1) : console.log(`${said.pop()}\n${posted[0]}`);
 setTimeout(done, 1);
 """
 PRESIGNED = [200, {"url": "https://storage.example", "fields": {}, "key": "k"}]
@@ -60,4 +61,6 @@ def test_a_failed_upload_says_what_to_do(answers, says) -> None:
         check=True,
         timeout=30,
     )
-    assert run.stdout.strip() == says
+    message, posted = run.stdout.strip().split("\n")
+    assert message == says
+    assert posted == "csrf_token=x&content_type=image%2Fpng&role=primary"

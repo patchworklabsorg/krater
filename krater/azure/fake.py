@@ -11,7 +11,7 @@ It models what costs money to get wrong, with levers for each:
 - a Spot eviction (`evict`: Azure deletes the VM, the group stays), and the eviction rates Azure gives
   (`eviction_rates`);
 - a delete that fails (`fail_next_delete`: the group comes back as `Succeeded`, the sweep's to find again);
-- 429s with `Retry-After` (`throttle`), an operation already under way (`busy`), expiring tokens (`expire_tokens`).
+- 429s with `Retry-After` (`throttle`), expiring tokens (`expire_tokens`).
 
 Every request is kept in `requests` (method, path, query, JSON body) for request-shape tests. Paths are matched
 case-insensitively, as ARM does.
@@ -82,7 +82,6 @@ class _Vm:
     location: str
     tags: dict[str, str]
     spot: bool
-    max_price: Any
     disk_gb: int
     custom_data: str = field(repr=False)
     provisioning: str = "Creating"
@@ -115,22 +114,13 @@ class FakeAzure:
     """See the module docstring. `create_ticks`, `action_ticks` and `delete_ticks` set how long each kind of
     operation takes; `page_size` how many items a list returns before its `nextLink`."""
 
-    def __init__(
-        self,
-        *,
-        credentials: Credentials = FAKE_CREDENTIALS,
-        create_ticks: int = 2,
-        action_ticks: int = 1,
-        delete_ticks: int = 2,
-        page_size: int = 50,
-        token_lifetime: int = 3600,
-    ) -> None:
-        self.credentials = credentials
-        self.create_ticks = create_ticks
-        self.action_ticks = action_ticks
-        self.delete_ticks = delete_ticks
-        self.page_size = page_size
-        self.token_lifetime = token_lifetime
+    def __init__(self) -> None:
+        self.credentials = FAKE_CREDENTIALS
+        self.create_ticks = 2
+        self.action_ticks = 1
+        self.delete_ticks = 2
+        self.page_size = 50
+        self.token_lifetime = 3600
         self.groups: dict[str, _Group] = {}
         self.requests: list[tuple[str, str, dict[str, str], Any]] = []
         #: Seconds on the fake's clock (`client()` reads it for tokens); move it with `advance_clock`.
@@ -139,7 +129,6 @@ class FakeAzure:
         self._token_ids = itertools.count(1)
         self.tokens_issued = 0
         self._throttle: list[float | None] = []
-        self._busy = 0
         self._refuse: tuple[int, str, str] | None = None
         self._fail_deployment: tuple[str, str, str, bool] | None = None
         self._fail_delete = False
@@ -228,10 +217,6 @@ class FakeAzure:
         """The next `times` Resource Manager calls answer 429."""
         self._throttle.extend([retry_after] * times)
 
-    def busy(self, times: int = 1) -> None:
-        """The next `times` Resource Manager calls answer 409 `AnotherOperationInProgress`."""
-        self._busy += times
-
     def expire_tokens(self) -> None:
         """Every token issued so far stops working (as on a revoked secret, or a clock that drifted)."""
         self._tokens.clear()
@@ -264,9 +249,6 @@ class FakeAzure:
             return httpx.Response(
                 429, headers=headers, json={"error": {"code": "TooManyRequests", "message": "Throttled"}}
             )
-        if self._busy:
-            self._busy -= 1
-            return _error(409, "AnotherOperationInProgress", "Another operation on this resource is in progress.")
         if query.get("api-version") is None:
             return _error(400, "MissingApiVersionParameter", "The api-version query parameter is required.")
         return self._route(request.method, request.url.path, query, body)
@@ -536,7 +518,6 @@ class FakeAzure:
             location=str(resource.get("location")),
             tags=dict(resource.get("tags") or {}),
             spot=properties.get("priority") == "Spot",
-            max_price=(properties.get("billingProfile") or {}).get("maxPrice"),
             disk_gb=((properties.get("storageProfile") or {}).get("osDisk") or {}).get("diskSizeGB"),
             custom_data=custom_data,
             provisioning="Creating",
