@@ -1572,6 +1572,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
+| Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |

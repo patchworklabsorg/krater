@@ -43,7 +43,16 @@ from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
 from krater.providers.errors import ProviderError, ProviderRequestFailedError, ProviderUnavailableError
 from krater.providers.money import microusd_to_usd
-from krater.providers.types import NOT_TAKEN_UP, Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
+from krater.providers.types import (
+    NOT_TAKEN_UP,
+    Charge,
+    ClusterMachine,
+    Instance,
+    NoRoom,
+    Offer,
+    OfferQuery,
+    SearchQuota,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,17 +189,12 @@ class PartnerClient:
         with self._db() as session:
             machines = self._usable(session, query)
             used = _gpus_in_use(session, [m.id for m in machines])
-            staging = _disk_staging(session, [m.id for m in machines])
-            refused = _disk_refused(session, [m.id for m in machines], self._clock())
+            room = Room(session, machines, now=self._clock())
             rate = notional.machine_hour_microusd(session)
             for machine in machines:
                 if machine.num_gpus - len(used.get(machine.id, ())) < query.num_gpus:
                     continue
-                # The agent's free disk doesn't count yet the jobs it hasn't picked up.
-                free_disk = usable_disk_gb(machine, query.num_gpus)
-                if free_disk is not None and free_disk - staging.get(machine.id, 0) < query.disk_gb:
-                    continue
-                if refused.get(machine.id, query.disk_gb + 1) <= query.disk_gb:
+                if not room.fits(machine, query.num_gpus, query.disk_gb):
                     continue
                 found.append(_offer(machine, query.num_gpus, rate))
         found.sort(key=lambda offer: offer.interruptible_price)
@@ -238,7 +242,7 @@ class PartnerClient:
                 )
             ):
                 on_it.setdefault(row.machine_id, []).append(row)
-            refused = _disk_refused(session, [m.id for m in machines], self._clock())
+            room = Room(session, machines, now=self._clock())
             found = []
             for machine in machines:
                 rows = on_it.get(machine.id, [])
@@ -247,10 +251,7 @@ class PartnerClient:
 
                 # A busy machine's free disk says little: the jobs on it give theirs back when they end.
                 # A cluster's job gets all its GPUs.
-                free_disk = usable_disk_gb(machine, machine.num_gpus)
-                if not rows and free_disk is not None and free_disk < query.disk_gb:
-                    continue
-                if refused.get(machine.id, query.disk_gb + 1) <= query.disk_gb:
+                if not rows and not room.fits(machine, machine.num_gpus, query.disk_gb):
                     continue
                 found.append(
                     ClusterMachine(
@@ -263,6 +264,18 @@ class PartnerClient:
                     )
                 )
             return found
+
+    def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
+        """How many machines have the GPUs free for it, and lack only the disk."""
+        if query.rental_type != "bid" or query.num_gpus < 1:
+            return NoRoom()
+        with self._db() as session:
+            machines = [m for m in self._usable(session, query) if not (cluster and m.cluster_benched_at)]
+            short = short_of_disk(
+                session, machines, num_gpus=query.num_gpus, disk_gb=query.disk_gb, cluster=cluster, now=self._clock()
+            )
+            closed = sum(machine.disk_free_gb == 0 for machine, _ in short)
+            return NoRoom(full=len(short) - closed, closed=closed)
 
     def bench(self, machine_ids: set[str]) -> None:
         """Keep these machines from clusters until an admin clears them, unless one did since their last loss."""
@@ -475,6 +488,47 @@ def usable_disk_gb(machine: PartnerMachine, gpus: int) -> int | None:
     return max(said, min(said + IMAGE_ROOM_GB * (gpus - 1), 2 * said - IMAGE_ROOM_GB * (others + 1)))
 
 
+class Room:
+    """What disk these machines have for one more job now."""
+
+    def __init__(self, session: Session, machines: Sequence[PartnerMachine], *, now: datetime) -> None:
+        ids = [machine.id for machine in machines]
+        #: The agent's free disk doesn't count yet the jobs that it hasn't picked up.
+        self._staging = _disk_staging(session, ids)
+        #: The smallest disk that a machine had no room for lately.
+        self.refused = _disk_refused(session, ids, now)
+
+    def disk_gb(self, machine: PartnerMachine, gpus: int) -> int | None:
+        """The most that a job on `gpus` of its GPUs may ask for. `None`: the machine doesn't say."""
+        usable = usable_disk_gb(machine, gpus)
+        if usable is not None:
+            usable = max(usable - self._staging.get(machine.id, 0), 0)
+        if (refused := self.refused.get(machine.id)) is not None:
+            usable = refused - 1 if usable is None else min(usable, refused - 1)
+        return usable
+
+    def fits(self, machine: PartnerMachine, gpus: int, disk_gb: int) -> bool:
+        usable = self.disk_gb(machine, gpus)
+        return usable is None or usable >= disk_gb
+
+
+def short_of_disk(
+    session: Session, machines: Sequence[PartnerMachine], *, num_gpus: int, disk_gb: int, cluster: bool, now: datetime
+) -> list[tuple[PartnerMachine, int]]:
+    """Of these machines, those that have the GPUs free for a job and lack only the disk, with the disk that it could
+    have there. A cluster's job needs the whole machine."""
+    used, room = _gpus_in_use(session, [m.id for m in machines]), Room(session, machines, now=now)
+    short = []
+    for machine in machines:
+        taken = len(used.get(machine.id, ()))
+        wanted = machine.num_gpus if cluster else num_gpus
+        if machine.num_gpus < num_gpus or machine.num_gpus - taken < wanted:
+            continue
+        if not room.fits(machine, wanted, disk_gb):
+            short.append((machine, room.disk_gb(machine, wanted) or 0))
+    return short
+
+
 def _no_disk(assignment: PartnerAssignment) -> bool:
     """Whether the machine gave the job back before it ran because its disk has no room for it."""
     return (
@@ -553,6 +607,8 @@ __all__ = [
     "PartnerError",
     "PartnerRequestFailedError",
     "PartnerUnavailableError",
+    "Room",
     "database",
+    "short_of_disk",
     "usable_disk_gb",
 ]

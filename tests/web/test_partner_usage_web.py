@@ -158,6 +158,34 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         assert "Not polling" in page and "<td>Yes</td>" not in page
 
 
+def test_the_disk_that_a_new_job_can_have_is_shown(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    now = datetime.now(UTC)
+    machine = PartnerMachine(
+        site_code="PTN-4821",
+        machine_key="m-1",
+        gpu_name="RTX 3090",
+        num_gpus=2,
+        disk_free_gb=80,
+        token_sha256="a" * 64,
+        token_at=now,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    db_session.add(machine)
+    db_session.flush()
+    page = client.get("/admin/compute/partner").text
+    assert "<td>110 GB" in page and "on its 2 free GPUs; 80 GB on one" in page
+
+    machine.disk_free_gb = 0
+    db_session.flush()
+    assert "its disk is full, or it takes no new jobs" in client.get("/admin/compute/partner").text
+
+    machine.disk_free_gb, machine.available = 80, False
+    db_session.flush()
+    assert "80 GB on one" not in client.get("/admin/compute/partner").text
+
+
 def test_a_refused_site_token_shows_once_the_approval_is_a_minute_old(client: TestClient, login_as, db_session) -> None:
     login_as(ADMIN_SUB)
     now = datetime.now(UTC)

@@ -34,6 +34,7 @@ from krater.models import (
     Project,
 )
 from krater.partner.agent import AGENT_FRESH, polling
+from krater.partner.client import Room, could_run, short_of_disk
 from krater.partner.machine_tokens import fingerprint
 from krater.services import audit
 from krater.services.actor import Actor
@@ -201,6 +202,16 @@ class MachineLine:
     had_jobs: bool
     #: Its newest use in one short line; None without a reading from now.
     use: str | None = None
+    #: The most disk (GB) that a new job on all its free GPUs may ask for, and one on a single GPU. None: no GPU is
+    #: free, it gets no jobs, or it doesn't say. 0: it has none, or takes no new jobs for now.
+    disk_gb: int | None = None
+    disk_one_gb: int | None = None
+    #: It gave a job back lately because it had no room for that much disk.
+    refused_gb: int | None = None
+
+    @property
+    def free_gpus(self) -> int:
+        return self.machine.num_gpus - self.gpus_in_use
 
     @property
     def fingerprint(self) -> str | None:
@@ -249,16 +260,39 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
     used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
-    return [
-        MachineLine(
-            row,
-            *live.get(row.id, (0, 0)),
-            polling(row, now),
-            row.id in used,
-            _use_line(row.use) if row.use and fresh(row, now) else None,
+    room = Room(session, rows, now=now)
+    lines = []
+    for row in rows:
+        jobs, in_use = live.get(row.id, (0, 0))
+        free = row.num_gpus - in_use
+        gets_jobs = polling(row, now) and row.trusted and row.available and free > 0
+        lines.append(
+            MachineLine(
+                row,
+                jobs,
+                in_use,
+                polling(row, now),
+                row.id in used,
+                _use_line(row.use) if row.use and fresh(row, now) else None,
+                disk_gb=room.disk_gb(row, free) if gets_jobs else None,
+                disk_one_gb=room.disk_gb(row, 1) if gets_jobs else None,
+                refused_gb=room.refused.get(row.id),
+            )
         )
-        for row in rows
-    ]
+    return lines
+
+
+def without_disk(session: Session, job: ComputeJob, *, now: datetime) -> list[tuple[PartnerMachine, int]]:
+    """The machines that `job`, which waits, could have but for their disk, and the disk that each has for it. For
+    admins only: it names machines."""
+    machines = session.scalars(
+        sa.select(PartnerMachine)
+        .where(PartnerMachine.available, PartnerMachine.trusted, PartnerMachine.last_seen_at >= now - AGENT_FRESH)
+        .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
+    )
+    cluster = job.cluster_id is not None
+    fits = [each for each in machines if could_run(each, job) and not (cluster and each.cluster_benched_at)]
+    return short_of_disk(session, fits, num_gpus=job.num_gpus, disk_gb=job.disk_gb, cluster=cluster, now=now)
 
 
 @dataclass(frozen=True)

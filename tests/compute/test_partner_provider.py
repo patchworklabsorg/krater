@@ -27,7 +27,7 @@ from krater.models import (
 from krater.partner.client import MIN_WINDOW_LEFT, NO_DISK, NO_DISK_FOR, usable_disk_gb
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
-from krater.services import admin_tests, budget, compute_jobs, compute_settings, provider_settings
+from krater.services import admin_tests, budget, compute_jobs, compute_settings, partner_usage, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import RUNNER_SHA, SETTINGS, _events, _instance, _submit
@@ -569,6 +569,38 @@ def test_a_full_disk_uses_up_no_tries_and_the_machine_rests(db_session, member, 
         assert _offers(client, disk_gb=100) == [] and _offers(client, disk_gb=200) == []
         assert len(_offers(client, disk_gb=99)) == 1
         at += NO_DISK_FOR
+
+
+def test_a_job_that_waits_for_disk_says_so_without_naming_a_machine(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    for machine, disk in (("m-1", 40), ("m-2", 45), ("m-3", 0), ("m-4", None)):
+        poll(db_session, sites, NOW, machine=machine, disk_free_gb=disk)
+    db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-4")).one().available = False
+    poll(db_session, sites, NOW, machine="other", disk_free_gb=10, gpus=1)
+    job = _job(db_session, member, project, num_gpus=2, disk_gb=64)
+
+    _run(db_session, client, NOW)
+    assert job.state_reason == (
+        "Waiting for a free machine. 2 more are online but have too little free disk (64 GB needed). "
+        "1 more is online but takes no new jobs right now."
+    )
+    found = partner_usage.without_disk(db_session, job, now=NOW)
+    assert [(machine.machine_key, disk) for machine, disk in found] == [("m-1", 50), ("m-2", 60), ("m-3", 0)]
+
+    poll(db_session, sites, NOW, machine="m-1", disk_free_gb=64)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_a_job_that_waits_for_a_busy_machine_says_nothing_of_disk(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, disk_free_gb=100)
+    _job(db_session, member, project, num_gpus=2, disk_gb=64)
+    _run(db_session, client, NOW)
+    waits = _job(db_session, member, project, num_gpus=1, disk_gb=64)
+
+    _run(db_session, client, NOW)
+    assert waits.state_reason == "Waiting for a free machine."
 
 
 def test_with_no_live_site_left_the_jobs_on_partner_machines_move(db_session, member, project, partner) -> None:  # noqa: F811

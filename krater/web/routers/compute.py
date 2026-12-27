@@ -1230,6 +1230,15 @@ def job_page(
             and job.provider == partner_usage.PROVIDER
             and job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
             else 0,
+            "without_disk": partner_usage.without_disk(db_session, job, now=now)
+            if actor.is_admin
+            and job.provider == partner_usage.PROVIDER
+            and (
+                job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
+                if job.cluster is not None
+                else job.state is ComputeJobState.QUEUED
+            )
+            else [],
             "events": events,
             "image_scan": scan if scan is not None and scan.scanned_at is not None else None,
             "sif_checks_skipped": sif_upload.CHECKS_SKIPPED,
