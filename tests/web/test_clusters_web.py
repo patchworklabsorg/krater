@@ -349,6 +349,37 @@ def test_a_waiting_clusters_page_tells_admins_of_machines_that_get_no_clusters(
     assert "kept-from-clusters" not in client.get(where).text
 
 
+def test_only_admins_see_which_machines_lack_the_disk(
+    client: TestClient, login_as, off, db_session, project, cluster
+) -> None:
+    now = datetime.now(UTC)
+    for job in cluster.members:
+        job.gpu_names, job.num_gpus, job.min_gpu_ram_gb, job.disk_gb = ["RTX 3090"], 2, None, 64
+    cluster.state = ComputeClusterState.QUEUED
+    for key, disk in (("m-full", 40), ("m-fine", 300)):
+        db_session.add(
+            PartnerMachine(
+                site_code="PTN-1234",
+                machine_key=key,
+                gpu_name="RTX 3090",
+                num_gpus=2,
+                disk_free_gb=disk,
+                token_sha256=key.ljust(64, "0"),
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+    db_session.flush()
+    where = f"/projects/{project.id}/compute/{cluster.members[0].id}"
+
+    login_as(ADMIN_SUB)
+    page = client.get(where).text
+    assert "One machine has too little free disk" in page and "PTN-1234/m-full" in page and "m-fine" not in page
+    login_as(MEMBER_SUB)
+    page = client.get(where).text
+    assert "without-disk" not in page and "m-full" not in page and "PTN-" not in page
+
+
 def test_an_admin_lets_clusters_use_a_machine_again(client: TestClient, login_as, off, db_session) -> None:
     machine = PartnerMachine(
         site_code="PTN-1234",
@@ -379,6 +410,21 @@ def test_an_admin_lets_clusters_use_a_machine_again(client: TestClient, login_as
     assert "Not for clusters" not in client.get("/admin/compute/partner").text
     [event] = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == "partner_machine_cleared"))
     assert event.reason == "New cable"
+
+
+def test_the_partner_page_says_that_a_machine_is_left_out(
+    client: TestClient, login_as, off, db_session, monkeypatch
+) -> None:
+    now = datetime.now(UTC)
+    seen = {"first_seen_at": now, "last_seen_at": now, "token_sha256": "a" * 64, "token_at": now}
+    db_session.add(PartnerMachine(site_code="PTN-1234", machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, **seen))
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    assert "Left out" not in client.get("/admin/compute/partner").text
+    until = {"PTN-1234/m-1": now + timedelta(hours=5)}
+    monkeypatch.setattr("krater.compute.scheduler.bad_machines", lambda session, provider, now: until)
+    page = client.get("/admin/compute/partner").text
+    assert "Left out" in page and "Use this machine again" in page and "Not for clusters" not in page
 
 
 def test_only_admins_see_how_fast_a_clusters_links_are(client, login_as, project, cluster, db_session) -> None:

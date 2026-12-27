@@ -16,14 +16,16 @@ from fastapi.testclient import TestClient
 
 from krater import hub as hub_module
 from krater.compute import model_fetch, model_layout, preparing, runner_api
+from krater.compute.image_room import Room
 from krater.config import get_settings
 from krater.db import get_session
 from krater.hub import FakeHub, HubError, LiveHub, NeedsLicense, NoSuchModel
-from krater.models import ComputeJobKind, ComputeJobState
+from krater.models import ComputeJobKind, ComputeJobState, StorageUsage
+from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
-from krater.storage import FakeObjectStore
+from krater.storage import FakeObjectStore, StorageError
 from tests.compute import tiny_model
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _token
@@ -310,12 +312,91 @@ def test_a_job_waits_for_its_model_and_then_starts(db_session, submit, fetch, cl
     _pass(db_session, client)
     assert job.state is ComputeJobState.QUEUED
     assert job.state_reason.startswith(f"Waiting: Krater fetches the model {TINY} from Hugging Face, 0.0 of")
+    assert "Not begun yet: Krater checks its storage first" in job.state_reason
 
     fetch(NOW + timedelta(minutes=9))
     db_session.refresh(job)
     assert job.queued_at == NOW + timedelta(minutes=9)  # its wait for a machine begins now
     _pass(db_session, client, NOW + timedelta(minutes=10))
     assert len(job.instances) == 1
+
+
+@pytest.fixture
+def listings(store, monkeypatch) -> list[str]:
+    """When the whole storage is listed ("all"), and when the unfinished uploads are ("uploads")."""
+    seen, objects, uploads = [], store.list_prefix, store.list_multipart_uploads
+
+    def list_prefix(prefix: str):
+        if not prefix:
+            seen.append("all")
+        return objects(prefix)
+
+    monkeypatch.setattr(store, "list_prefix", list_prefix)
+    monkeypatch.setattr(store, "list_multipart_uploads", lambda prefix: seen.append("uploads") or uploads(prefix))
+    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: Room([store], 10_000_000, 40))
+    monkeypatch.setitem(model_fetch._leftovers, "possible", True)
+    return seen
+
+
+def _count(db_session, size: int, at) -> None:
+    db_session.query(StorageUsage).delete()
+    db_session.add(StorageUsage(scope="other", project_id=None, bytes=size, objects=1, observed_at=at))
+    db_session.commit()
+
+
+def test_the_hourly_count_says_if_a_model_fits_without_a_listing(db_session, submit, fetch, hub, listings) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    _count(db_session, 1_000, NOW - timedelta(minutes=70))
+    submit()
+    assert fetch().ready and listings == ["uploads"]
+    submit("acme/b")
+    assert fetch().ready and listings == ["uploads"]  # once for each worker
+
+
+def test_an_old_count_or_one_that_says_no_is_checked_in_the_storage(db_session, submit, fetch, hub, listings) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    submit()
+    assert fetch().ready and listings == ["uploads", "all"]  # no count at all
+    submit("acme/b")
+    _count(db_session, 6_000_000, NOW)  # full, but most of it was deleted since
+    assert fetch().ready and listings == ["uploads", "all", "all"]
+
+
+def test_what_came_since_the_count_is_in_it_too(db_session, submit, fetch, hub, store, listings, monkeypatch) -> None:
+    hub.models["acme/b"] = tiny_model.model(size=501)
+    first = submit().model
+    _count(db_session, 0, NOW - timedelta(minutes=5))
+    fetch()
+    room = Room([store], (first.total_bytes * 3 // 2) * 100 // 60, 40)
+    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: room)
+    submit("acme/b")
+    assert "storage for models is full" in fetch().error and listings[-1] == "all"
+
+
+def test_uploads_are_looked_for_again_after_the_storage_failed(submit, fetch, store, listings, monkeypatch) -> None:
+    submit()
+    put = store.put_stream
+
+    def broken(*_args, **_rest):
+        raise StorageError("down")
+
+    monkeypatch.setattr(store, "put_stream", broken)
+    model = fetch()
+    assert model.error == "Krater couldn't store it."
+    monkeypatch.setattr(store, "put_stream", put)
+    assert fetch(model.next_try_at).ready and listings.count("uploads") == 2
+
+
+def test_a_slow_look_at_the_storage_takes_no_time_from_a_run(submit, store, db_session, hub, monkeypatch) -> None:
+    submit()
+    now = [NOW]
+
+    def slow(*_args) -> None:
+        now[0] += timedelta(minutes=18)
+
+    monkeypatch.setattr(model_fetch, "make_room", slow)
+    model = model_fetch.run_next(db_session, store, hub, get_settings(), clock=lambda: now[0])
+    assert model.ready
 
 
 def test_two_projects_jobs_share_one_model(db_session, submit, fetch, hub) -> None:
@@ -363,6 +444,127 @@ def test_a_stopping_worker_leaves_a_download_that_hangs(submit, fetch, hub, monk
     assert fetch(should_stop=lambda: time.monotonic() > began + 0.2) is None
     assert time.monotonic() - began < 5
     let_go.set()
+
+
+def _trickle(hub, let_go: threading.Event | None = None):
+    """Each read of the weights brings 100 bytes. Then it breaks off, or hangs until `let_go`."""
+    whole = hub.read
+
+    @contextmanager
+    def read(repo, revision, name, start=0, end=None):
+        def chunks():
+            hub.reads.append((name, start))
+            yield hub.models[repo][name][start : start + 100]
+            if let_go is not None:
+                let_go.wait(20)
+            raise HubError("The download from Hugging Face broke off (ReadTimeout).")
+
+        if name.endswith(".safetensors"):
+            yield chunks()
+        else:
+            with whole(repo, revision, name, start, end) as content:
+                yield content
+
+    return read
+
+
+def _stored(model) -> int:
+    return sum(file["size"] for file in model.files if file["name"] in model.done)
+
+
+def test_a_download_that_gets_a_few_bytes_on_each_try_fails(submit, fetch, hub, monkeypatch) -> None:
+    submit()
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    model = fetch()
+    assert model.error == "The download from Hugging Face broke off (ReadTimeout)." and model.attempts == 1
+    assert len([name for name, _ in hub.reads if name.endswith(".safetensors")]) == model_fetch.RESUMES
+    assert model.fetched_bytes == _stored(model) < 100 and model.next_try_at == NOW + timedelta(minutes=1)
+
+
+def test_a_download_that_stalls_fails_and_says_so(db_session, submit, fetch, hub, client, monkeypatch) -> None:
+    job, let_go, read = submit(), threading.Event(), hub.read
+    monkeypatch.setattr(model_fetch, "STALL_SECONDS", 0.5)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+    began = time.monotonic()
+    model = fetch()
+    assert time.monotonic() - began < 10
+    let_go.set()
+    assert model.error == "The download from Hugging Face stalled." and model.fetched_bytes == _stored(model)
+    _pass(db_session, client)
+    assert job.state_reason.endswith("GB. The download from Hugging Face stalled. It tries again soon.")
+    monkeypatch.setattr(hub, "read", read)
+    assert fetch(model.next_try_at).ready and model.error is None
+
+
+def test_an_earlier_error_is_gone_while_the_next_try_runs(db_session, submit, fetch, hub, client, monkeypatch) -> None:
+    job, read = submit(), hub.read
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    model = fetch()
+    _pass(db_session, client)
+    assert model.error and job.state_reason.endswith("It tries again soon.")
+    monkeypatch.setattr(hub, "read", read)
+    said = []
+
+    def look() -> bool:
+        said.append(job_models.waiting(model))
+        return len(said) > 1  # the worker stops within the first large file
+
+    assert fetch(model.next_try_at, should_stop=look) is None
+    assert said and not any("tries again" in text or "broke off" in text for text in said)
+    assert model.state == "pending" and model.error is None and model.next_try_at is None
+    assert model.attempts == 1  # it still counts toward giving up
+
+
+def test_the_log_says_how_far_it_came_and_why_it_ended(submit, fetch, hub, monkeypatch) -> None:
+    submit()
+    lines = []
+    for level in ("info", "warning"):
+        monkeypatch.setattr(model_fetch.logger, level, lambda text, *rest: lines.append(text % rest))
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(model_fetch, "LOG_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    fetch()
+    text = "\n".join(lines)
+    assert "begins, 0.0 of" in text and "GB came" in text
+    assert text.count("a connection ended after 0.0 MB (The download from Hugging Face broke off (ReadTimeout).)") == 5
+    assert "try 1 failed at 0.0 of 0.0 GB: The download from Hugging Face broke off (ReadTimeout)." in lines[-1]
+    assert TINY not in text and ".safetensors" not in text
+
+
+def test_the_page_counts_a_block_that_is_not_whole_yet(submit, fetch, hub, monkeypatch) -> None:
+    model, let_go = submit().model, threading.Event()
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+
+    until = time.monotonic() + 10
+
+    def stop() -> bool:
+        return model.fetched_bytes == _stored(model) + 100 or time.monotonic() > until
+
+    assert fetch(should_stop=stop) is None
+    let_go.set()
+    assert model.fetched_bytes == _stored(model) + 100 and model.progress_at == NOW
+
+
+def test_a_download_ends_when_no_job_waits_for_it(db_session, submit, fetch, hub, monkeypatch) -> None:
+    job, let_go, read = submit(), threading.Event(), hub.read
+    model = job.model
+    monkeypatch.setattr(model_fetch, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr(hub, "read", _trickle(hub, let_go))
+
+    def cancel() -> bool:
+        if model.done:
+            job.state = ComputeJobState.CANCELLED
+            db_session.flush()
+        return False
+
+    assert fetch(should_stop=cancel) is model
+    let_go.set()
+    assert model.state == "pending" and model.fetched_bytes == _stored(model) > 0
+    assert model.error is None and model.next_try_at is None and model.attempts == 0
+    monkeypatch.setattr(hub, "read", read)
+    assert fetch() is None
+    assert submit().model_id == model.id and fetch().ready  # a new job goes on with it
 
 
 def test_what_is_not_what_hugging_face_says_is_not_kept(db_session, submit, fetch, hub, store) -> None:
@@ -607,3 +809,66 @@ def test_a_file_is_read_from_where_it_redirects_to_but_only_over_https() -> None
         _live(lambda r: answer(r, "http://cdn.example/x")).read("acme/tiny", "main", "a b.json", 3),
     ):
         pass
+
+
+# -- The sums that a site's machines check what they pass on to each other with --------------------------------------
+
+
+def _shared(store, model) -> dict[str, list[str]]:
+    return {each["name"]: each["blocks"] for each in _manifest(store, model)["files"] if "blocks" in each}
+
+
+def _blocks(content: bytes) -> list[str]:
+    size = model_layout.SUM_BLOCK
+    return [hashlib.sha256(content[at : at + size]).hexdigest() for at in range(0, len(content), size)]
+
+
+@pytest.fixture
+def small_blocks(monkeypatch) -> None:
+    monkeypatch.setattr(model_layout, "SUM_BLOCK", 100)
+    monkeypatch.setattr(model_layout, "SUMS_FROM", 200)
+
+
+def test_the_ids_of_the_files_are_those_of_the_manifest(submit, fetch, store, small_blocks) -> None:
+    submit()
+    model = fetch()
+    # Krater looks for the files by the ids that the manifest gives them, also those without a published sum.
+    assert any(not file.get("sha256") for file in model.files)
+    assert {each["id"] for each in _manifest(store, model)["files"]} == model_sharing.file_ids(model)
+
+
+def test_a_model_from_before_gets_its_sums_later(
+    db_session, submit, fetch, store, hub, monkeypatch, small_blocks
+) -> None:
+    def add(**rest):
+        return model_fetch.add_sums(db_session, store, get_settings(), clock=lambda: NOW, sleep=lambda _: None, **rest)
+
+    with monkeypatch.context() as before:
+        before.setattr(model_layout, "SUMS_FROM", 10**9)
+        submit()
+        model = fetch()
+    model.block_sums = False
+    db_session.commit()
+    assert _shared(store, model) == {} and add(should_stop=lambda: True) is None
+    runs = 0
+    while not model.block_sums:
+        assert add() is model
+        runs += 1
+    want = {name: _blocks(content) for name, content in hub.models[TINY].items() if len(content) >= 200}
+    assert runs == len(want) and _shared(store, model) == want and add() is None
+
+
+def test_a_stored_file_that_is_damaged_is_fetched_again(
+    db_session, submit, fetch, store, monkeypatch, small_blocks
+) -> None:
+    with monkeypatch.context() as before:
+        before.setattr(model_layout, "SUMS_FROM", 10**9)
+        submit()
+        model = fetch()
+    model.block_sums = False
+    db_session.commit()
+    name = "model-00001-of-00003.safetensors"
+    good = b"".join(store.iter_bytes(f"{model.prefix}files/{name}"))
+    store.put_bytes(f"{model.prefix}files/{name}", good[:-1] + b"?")
+    model_fetch.add_sums(db_session, store, get_settings(), clock=lambda: NOW, sleep=lambda _: None)
+    assert model.state == "removed" and not model.block_sums

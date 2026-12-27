@@ -32,6 +32,7 @@ type agentJob struct {
 	sharesFolder  bool  // it has the project's shared folder, or had it
 	sharedFull    bool  // the runner didn't start it for that
 	copies        int64 // bytes that its cluster's checkpoint copies may take here
+	lent          int64 // bytes of its model that were in the store when it came (lendModels)
 
 	cancel context.CancelFunc
 	proc   jobProcess
@@ -98,6 +99,7 @@ func (a *Agent) findOldJobs() error {
 			a.checkShared(j)
 			a.finished(j)
 			a.emptyShared(j.Project)
+			a.countShared(j.Project)
 		}()
 	}
 	return nil
@@ -250,6 +252,7 @@ func (a *Agent) live(ctx context.Context, j *agentJob, job assignment, folder st
 	a.checkShared(j) // before the poll that frees its GPUs for the project's next job
 	a.finished(j)
 	a.emptyShared(j.Project)
+	a.countShared(j.Project)
 }
 
 var killEvery = 5 * time.Second
@@ -257,6 +260,7 @@ var killEvery = 5 * time.Second
 func (a *Agent) finished(j *agentJob) {
 	a.mu.Lock()
 	j.gone = true
+	a.forgetWritten()
 	a.mu.Unlock()
 	a.wake()
 }
@@ -369,8 +373,10 @@ func (a *Agent) copiesFolder(j *agentJob) (string, int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	spare, err := a.spare()
-	// What Krater must still find free for a next job here (request), so that the machine that has the copies fits.
-	spare -= int64(a.places()) * (biggestImage + a.Config.SharedGB<<30)
+	// The cluster's next job here must still fit by what Krater then reads (disk), or the machine that has the copies is
+	// the one that it can't have. It needs just what this one gives back. But each kind of GPU here shows only its part
+	// of the free disk, so for each other kind as much must be free again. The 1 GB is for rounding.
+	spare -= int64(len(a.machines)-1)*(j.disk+roundUpGB(j.sif.Bytes)<<30+a.Config.SharedGB<<30) + 1<<30
 	most := min(used+max(spare, 0), j.disk)
 	if err != nil || most < leastCopies {
 		logf("%s: there is no room for checkpoint copies", j.Label)
@@ -412,7 +418,11 @@ func (a *Agent) keepFree() int64 {
 	for _, j := range a.held(nil) {
 		if !j.gone {
 			data := filepath.Join(a.State, "jobs", j.ID, "data")
-			keep += left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			own := left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			if lent, err := a.Host.Used(filepath.Join(filepath.Dir(data), "models")); err == nil {
+				own = max(own-lent, 0) // of its model, for which its disk has room
+			}
+			keep += own
 			projects[j.Project] = true
 			if j.copies > 0 {
 				keep += left(j.copies, filepath.Join(a.State, "clusters", j.Cluster))
@@ -444,6 +454,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 		}
 		return phaseInterrupted, detail
 	}
+	a.lendModels(j, folder, job.Models) // before anything makes room
 	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
 	switch {
 	case errors.Is(err, errWrongImage), errors.Is(err, errNoRoom):
@@ -455,10 +466,11 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if err != nil {
 		return notStarted("the project's shared folder can't be made", err)
 	}
-	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time.
+	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time. It comes only from
+	// the Krater of this machine's configuration, whatever address the job names.
 	runner := ""
 	for bad := 0; ; {
-		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), job.Env["KRATER_RUNNER_URL"], latest().runnerSHA)
+		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL, latest().runnerSHA)
 		if err == nil {
 			break
 		}
@@ -548,6 +560,7 @@ func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, s
 	if err := a.writeStopBy(j.ID, j.machine.over); err != nil {
 		return nil, err
 	}
+	a.sharedUse.change(j.Project)
 	proc, err := a.Host.Start(j.ID, folder, runner, spec)
 	if err != nil {
 		return nil, err
@@ -573,7 +586,10 @@ func (a *Agent) spec(gpus []GPUDevice, disk int64, relays []int) JobSpec {
 	for _, n := range relay.order(relays) {
 		endpoints = append(endpoints, all[n])
 	}
-	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
+	if a.models != nil {
+		limits.ModelsBytes = a.modelsBytes()
+	}
+	return JobSpec{Version: jobSpecVersion, Models: a.modelsAt, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
 		Relay: RelaySpec{Endpoint: endpoints[0], More: endpoints[1:], PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
 }
 
@@ -714,6 +730,13 @@ func (a *Agent) prove(ctx context.Context) {
 	}
 }
 
+// The machines' updates look for these in the journal (setup-machine.sh).
+const (
+	saysHolds  = "the sandbox holds: this machine takes jobs"
+	saysUnsafe = "THIS MACHINE CAN'T RUN JOBS SAFELY"
+	saysBusy   = "what keeps this machine from jobs: "
+)
+
 // runProof runs the escape test over one server of the relay. more: the sandbox itself passed before, over another one.
 func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more bool) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
@@ -756,7 +779,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 		a.proven, a.relayAway = true, false
 		a.relays.pass(server)
 		a.relays.failed, a.relays.recheck = 0, false
-		logf("the sandbox holds: this machine takes jobs")
+		logf(saysHolds)
 	case code == ExitInterrupted && ctx.Err() == context.Canceled:
 		a.proveAt = time.Now()
 	case code == ExitNoRelay, code == ExitNoInternet:
@@ -769,7 +792,7 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 	default:
 		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
 		a.relays.passed, a.relays.recheck = nil, false
-		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
+		logf(saysUnsafe + ", so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
 	}
 	go a.wake()
 }
@@ -790,6 +813,8 @@ func (a *Agent) liveProjects() map[string]bool {
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
 	a.clusters.Clean(a.liveClusters)
+	a.oldModels()
+	a.countSharedFolders(a.shared.Names(maxProjects))
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
 		used[filepath.Base(j.runner)] = true

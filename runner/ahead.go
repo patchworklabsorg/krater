@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"time"
 )
@@ -22,6 +24,9 @@ type aheadItem struct {
 	what  string // for the log
 	sif   *SIF
 	model *aheadModel
+	token string // of the machine that Krater told
+	// Whose shared folder a model goes to; blank: the machine's store.
+	project string
 }
 
 // aheadModel is a model that a waiting job of the project needs. The addresses last an hour, and each answer has new ones.
@@ -30,6 +35,8 @@ type aheadModel struct {
 	Project  string            `json:"project"`
 	Manifest string            `json:"manifest"`
 	Files    map[string]string `json:"files"`
+	Shares   bool              `json:"shares"` // the site's machines pass its files on
+	Public   bool              `json:"public"` // it goes into the machine's store, for any project
 }
 
 type closingKeeper interface {
@@ -61,7 +68,11 @@ func (a *Agent) fetchAhead(m *machine, images []SIF, model *aheadModel) {
 			}
 		}
 		if model != nil && uuidPattern.MatchString(model.ID) && uuidPattern.MatchString(model.Project) && a.Config.SharedGB > 0 {
-			items = append(items, aheadItem{key: model.Project + "/" + model.ID, what: "a model", model: model})
+			item := aheadItem{key: model.Project + "/" + model.ID, what: "a model", model: model, token: m.token, project: model.Project}
+			if model.Public && a.models != nil {
+				item.key, item.project = "store/"+model.ID, ""
+			}
+			items = append(items, item)
 		}
 		a.ahead.wanted[m.ID] = items
 	}
@@ -91,11 +102,14 @@ func (a *Agent) lookAhead() {
 	here := a.images.Names(1 << 20)
 	for _, item := range wanted {
 		if time.Now().Before(a.ahead.failed[item.key]) || (item.sif != nil && slices.Contains(here, item.key)) ||
-			(item.model != nil && (a.full[item.model.Project] || time.Since(a.ahead.models[item.key]) < aheadModelAgain)) {
+			(item.model != nil && (a.full[item.project] || time.Since(a.ahead.models[item.key]) < aheadModelAgain)) {
 			continue
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		a.ahead.coming, a.ahead.stop = item.key, stop
+		if item.project != "" {
+			a.sharedUse.change(item.project)
+		}
 		go a.getAhead(ctx, item)
 		return
 	}
@@ -135,10 +149,37 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	}
 	a.ahead.stop()
 	a.ahead.coming = ""
+	a.forgetWritten()
 	a.lookAhead()
+	if item.project != "" {
+		go a.countShared(item.project)
+	}
 }
 
-// modelAhead brings the model's large files to the project's shared folder, where the job's runner looks for them
+// askSource asks Krater where this machine gets a model's file from.
+func (a *Agent) askSource(ctx context.Context, token string, q siteAsk) (from siteAnswer, err error) {
+	err = a.ask(ctx, "source", token, q, &from)
+	return from, err
+}
+
+// askParts asks Krater for the stored parts of one.
+func (a *Agent) askParts(ctx context.Context, token string, q partsAsk) (parts partsAnswer, err error) {
+	err = a.ask(ctx, "parts", token, q, &parts)
+	return parts, err
+}
+
+func (a *Agent) ask(ctx context.Context, path, token string, q, out any) error {
+	answer, err := a.send(ctx, path, token, q)
+	if err == nil && answer.status != http.StatusOK {
+		err = fmt.Errorf("Krater answered %d", answer.status)
+	}
+	if err == nil {
+		err = json.Unmarshal(answer.text, out)
+	}
+	return err
+}
+
+// modelAhead brings the model's large files to the machine's store or the project's shared folder, where the job's runner looks for them
 // (keep_linux.go), and returns their size. The small ones come with the job.
 func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 	latest := func() *aheadModel {
@@ -161,9 +202,12 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 	if err := json.Unmarshal(data, &said); err != nil {
 		return 0, errors.New("the model's list of files can't be read")
 	}
-	folder, err := a.shared.Folder(item.model.Project)
-	if err != nil {
-		return 0, err
+	folder, most := a.modelsAt, a.modelsBytes()
+	if item.project != "" {
+		most = a.Config.SharedGB << 30 / 10 * 8
+		if folder, err = a.shared.Folder(item.project); err != nil {
+			return 0, err
+		}
 	}
 	spare := func() int64 {
 		free, err := a.Host.Free(folder)
@@ -172,13 +216,17 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 		}
 		return free - a.keepFree()
 	}
-	keep, err := openKeep(folder, a.Config.SharedGB<<30/10*8, spare)
+	keep, err := openKeep(folder, most, spare)
 	if err != nil {
 		return 0, err
 	}
 	defer keep.Close()
 	urls := &storedURLs{ask: func(context.Context) (map[string]string, error) { return latest().Files, nil }}
 	l := newLoader(a.HTTP, nil, keep, urls, "models")
+	if item.model.Shares {
+		l.site = &site{ask: func(ctx context.Context, q siteAsk) (siteAnswer, error) { return a.askSource(ctx, item.token, q) }}
+	}
+	l.parts = newStoredParts(func(ctx context.Context, q partsAsk) (partsAnswer, error) { return a.askParts(ctx, item.token, q) })
 	var files []largeFile
 	var ids []string
 	var total int64
@@ -195,7 +243,7 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 		return 0, err
 	}
 	for _, f := range files { // one after the other: the machine's jobs use the network too
-		fill := l.fill(ctx, f, l.fromStorage(f), fileWindow, &l.stats.stored)
+		fill := l.fill(ctx, f, l.fromBest(f), fileWindow, &l.stats.stored)
 		_, err := keep.Get(ctx, f, fill)
 		if errors.Is(err, errDamagedFile) {
 			keep.Drop(f.ID)

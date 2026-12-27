@@ -34,6 +34,7 @@ krater ssh <job> -- -L 8888:localhost:8888
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
+krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
 ```
 
 `krater login` prints a Weave link (and opens it). Sign in there, and Weave shows a code: paste it into the terminal.
@@ -140,6 +141,9 @@ submit.
   from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
   `krater logs` and `krater download` take `--machine N` (`krater logs --machine all` shows the end of each); `krater show` lists the machines. The API reports such a job as
   finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
+- A job whose last files weren't saved keeps its state, and `krater jobs`, `show`, `wait` and `download` warn beside it
+  (`unsaved` in the API: `message`, `certain`, `areas`; [runner.md](runner.md#when-files-werent-saved)). The exit codes stay
+  the same: they tell what the command did. Released versions show the sentence too, at the end of the job's reason.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.
@@ -225,6 +229,17 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 `krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
 job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
+
+An admin who isn't on the project's team gives `--reason` with `limits`, `cancel`, `end`, `stop`, `resume` and `move`, and the
+API's body takes it as `reason`: without it the answer is a 422 (`compute_jobs.override_reason`). A `krater` older than 0.10.0 can't
+send one, so an admin has to update it. A team's own actions need none.
+
+`krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
+team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old
+job if it still waits (`krater.services.job_copies`). `--command-for NUMBER COMMAND` replaces all of the old job's own
+commands of single machines. The API answers 409 with `confirm` set to `confirm_restart` when the old job ran before and
+the copy would start over, or to `confirm_transfer_cost` as for a submit; the CLI asks, and `--yes` says yes to both.
+Reviewers and members get a 403.
 
 `submit` and `--estimate` print the image warnings Krater returns (`warnings`, `docs/compute/images.md`).
 `--code` adds its own when the folder builds CUDA code (`code.builds_cuda`: `load_inline`, `cpp_extension`, `.cu`

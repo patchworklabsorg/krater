@@ -562,13 +562,14 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			continue // deleted or renamed since the walk: nothing to keep
 		} else if err != nil {
 			// Keep going: one refused file (the project's storage quota, say) mustn't stop the others.
-			if ctx.Err() == nil {
-				// Not when the caller cancelled it (the command ended mid-sync): the final push uploads it again.
+			if ctx.Err() == nil && !errors.As(err, new(*noConnection)) {
+				// Not when the caller cancelled it (the command ended mid-sync): the final push uploads it again. Nor
+				// without a connection, which is the same for every file: the caller gets the first one's error.
 				if failed++; failed <= maxFailureLines {
 					logf("uploading %s failed: %v", quoted(name), oneLine(err))
 				}
 			}
-			if firstErr == nil {
+			if firstErr == nil || (passing(err) && !passing(firstErr)) { // one that passes is worth another try soon
 				firstErr = fmt.Errorf("uploading %s: %w", quoted(name), oneLine(err))
 			}
 			continue
@@ -947,10 +948,20 @@ func transferError(ctx context.Context, err error) error {
 	}
 	var withURL *url.Error
 	if errors.As(err, &withURL) {
-		return fmt.Errorf("storage didn't answer: %w", withURL.Err)
+		var none *noConnection
+		if errors.As(err, &none) {
+			return none
+		}
+		return &unanswered{withURL.Err}
 	}
 	return err
 }
+
+// unanswered is a request to storage that broke before an answer came.
+type unanswered struct{ err error }
+
+func (e *unanswered) Error() string { return "storage didn't answer: " + e.err.Error() }
+func (e *unanswered) Unwrap() error { return e.err }
 
 // put uploads `length` bytes of `local` from `offset` and returns the ETag storage answered with.
 func (s *Syncer) put(ctx context.Context, url, local string, offset, length int64) (string, error) {
@@ -963,7 +974,9 @@ func (s *Syncer) put(ctx context.Context, url, local string, offset, length int6
 		if err == nil || try == putTries || !retryable || ctx.Err() != nil {
 			return etag, err
 		}
-		logf("uploading to storage failed (%v); trying again", err)
+		if !errors.As(err, new(*noConnection)) { // the line says that once for all files
+			logf("uploading to storage failed (%v); trying again", err)
+		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -1005,7 +1018,7 @@ func (s *Syncer) putOnce(ctx context.Context, url, local string, offset, length 
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		return "", resp.StatusCode, fmt.Errorf("storage answered %d", resp.StatusCode)
+		return "", resp.StatusCode, &answerError{resp.StatusCode, fmt.Sprintf("storage answered %d", resp.StatusCode)}
 	}
 	return resp.Header.Get("ETag"), resp.StatusCode, nil
 }

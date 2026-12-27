@@ -131,6 +131,19 @@ func newPollKrater(t *testing.T) *pollKrater {
 	return k
 }
 
+// An update finds these lines in the journal, or puts every new agent out again.
+func TestTheSetupScriptKnowsWhatTheAgentSays(t *testing.T) {
+	script, err := os.ReadFile("setup-machine.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{saysHolds, saysUnsafe, saysBusy} {
+		if !strings.Contains(string(script), line) {
+			t.Errorf("setup-machine.sh doesn't look for %q", line)
+		}
+	}
+}
+
 func (k *pollKrater) set(change func()) { k.mu.Lock(); defer k.mu.Unlock(); change() }
 
 func (k *pollKrater) seen() []pollRequest { k.mu.Lock(); defer k.mu.Unlock(); return k.polls }
@@ -193,10 +206,12 @@ type fakeHost struct {
 	hang     chan struct{}    // when set, the driver answers when it closes
 	asked    int              // questions to the driver that have no answer yet
 	images   string           // when set, the files there take of `free`
-	used     map[string]int64 // by the folder's name
+	used     map[string]int64 // by the folder's name, or with that of the folder above it
 	proof    int
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
+
+	addresses []localAddress
 
 	counters func() hostCounters
 	gpuUse   func() map[string]gpuReading
@@ -260,13 +275,19 @@ func (h *fakeHost) Used(folders ...string) (int64, error) {
 		if _, err := os.Stat(folder); err != nil {
 			return 0, err
 		}
-		total += h.used[filepath.Base(folder)]
+		total += h.used[filepath.Base(folder)] + h.used[filepath.Base(filepath.Dir(folder))+"/"+filepath.Base(folder)]
 	}
 	return total, nil
 }
 func (h *fakeHost) Limits(share float64) Limits {
 	return Limits{MemoryBytes: int64(share * (100 << 30)), CPUs: 10 * share}
 }
+func (h *fakeHost) Addresses() ([]localAddress, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addresses, nil
+}
+
 func (h *fakeHost) InUse() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.inUse }
 
 // Leftovers ends every job on the machine, as the real one does, also those of the agent that asks.

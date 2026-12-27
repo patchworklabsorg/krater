@@ -10,6 +10,7 @@
   particular matters: it logs the full request line, query string included, and a
   route's `?token=...` lives right there.
 - in production, formats the root logger's own output as one JSON object per line.
+- leaves the requests that machines make all day out of the access log (`RoutineRequestFilter`).
 """
 
 from __future__ import annotations
@@ -76,6 +77,21 @@ def scrub(text: str) -> str:
 #: `?token=...` lives.
 _UVICORN_ACCESS_ARGS_LENGTH = 5
 _UVICORN_ACCESS_FULL_PATH_INDEX = 2
+_UVICORN_ACCESS_STATUS_INDEX = 4
+
+#: Asked every few seconds by partner machines, the edge and the deploys. They were 29% of all lines in the server's log
+#: (2026-12-26), which its slow disk had to write one by one.
+_ROUTINE_PATHS = frozenset({"/healthz", "/healthz/edge", "/healthz/worker", "/partner/v1/poll"})
+
+
+class RoutineRequestFilter(logging.Filter):
+    """Drops the access log line of a routine request that was answered well. One that failed keeps its line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not isinstance(record.args, tuple) or len(record.args) != _UVICORN_ACCESS_ARGS_LENGTH:
+            return True
+        path = str(record.args[_UVICORN_ACCESS_FULL_PATH_INDEX]).partition("?")[0]
+        return path not in _ROUTINE_PATHS or record.args[_UVICORN_ACCESS_STATUS_INDEX] != 200
 
 
 class ScrubbingFilter(logging.Filter):
@@ -165,6 +181,7 @@ def configure_logging(settings: Settings) -> None:
 
     for name in _UVICORN_LOGGER_NAMES:
         _replace_filters_of_type(logging.getLogger(name), scrubber, request_id_filter)
+    _replace_filters_of_type(logging.getLogger("uvicorn.access"), RoutineRequestFilter())
 
 
 def new_request_id() -> str:
@@ -174,6 +191,7 @@ def new_request_id() -> str:
 __all__ = [
     "JsonFormatter",
     "RequestIdFilter",
+    "RoutineRequestFilter",
     "ScrubbingFilter",
     "configure_logging",
     "new_request_id",

@@ -1,6 +1,7 @@
 """What a partner machine's agent may ask Krater, and nothing more (docs/compute/partner.md "The agent").
 
-The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. It
+The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. (The
+site's machines do connect to each other, for models, when an admin turns that on: `krater.partner.model_sharing`.) It
 authenticates with its machine's own token, which it asks for with its site's token (`ask_for_token`,
 `krater.partner.machine_tokens`). A machine from before these tokens may poll with the site's until it asks. Each poll:
 
@@ -33,7 +34,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, machine_use, relays, sif
+from krater.compute import clusters, machine_use, model_parts, relays, sif
 from krater.models import (
     ComputeCluster,
     ComputeInstance,
@@ -43,7 +44,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens, models_ahead
+from krater.partner import machine_tokens, model_sharing, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
@@ -75,6 +76,8 @@ MAX_GPUS = 16
 MAX_JOBS = 16
 MAX_CLUSTERS = 64
 MAX_IMAGES = 64
+#: The projects whose shared folders a report may name.
+MAX_PROJECTS = 256
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
@@ -112,10 +115,17 @@ class Poll:
     images: tuple[str, ...] | None = None
     #: Its agent can download a model before the job that needs it comes.
     fetches_models: bool = False
+    #: It can also get one that is stored in parts (from 1.6.0).
+    model_parts: bool = False
+    #: Its agent can pass models on to the site's other machines, and how they reach it, once it does.
+    shares_models: bool = False
+    share: dict[str, Any] | None = None
     #: How many servers of the relay its settings name.
     relays: int = 1
     #: The machine's own use. `None`: not said, or nothing usable.
     use: machine_use.Reading | None = None
+    #: The plain figures of its disk (`PartnerMachine.disk`). `None`: not said, or not usable.
+    disk: dict[str, Any] | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -147,6 +157,26 @@ def _ids(value: object, most: int) -> tuple[uuid.UUID, ...]:
 
 def _sums(value: list) -> tuple[str, ...]:
     return tuple(sorted({s for s in value[:MAX_IMAGES] if isinstance(s, str) and SHA256_RE.fullmatch(s)}))
+
+
+def _disk(value: object) -> dict[str, Any] | None:
+    """The figures of the disk, only as a whole: without one of them Krater could count too little for a job."""
+    if not isinstance(value, dict):
+        return None
+    free, shared, left = value.get("free_gb"), value.get("shared_gb"), value.get("shared_left_gb")
+    here, images = value.get("projects_here"), value.get("images_in_use")
+    if not _whole(free, 0, MAX_DISK_GB) or not _whole(shared, 0, MAX_DISK_GB) or not isinstance(left, dict):
+        return None
+    if len(left) > MAX_PROJECTS or not isinstance(images, list) or not isinstance(here, list):
+        return None
+    known = {key: gb for key, gb in left.items() if _ids([key], 1) and _whole(gb, 0, shared)}
+    return {
+        "free_gb": free,
+        "shared_gb": shared,
+        "shared_left_gb": known,
+        "projects_here": [str(each) for each in _ids(here, MAX_JOBS)],
+        "images_in_use": list(_sums(images)),
+    }
 
 
 def parse(body: dict[str, Any]) -> Poll:
@@ -204,8 +234,12 @@ def parse(body: dict[str, Any]) -> Poll:
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
         fetches_models=body.get("fetches_models") is True,
+        model_parts=body.get("model_parts") is True,
+        shares_models=body.get("shares_models") is True,
+        share=model_sharing.parse(body.get("share")),
         relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
         use=machine_use.parse(body.get("use")),
+        disk=_disk(body.get("disk")),
     )
 
 
@@ -275,11 +309,13 @@ def poll(
     takes_jobs = report.available and machine.trusted
     previous_poll = machine.last_seen_at
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
-    machine.cuda, machine.disk_free_gb = report.cuda, report.disk_free_gb
+    machine.cuda, machine.disk_free_gb, machine.disk = report.cuda, report.disk_free_gb, report.disk
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
     machine.images = list(report.images or ())
+    share_port = model_sharing.port(session) if takes_jobs and closes is not None and report.shares_models else None
+    model_sharing.record(session, machine, report.share if share_port is not None else None)
     machine_use.record(session, machine, report.use, hours=closes is not None, now=now)
     session.flush()
 
@@ -357,6 +393,7 @@ def poll(
             "runner_sha256": row.launch.get("runner_sha256"),
             "sif": _sif(row, store, now, link=not ran),
             "relays": relays.for_job(shares, report.relays, row.id),
+            "models": [] if ran else model_sharing.files_of_job(session, row.label),
         }
         if row.launch_env is not None:
             job["env"] = row.launch_env
@@ -364,10 +401,11 @@ def poll(
         jobs.append(job)
     ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
     model = (
-        models_ahead.for_machine(session, store, machine, now=now)
+        models_ahead.for_machine(session, store, machine, now=now, in_parts=report.model_parts)
         if report.fetches_models and takes_jobs and closes
         else None
     )
+    forget = model_sharing.spare_files(session, machine, now=now)  # last: it takes a lock
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
     free = takes_jobs and closes is not None and len(used) < machine.num_gpus
@@ -383,8 +421,35 @@ def poll(
         "prefetch": ahead,
         "prefetch_model": model,
         "relays": relays.order(shares, report.relays),
+        "share": {"port": share_port} if share_port is not None else None,
+        "forget_files": forget,
         "forget_clusters": sorted(str(each) for each in over),
     }
+
+
+def source(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """Where the agent of the machine with this `token` gets a file of a model that it downloads for a job that waits
+    (`model_sharing.source`). Raises `NotAllowed`. Commits."""
+    signed = machine_tokens.machine_for(session, sites, token)
+    if signed is None:
+        raise NotAllowed("No live partner machine has this token.")
+    _, machine = signed
+    file_id = body.get("file")
+    model = model_sharing.model_ahead(session, machine, file_id) if isinstance(file_id, str) else None
+    answer = model_sharing.source(session, machine, model, body, now=now)
+    session.commit()
+    return answer
+
+
+def parts(session: Session, store: ObjectStore, sites: Sites, token: str, body: dict[str, Any]) -> dict[str, Any]:
+    """The stored parts of a file of the model that the machine with this `token` downloads for a job that waits
+    (`model_parts.answer`). Raises `NotAllowed` and `ValidationFailed`."""
+    signed = machine_tokens.machine_for(session, sites, token)
+    if signed is None:
+        raise NotAllowed("No live partner machine has this token.")
+    file_id = body.get("file")
+    model = model_sharing.model_ahead(session, signed[1], file_id) if isinstance(file_id, str) else None
+    return model_parts.answer(session, store, model, body)
 
 
 def _partner_job_waits(session: Session) -> bool:
@@ -529,4 +594,15 @@ def _machine(session: Session, code: str, report: Poll, now: datetime) -> Partne
     return session.scalar(locked)
 
 
-__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "ask_for_token", "parse", "poll", "polling"]
+__all__ = [
+    "MACHINE_KEY_RE",
+    "POLL_SECONDS",
+    "Poll",
+    "Report",
+    "ask_for_token",
+    "parse",
+    "parts",
+    "poll",
+    "polling",
+    "source",
+]

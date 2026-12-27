@@ -8,6 +8,7 @@ import pytest
 
 from krater.compute import limits, runner_api, spend
 from krater.models import ComputeInstanceState, ComputeJobKind, ComputeJobState
+from krater.services import saved_files
 from tests.compute.test_clusters import _running, fleet, on, partner  # noqa: F401
 from tests.compute.test_scheduler import NOW, _pass, _running_job
 
@@ -107,7 +108,8 @@ def test_it_ends_when_that_time_is_over_or_its_runner_is_too_old(
 def test_it_says_when_not_all_was_saved(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
     runner_api.report_exit(db_session, row, 143, now=NOW + timedelta(minutes=64), limit_stopped=True, saved=False)
-    assert job.state_reason == "Stopped at its max runtime of 60 minutes. Not all of its files could be saved."
+    assert job.state_reason == "Stopped at its max runtime of 60 minutes."
+    assert saved_files.warning(job).text == "Some files weren't saved."
 
 
 def test_a_smoke_test_cant_end_that_way(db_session, member, project, client, fake) -> None:  # noqa: F811

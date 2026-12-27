@@ -76,7 +76,7 @@ def test_a_resubmission_reuses_the_reviewer_channel(
     assert len(slack_client.channels) == 2
 
 
-def test_the_decision_updates_both_messages(
+def test_the_decision_updates_both_messages_and_posts_a_new_one_in_both_channels(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
     project = _submitted(db_session, member, reviewer)
@@ -99,13 +99,19 @@ def test_the_decision_updates_both_messages(
     for message in (review, notice):
         assert all(block["type"] != "actions" for block in message["blocks"])
         assert "Tell us how you'll test it." in str(message["blocks"])
+    for channel_id in (project.slack_review_channel_id, project.slack_channel_id):
+        posted = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+        assert len(posted) == 2
+        assert posted[-1]["text"].startswith("The proposal for Rover was not approved.")
+        assert "Tell us how you'll test it." in str(posted[-1]["blocks"])
+        assert ("<@U_MEMBER>" in str(posted[-1]["blocks"])) is (channel_id == project.slack_channel_id)
 
 
 def test_a_review_message_from_before_keeps_working_in_the_team_channel(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
-    """A revision whose message was posted in the team channel (no team notice) is updated there, and nothing is
-    posted twice."""
+    """A revision whose message was posted in the team channel (no team notice) is updated there, and the
+    decision is posted there once, not once for the reviewers and once for the team."""
     project = _submitted(db_session, member, reviewer)
     slack_client = FakeSlackClient()
     revision = project.current_revision
@@ -126,7 +132,7 @@ def test_a_review_message_from_before_keeps_working_in_the_team_channel(
     slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     assert project.slack_review_channel_id is None
-    assert len(slack_client.messages) == 1
+    assert [channel for channel, _ts in slack_client.messages] == [project.slack_channel_id] * 2
     assert "Outcome" in str(slack_client.messages[(project.slack_channel_id, revision.slack_message_ts)]["blocks"])
 
 

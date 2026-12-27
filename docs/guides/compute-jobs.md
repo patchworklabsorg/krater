@@ -693,6 +693,16 @@ krater submit vision ... --model llama/
 The first job with a model waits until Krater has it. The job's page says how far that is. Models are for jobs: in a
 box, download what you need into `/workspace`.
 
+**Fetch a large model before you need it**, on your project's **Compute** page under **Models**, or with
+
+```bash
+krater models fetch vision Qwen/Qwen3-8B
+krater models list vision                   # how far it is
+```
+
+Then no job waits for that part. It costs nothing, and a machine still downloads the model from Krater when the job starts.
+Write the name exactly as your job will, with the same files after the colon. Models that jobs already wait for come first.
+
 - **Disk.** Krater asks for a larger disk by itself when yours is too small for the model.
 - **It's read-only** on some machines. A program that changes the model writes the new one to `$KRATER_OUTPUT_DIR`.
 - **Size.** Krater refuses a model that is too large to store, and says how large it may be. Models that no job used for
@@ -793,12 +803,16 @@ Open the job from your project's **Compute** page. It shows:
   from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
   work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
-  interval: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
+  interval, counted from your command's start: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
 - **What happened**: every step, with times: queued, rented, started, outbid, bid raised, moved, finished;
 - **Machine**: the GPU and price it was rented at, and for a box, how to connect, when `/workspace` was last saved,
   and, once it's stopped, what it costs while stopped and when it will be destroyed;
 - **Actions**: **Run again** (the form, filled in from this job), **Cancel** (and for a box: **Stop**, **Resume**,
   **Start it elsewhere**, **End box**, **End now**).
+
+If your job is stuck, an admin can start a changed copy of it for you, for example on fewer machines. It runs on your
+project's budget. **What happened** says what they changed and why, and Slack says so too. The old job is cancelled if it was still
+queued. You can cancel the copy like any other job.
 
 **Cancel** destroys the machine within a minute or so. Anything not yet uploaded is lost, so let a job finish if you
 want its last outputs. For a box, see [Ending a box](#ending-a-box).
@@ -820,7 +834,13 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 - **When a job ends**, Krater posts in your project's Slack channel: finished, failed (with why), or stopped by Krater
   or an admin, with what it cost, mentioning whoever submitted it. Your own cancels aren't posted.
 - **A GPU that sits idle** (under 5% use for 30 minutes by default) gets one warning in the channel. The job keeps
-  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output.
+  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output. The
+  time counts from your command's start, not while the job still gets its model and files. A job on several machines
+  gets one warning, which says how many of them are idle, and says so if later all of them are.
+- **Notices about several jobs share a message.** What Krater says about the jobs of a sweep, or about several of your
+  jobs within an hour, is one message that it edits when there is more, and you're mentioned once. A new kind of warning
+  also mentions you in that message's thread. A job that fails is always a new message in the channel, except when
+  others of its sweep failed for the same reason within the last hour: then it's added to theirs.
 - **Machines at once.** A project can have 4 machines running, starting or outbid at once by default (an admin can
   change it for your project). More jobs wait in the queue until one ends. A stopped box doesn't count, but resuming
   one needs a free place.
@@ -841,6 +861,21 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
   downloads its outputs into the current folder if it succeeds.
 
 Who can see them: everyone on the team, and admins. Reviewers see the job but not its files or output.
+
+### When files weren't saved
+
+When your command ends, its last files still have to reach Krater's storage. If storage can't be reached, the machine
+keeps trying for up to an hour, then gives up. The job keeps your command's own result, with a warning beside it:
+
+- **Files not saved**: for example "Succeeded, but 2 output files (1.5 GB) weren't saved". The machine said so. Those files
+  can't be fetched any more once the machine is gone.
+- **Files may be missing**: the machine went silent before it said whether everything was saved. Look at **Files** to see
+  what is there.
+
+The warning is on the job's page, in the job list, in `krater jobs` and `krater show`, and in the Slack message. What
+you can still do: download what is stored, or run the job again from its last stored checkpoint. A job that wrote no
+files gets no warning, and neither does one you cancelled. Jobs from before this warning existed don't have one,
+even if files are missing.
 
 ### Comparing jobs
 
@@ -1526,8 +1561,25 @@ krater submit vision --name big --definition 2 --gpu "RTX 3090" --machines 4 --m
 | `KRATER_MODEL_LAYERS` | This machine's first and last layer, from 0, such as `16-31` |
 | `KRATER_MODEL_PARTITION` | How many layers each machine has, such as `16,16,16,16` |
 
-The first and the last machine also get what isn't in a layer (the embeddings and the output). All machines get the
-configuration and the tokenizer. The weights are ordinary `.safetensors` files, with an index:
+How Krater shares out the layers:
+
+- **In order of rank.** Each machine gets one unbroken block of layers. The machine with `KRATER_NODE_RANK=0` has the
+  first block, rank 1 the next one, and so on.
+- **As evenly as they go.** Of *L* layers over *N* machines, rank *r* gets the layers from ⌊*L*·*r*/*N*⌋ up to just
+  before ⌊*L*·(*r*+1)/*N*⌋. So 52 layers over 12 machines give `4,4,5,4,4,5,4,4,5,4,4,5`. You can't choose another
+  split: read `KRATER_MODEL_LAYERS` and `KRATER_MODEL_PARTITION` instead of working it out yourself.
+- **Which layers.** A layer is a group of tensors whose name has a number, such as `model.layers.12.` or
+  `transformer.h.3.`. When a model has two stacks of layers, such as a language model with a vision tower, only the
+  larger one is split. The smaller one counts as outside the layers.
+- **Everything else.** The first and the last machine also get all that is outside the split layers: the embeddings,
+  the output, the last norm, and any smaller stack. All machines get the configuration and the tokenizer. Only
+  `.safetensors` weights are split; other files go to every machine.
+- **Disk.** The room that Krater [adds to the disk](#models) is the largest machine's share, usually the first or the
+  last one's, not the whole model.
+- **After a restart.** A job prefers free machines that had the same model in the last 14 days, and each of them gets
+  the layers that it had, so it often still has them.
+
+The weights are ordinary `.safetensors` files, with an index:
 
 ```python
 import glob, os
@@ -1572,17 +1624,19 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
+| Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
 | Queued, a search quota message | Krater limits how often it searches Vast. It tries again automatically |
 | "... can't be pulled" on the form, or failed: "The image ... couldn't be pulled" | The registry refused it. Check the name and tag character by character (a stray full stop counts), and that it's public: `docker logout ghcr.io && docker pull <image>` should work |
-| Queued, "Krater fetches the model" | Krater downloads the job's [model](#models) for the first time, and says how far it is. The job starts by itself |
+| Queued, "Krater fetches the model" | Krater downloads the job's [model](#models) for the first time, and says how far it is. The job starts by itself. If the download stalls, the page says so and Krater tries again; after five failed tries the job fails |
 | "Hugging Face has no public model ..." on the form | Check the name: it is `owner/name`, as in the model's web address. A private model has to go in your [inputs](#models) |
 | "No such file or directory" for files in `$KRATER_MODEL_DIR` | With `--split-model` a machine has only its own layers. Leave it out if your program needs the whole model |
 | Failed in `starting` | The image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
 | Failed, max runtime | It got to the end of **Stop after**. Krater stopped it a little early and saved its outputs and checkpoints ([how](#when-a-job-reaches-a-limit)). Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
+| "Files not saved" or "Files may be missing" | The last files didn't reach storage, or nobody knows. See [When files weren't saved](#when-files-werent-saved) |
 | Paused for a long time | Outbid. A limit order holds its machine until it wins again or another is free under the limit. Raise the limit or switch to target-and-max to move sooner |
 | Paused: "the account ran out of credit" | Patchwork's Vast account needs topping up; the admins are alerted. Nothing is lost: the machine and its disk are kept and start again once there's credit |
 | Restarted from the beginning after a move | Your program didn't load its checkpoint. Check `KRATER_RESUMED` and the path you load from |

@@ -127,7 +127,10 @@ globalThis.kraterInputs = { count: (n) => `${n} files`, upload: async ({ allowKe
   if (!allowKeys) throw new Error("there's a private key in it");
 } };
 require(process.argv[1]);
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+// The folder field is disabled from the start of an upload to its end, however slow the machine is.
+const settle = async () => {
+  while (parts.folder.disabled) await new Promise((resolve) => setTimeout(resolve, 1));
+};
 const choose = async (name) => {
   const file = new Blob([name]);
   file.webkitRelativePath = `${name}/a.py`;

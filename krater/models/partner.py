@@ -41,7 +41,12 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     gpu_ram_mb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     #: The newest CUDA version the machine's driver supports, as the agent said ("12.4").
     cuda: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    #: What an agent before 1.4.0 says: free disk less room for a job on each free GPU. 0: it takes no new job.
     disk_free_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    #: The plain figures, in GB, from which Krater works out what each job needs there (`krater.partner.room.Room`):
+    #: `free_gb`, `shared_gb`, `shared_left_gb` (by project), `projects_here` and `images_in_use`. Null from an older
+    #: agent, and while the machine takes no new job.
+    disk: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: Whether the partner lets Krater use it now. False takes back every job on it.
     available: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=True)
     agent_version: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
@@ -84,12 +89,16 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
     #: admin clears it. Other jobs still run on it.
     cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
-    #: When an admin last cleared it: losses before that no longer count.
+    #: When an admin last cleared it, for every kind of job: losses, and jobs that failed to start there, before that no
+    #: longer count (`krater.services.partner_usage.clear`).
     cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: The images that are whole on its disk, by the sha256 of the file, as the agent said.
     images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     #: The clusters whose checkpoint copies are on it, by id, as the agent said.
     clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: How the site's other machines get models from it, and which files it has (`krater.partner.model_sharing`). It has
+    #: the key for tickets and addresses of the site: for no page, log or event. Null: it passes none on.
+    share: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: The newest reading of the machine's own use and when it was taken (`krater.compute.machine_use`); both null while
     #: the partner uses the machine and outside the site's hours.
     use: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
@@ -99,6 +108,28 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     def name(self) -> str:
         """`PTN-1234/m-7f3a`: what admins see, and the offer's machine id."""
         return f"{self.site_code}/{self.machine_key}"
+
+
+class PartnerFileFetch(Base):
+    """A machine is getting a file of a model that the site's machines share (`krater.partner.model_sharing`)."""
+
+    __tablename__ = "partner_file_fetches"
+    __table_args__ = (
+        sa.UniqueConstraint("machine_id", "file_id", name="uq_partner_file_fetches_machine_file"),
+        sa.Index("ix_partner_file_fetches_file_id", "file_id"),
+    )
+
+    #: Its place in the line: a machine gets the file only from one with a lower number, or from one that has it whole.
+    number: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(always=False), primary_key=True)
+    machine_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="CASCADE"), nullable=False
+    )
+    file_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    #: The machine that it was sent to. Null: storage.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="SET NULL"), nullable=True
+    )
+    asked_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
 
 
 class PartnerMachineMetric(UUIDPrimaryKeyMixin, Base):

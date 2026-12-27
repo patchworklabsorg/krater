@@ -27,6 +27,7 @@ from krater.models import (
     ComputeJobState,
     ComputeProviderSettings,
     PartnerMachine,
+    ProjectComputeSettings,
 )
 from krater.partner import agent
 from krater.providers.types import OfferQuery
@@ -556,6 +557,118 @@ def test_a_cluster_whose_checkpoints_are_overdue_gives_one_warning(db_session, m
     cluster.restarts += 1  # it runs again, and still stores nothing
     db_session.flush()
     assert checkpoint_watch.warn_overdue(db_session, store, now=later) == 1
+
+
+def _idle_notices(db_session) -> list[dict]:
+    stmt = sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_JOB_IDLE)  # in no order: one transaction
+    return [event.payload for event in db_session.scalars(stmt)]
+
+
+def _use(site: Fleet, util: float, *numbers: int) -> None:
+    for runner in site.runners():
+        if not numbers or runner.number in numbers:
+            runner.util = util
+
+
+@pytest.fixture
+def warns_soon(db_session, project) -> None:
+    """After 6 minutes: the made-up site moves in steps of 10 seconds."""
+    db_session.merge(ProjectComputeSettings(project_id=project.id, job_idle_warn_minutes=6))
+    db_session.flush()
+
+
+def test_a_cluster_that_still_gets_its_files_is_not_idle(db_session, member, project, fleet, warns_soon) -> None:
+    from krater.compute import checkpoint_watch, preparing
+    from krater.storage import FakeObjectStore
+
+    site, cluster = _running(db_session, member, project, fleet, 2, 0)
+    store = FakeObjectStore()
+    _use(site, 0)
+    site.runner(1).files = site.runner(2).files = (0, 100)
+    site.run(8)
+    site.runner(1).files = None  # it has its own, and waits for the other
+    site.run(8)
+    assert _idle_notices(db_session) == []
+    assert checkpoint_watch.warn_overdue(db_session, store, now=site.now + timedelta(hours=1)) == 0
+
+    last = site.now
+    site.runner(2).files = None
+    site.run(5)
+    assert preparing.command_since(cluster.members[0]) == last
+    assert _idle_notices(db_session) == []
+    site.run(3)
+    (said,) = _idle_notices(db_session)
+    assert said["machines"] == 2 and said["idle_machines"] == [1, 2]
+    assert checkpoint_watch.warn_overdue(db_session, store, now=last + timedelta(minutes=24)) == 0
+    assert checkpoint_watch.warn_overdue(db_session, store, now=last + timedelta(minutes=26)) == 1
+
+
+def test_a_cluster_with_idle_gpus_gives_one_warning(db_session, member, project, fleet, warns_soon) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 3, 0)
+    _use(site, 0, 1, 2)
+    site.run(2)
+    _use(site, 0, 3)  # a little later: still one message, with all three
+    site.run(12)
+
+    (said,) = _idle_notices(db_session)
+    rows = [clusters.current(job) for job in cluster.members]
+    assert said["idle_machines"] == [1, 2, 3] and said["job_name"] == cluster.name
+    assert said["job_id"] == str(cluster.members[0].id)
+    assert said["hourly_microusd"] == sum(row.full_microusd for row in rows)
+    assert _kinds(db_session, cluster).count("idle_warning") == 3  # one on each machine's page
+
+    _use(site, 90)
+    site.run(2)
+    _use(site, 0)
+    site.run(8)
+    assert len(_idle_notices(db_session)) == 2  # busy in between
+
+
+def test_some_idle_machines_are_named_and_all_of_them_are_news(db_session, member, project, fleet, warns_soon) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 4, 0)
+    _use(site, 0, 2, 4)
+    site.run(8)
+    (said,) = _idle_notices(db_session)
+    assert said["idle_machines"] == [2, 4] and said["machines"] == 4
+    assert said["whole_id"] == str(cluster.id)
+    assert said["job_id"] == str(cluster.members[1].id)  # the link opens an idle machine's log
+
+    _use(site, 0, 1)
+    site.run(8)
+    assert len(_idle_notices(db_session)) == 1
+    _use(site, 0, 3)
+    site.run(12)
+    assert sorted(each["idle_machines"] for each in _idle_notices(db_session)) == [[1, 2, 3, 4], [2, 4]]
+
+
+def test_idle_time_counts_anew_when_a_lost_machine_is_replaced(db_session, member, project, fleet, warns_soon) -> None:
+    site, cluster = _running(db_session, member, project, fleet, 2, 1)
+    _use(site, 0)
+    site.run(4)
+    site.machines[site.where(cluster.members[1])].on = False
+    while cluster.restarts == 0:
+        site.run(1 / 6)
+    _use(site, 0)
+    site.run(5)
+    assert _idle_notices(db_session) == []
+    site.run(3)
+    assert len(_idle_notices(db_session)) == 1
+
+
+def test_a_machine_that_gets_the_rounds_checkpoint_holds_the_count_for_all(db_session, copying) -> None:
+    from krater.compute import preparing
+
+    site, cluster = copying(2, 0)
+    _save(site, 100, 200)
+    site.run(1)
+    assert preparing.command_since(cluster.members[0]) == cluster.round_started_at
+    row = clusters.current(cluster.members[1])
+    link = db_session.get(ComputeClusterLink, row.id)
+    cluster.fetch, link.steps = [{"machine": 2, "step": 200, "from": 1}], [100]
+    preparing.note(db_session, row, None, now=row.last_heartbeat_at)
+    assert preparing.command_since(cluster.members[0]) is None
+    site.run(1)  # it says that it has the step now
+    assert preparing.command_since(cluster.members[0]) > cluster.round_started_at
 
 
 def test_a_machine_of_a_cluster_deletes_its_own_steps_and_nothing_else(db_session, member, project, fleet) -> None:

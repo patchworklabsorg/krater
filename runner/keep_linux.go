@@ -28,6 +28,9 @@ import (
 //
 // The jobs of the project can write all of it. So nothing here is believed: a file counts when its sum is right, no path
 // leads out of the folder (os.Root), and no lock is waited for without end. Other projects never see it.
+//
+// The machine's store of public models (modelstore.go) is kept in the same way, but in no sandbox: a job sees only the
+// files that it uses, in a folder of its own (`view`) that it can't write.
 type fileKeep struct {
 	shared string // the whole folder, which `most` is for
 	inJob  string // where the job sees .krater
@@ -35,6 +38,9 @@ type fileKeep struct {
 	most   int64
 	spare  func() int64
 	mine   *os.File
+	view   string   // of the store: the job's folder on the host with links to its files. Blank: a project's folder
+	used   []string // by this job
+	store  bool
 }
 
 const keepFolder = ".krater"
@@ -80,10 +86,19 @@ func newFileKeep(shared string, most int64, spare func() int64) (*fileKeep, erro
 	}
 	number := make([]byte, 16)
 	_, _ = rand.Read(number)
-	k.mine, err = k.openFile("jobs/"+hex.EncodeToString(number), os.O_RDWR|os.O_CREATE|os.O_EXCL)
-	if err == nil {
-		err = lock(k.mine)
-	}
+	err = k.withRoom(func() error { // else another runner could take it for one that is over
+		mine, err := k.openFile("jobs/"+hex.EncodeToString(number), os.O_RDWR|os.O_CREATE|os.O_EXCL)
+		if err != nil {
+			return err
+		}
+		for end := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) { // the agent tries the locks without the room
+			if err = lock(mine); err == nil || time.Now().After(end) {
+				break
+			}
+		}
+		k.mine = mine
+		return err
+	})
 	if err != nil {
 		root.Close()
 		return nil, err
@@ -91,8 +106,12 @@ func newFileKeep(shared string, most int64, spare func() int64) (*fileKeep, erro
 	return k, nil
 }
 
-// Close lets go of the files that the job used.
+// Close lets go of the files that the job used. The time that they aren't used begins now.
 func (k *fileKeep) Close() {
+	now := time.Now()
+	for _, id := range k.used {
+		_ = k.root.Chtimes("files/"+id, now, now)
+	}
 	_ = k.root.Remove("jobs/" + filepath.Base(k.mine.Name()))
 	k.mine.Close()
 	k.root.Close()
@@ -113,7 +132,20 @@ func (k *fileKeep) openFile(name string, flags int) (*os.File, error) {
 	return f, nil
 }
 
-func (k *fileKeep) Link(id string) string { return k.inJob + "/files/" + id }
+func (k *fileKeep) Link(id string) (string, error) {
+	if k.view == "" {
+		return k.inJob + "/files/" + id, nil
+	}
+	// A second name for the same file: it takes no room, and the job sees no other file of the store.
+	link := filepath.Join(k.view, id)
+	if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err := os.Link(filepath.Join(k.shared, keepFolder, "files", id), link); err != nil {
+		return "", fmt.Errorf("%w: %w", errNotKept, err)
+	}
+	return modelsPath + "/" + id, nil
+}
 
 func (k *fileKeep) Open(id string) (*os.File, error) { return k.openFile("files/"+id, os.O_RDONLY) }
 
@@ -139,6 +171,7 @@ func (k *fileKeep) withRoom(fn func() error) error {
 
 func (k *fileKeep) Use(ids []string) error {
 	return k.withRoom(func() error {
+		k.used = append(k.used, ids...)
 		_, err := k.mine.WriteString(strings.Join(ids, "\n") + "\n")
 		return err
 	})
@@ -318,7 +351,7 @@ func (k *fileKeep) makeRoom(need, most int64, spare func() int64, except string)
 	if fits() {
 		return nil
 	}
-	inUse := k.inUse()
+	inUse := k.inUse(true)
 	entries, err := fs.ReadDir(k.root.FS(), "files")
 	if err != nil {
 		return err
@@ -327,7 +360,7 @@ func (k *fileKeep) makeRoom(need, most int64, spare func() int64, except string)
 	for _, e := range entries {
 		id := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".part"), ".sum")
 		info, err := e.Info()
-		if err != nil || inUse[id] || id == except || strings.HasSuffix(e.Name(), ".sum") || !info.Mode().IsRegular() {
+		if err != nil || k.isLent(info) || inUse[id] || id == except || strings.HasSuffix(e.Name(), ".sum") || !info.Mode().IsRegular() {
 			continue
 		}
 		kept = append(kept, keptFile{e.Name(), info.Sys().(*syscall.Stat_t).Blocks * 512, info.ModTime()})
@@ -352,7 +385,7 @@ func (k *fileKeep) makeRoom(need, most int64, spare func() int64, except string)
 		used -= old.bytes
 	}
 	if !fits() {
-		return errors.New("the files that jobs use fill the project's shared folder")
+		return errors.New("the files that jobs use take all the room for them")
 	}
 	return nil
 }
@@ -362,8 +395,8 @@ func (k *fileKeep) relieve(aim int64) {
 	_ = k.withRoom(func() error { return k.makeRoom(1, aim, func() int64 { return 1 }, "") })
 }
 
-// inUse are the files of the jobs whose runner is there.
-func (k *fileKeep) inUse() map[string]bool {
+// inUse are the files of the jobs whose runner is there. `held`: this has the room, so it may clear up after the others.
+func (k *fileKeep) inUse(held bool) map[string]bool {
 	ids := map[string]bool{}
 	entries, _ := fs.ReadDir(k.root.FS(), "jobs")
 	for _, e := range entries {
@@ -373,7 +406,9 @@ func (k *fileKeep) inUse() map[string]bool {
 			continue
 		}
 		if e.Name() != filepath.Base(k.mine.Name()) && lock(f) == nil {
-			_ = k.root.Remove(name) // its runner is gone
+			if held {
+				_ = k.root.Remove(name) // its runner is gone
+			}
 		} else {
 			text, _ := io.ReadAll(io.LimitReader(f, 16<<20))
 			for _, id := range strings.Fields(string(text)) {
@@ -384,3 +419,84 @@ func (k *fileKeep) inUse() map[string]bool {
 	}
 	return ids
 }
+
+// openStore opens the machine's store of public models: for a job, with its `view`, or for the agent.
+func openStore(folder, view string, most int64, spare func() int64) (modelStore, error) {
+	k, err := newFileKeep(folder, most, spare)
+	if err != nil {
+		return nil, err
+	}
+	k.view, k.store = view, true
+	return k, nil
+}
+
+func (k *fileKeep) Idle() (map[string]int64, error) {
+	idle := map[string]int64{}
+	for _, f := range k.idle(false) {
+		idle[f.name] = f.bytes
+	}
+	return idle, nil
+}
+
+// idle are the files that no job uses, those unused for longest first, and also parts that nobody brings any more: each
+// may hold the room of a whole file. `held`: this has the room.
+func (k *fileKeep) idle(held bool) (files []keptFile) {
+	inUse := k.inUse(held)
+	entries, _ := fs.ReadDir(k.root.FS(), "files")
+	for _, e := range entries {
+		id, part := strings.CutSuffix(e.Name(), ".part")
+		info, err := e.Info()
+		if err == nil && sha256Hex.MatchString(id) && !inUse[id] && !k.isLent(info) && info.Mode().IsRegular() && !(part && k.isComing(e.Name())) {
+			files = append(files, keptFile{e.Name(), info.Sys().(*syscall.Stat_t).Blocks * 512, info.ModTime()})
+		}
+	}
+	slices.SortFunc(files, func(a, b keptFile) int { return a.used.Compare(b.used) })
+	return files
+}
+
+// isLent: a job has a name of its own for the file, so to remove this one would free nothing. A project's folder doesn't
+// go by that: jobs can write there, and give a file as many names as they like.
+func (k *fileKeep) isLent(info fs.FileInfo) bool {
+	return k.store && info.Sys().(*syscall.Stat_t).Nlink > 1
+}
+
+func (k *fileKeep) Lend(ids []string, view string) (total int64) {
+	_ = k.withRoom(func() error {
+		for _, id := range ids {
+			if !sha256Hex.MatchString(id) {
+				continue
+			}
+			info, err := k.root.Lstat("files/" + id)
+			if err != nil || !info.Mode().IsRegular() || os.Link(filepath.Join(k.shared, keepFolder, "files", id), filepath.Join(view, id)) != nil {
+				continue
+			}
+			total += info.Sys().(*syscall.Stat_t).Blocks * 512
+		}
+		return nil
+	})
+	return total
+}
+
+// isComing: a runner or the agent writes to the part.
+func (k *fileKeep) isComing(name string) bool {
+	f, err := k.openFile("files/"+name, os.O_RDWR)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	return lock(f) != nil
+}
+
+func (k *fileKeep) Forget(which func(id string, unused time.Duration) bool) (count int, err error) {
+	err = k.withRoom(func() error {
+		for _, f := range k.idle(true) {
+			if which(f.name, time.Since(f.used)) {
+				k.Drop(f.name)
+				count++
+			}
+		}
+		return nil
+	})
+	return count, err
+}
+

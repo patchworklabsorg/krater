@@ -120,7 +120,8 @@ class LiveHub:
                     raise NoSuchModel(repo)
                 if answer.status_code != (206 if "Range" in headers else 200):
                     raise HubError(f"Hugging Face answered {answer.status_code}.")
-                yield answer.iter_raw(1 << 20)
+                # As it comes: gathered into chunks of a size, a slow one would show nothing, and couldn't be ended.
+                yield answer.iter_raw()
         except httpx.HTTPError as exc:
             raise HubError(f"The download from Hugging Face broke off ({type(exc).__name__}).") from exc
 

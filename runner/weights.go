@@ -54,6 +54,11 @@ type modelPiece struct {
 	Header *string `json:"header"` // of a .safetensors file that these bytes make with it
 	SHA256 string  `json:"sha256"` // of the bytes, without the header
 	Layer  *int    `json:"layer"`
+	// Of a whole file of a public model: the sums of its blocks. Then the site's machines pass it on (sitefetch.go).
+	BlockBytes int64    `json:"block_bytes"`
+	Blocks     []string `json:"blocks"`
+	// It is stored in parts of this size (parts.go), and the sums come with them.
+	PartBytes int64 `json:"part_bytes"`
 }
 
 // in is the file in the folder `dir`.
@@ -62,7 +67,10 @@ func (p modelPiece) in(dir string) (largeFile, error) {
 		return largeFile{}, fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
 	}
 	f := largeFile{ID: p.ID, Path: filepath.Join(dir, filepath.FromSlash(p.Name)), Stored: p.File, Start: p.Start, End: p.End,
-		SHA256: p.SHA256}
+		SHA256: p.SHA256, BlockBytes: p.BlockBytes, Blocks: p.Blocks, PartBytes: p.PartBytes, Whole: p.ID}
+	if p.PartBytes < 0 || (p.PartBytes > 0 && (p.BlockBytes <= 0 || p.PartBytes%p.BlockBytes != 0)) {
+		return largeFile{}, fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
+	}
 	if f.Stored == "" {
 		f.Stored = p.Name
 	}
@@ -82,6 +90,10 @@ type largeFile struct {
 	SHA256     string // of the bytes, or blank
 	Own        bool   // the job may change it: it gets a copy and not a link to what is kept
 	Needs      []int  // the machines of the cluster that get it too
+	BlockBytes int64  // of modelPiece
+	Blocks     []string
+	PartBytes  int64
+	Whole      string // the id of the file that is stored in parts, when this is a piece of it
 }
 
 func (f largeFile) size() int64 { return int64(len(f.Prefix)) + f.End - f.Start }
@@ -143,6 +155,8 @@ type loader struct {
 	keep    fileKeeper // nil: nothing is kept
 	urls    *storedURLs
 	area    string // for the count of transfers
+	site    *site  // nil: only from storage and from the cluster's machines
+	parts   *storedParts
 
 	mu       sync.Mutex
 	here     map[string]func() (*os.File, error)
@@ -164,8 +178,8 @@ type fileKeeper interface {
 	// Sum is what the file's sum was when it came, or blank.
 	Sum(f largeFile) string
 	Drop(id string)
-	// Link is where the job sees it.
-	Link(id string) string
+	// Link makes the job see it, and says where.
+	Link(id string) (string, error)
 }
 
 var errNotKept = errors.New("there is no room to keep it")
@@ -227,6 +241,9 @@ func (l *loader) missing(files []largeFile) []largeFile {
 type source func(ctx context.Context, at int64) (io.ReadCloser, error)
 
 func (l *loader) fromStorage(f largeFile) source {
+	if f.PartBytes > 0 {
+		return l.fromParts(f)
+	}
 	return func(ctx context.Context, at int64) (io.ReadCloser, error) {
 		address, err := l.urls.of(ctx, f.Stored)
 		if err != nil {
@@ -277,9 +294,15 @@ func (l *loader) fill(ctx context.Context, f largeFile, from source, window time
 			switch {
 			case ctx.Err() != nil:
 				return ctx.Err()
+			case errors.Is(err, errNotYet) && time.Since(last) < arrivePatience:
+				if !waitFor(ctx, arriveLook) {
+					return ctx.Err()
+				}
+				continue
 			case err == nil:
 				err = io.ErrUnexpectedEOF
-			case errors.As(err, &disk), errors.As(err, &denied), errors.Is(err, errRejected), errors.Is(err, fs.ErrNotExist):
+			case errors.As(err, &disk), errors.As(err, &denied), errors.Is(err, errRejected), errors.Is(err, fs.ErrNotExist),
+				errors.Is(err, errNoSite):
 				return err
 			}
 			if time.Since(last) > window {
@@ -305,6 +328,9 @@ func (l *loader) some(ctx context.Context, f largeFile, from source, at int64, o
 		return 0, transferError(ctx, err)
 	}
 	defer body.Close()
+	if other, ok := body.(*blockReader); ok {
+		count, other.moved = other.count, moved
+	}
 	n, err := io.Copy(countWriter{out, count}, io.LimitReader(progressReader{r: body, p: moved}, f.End-f.Start-at))
 	if count == &l.stats.stored {
 		transfers.counter(l.area, false).Add(uint64(n))
@@ -327,6 +353,9 @@ func (w countWriter) Write(b []byte) (int, error) {
 // get brings one file to its place: from what is kept, or with `from`.
 func (l *loader) get(ctx context.Context, f largeFile, from source, window time.Duration, count *atomic.Int64) error {
 	fill := l.fill(ctx, f, from, window, count)
+	if f.PartBytes > 0 && !l.fromMachine(count) {
+		l.begun(ctx, f)
+	}
 	if l.keep != nil && f.size() >= keepFrom {
 		for try := 1; ; try++ {
 			found, err := l.keep.Get(ctx, f, fill)
@@ -437,7 +466,11 @@ func (l *loader) place(f largeFile) error {
 		return err
 	}
 	if job, ok := l.files.(*jailTree); ok && !f.Own {
-		return job.Symlink(l.keep.Link(f.ID), f.Path)
+		to, err := l.keep.Link(f.ID)
+		if err != nil {
+			return err
+		}
+		return job.Symlink(to, f.Path)
 	}
 	in, err := l.keep.Open(f.ID)
 	if err != nil {
@@ -456,15 +489,20 @@ func (l *loader) place(f largeFile) error {
 // allFromStorage gets all files, for a job with one machine.
 func (l *loader) allFromStorage(ctx context.Context, files []largeFile) error {
 	l.use(files)
+	return l.allOf(ctx, l.missing(files), func(error) bool { return false })
+}
+
+// allOf gets files from storage or from the site's machines. One that ends with an error that is `fine` is left out.
+func (l *loader) allOf(ctx context.Context, files []largeFile, fine func(error) bool) error {
 	var mu sync.Mutex
 	var first error
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	each(l.missing(files), func(f largeFile) {
+	each(files, func(f largeFile) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := l.get(ctx, f, l.fromStorage(f), fileWindow, &l.stats.stored); err != nil {
+		if err := l.get(ctx, f, l.fromBest(f), fileWindow, &l.stats.stored); err != nil && !fine(err) {
 			mu.Lock()
 			if first == nil {
 				first = fmt.Errorf("%s: %w", quoted(filepath.Base(f.Path)), err)
@@ -669,6 +707,11 @@ func (s *sharer) fromAnother(f largeFile, machine int) source {
 
 // look asks the others again and again what they have.
 func (s *sharer) look(ctx context.Context) {
+	type word struct {
+		gets []string
+		at   time.Time
+	}
+	last := map[int]word{}
 	for {
 		gets := map[string]bool{}
 		for _, machine := range s.others {
@@ -687,8 +730,14 @@ func (s *sharer) look(ctx context.Context) {
 			for _, id := range said.Here {
 				held[id] = true
 			}
-			for _, id := range said.Coming {
-				gets[id] = true
+			// One that misses a look still gets what it said: else another would get the same from storage.
+			if err == nil {
+				last[machine] = word{said.Coming, time.Now()}
+			}
+			if time.Since(last[machine].at) <= filePatience {
+				for _, id := range last[machine].gets {
+					gets[id] = true
+				}
 			}
 			s.mu.Lock()
 			s.held[machine] = held // nothing, when it didn't answer
@@ -755,7 +804,7 @@ func (j *jobFiles) finish() error {
 	for _, part := range []struct {
 		n    int64
 		text string
-	}{{j.stats.stored.Load(), "from Krater's storage"}, {j.stats.machines.Load(), "from the job's other machines"},
+	}{{j.stats.stored.Load(), "from Krater's storage"}, {j.stats.machines.Load(), "from other machines"},
 		{j.stats.kept.Load(), "were on this machine already"}} {
 		if part.n > 0 && part.n >= j.all()/100 {
 			from = append(from, megabytes(part.n)+" "+part.text)
@@ -783,6 +832,9 @@ func (j *jobFiles) together(ctx context.Context, port *runnersPort, number, mach
 	j.began = time.Now()
 	logf("getting %s: %s, shared out with the other machines", j.what, megabytes(j.all()))
 	j.use(j.list)
+	if err := j.fromTheSite(ctx, j.list); err != nil {
+		return err
+	}
 	if err := j.withOthers(ctx, port, number, machines, j.list); err != nil {
 		return err
 	}
@@ -822,11 +874,14 @@ func upTo(machines int) []int {
 	return every
 }
 
-// jobModel reads which files of the model this machine gets, into `dir`.
-func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files tree, storage *http.Client, keep fileKeeper) (*jobFiles, error) {
+// jobModel reads which files of the model this machine gets, into `dir`. A public model's are kept in the machine's
+// `store`, if it has one, and a project's own in `keep`.
+func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files tree, storage *http.Client, keep, store fileKeeper) (*jobFiles, error) {
 	var answer struct {
 		Manifest string            `json:"manifest"`
 		Files    map[string]string `json:"files"`
+		Shares   bool              `json:"shares"` // the site's machines pass its files on
+		Public   bool              `json:"public"` // anyone can have it
 	}
 	ask := func(ctx context.Context) (map[string]string, error) {
 		err := api.post(ctx, "/model", nil, &answer)
@@ -857,9 +912,28 @@ func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files 
 	if err = errors.Join(refused, err); err != nil {
 		return nil, err
 	}
+	if answer.Public && store != nil {
+		l.keep = store
+	}
 	number, machines := 1, 1
 	if info.Cluster != nil {
 		number, machines = info.Cluster.Number, info.Cluster.Machines
+	}
+	if answer.Shares {
+		l.site = &site{cluster: machines > 1, ask: func(ctx context.Context, q siteAsk) (from siteAnswer, err error) {
+			err = api.post(ctx, "/model/source", q, &from)
+			return from, err
+		}}
+	}
+	l.parts = newStoredParts(func(ctx context.Context, q partsAsk) (parts partsAnswer, err error) {
+		err = api.post(ctx, "/model/parts", q, &parts)
+		return parts, err
+	})
+	wholes := map[string]modelPiece{} // the files that are stored in parts
+	for _, p := range said.Files {
+		if p.PartBytes > 0 {
+			wholes[p.Name] = p
+		}
 	}
 	everyone := upTo(machines)
 	job := &jobFiles{loader: l, what: "the model " + info.Model.Name, began: time.Now()}
@@ -867,6 +941,9 @@ func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files 
 		f, err := p.in(dir)
 		if err != nil {
 			return err
+		}
+		if whole, ok := wholes[f.Stored]; ok {
+			f.PartBytes, f.BlockBytes, f.Whole = whole.PartBytes, whole.BlockBytes, whole.ID
 		}
 		f.Needs = needs
 		job.list = append(job.list, f)

@@ -28,6 +28,7 @@ const (
 	guardPath   = guardFolder + "/guard"
 	jobFolder   = "/krater"
 	sharedPath  = "/krater-shared"
+	modelsPath  = guardFolder + "/models"
 	boxHostname = boxName
 	imageMeta   = "/.singularity.d"          // the image's own scripts: hidden
 	imageEnv    = guardFolder + "/image-env" // but its environment, for the command
@@ -44,6 +45,7 @@ type guardOrder struct {
 	Listeners      []string          `json:"listeners"` // open on the host: none may answer
 	Devices        []string          `json:"devices"`   // the job's GPU nodes, all of them and no others
 	Shared         bool              `json:"shared"`
+	Models         bool              `json:"models,omitempty"`
 	Cluster        string            `json:"cluster,omitempty"` // the machine's address in a cluster job; blank: none
 	Escape         *escapeTargets    `json:"escape,omitempty"`  // try to get out, and run no command
 }
@@ -511,7 +513,7 @@ func checkMounts(order guardOrder) []string {
 		return []string{err.Error()}
 	}
 	var wrong []string
-	shared := false
+	shared, models := false, false
 	for _, m := range mounts {
 		if why := m.tells(); why != "" {
 			wrong = append(wrong, why)
@@ -520,6 +522,11 @@ func checkMounts(order guardOrder) []string {
 		switch {
 		case at == sharedPath && order.Shared:
 			shared = true
+		case at == modelsPath && order.Models: // read-only, which is checked below: other projects' jobs have the same files
+			models = true
+			if !slices.Contains(options, "ro") {
+				wrong = append(wrong, at+" isn't read-only")
+			}
 		case slices.Contains(order.Devices, at):
 			continue
 		case !boxMounts.MatchString(at):
@@ -534,6 +541,9 @@ func checkMounts(order guardOrder) []string {
 		if !writable && !slices.Contains(options, "ro") && canWrite(at) {
 			wrong = append(wrong, at+" can be written")
 		}
+	}
+	if order.Models && !models {
+		wrong = append(wrong, "the folder of the models isn't there")
 	}
 	if order.Shared && !shared {
 		wrong = append(wrong, "the shared folder isn't there")

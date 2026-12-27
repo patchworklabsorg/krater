@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
+import sqlalchemy as sa
 
-from krater.compute import model_fetch
+from krater.compute import model_fetch, model_layout
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeProviderSettings
+from krater.models import ComputeInstance, ComputeJob, ComputeProviderSettings, PartnerMachine
+from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models, provider_settings
 from krater.services.compute_jobs import JobSpec
 from krater.storage import FakeObjectStore
@@ -150,6 +152,10 @@ def test_one_machine_downloads_a_waiting_jobs_model_and_gets_the_job(db_session,
     job = submit(project)
     site.run(1)
     assert _fetching(site) == {first: str(job.model_id)} and job.model_ahead_on == f"PTN-4821/{first}"
+    machine = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == first)).one()
+    file_id = min(model_sharing.file_ids(job.model))
+    assert model_sharing.model_ahead(db_session, machine, file_id) is job.model
+    assert model_sharing.model_ahead(db_session, machine, "0" * 64) is None
     links = site.machines[first].model
     assert links["project"] == str(project.id) and "config.json" in links["files"] and links["manifest"]
     _all_end(site)  # both are free at once
@@ -189,3 +195,60 @@ def test_older_agents_and_split_models_get_nothing(project, submit, busy) -> Non
     submit(project)
     site.run(1)
     assert _fetching(site) == {}
+
+
+def test_an_agent_that_cant_read_parts_gets_no_model_that_is_stored_so(db_session, project, submit, busy) -> None:
+    site, _, first = busy
+    model = submit(project).model
+    model.files = [{**each, "part_bytes": 200} for each in model.files]
+    db_session.commit()
+    for machine in site.machines.values():
+        machine.model_parts = False
+    site.run(1)
+    assert _fetching(site) == {}
+    for machine in site.machines.values():
+        machine.model_parts = True
+    site.run(1)
+    assert _fetching(site) == {first: str(model.id)}
+
+
+def test_a_job_goes_where_the_site_has_the_model_and_its_jobs_keep_it(db_session, project, submit, site) -> None:
+    """Machines that say what they have are believed, over what this project's jobs had there."""
+    _only(site, "m-01", "m-02")
+    job = submit(project)
+    site.run(2)
+    used = site.where(job)
+    other = "m-02" if used == "m-01" else "m-01"
+    rows = {each.machine_key: each for each in db_session.scalars(sa.select(PartnerMachine))}
+    ids = sorted(model_sharing.file_ids(job.model))
+    share = {"port": 21099, "cert": "a" * 64, "key": "b" * 64, "coming": [], "idle": ids}
+    share["addresses"] = [{"address": "10.0.0.1", "prefix": 24, "mbps": 1000}]
+    rows[used].share, rows[other].share = {**share, "files": []}, {**share, "files": ids}
+    db_session.flush()
+
+    assert ids
+    assert set(ids) <= model_sharing._wanted(db_session, rows[used], site.now)  # its job is there
+    assert not model_sharing._wanted(db_session, rows[other], site.now)  # it runs elsewhere
+    again = submit(project)
+    assert set(ids) <= model_sharing._wanted(db_session, rows[other], site.now)  # one waits
+    again.model_ahead_on = None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_layout, "SUMS_FROM", 1)
+        assert job_models.machines_that_kept(db_session, again, now=site.now) == {rows[other].name}
+        # A job that gave its machine back before all of the model was there finds the first parts on it.
+        job.made_room_at = site.now
+        assert job_models.machines_that_kept(db_session, job, now=site.now) == {rows[other].name, rows[used].name}
+
+
+def test_a_machine_hears_which_files_its_new_job_uses(db_session, project, submit, site, monkeypatch) -> None:
+    monkeypatch.setattr(model_layout, "SUMS_FROM", 1)
+    _only(site, "m-01")
+    job = submit(project)
+    site.run(2)
+    label = db_session.scalars(sa.select(ComputeInstance.label).where(ComputeInstance.job_id == job.id)).one()
+    assert model_sharing.files_of_job(db_session, label) == sorted(model_sharing.file_ids(job.model))
+    repo, job.model.repo = job.model.repo, None  # a project's own
+    assert model_sharing.files_of_job(db_session, label) == []
+    job.model.repo, job.model_split = repo, True
+    assert model_sharing.files_of_job(db_session, label) == []
+    assert model_sharing.files_of_job(db_session, "another") == []

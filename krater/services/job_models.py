@@ -29,6 +29,7 @@ from krater.hub import HubError, HubModel, NeedsLicense, NoSuchModel
 from krater.models import ComputeCluster, ComputeInstance, ComputeJob, ComputeJobKind, Project, StoredModel
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
+from krater.partner.model_sharing import machines_with
 from krater.services.errors import ValidationFailed
 from krater.storage import ObjectStore, StorageError
 
@@ -116,6 +117,16 @@ def most_bytes(model: StoredModel, machines: int, store: ObjectStore | None = No
 def _manifest(store: ObjectStore, model: StoredModel) -> dict[str, Any] | None:
     text = b"".join(store.iter_bytes(model.manifest_key)) if store.head(model.manifest_key) is not None else None
     return json.loads(text) if text else None
+
+
+def from_hub(session: Session, name: str, store: ObjectStore, *, now: datetime) -> StoredModel:
+    """The model `name` (`clean`ed) on Hugging Face, for a team that wants it before a job (`model_requests`)."""
+    if len(name) > 300:
+        raise _refuse("That's too long for a model's name.")
+    try:
+        return _on_hub(session, name, store, now)
+    except Unusable as exc:
+        raise _refuse(f"Krater can't use {name}: {exc}") from None
 
 
 # -- A folder of the project's inputs -----------------------------------------------------------------------
@@ -248,7 +259,11 @@ def waiting(model: StoredModel) -> str:
     """Why a job doesn't start yet, for its team."""
     size = f"{model.fetched_bytes / GB:.1f} of {model.total_bytes / GB:.1f} GB"
     text = f"Waiting: Krater fetches the model {model.name} from Hugging Face, {size}."
-    return f"{text} {model.error} It tries again soon." if model.error else text
+    if model.error:
+        return f"{text} {model.error} It tries again soon."
+    if model.progress_at is None:
+        return f"{text} Not begun yet: Krater checks its storage first, and fetches one model at a time."
+    return text
 
 
 def failed(model: StoredModel) -> str:
@@ -279,7 +294,7 @@ KEPT_INPUT_BYTES = 64 * 1024**2
 
 def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> set[str]:
     """The machines (by the provider's id) that probably still have `job`'s model or large inputs, because a job of its
-    project had them there. Wrong is no harm: the runner looks what is there."""
+    project had them there, or because they say so. Wrong is no harm: the runner looks what is there."""
     same = []
     if job.model_id is not None:
         same.append(ComputeJob.model_id == job.model_id)
@@ -299,7 +314,15 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
         )
         .distinct()
     )
-    kept = set(found)
+    kept, say = set(found), set()
+    if job.provider == "partner" and job.model is not None and job.model.repo is not None and not job.model_split:
+        # Any project's job can use a public model that is there, and a machine deletes one that others have too.
+        have, say = machines_with(session, job.model)  # those that say what they have are believed
+        if len(same) == 1:
+            kept -= say
+        kept |= have
+        if job.model_ahead_on is not None:
+            kept.add(job.model_ahead_on)
     if job.model_id is not None:  # or got the model for one that waited
         ahead = sa.select(ComputeJob.model_ahead_on).where(
             ComputeJob.project_id == job.project_id,
@@ -308,7 +331,20 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
             ComputeJob.model_ahead_on.is_not(None),
             ComputeJob.created_at >= now - KEPT_ON_MACHINES,
         )
-        kept.update(session.scalars(ahead))
+        kept.update(set(session.scalars(ahead)) - say)
+    if job.made_room_at is not None:  # what came to its machines before it gave them back needn't come again
+        same_job = ComputeJob.id == job.id if job.cluster_id is None else ComputeJob.cluster_id == job.cluster_id
+        had = (
+            sa.select(ComputeInstance.provider_machine_id)
+            .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+            .where(
+                same_job,
+                ComputeInstance.provider == job.provider,
+                ComputeInstance.provider_machine_id.is_not(None),
+                ComputeInstance.runner_started_at >= now - KEPT_ON_MACHINES,
+            )
+        )
+        kept.update(session.scalars(had))
     return kept
 
 
@@ -338,12 +374,13 @@ def split_before(session: Session, cluster: ComputeCluster, *, now: datetime) ->
 def for_runner(store: ObjectStore, instance: ComputeInstance) -> dict[str, Any]:
     """Where the model's manifest and files are, for an hour. The runner asks again for later."""
     model = instance.job.model
-    if model is None or not model.ready:
+    if model is None or not (model.ready or model.arriving):
         raise ValidationFailed({"model": "The job's model isn't stored any more."})
     return links(store, model)
 
 
 def links(store: ObjectStore, model: StoredModel) -> dict[str, Any]:
+    """Files that are stored in parts aren't in it (`krater.compute.model_parts.answer`)."""
     if model.repo is not None:
         prefix = f"{model.prefix}files/"
     else:
@@ -351,7 +388,11 @@ def links(store: ObjectStore, model: StoredModel) -> dict[str, Any]:
     expires = runner_api.URL_EXPIRES_SECONDS
     return {
         "manifest": store.presign_download(model.manifest_key, expires=expires),
-        "files": {f["name"]: store.presign_download(prefix + f["name"], expires=expires) for f in model.files},
+        "files": {
+            f["name"]: store.presign_download(prefix + f["name"], expires=expires)
+            for f in model.files
+            if not f.get("part_bytes")
+        },
     }
 
 

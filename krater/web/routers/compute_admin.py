@@ -58,6 +58,7 @@ from krater.web.deps import require_admin
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.templates import templates
+from krater.worker.app import after_override
 
 router = APIRouter()
 
@@ -203,6 +204,8 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),
                 "relay": info.relay,
                 "relay_shares": mine.get("relay_shares", "") if mine else ", ".join(map(str, own.relay_shares or [])),
+                "share_port": mine.get("share_port", "") if mine else str(own.share_port or ""),
+                "share_copies": mine.get("share_copies", "") if mine else str(own.share_copies or ""),
                 **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
@@ -704,15 +707,15 @@ def clear_partner_machine(
     actor: Annotated[Actor, Depends(require_admin)],
     reason: Annotated[str, Form()] = "",
 ):
-    """Let clusters use a machine again that they lost too often."""
+    """Let jobs use a machine again that Krater keeps them from."""
     try:
-        machine = partner_usage.clear_for_clusters(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
+        machine = partner_usage.clear(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
         flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
     else:
         db_session.commit()
-        flash(request, f"Jobs on several machines may use {machine.name} again.", "success")
+        flash(request, f"Jobs may use {machine.name} again.", "success")
     return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
@@ -903,13 +906,17 @@ def update_job_priority(
     if job is None:
         raise NotFound("No such job.")
     try:
-        queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
+        before = queue_priority.of_job(db_session, job)
+        changed = queue_priority.set_for_job(db_session, actor, job, queue_priority.parse(priority), reason=reason)
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
         flash(request, " ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message, "error")
     else:
         db_session.commit()
         level = queue_priority.LEVELS[queue_priority.of_job(db_session, job)]
+        if changed:
+            was = queue_priority.LEVELS[before]
+            after_override(job, actor, "priority", reason=reason, changed=f"{was} → {level}")
         flash(request, f"Saved: {job.whole.name} has {level} priority.", "success")
     return RedirectResponse("/admin/compute/queue", status_code=303)
 
@@ -942,7 +949,7 @@ def update_provider_settings(
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
     # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
-    for field in ("machine_hour", "max_runtime", "max_cluster_machines", "relay_shares"):
+    for field in ("machine_hour", "max_runtime", "max_cluster_machines", "relay_shares", "share_port", "share_copies"):
         if field in form:
             posted[field] = str(form.get(field, "")).strip()
     clusters = {}
@@ -959,6 +966,10 @@ def update_provider_settings(
             concurrent = _whole_or_none(posted["max_concurrent"], "max_concurrent")
         if "max_cluster_machines" in posted:
             clusters["max_cluster_machines"] = _whole_or_none(posted["max_cluster_machines"], "max_cluster_machines")
+        if "share_port" in posted:
+            clusters["share_port"] = _whole_or_none(posted["share_port"], "share_port")
+        if "share_copies" in posted:
+            clusters["share_copies"] = _whole_or_none(posted["share_copies"], "share_copies")
         if "relay_shares" in posted:
             try:
                 clusters["relay_shares"] = relays.parse(posted["relay_shares"])

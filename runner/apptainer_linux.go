@@ -72,6 +72,7 @@ type apptainerBox struct {
 	Work      string // its /tmp and /var/tmp
 	Run       string // files of the runner's for one start; the job never sees this folder
 	Shared    string // the project's shared folder, or blank
+	Models    string // the job's links to files of public models, which it sees at modelsPath and can't write; or blank
 	SharedEnv []string
 	GPUs      []GPUDevice
 	Cgroup    cgroup
@@ -219,7 +220,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	}()
 
 	names := privateNames()
-	for _, path := range []string{b.Exe, sif, b.Data, b.Work, b.Run, b.Shared} {
+	for _, path := range []string{b.Exe, sif, b.Data, b.Work, b.Run, b.Shared, b.Models} {
 		if path != "" {
 			if err := checkPath(path, names); err != nil {
 				return nil, false, err
@@ -267,6 +268,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	}
 	order := guardOrder{Nonce: hex.EncodeToString(nonce), Command: command, Env: slices.Concat(env, b.SharedEnv),
 		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != "",
+		Models: b.Models != "",
 		Escape: b.escape}
 	if team != nil {
 		order.Cluster = clusterAddress(team.Number).String()
@@ -416,7 +418,7 @@ func (b *apptainerBox) waitForGuard(ended <-chan struct{}, names []string) error
 
 // mountedFrom is where on the host the runner's own mounts are from.
 func (b *apptainerBox) mountedFrom() map[string]string {
-	return map[string]string{jobFolder: b.Data, sharedPath: b.Shared, guardPath: b.Exe, "/tmp": filepath.Join(b.Work, "tmp"),
+	return map[string]string{jobFolder: b.Data, sharedPath: b.Shared, modelsPath: b.Models, guardPath: b.Exe, "/tmp": filepath.Join(b.Work, "tmp"),
 		"/var/tmp": filepath.Join(b.Work, "var_tmp"), "/etc/hosts": filepath.Join(b.Run, "hosts"),
 		"/etc/resolv.conf": filepath.Join(b.Run, "resolv.conf"), imageMeta: filepath.Join(b.Run, "nothing")}
 }
@@ -467,6 +469,9 @@ func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan,
 	}
 	if b.Shared != "" {
 		args = append(args, "--bind", b.Shared+":"+sharedPath)
+	}
+	if b.Models != "" {
+		args = append(args, "--bind", b.Models+":"+modelsPath+":ro")
 	}
 	var devices []string
 	if len(b.GPUs) > 0 {

@@ -91,6 +91,7 @@ type Config struct {
 	Files   tree
 	Stops   <-chan StopRequest
 	Keep    fileKeeper // keeps large files for the project's next job; nil: nothing does
+	Models  fileKeeper // keeps public models for any project's jobs; nil: they are kept in Keep
 	Copies  *copyStore // where a cluster's machine keeps copies of checkpoints; nil: nowhere
 }
 
@@ -207,7 +208,7 @@ func main() {
 	netSample = net.Sample
 	gpus := NewGPUs()
 	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
-	os.Exit(runAndFinish(context.Background(), cfg, apiClient(), storageClient(),
+	os.Exit(runAndFinish(context.Background(), cfg, apiClient(), jobStorageClient(),
 		nvidiaSMI, func() { select {} }))
 }
 
@@ -235,9 +236,9 @@ func runAndFinish(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Cl
 	return code
 }
 
-// storageClient is the HTTP client for presigned storage URLs: newTransport, keeping as many idle
+// storageClient is the agent's HTTP client for presigned storage URLs: newTransport, keeping as many idle
 // connections to storage as files go up or down at once (the default keeps 2, so most transfers would open a new
-// TLS connection).
+// TLS connection). A job's is jobStorageClient.
 func storageClient() *http.Client {
 	transport := newTransport()
 	transport.MaxIdleConnsPerHost = transferWorkers
@@ -361,7 +362,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	defer stops.close()
 	// giveUp ends the job without a run of its command.
 	giveUp := func(why error) (int, error) {
-		if err := retry(uploads, time.Minute, func() error { return api.Exit(uploads, SetupFailed) }); err != nil {
+		if err := retry(uploads, time.Minute, func() error { return api.Exit(uploads, SetupFailed, nil) }); err != nil {
 			logf("could not report that the job can't run: %v", err)
 		}
 		return SetupFailed, why
@@ -460,7 +461,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		dir, err := usableDir(modelDir, fallbacks...)
 		if err == nil {
 			modelDir = dir
-			whileRestoring(ctx, api, beatEvery, func() { model, err = jobModel(ctx, api, info, dir, cfg.Files, storageHTTP, cfg.Keep) })
+			whileRestoring(ctx, api, beatEvery, func() { model, err = jobModel(ctx, api, info, dir, cfg.Files, storageHTTP, cfg.Keep, cfg.Models) })
 		}
 		if code, err := stopped(); err != nil {
 			return code, err
@@ -498,7 +499,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	}
 
 	if cfg.Sandbox != nil && (info.Kind == "box" || info.Command == "") {
-		_ = api.Exit(ctx, SetupFailed)
+		_ = api.Exit(ctx, SetupFailed, nil)
 		return SetupFailed, errors.New("this machine runs jobs with a command only")
 	}
 	if info.Kind == "box" {
@@ -553,7 +554,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	var logs *Syncer
 	if out, err := newLogFile(logDir, info.Attempt, LogMaxBytes); err != nil {
 		if cfg.Sandbox != nil {
-			_ = api.Exit(ctx, SetupFailed)
+			_ = api.Exit(ctx, SetupFailed, nil)
 			return SetupFailed, fmt.Errorf("can't keep the job's log: %w", err)
 		}
 		logf("can't save the command's output for Krater: %v", err)
@@ -678,7 +679,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		} else {
 			cmd = startPlain(info.Command, env)
 			if drain, err = pipeOutput(cmd, stdout, stderr); err != nil {
-				_ = api.Exit(setup, 127)
+				_ = api.Exit(setup, 127, nil)
 				return 127, fmt.Errorf("could not start the command: %w", err)
 			}
 		}
@@ -837,15 +838,17 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 
 	// A transient storage error here would lose the job's outputs while it shows as succeeded, so retry for a while.
 	// Past the window the machine still reports the exit (it mustn't bill forever), but says loudly what is missing;
-	// the log goes last so that line reaches the job's log too. The /exit wire format has no field for it.
-	end := time.Now().Add(finalPushWindow)
+	// in the exit
+	// report, and in the log, which goes last so that the line reaches it too.
+	ended := time.Now()
 	var lost []string
+	var unsaved []Unsaved
 	cut := false // the machine must be clear before everything is saved
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
 		var err error
 		whileSaving(ctx, api, beatEvery, func() {
-			err = retry(uploads, time.Until(end), func() error {
+			err = retryFinal(uploads, ended, func() error {
 				pushed, err := s.Push(uploads)
 				n += pushed
 				return err
@@ -854,6 +857,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		if err != nil {
 			logf("final upload of %s FAILED after retrying: %v", s.Area, err)
 			lost = append(lost, s.Area)
+			unsaved = append(unsaved, s.missing())
 			cut = cut || (uploads.Err() != nil && errors.Is(err, context.Canceled))
 		} else if n > 0 {
 			logf("uploaded %d %s files", n, s.Area)
@@ -866,24 +870,27 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		return ExitInterrupted, errInterrupted
 	}
 	if len(lost) > 0 {
-		logf("WARNING: the %s were NOT fully saved; the job will show as finished but those files are missing from Krater",
+		logf("WARNING: the %s were NOT fully saved; those files are missing from Krater",
 			strings.Join(lost, " and "))
 	}
 	if logs != nil {
 		var err error
 		whileSaving(ctx, api, beatEvery, func() {
-			err = retry(uploads, time.Until(end), func() error { _, err := logs.Push(uploads); return err })
+			err = retryFinal(uploads, ended, func() error { _, err := logs.Push(uploads); return err })
 		})
 		if err != nil {
 			logf("final upload of the output log failed: %v", err)
+			unsaved = append(unsaved, Unsaved{Area: logs.Area})
 		}
+	} else {
+		unsaved = append(unsaved, Unsaved{Area: "logs"}) // it couldn't be kept at all
 	}
 	cfg.Metrics.Final(ctx, api) // before the exit report, after which Krater refuses the token
-	report := func() error { return api.Exit(ctx, code) }
+	report := func() error { return api.Exit(ctx, code, unsaved) }
 	if smokeStopped.Load() {
-		report = func() error { return api.ExitSmokeStopped(ctx, code) }
+		report = func() error { return api.ExitSmokeStopped(ctx, code, unsaved) }
 	} else if limitStopped.Load() {
-		report = func() error { return api.ExitLimitStopped(ctx, code, len(lost) == 0) }
+		report = func() error { return api.ExitLimitStopped(ctx, code, len(lost) == 0, unsaved) }
 	}
 	if err := retry(ctx, 10*time.Minute, report); err != nil {
 		return code, fmt.Errorf("could not report the exit code: %w", err)
@@ -1038,6 +1045,21 @@ const smokeStopWhy = "smoke test: the command ran its time without failing; stop
 // finalPushWindow bounds the retries of the final upload after the command exits.
 var finalPushWindow = 5 * time.Minute
 
+// finalPushPatience is finalPushWindow while storage or Krater can't be reached at all. A partner site's network lost new
+// connections for up to 25 minutes at a time (2026-12-27): a job that ended then would have shown as succeeded without
+// its last files.
+var finalPushPatience = time.Hour
+
+// retryFinal retries an upload after the command, which ended at `ended`.
+func retryFinal(ctx context.Context, ended time.Time, push func() error) error {
+	return retryUntil(ctx, func(err error) time.Time {
+		if passing(err) {
+			return ended.Add(max(finalPushPatience, finalPushWindow))
+		}
+		return ended.Add(finalPushWindow)
+	}, 32*time.Second, push)
+}
+
 // saveCheckpoints uploads the checkpoints now and confirms it: Krater asks before stopping all compute (a regular
 // stop), then destroys the machine. Confirm only a save that happened; on failure Krater keeps asking until its
 // deadline, and then stops the machine anyway.
@@ -1107,19 +1129,31 @@ func syncLoop(ctx context.Context, s *Syncer, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pushOnce(ctx, s)
+			for passing(pushOnce(ctx, s)) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(min(syncAgain, every)):
+				}
+			}
 		}
 	}
 }
 
-func pushOnce(ctx context.Context, s *Syncer) {
+// syncAgain is the pause after a push that failed for a reason that passes: a checkpoint mustn't wait for the whole next
+// interval then.
+var syncAgain = time.Minute
+
+func pushOnce(ctx context.Context, s *Syncer) error {
 	n, err := s.Push(ctx)
 	switch {
+	case s.Area == "logs" && errors.As(err, new(*noConnection)): // the line's own words are enough
 	case err != nil && ctx.Err() == nil:
 		logf("%s upload failed: %v", s.Area, err)
 	case n > 0 && s.Area != "logs": // a line about the log would change the log, and upload it again
 		logf("uploaded %d %s files", n, s.Area)
 	}
+	return err
 }
 
 func exitCode(err error) int {

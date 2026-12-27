@@ -378,7 +378,8 @@ def test_revoking_shows_the_jobs_with_the_cancel_action(
     page = client.get(_url(definition)).text
     assert cancel in page and "bad base" in page
     assert "if it loses the machine, it fails" in page
-    assert _post(client, _url(definition), cancel).status_code == 303
+    assert 'name="reason"' in page  # an admin's, for the team
+    assert _post(client, _url(definition), cancel, reason="Its image was revoked").status_code == 303
     assert cancel not in client.get(_url(definition)).text
 
 

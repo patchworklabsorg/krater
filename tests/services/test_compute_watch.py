@@ -427,6 +427,40 @@ def test_job_ended_and_idle_notices_mention_whoever_submitted_it(db_session: Ses
     assert "30 minutes" in idle and "$0.25/h" in idle
 
 
+@pytest.mark.parametrize(
+    ("idle", "says"),
+    [
+        (
+            [1, 2, 3],
+            "the GPUs of all 3 machines of *train* have been under 5% use for 30 minutes while the machines bill "
+            "$0.45/h together.",
+        ),
+        (
+            [2, 3],
+            "the GPUs of 2 of the 3 machines of *train* (machines 2 and 3) have been under 5% use for 30 minutes "
+            "while those bill $0.45/h together.",
+        ),
+        (
+            [2],
+            "the GPU of 1 of the 3 machines of *train* (machine 2) has been under 5% use for 30 minutes while that "
+            "machine bills $0.45/h.",
+        ),
+    ],
+)
+def test_an_idle_notice_says_which_machines_of_the_job(db_session: Session, member: Actor, idle, says) -> None:
+    project = new_project(db_session, member, title="Rover")
+    slack_client = FakeSlackClient()
+    project.slack_channel_id = slack_client.create_channel("ganymede-rover")
+    _notice(
+        db_session, project, member, AUDIT_JOB_IDLE, minutes=30, hourly_microusd=450_000, machines=3, idle_machines=idle
+    )
+
+    slack_notify.sync_box_notifications(db_session, slack_client)
+
+    (message,) = slack_client.messages.values()
+    assert says in message["blocks"][0]["text"]["text"]
+
+
 def test_a_succeeded_job_notice_leaves_out_the_reason(db_session: Session, member: Actor) -> None:
     project = new_project(db_session, member, title="Rover")
     slack_client = FakeSlackClient()
