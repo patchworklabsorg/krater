@@ -332,6 +332,19 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
             ComputeJob.created_at >= now - KEPT_ON_MACHINES,
         )
         kept.update(set(session.scalars(ahead)) - say)
+    if job.made_room_at is not None:  # what came to its machines before it gave them back needn't come again
+        same_job = ComputeJob.id == job.id if job.cluster_id is None else ComputeJob.cluster_id == job.cluster_id
+        had = (
+            sa.select(ComputeInstance.provider_machine_id)
+            .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
+            .where(
+                same_job,
+                ComputeInstance.provider == job.provider,
+                ComputeInstance.provider_machine_id.is_not(None),
+                ComputeInstance.runner_started_at >= now - KEPT_ON_MACHINES,
+            )
+        )
+        kept.update(session.scalars(had))
     return kept
 
 

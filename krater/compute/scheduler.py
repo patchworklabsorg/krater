@@ -56,6 +56,7 @@ from krater.compute import (
     launch,
     limits,
     market,
+    model_fetch,
     offers,
     preparing,
     pull_login,
@@ -253,6 +254,9 @@ _UNSTARTED_REASONS = (ENDED_BY_PROVIDER, FETCH_TOO_SLOW, HOST_FAILED, RUNNER_NOT
 MADE_ROOM = "made room for a cluster"
 #: `destroy_reason` of a machine that an admin released to another Krater (`Instance.leave`): not the job's failure.
 NEEDED_ELSEWHERE = "needed elsewhere"
+MODEL_LATE = "The rest of its model took too long to come from Hugging Face"
+#: A machine that got no whole model in this time leaves (`model_fetch.START_AHEAD` is how long it should take).
+MODEL_WAIT = timedelta(minutes=30)
 #: The reasons whose job goes back in the queue once the machine is confirmed gone.
 _REQUEUE_REASONS = (
     MOVED_BY_MEMBER,
@@ -650,6 +654,7 @@ class Scheduler:
     def _settle_clusters(self) -> None:
         for cluster_id in clusters.unsettled(self.session):
             try:
+                self._give_back_late(cluster_id)
                 clusters.settle(self.session, cluster_id, now=self.now)
                 self.session.commit()
             except Exception as exc:
@@ -1043,6 +1048,8 @@ class Scheduler:
             return
         if self._ending(row, job, seen, policy):
             return
+        if self._model_never_came(row, job):
+            return
         if row.make_room_at is not None:
             self._make_room(row, job, policy)
             return
@@ -1356,16 +1363,72 @@ class Scheduler:
             )
         return True
 
+    def _model_never_came(self, row: ComputeInstance, job: ComputeJob) -> bool:
+        """A job's machine starts before all of its model is there (`_starts_early`). Give it back when the rest takes
+        too long: it costs budget, and the job starts again once the model is stored. Returns `True` when the job ended.
+        The machines of a cluster leave together (`_give_back_late`)."""
+        model = job.model
+        if model is None or model.ready or row.make_room_at is not None or not self._gets_files(row):
+            return False
+        if model.state == MODEL_FAILED:
+            if not self._ended_meanwhile(row, job):
+                self._wait_for_model(job, model)  # ends it
+                self._destroy(row, "its model couldn't be fetched")
+            return True
+        if job.cluster_id is None and self._is_late(row, model):
+            row.make_room_at = self.now
+            reason = f"{MODEL_LATE}, so it gave its machine back. It starts again once the model is stored."
+            _event(self.session, job, "model_late", reason, now=self.now, instance=row, model_id=str(model.id))
+        return False
+
+    def _gets_files(self, row: ComputeInstance) -> bool:
+        """Its command hasn't begun. One that runs has its model, whatever becomes of the stored one."""
+        return (
+            row.state is ComputeInstanceState.RUNNING
+            and row.runner_started_at is not None
+            and preparing.gets_files(row)
+        )
+
+    def _is_late(self, row: ComputeInstance, model: StoredModel) -> bool:
+        return self.now - row.runner_started_at >= MODEL_WAIT and not model_fetch.all_came(self.session, model)
+
+    def _give_back_late(self, cluster_id: uuid.UUID) -> None:
+        """`_model_never_came` for a cluster."""
+        cluster = clusters.lock(self.session, cluster_id)
+        members = clusters.members_of(self.session, cluster)
+        model = members[0].model
+        if model is None or model.state != MODEL_PENDING or cluster.state is not ComputeClusterState.STARTING:
+            return
+        rows = [row for job in members if (row := clusters.current(job)) is not None]
+        if any(row.make_room_at is not None for row in rows):
+            return
+        if any(self._gets_files(row) and self._is_late(row, model) for row in rows):
+            reason = f"{MODEL_LATE}, so it gave its machines back. It starts again once the model is stored."
+            clusters.give_back(self.session, cluster, reason, now=self.now)
+
+    def _starts_early(self, job: ComputeJob) -> bool:
+        """Whether its machines may start before all of its model is stored. Not when a machine waited in vain already,
+        nor with a split model: which layers there are shows only at the end."""
+        return (
+            job.model.arriving
+            and not job.model_split
+            and job.made_room_at is None
+            and model_fetch.comes_soon(job.model, self.now)
+        )
+
     def _make_room(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """The machine is needed for a cluster, or a cluster gives its machines back: save, then queue the job again.
         It was no fault of the job's, so it keeps its wait and goes before others of its priority."""
         saved = None
-        if row.state is ComputeInstanceState.RUNNING and row.runner_starts > 0:
+        no_model = job.model is not None and not job.model.ready and preparing.gets_files(row)
+        if row.state is ComputeInstanceState.RUNNING and row.runner_starts > 0 and not no_model:  # else nothing ran
             why = "its cluster waits for another machine" if job.cluster_id else "a cluster needs the machine"
             saved = self._save_first(row, job, policy, why=why, reason=MADE_ROOM)
             if saved is None:
                 return  # still saving
         note = {True: " Its checkpoints were saved first.", False: " Its checkpoints weren't confirmed saved."}
+        if no_model:
+            note[None] = " Its command hadn't begun."
         _event(
             self.session,
             job,
@@ -2467,6 +2530,8 @@ class Scheduler:
         """Why `job` lost its last machine, as members read it."""
         last = max(job.instances, key=lambda one: one.attempt, default=None)
         title = self.provider.title
+        if last is not None and last.destroy_reason == MADE_ROOM and job.model is not None and not job.model.ready:
+            return MODEL_LATE
         return {
             MOVED_BY_MEMBER: "Moved, as asked",
             HALTED: "Its machine was stopped with all compute",
@@ -2797,6 +2862,8 @@ class Scheduler:
         """(rental type, price limit) for this pass, after any escalation. `None` cancels the job."""
         rental_type: RentalType = "bid" if job.interruptible else "ondemand"
         limit = job.target_microusd
+        if job.model is not None and not job.model.ready:
+            return rental_type, limit  # its max wait begins once the model is there (`model_fetch.run_next`)
         if job.made_room_at is not None:
             return rental_type, limit  # it had a machine and gave it up for Krater: its max wait can't end it
         if self.now - job.queued_at >= timedelta(minutes=job.max_wait_minutes):
@@ -2847,7 +2914,7 @@ class Scheduler:
         if job.image_import is not None and not job.image_import.ready:
             self._wait_for_import(job, job.image_import)
             return False
-        if job.model is not None and not job.model.ready:
+        if job.model is not None and not job.model.ready and not self._starts_early(job):
             self._wait_for_model(job, job.model)
             return False
         if self._own_sif_refused(job):
