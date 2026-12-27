@@ -803,7 +803,7 @@ Open the job from your project's **Compute** page. It shows:
   from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
   work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
-  interval: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
+  interval, counted from your command's start: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
 - **What happened**: every step, with times: queued, rented, started, outbid, bid raised, moved, finished;
 - **Machine**: the GPU and price it was rented at, and for a box, how to connect, when `/workspace` was last saved,
   and, once it's stopped, what it costs while stopped and when it will be destroyed;
@@ -834,7 +834,9 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 - **When a job ends**, Krater posts in your project's Slack channel: finished, failed (with why), or stopped by Krater
   or an admin, with what it cost, mentioning whoever submitted it. Your own cancels aren't posted.
 - **A GPU that sits idle** (under 5% use for 30 minutes by default) gets one warning in the channel. The job keeps
-  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output.
+  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output. The
+  time counts from your command's start, not while the job still gets its model and files. A job on several machines
+  gets one warning, which says how many of them are idle, and one more if later all of them are.
 - **Machines at once.** A project can have 4 machines running, starting or outbid at once by default (an admin can
   change it for your project). More jobs wait in the queue until one ends. A stopped box doesn't count, but resuming
   one needs a free place.

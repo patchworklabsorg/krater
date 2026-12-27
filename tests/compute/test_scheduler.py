@@ -2192,12 +2192,13 @@ def test_a_box_at_its_spend_cap_is_not_resumed_until_the_cap_is_raised() -> None
 
 
 def test_overdue_checkpoints_are_warned_of_once_per_attempt(db_session, member, project, client, fake) -> None:  # noqa: F811
-    from krater.compute import checkpoint_watch
+    from krater.compute import checkpoint_watch, runner_api
     from krater.storage import FakeObjectStore
 
     job, row = _running_job(db_session, member, project, client, fake)
     store = FakeObjectStore()
     started = row.entered_running_at
+    runner_api.heartbeat(db_session, row, {"phase": "running"}, now=started + timedelta(minutes=1))
 
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=20)) == 0
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=26)) == 1

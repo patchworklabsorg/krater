@@ -57,6 +57,7 @@ from krater.compute import (
     limits,
     market,
     offers,
+    preparing,
     pull_login,
     runner_api,
     search_quota,
@@ -68,6 +69,7 @@ from krater.compute import (
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings
 from krater.models import (
+    ComputeCluster,
     ComputeClusterState,
     ComputeEscalation,
     ComputeEvent,
@@ -217,6 +219,8 @@ IDLE_CPU_PERCENT = 10
 #: Krater's network down): what it last said about the GPU is no longer true, and the heartbeat timeout, which
 #: knows about the network, decides about the silence.
 IDLE_BEAT_STALE = timedelta(minutes=5)
+#: How long the warning about a cluster's idle GPUs waits for its other machines that became idle a little later.
+IDLE_TOGETHER = timedelta(minutes=5)
 #: The warning before a stopped box is destroyed.
 DESTROY_WARNING = timedelta(hours=1)
 #: A live instance Krater hasn't looked at for this long (Krater itself was down) restarts its runner deadlines.
@@ -588,6 +592,7 @@ class Scheduler:
         """Once a run, after every provider's watch: requeue orphaned jobs, settle clusters, post job endings."""
         self._requeue_orphans()
         self._settle_clusters()
+        self._check_clusters_idle()
         self._notify_endings()
 
     def start_step(self) -> None:
@@ -1513,49 +1518,116 @@ class Scheduler:
                 job.cluster.state_reason = reason
         self.session.commit()
 
-    def _check_job_idle(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
-        """Warn a batch job's team once when its GPU has stayed under `IDLE_GPU_PERCENT` for the policy's idle warning
-        time, from the runner's own samples. The job keeps running: some jobs have long stretches without the GPU.
-        After the GPU is busy again, a new idle stretch can warn again."""
-        if job.cluster is not None and job.cluster.state is not ComputeClusterState.RUNNING:
-            row.idle_since = None  # it waits for the other machines
+    def _track_job_idle(self, row: ComputeInstance, since: datetime | None) -> None:
+        """Keep since when a batch job's GPU has been idle (`row.idle_since`), from the runner's own samples, and
+        never from before `since`, when its command started (`preparing.command_since`)."""
+        if since is None or (row.idle_since is not None and row.idle_since < since):
+            row.idle_since = None
+        if since is None:
             return
-        minutes = policy.job_idle_warn_minutes
-        beat = row.last_heartbeat or {}
-        if job.cpu_only:
-            return  # no GPU to be idle: a CPU-only machine's runner reports no GPU use
-        if minutes <= 0 or "gpu_util" not in beat or row.runner_starts < row.runner_starts_needed:
-            return  # off, nothing to judge by, or a heartbeat from before the container restarted
         if not self._beat_is_fresh(row):
             row.idle_since = None
             return
-        if beat["gpu_util"] >= IDLE_GPU_PERCENT:
-            row.idle_since = None
-            row.idle_warned_at = None
-            return
-        if row.idle_since is None:
+        util = (row.last_heartbeat or {}).get("gpu_util")
+        if util is None:
+            return  # nothing to judge by
+        if util >= IDLE_GPU_PERCENT:
+            row.idle_since = row.idle_warned_at = None
+        elif row.idle_since is None:
             row.idle_since = self.now
+
+    def _idle_for(self, row: ComputeInstance) -> timedelta:
+        """How long its GPU has been idle by now. Nothing while the runner reports no use, as when it saves the results
+        after the command ended."""
+        if row.idle_since is None or "gpu_util" not in (row.last_heartbeat or {}):
+            return timedelta()
+        return self.now - row.idle_since
+
+    def _check_job_idle(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
+        """Warn a batch job's team once when its GPU has stayed under `IDLE_GPU_PERCENT` for the policy's idle warning
+        time while its command ran. The job keeps running: some jobs have long stretches without the GPU. After the
+        GPU is busy again, a new idle stretch can warn again. A cluster's machines are judged together
+        (`_check_clusters_idle`)."""
+        minutes = policy.job_idle_warn_minutes
+        if job.cluster is not None or job.cpu_only or minutes <= 0:
+            return  # CPU-only: no GPU to be idle, and its runner reports no GPU use
+        self._track_job_idle(row, preparing.command_since(job))
+        if row.idle_warned_at is None and self._idle_for(row) >= timedelta(minutes=minutes):
+            self._warn_idle([(job, row)], minutes)
+
+    def _check_clusters_idle(self) -> None:
+        """`_check_job_idle` for the jobs on several machines: one warning for the job, however many are idle."""
+        stmt = sa.select(ComputeCluster.id).where(ComputeCluster.state == ComputeClusterState.RUNNING)
+        for cluster_id in list(self.session.scalars(stmt)):
+            try:
+                self._check_cluster_idle(self.session.get_one(ComputeCluster, cluster_id))
+                self.session.commit()
+            except Exception as exc:
+                self.session.rollback()
+                logger.exception("krater.compute: looking for idle GPUs of cluster %s failed", cluster_id)
+                self._note_error(f"looking for idle GPUs of cluster {cluster_id}", exc)
+
+    def _check_cluster_idle(self, cluster: ComputeCluster) -> None:
+        minutes = self._policy(cluster.project).job_idle_warn_minutes
+        members = clusters.members_of(self.session, cluster)
+        if minutes <= 0 or members[0].cpu_only:
             return
-        if row.idle_warned_at is not None or self.now - row.idle_since < timedelta(minutes=minutes):
+        # What the machines say now, not what this pass read at its start.
+        self.session.scalars(
+            sa.select(ComputeInstance)
+            .where(ComputeInstance.job_id.in_([job.id for job in members]), ComputeInstance.destroyed_at.is_(None))
+            .execution_options(populate_existing=True)
+        ).all()
+        since = preparing.command_since(members[0])
+        machines = [(job, row) for job in members if (row := clusters.current(job)) is not None]
+        for _, row in machines:
+            self._track_job_idle(row, since)
+        limit = timedelta(minutes=minutes)
+        idle = [(job, row) for job, row in machines if self._idle_for(row) >= limit]
+        if not idle:
             return
-        row.idle_warned_at = self.now
+        if any(row.idle_warned_at is not None for _, row in machines) and (
+            len(idle) < cluster.machines or all(row.idle_warned_at is not None for _, row in idle)
+        ):
+            return  # its team knows; only that by now all of them are idle is news
+        soon = any(row.idle_since is not None and self._idle_for(row) < limit for _, row in machines)
+        if soon and max(self._idle_for(row) for _, row in idle) < limit + IDLE_TOGETHER:
+            return  # others are about to be idle that long too: one message with all of them
+        self._warn_idle(idle, minutes)
+
+    def _warn_idle(self, idle: list[tuple[ComputeJob, ComputeInstance]], minutes: int) -> None:
+        """An event on the page of each of these machines, and one notice for the job they belong to."""
+        first, cluster = idle[0][0], idle[0][0].cluster
+        whose = "The GPU has"
+        if cluster is not None and len(idle) == cluster.machines:
+            whose = f"The GPUs of all {cluster.machines} machines have"
+        elif cluster is not None:
+            numbers = ", ".join(str(job.cluster_number) for job, _ in idle)
+            whose = f"The GPUs of {len(idle)} of the {cluster.machines} machines ({numbers}) have"
         message = (
-            f"The GPU has been under {IDLE_GPU_PERCENT}% use for {_span(minutes)}. The job keeps running and billing; "
+            f"{whose} been under {IDLE_GPU_PERCENT}% use for {_span(minutes)}. The job keeps running and billing; "
             "check its log."
         )
-        _event(self.session, job, "idle_warning", message, now=self.now, instance=row, gpu_util=beat["gpu_util"])
+        for job, row in idle:
+            row.idle_warned_at = self.now
+            util = (row.last_heartbeat or {}).get("gpu_util")
+            _event(self.session, job, "idle_warning", message, now=self.now, instance=row, gpu_util=util)
+        several = (
+            {"machines": cluster.machines, "idle_machines": [job.cluster_number for job, _ in idle]} if cluster else {}
+        )
         audit.record(
             self.session,
             None,
             compute_jobs.AUDIT_JOB_IDLE,
-            project=job.project,
+            project=first.project,
             payload={
-                "job_id": str(job.id),
-                "job_name": job.name,
-                "owner_id": str(job.submitter_id),
+                "job_id": str(first.id),
+                "job_name": first.whole.name,
+                "owner_id": str(first.submitter_id),
                 "minutes": minutes,
-                "gpu_util": beat["gpu_util"],
-                "hourly_microusd": row.gpu_microusd + row.disk_microusd,
+                "gpu_util": max((row.last_heartbeat or {}).get("gpu_util") or 0 for _, row in idle),
+                "hourly_microusd": sum(row.gpu_microusd + row.disk_microusd for _, row in idle),
+                **several,
             },
         )
 
