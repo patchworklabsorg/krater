@@ -180,10 +180,11 @@ unlimited free compute and grant reports can say what it was worth.
 
 An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds, or more often when Krater says so
 (`poll_seconds`), with its machine's own token in `Authorization: Bearer` ("Tokens" below). Nothing connects into the
-partner's network. This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
+partner's network. The site's machines connect to each other for a cluster ([clusters.md](clusters.md)) and, if an admin
+turns it on, to pass models on ([models.md](models.md#between-the-machines-of-a-site)). This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
-inbound:
+inbound from outside the site:
 
 - Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
 - Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): the job's image, inputs, checkpoints and outputs, by
@@ -205,6 +206,7 @@ The request:
   "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}, {"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}],
   "cuda": "12.4",
   "disk_free_gb": 380,
+  "disk": {"free_gb": 540, "shared_gb": 50, "shared_left_gb": {"<project id>": 18}, "projects_here": ["<project id>"], "images_in_use": ["<sha256>"]},
   "available": true,
   "agent_version": "0.1.0",
   "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}],
@@ -223,11 +225,18 @@ The request:
 - Every GPU of a machine is one model. A host with two models polls as two machines, each with its own `machine` id,
   its own GPUs and its own share of the free disk: with the whole disk in both, Krater would promise it twice.
 - `available` is `true` or `false`. `false` says that the partner needs the machine now. Krater moves every job on it.
+- `disk` (from agent 1.4.0) is the disk as it is, in GiB, for Krater to work out what each job needs there ("Disk"
+  below). It is left out while the machine takes no new job; `disk_free_gb` is 0 then. Krater drops it as a whole when a
+  figure in it is missing or wrong, and goes by `disk_free_gb`, as with an older agent.
 - `clusters` (optional, at most 64) are the clusters whose checkpoint copies are on the machine
   ([clusters.md](clusters.md#copies-on-another-machine)). `images` (optional, at most 64) are the sha256 sums of the
   images that are whole on its disk.
 - `relays` (optional) is how many servers of the relay the machine's configuration names. Left out: one.
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
+- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
+  `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
+  tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
+  shows the key and the addresses nowhere.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
@@ -274,6 +283,11 @@ The answer:
   only the first ("More than one server for the relay" below).
 - `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
+- `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
+  the port.
+- `models` in a job are the files of its public model that may be in the machine's store. An older agent ignores it.
+- `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
+  agent deletes them, unless a job uses one by now.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -358,8 +372,8 @@ its budget. A machine that stops polling is still lost after 5 minutes, and the 
 - **Other endings before the start.** Krater fails a job after 4 attempts in a row (`MAX_UNSTARTED_ENDS`) that ended
   after the agent had reported the job but before the runner started: the window closed, the partner took the machine
   back, the machine gave the job back or lost it, the download was too slow or the runner didn't start. The job's
-  reason names the last one. An attempt that the agent never reported doesn't count, and an attempt that ran starts the
-  count again.
+  reason names the last one. An attempt that the agent never reported doesn't count, nor one that ended because the
+  machine's disk was full, and an attempt that ran starts the count again.
 
 ## The machine agent
 
@@ -426,13 +440,62 @@ looks every 10 minutes) or when the agent starts again, normally after an update
 disk that is full for a moment, the job goes back as `interrupted`. The machine then reports no free disk for 10 minutes,
 after the next such job in a row for 20, then 40, then 60. So a job can't use up its attempts here in a few minutes.
 
-**Disk.** `disk_free_gb` is the free disk and the images that no job needs, less `reserve_disk_gb`, what the jobs here
-may still write (also the checkpoint copies of their clusters), `shared_gb` for each of their projects, and for each
-free GPU `shared_gb` and room for an image (30 GB), which Krater doesn't count. So a job on each free GPU has the disk
-that Krater gave it, if no image is larger than that and nothing else fills the disk. On a small disk the room for
-images is at most half of what is left, and then an image may not fit. The agent decides about each new job in the order
-in which Krater names them, and counts all jobs before it: the first gets the room, and one that doesn't fit goes back
-at once. Before a job starts, the agent removes images that no job needs until all of that is free.
+**Disk.** An agent from 1.4.0 reports the figures as they are (`disk` in the poll), and Krater works out what a job needs
+on that machine (`Room` in `krater/partner/room.py`):
+
+- **`free_gb`** is the free disk, the images that no job needs and, from 1.5.0, the public models that none uses, less `reserve_disk_gb` and all that the jobs here may
+  still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
+  folders may still grow by.
+- **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
+  that by project, and a project that isn't there needs all of `shared_gb`. A project with a job here
+  (`projects_here`) needs nothing more: its folder is off `free_gb` already.
+- **The image** needs no room if a job here uses it (`images_in_use`). One that is only stored needs its room: it counts
+  as free, and the job keeps it from being removed. An image of unknown size counts as 30 GB.
+- **Jobs that the agent hasn't reported yet** need their part of `free_gb` too. Two of one project count its folder once,
+  and two with one image count that once. What a folder holds already counts only for the job that is being placed:
+  every job before it takes all of `shared_gb`, since it may delete the files and write them again.
+
+The agent checks each job that comes by the same rule (`Agent.spare`), in the order in which Krater names them: the first
+gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent counts the folders again,
+and removes images that no job needs until everything is free that the jobs here may still write.
+
+The agent counts a shared folder when its last job or download has ended, which can take a minute. While a job is here
+or a model comes, and until it is counted, the folder needs all of `shared_gb`. So a second job of a project beside
+another is still counted with too much, never with too little. If a download begins between a report and the job that
+comes for it, the agent can give the job back; that uses up none of its tries.
+
+A job's own disk includes its [model](models.md), also when it is kept outside the job's folder. From 1.5.0 a public model
+is in the machine's store. There it counts once: as free while no job uses it, and as part of the disk of the job that
+does. So the store never makes a job need more disk, and the shared folder has all of its room for other files. Krater
+names the files of a job's model (`models` in the job), and the agent keeps those when it makes room for that job.
+
+A project's own models are kept in its shared folder, and an older agent keeps all models there. A machine that can't
+keep one puts it into the job's own folder. The runner ends a job whose folder, with the files that it uses of the store,
+is over the disk that it asked for.
+
+**An older agent** reports only `disk_free_gb`: the same free disk, less `shared_gb` and room for an image (30 GB) for each
+free GPU, or half of what is left before the images where that is more. A job on several GPUs has one image. So Krater
+gives it back the 30 GB that the agent took off for each of its other GPUs (`usable_disk_gb`), and never counts more than
+the agent then accepts. A machine that reports 0 takes no new job, whatever its GPUs.
+
+A waiting job's page says how many machines lack only the disk ("2 more are online but have too little free disk (64 GB
+needed)."), and admins see there which ones. `/admin/compute/partner` shows for each machine the disk that a new job can
+have, on all its free GPUs and on one.
+
+When a machine gives a job back because its disk is full, it gets no job that needs as much disk for 10 minutes. That
+isn't one of the job's 4 attempts before the start (`MAX_UNSTARTED_ENDS`).
+
+Free disk that a machine with 2 GPUs needs for a job on both, in GiB, with a `reserve_disk_gb` of 20, a `shared_gb` of 50
+and an image of 2 GB. "Model there" is a project whose shared folder holds 32 GB already. With 1.5.0 the same holds for a public model of 32 GB
+in the machine's store, for any project:
+
+| Disk that the job asks for | Before December 2026 | Older agent | Agent 1.4.0 | Agent 1.4.0, model there |
+| --- | --- | --- | --- | --- |
+| 16 | 152 | 152 | 88 | 56 |
+| 32 | 184 | 182 | 104 | 72 |
+| 64 | 244 | 214 | 136 | 104 |
+| 100 | 280 | 250 | 172 | 140 |
+| 200 | 380 | 350 | 272 | 240 |
 
 **Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
 
@@ -519,7 +582,8 @@ sudo bash setup-machine.sh install --runner krater-runner --sha256 <sum> --confi
 
 It says what it will change and asks first. It installs Apptainer (one version, checked by its SHA-256),
 `wireguard-tools`, `nftables` and `iproute2`. It makes the account `krater-agent`, an AppArmor profile that lets the
-service make user namespaces, and the service. It opens no port, changes no firewall, gives nobody `sudo` rights and
+service make user namespaces, and the service. It changes no firewall and opens no port (the agent opens one on
+private addresses while an admin has model sharing on), gives nobody `sudo` rights and
 mounts nothing. A second run with the same files changes nothing.
 
 **The AppArmor profile is not only for the service.** Ubuntu 24.04 lets only programs with a profile for it make user
@@ -631,6 +695,12 @@ each machine. The notional value is what the rental accrued at its stored rate.
   total and by site code. A rental that ran past a month's end counts in each month for the time it ran in it, and its
   notional value is shared out in the same way. A partner's GPU totals leave out machines that aren't approved, which
   get no jobs. The price of a machine is at the top.
+- **A machine that Krater leaves out** says so there, and until when: for 6 hours after a job failed to start on it
+  (`BAD_HOST_WINDOW`), or for an hour after it couldn't be had. **Use this machine again**, with a reason, ends that at once,
+  also for the job that failed there, and lets clusters use it again if they lost it too often
+  (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
+  start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
+  taken back by the partner.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

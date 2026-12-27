@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares a partner's machine for Krater's jobs, or removes that again (docs/compute/partner.md "Setting up a machine").
-# Run it as root, once, and again for each update. It says what it will change and asks first. It opens no port, changes
-# no firewall, gives nobody sudo rights, and doesn't start the service.
+# Run it as root, once, and again for each update. It says what it will change and asks first. It changes no firewall,
+# opens no port (the agent does, on private addresses, if Patchwork turns on passing models between machines), gives nobody sudo rights, and doesn't start the service.
 #
 #   sudo bash setup-machine.sh install --runner <krater-runner> --sha256 <its sum> [--config <file>] [--token <file>]
 #   sudo bash setup-machine.sh remove [--purge]
@@ -166,7 +166,8 @@ else
 fi
 echo "Ubuntu lets only programs with an AppArmor profile for it make user namespaces. With the new profile the service may,"
 echo "and so may any local user who enters the profile (aa-exec). User namespaces give more of the kernel to attack."
-echo "It changes no firewall and opens no port."
+echo "It changes no firewall and opens no port. The agent listens on one TCP port of the machine's private addresses only if"
+echo "Patchwork turns on that your machines pass models on to each other."
 sure "Go on?"
 
 # --- packages ---

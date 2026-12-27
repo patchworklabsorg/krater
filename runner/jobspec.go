@@ -31,15 +31,18 @@ type JobSpec struct {
 	Relay        RelaySpec   `json:"relay"`
 	// The cluster's folder on the host for copies of checkpoints (copies.go); blank: none. An older agent doesn't write it.
 	Copies string `json:"copies,omitempty"`
+	// The machine's store of public models (modelstore.go); blank: none. An older agent doesn't write it.
+	Models string `json:"models,omitempty"`
 }
 
-// The job folder on the host. Only data and work are ever in the sandbox.
+// The job folder on the host. Only data, work and models are ever in the sandbox.
 //
 //	job.json, env.json, stop-by   from the agent
 //	data/                         /krater: checkpoints, outputs, inputs
 //	work/                         /tmp and /var/tmp
 //	state/                        the runner's own state and the job's log
 //	run/                          files for one start of Apptainer
+//	models/                       /.krater/models, read-only: the job's own names for files of public models
 
 // stopLead is how long before the machine must be free the job is asked to stop: 30 s for the command, two minutes
 // for the last uploads, and some room.
@@ -61,6 +64,8 @@ type Limits struct {
 	SharedBytes int64 `json:"shared_bytes"`
 	// What the folder for copies may hold.
 	CopiesBytes int64 `json:"copies_bytes,omitempty"`
+	// What the machine's store of models may hold.
+	ModelsBytes int64 `json:"models_bytes,omitempty"`
 	// Free space and files that must stay on the job folder's disk, whoever uses them up.
 	DiskReserve int64 `json:"disk_reserve_bytes"`
 }

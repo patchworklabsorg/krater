@@ -36,6 +36,8 @@ type imageCache struct {
 	Reserve func() int64 // free disk to leave: the machine's own, and what jobs may still write
 	HTTP    *http.Client
 	Free    func(dir string) (int64, error)
+	// Relieve makes room outside the cache until `enough`, for a job that finds none; optional.
+	Relieve func(enough func() bool)
 
 	mu     sync.Mutex
 	locks  map[string]chan struct{} // one download of a file at a time
@@ -264,6 +266,15 @@ func (c *imageCache) room(sha string, size int64, comes bool) error {
 				c.coming[sha] = size
 			}
 			return nil
+		}
+		if len(idle) == 0 && comes && c.Relieve != nil {
+			c.Relieve(func() bool {
+				free, err := c.Free(c.Dir)
+				return err != nil || free-missing >= reserve
+			})
+			if free, err = c.Free(c.Dir); err == nil && free-missing >= reserve {
+				continue
+			}
 		}
 		if len(idle) == 0 {
 			return errNoRoom

@@ -23,7 +23,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from krater.compute import machine_use
+from krater import providers
+from krater.compute import machine_use, sif
 from krater.models import (
     ComputeInstance,
     ComputeJob,
@@ -35,6 +36,7 @@ from krater.models import (
 )
 from krater.partner.agent import AGENT_FRESH, polling
 from krater.partner.machine_tokens import fingerprint
+from krater.partner.room import Need, Room, could_run, short_of_disk
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -201,6 +203,18 @@ class MachineLine:
     had_jobs: bool
     #: Its newest use in one short line; None without a reading from now.
     use: str | None = None
+    #: Until when no job starts on it, because one failed to start there (`krater.compute.scheduler.bad_machines`).
+    kept_out_until: datetime | None = None
+    #: The most disk (GB) that a new job on all its free GPUs may ask for, and one on a single GPU. None: no GPU is
+    #: free, it gets no jobs, or it doesn't say. 0: it has none, or takes no new jobs for now.
+    disk_gb: int | None = None
+    disk_one_gb: int | None = None
+    #: It gave a job back lately because it had no room for that much disk.
+    refused_gb: int | None = None
+
+    @property
+    def free_gpus(self) -> int:
+        return self.machine.num_gpus - self.gpus_in_use
 
     @property
     def fingerprint(self) -> str | None:
@@ -249,16 +263,43 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
         sa.select(PartnerMachine).order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     ).all()
     used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
-    return [
-        MachineLine(
-            row,
-            *live.get(row.id, (0, 0)),
-            polling(row, now),
-            row.id in used,
-            _use_line(row.use) if row.use and fresh(row, now) else None,
+    room = Room(session, rows, now=now)
+    kept_out = _kept_out(session, now)
+    lines = []
+    for row in rows:
+        jobs, in_use = live.get(row.id, (0, 0))
+        free = row.num_gpus - in_use
+        gets_jobs = polling(row, now) and row.trusted and row.available and free > 0
+        lines.append(
+            MachineLine(
+                row,
+                jobs,
+                in_use,
+                polling(row, now),
+                row.id in used,
+                _use_line(row.use) if row.use and fresh(row, now) else None,
+                kept_out_until=kept_out.get(row.name),
+                disk_gb=room.disk_gb(row, free) if gets_jobs else None,
+                disk_one_gb=room.disk_gb(row, 1) if gets_jobs else None,
+                refused_gb=room.refused.get(row.id),
+            )
         )
-        for row in rows
-    ]
+    return lines
+
+
+def without_disk(session: Session, job: ComputeJob, *, now: datetime) -> list[tuple[PartnerMachine, int]]:
+    """The machines that `job`, which waits, could have but for their disk, and the disk that each has for it. For
+    admins only: it names machines."""
+    machines = session.scalars(
+        sa.select(PartnerMachine)
+        .where(PartnerMachine.available, PartnerMachine.trusted, PartnerMachine.last_seen_at >= now - AGENT_FRESH)
+        .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
+    )
+    cluster = job.cluster_id is not None
+    fits = [each for each in machines if could_run(each, job) and not (cluster and each.cluster_benched_at)]
+    image = sif.for_job(job)
+    need = Need(job.disk_gb, str(job.project_id), image and image.sha256, image and image.bytes)
+    return short_of_disk(session, fits, num_gpus=job.num_gpus, job=need, cluster=cluster, now=now)
 
 
 @dataclass(frozen=True)
@@ -303,10 +344,16 @@ def kept_from_clusters(session: Session, job: ComputeJob, *, now: datetime) -> i
     return session.scalar(sa.select(sa.func.count()).select_from(PartnerMachine).where(*fits)) or 0
 
 
-def clear_for_clusters(
-    session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str, now: datetime
-) -> PartnerMachine:
-    """Let clusters use a machine again that they lost too often. What they lost before `now` no longer counts."""
+def _kept_out(session: Session, now: datetime) -> dict[str, datetime]:
+    from krater.compute.scheduler import bad_machines
+
+    return bad_machines(session, providers.registered()[PROVIDER], now=now)
+
+
+def clear(session: Session, actor: Actor, machine_id: uuid.UUID, *, reason: str, now: datetime) -> PartnerMachine:
+    """Let jobs use a machine again that Krater keeps them from: one failed to start there, or clusters lost it too
+    often. What happened before `now` no longer counts. What the machine itself says still does: its disk, its GPUs,
+    and whether the partner lets Krater use it."""
     if not actor.is_admin:
         raise NotAllowed("Only an admin may clear a machine.")
     if not reason.strip():
@@ -314,9 +361,14 @@ def clear_for_clusters(
     machine = session.get(PartnerMachine, machine_id, with_for_update=True)
     if machine is None:
         raise NotFound("No such machine.")
-    if machine.cluster_benched_at is None:
-        raise InvalidState("Clusters may use this machine already.")
-    payload = {"machine": machine.name, "benched_at": machine.cluster_benched_at.isoformat()}
+    benched, kept_out = machine.cluster_benched_at, _kept_out(session, now).get(machine.name)
+    if benched is None and kept_out is None:
+        raise InvalidState("Jobs may use this machine already.")
+    payload = {
+        "machine": machine.name,
+        "benched_at": benched.isoformat() if benched is not None else None,
+        "kept_out_until": kept_out.isoformat() if kept_out is not None else None,
+    }
     machine.cluster_benched_at, machine.cluster_cleared_at = None, now
     audit.record(session, actor, AUDIT_CLEARED, payload=payload, reason=reason.strip())
     session.flush()
@@ -410,7 +462,7 @@ __all__ = [
     "SiteLine",
     "Usage",
     "by_month",
-    "clear_for_clusters",
+    "clear",
     "codes_for_job",
     "for_project",
     "fresh",

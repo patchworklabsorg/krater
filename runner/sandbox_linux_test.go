@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -408,6 +410,32 @@ ln -s ../theirs/model $KRATER_SHARED_DIR/link; cat $KRATER_SHARED_DIR/link; exit
 	}
 }
 
+func TestSandboxAJobSeesOnlyItsOwnModelsAndCantChangeThem(t *testing.T) {
+	f := newFakeKrater(t)
+	j := newHostJob(t, f)
+	keepWas := keepFrom
+	keepFrom = 10
+	t.Cleanup(func() { keepFrom = keepWas })
+	want := f.tinyModel(1)
+	f.public = true
+	id := hexSum([]byte("layer-0.bin" + want["layer-0.bin"]))
+	store := filepath.Join(j.folder, "store")
+	other := filepath.Join(store, keptFiles, strings.Repeat("ab", 32))
+	must(t, errors.Join(os.MkdirAll(filepath.Dir(other), 0o700), os.WriteFile(other, []byte("theirs"), 0o444)))
+	j.spec.Models, j.spec.Limits.ModelsBytes = store, 1<<30
+	j.run(`m=$KRATER_MODEL_DIR/layer-0.bin; echo "size $(wc -c < $m)"; ls /.krater/models | sed 's/^/sees /'
+for try in "echo x > /.krater/models/new" "echo x >> $m" "chmod 666 $m" "rm /.krater/models/` + id + `" "ln /.krater/models/` + id + ` /krater/own" "mount -o remount,rw /.krater/models" "cat /.krater/models/../../store/.krater/files/*"; do
+  if sh -c "$try" 2>/dev/null; then echo "DONE $try"; fi
+done; exit 0`)
+	if log := j.log(); !strings.Contains(log, "size 100\n") || strings.Count(log, "sees ") != 1 || !strings.Contains(log, "sees "+id) || strings.Contains(log, "DONE") {
+		t.Errorf("log:\n%s", log)
+	}
+	kept, err := os.ReadFile(filepath.Join(store, keptFiles, id))
+	if err != nil || string(kept) != want["layer-0.bin"] {
+		t.Errorf("the store has %q, %v", kept, err)
+	}
+}
+
 func TestSandboxAJobThatTakesTooMuchDiskIsStopped(t *testing.T) {
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)
@@ -541,6 +569,17 @@ func TestSandboxAJobReachesNoOtherMachineOfTheSite(t *testing.T) {
 	peers := strings.Fields(os.Getenv("KRATER_TEST_PEERS"))
 	if len(peers) == 0 {
 		t.Skip("KRATER_TEST_PEERS isn't set")
+	}
+	// And the machine itself, on a port like the one on which its agent passes models on (share.go).
+	own, err := net.Listen("tcp4", "0.0.0.0:0")
+	must(t, err)
+	defer own.Close()
+	addrs, err := net.InterfaceAddrs()
+	must(t, err)
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			peers = append(peers, net.JoinHostPort(n.IP.String(), strconv.Itoa(own.Addr().(*net.TCPAddr).Port)))
+		}
 	}
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)

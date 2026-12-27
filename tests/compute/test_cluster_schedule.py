@@ -19,7 +19,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.partner.client import PartnerRequestFailedError
-from krater.services import budget, compute_halt, queue_priority
+from krater.services import budget, compute_halt, partner_usage, queue_priority
 from tests.compute.test_clusters import QUEUED, RUNNING, _cluster, _job, _kinds, _running, fleet, on, partner
 
 __all__ = ["fleet", "on", "partner"]
@@ -316,3 +316,47 @@ def test_a_heartbeat_that_may_give_up_a_machine_locks_the_cluster_first(
     locks = next(n for n, text in enumerate(sent) if "FROM compute_clusters" in text and "FOR UPDATE" in text)
     writes = next(n for n, text in enumerate(sent) if text.startswith("UPDATE compute_instances"))
     assert locks < writes
+
+
+def test_a_cluster_says_how_many_machines_lack_only_the_disk(db_session, member, project, fleet) -> None:
+    site = fleet(4)
+    small = [machine.name for machine in db_session.scalars(sa.select(PartnerMachine))][:2]
+    cluster = _cluster(db_session, member, project, 3, disk_gb=64)
+    for machine in db_session.scalars(sa.select(PartnerMachine)):
+        machine.disk_free_gb = 40 if machine.name in small else 380
+    db_session.flush()
+    site.schedule()
+
+    assert cluster.state is ComputeClusterState.QUEUED
+    assert cluster.state_reason == (
+        "Waiting: 2 machines that fit are switched on and may be used now, and it needs 3. "
+        "2 more are online but have too little free disk (64 GB needed)."
+    )
+    found = partner_usage.without_disk(db_session, cluster.members[0], now=site.now)
+    assert {machine.name for machine, _ in found} == set(small)
+
+
+@pytest.mark.parametrize("which", ["all that start", "all but one that start", "all that could replace one"])
+def test_machines_without_room_never_fail_the_cluster(db_session, member, project, fleet, which) -> None:
+    others = clusters.MAX_LOSSES + 1
+    starting = which != "all that could replace one"
+    if starting:
+        site = fleet(others)
+        cluster = _cluster(db_session, member, project, 2)
+        full = list(site.machines.values())[int(which == "all but one that start") :]
+    else:
+        site, cluster = _running(db_session, member, project, fleet, 2, others)
+        used = {site.where(job) for job in cluster.members}
+        full = [machine for name, machine in site.machines.items() if name not in used]
+        site.machines[site.where(cluster.members[1])].on = False
+    for machine in full:
+        machine.no_room = True
+    site.run(9)
+
+    assert sum(machine.refusals for machine in full) >= min(others, len(full))
+    assert cluster.state is (QUEUED if which == "all that start" else REPLACING), cluster.state_reason
+    for machine in full:
+        machine.no_room = False
+    site.run(12)  # they rest for 10 minutes
+    assert cluster.state is RUNNING, cluster.state_reason
+    assert _kinds(db_session, cluster).count(clusters.LOST_EVENT) == (0 if which == "all that start" else 1)

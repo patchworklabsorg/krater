@@ -230,6 +230,14 @@ def _addresses(value: Any) -> list[dict[str, Any]]:
     return found
 
 
+def private_addresses(value: Any) -> list[dict[str, Any]]:
+    """Those of a machine that said which addresses it has, without the public ones. None that makes sense: none."""
+    try:
+        return [each for each in _addresses(value) if _private(each["address"])]
+    except ValidationFailed:
+        return []
+
+
 def _copies(value: Any, machines: int) -> dict[str, dict[str, int]]:
     """The copies on a machine: number -> step -> round. What isn't that is left out."""
     if not isinstance(value, dict):

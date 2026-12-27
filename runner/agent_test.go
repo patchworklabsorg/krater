@@ -211,6 +211,8 @@ type fakeHost struct {
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
 
+	addresses []localAddress
+
 	counters func() hostCounters
 	gpuUse   func() map[string]gpuReading
 }
@@ -280,6 +282,12 @@ func (h *fakeHost) Used(folders ...string) (int64, error) {
 func (h *fakeHost) Limits(share float64) Limits {
 	return Limits{MemoryBytes: int64(share * (100 << 30)), CPUs: 10 * share}
 }
+func (h *fakeHost) Addresses() ([]localAddress, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addresses, nil
+}
+
 func (h *fakeHost) InUse() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.inUse }
 
 // Leftovers ends every job on the machine, as the real one does, also those of the agent that asks.

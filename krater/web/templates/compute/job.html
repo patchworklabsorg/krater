@@ -6,7 +6,7 @@
 {% block content %}
 {% set whole = job.whole %}
 {% set cluster = job.cluster %}
-{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
+{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_copy or can_end or can_mark_final %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
@@ -22,6 +22,15 @@
 
 <div class="layout-split" {% if is_live %}data-live="20"{% else %}data-live-over{% endif %}>
 <div class="stack">
+{% if without_disk %}
+<details class="card" id="without-disk">
+  <summary>{{ "One machine has" if without_disk | length == 1 else without_disk | length ~ " machines have" }} too little free disk for it (admins only see this)</summary>
+  <p class="muted">It needs {{ job.disk_gb }} GB. A machine with 0 GB takes no new jobs right now, or its disk is full. <a href="/admin/compute/partner">All machines</a></p>
+  <ul>
+    {% for machine, disk_gb in without_disk %}<li><a class="break" href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.name }}</code></a>: {{ disk_gb }} GB</li>{% endfor %}
+  </ul>
+</details>
+{% endif %}
 {% if cluster %}
 <section class="card" id="machines" aria-labelledby="machines-head">
   <h2 id="machines-head">Its {{ cluster.machines }} machines</h2>
@@ -517,6 +526,9 @@
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
           <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/job.toml">Save as a job file</a>
         {% endif %}
+        {% if can_copy %}
+          <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/copy">Start a changed copy (admin)</a>
+        {% endif %}
         {% if can_go_on %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">Go on from its checkpoints</a>
         {% endif %}
@@ -526,13 +538,35 @@
             <button type="submit" class="button">{{ "Marked as final run: undo" if job.final_run_at else "Mark as final run" }}</button>
           </form>
         {% endif %}
-        {% if can_stop %}
+        {% set cancel_question %}{% if box %}End this box now, without waiting for its workspace to save?{% elif whole.state.value == 'queued' %}Cancel this job?{% elif cluster %}Cancel this job? All its machines stop and are given back, and anything they can't upload in time is lost.{% else %}Cancel this job? Its machine is given back, and anything it hasn't uploaded is lost.{% endif %}{% endset %}
+        {% set cancel_label = "End now" if box and job.state.value == "running" else ("End box" if box else "Cancel") %}
+        {% if override and (can_cancel or can_end) %}
+          {% set url = "/projects/" ~ project.id ~ "/compute/" ~ job.id %}
+          <form method="post" action="{{ url }}/cancel" class="form" id="override">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="field">
+              <label for="override-reason">Reason (required)</label>
+              <input type="text" id="override-reason" name="reason" maxlength="1000" required>
+              <p class="field-hint">You aren't on this project's team. They read it in the job's history and in Slack, so don't name machines or partners.</p>
+            </div>
+            <div class="action-row">
+              {% if can_stop %}<button type="submit" class="button" formaction="{{ url }}/stop">Stop box</button>{% endif %}
+              {% if can_resume %}
+                <button type="submit" class="button button--primary" formaction="{{ url }}/resume">Resume box</button>
+                <button type="submit" class="button" formaction="{{ url }}/move">Start it elsewhere from the saved workspace</button>
+              {% endif %}
+              {% if can_end %}<button type="submit" class="button" formaction="{{ url }}/end">End box</button>{% endif %}
+              <button type="submit" class="button button--danger" formaction="{{ url }}/cancel" data-confirm="{{ cancel_question }}">{{ cancel_label }}</button>
+            </div>
+          </form>
+        {% endif %}
+        {% if can_stop and not override %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/stop">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button">Stop box</button>
           </form>
         {% endif %}
-        {% if can_resume %}
+        {% if can_resume and not override %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/resume">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button button--primary">Resume box</button>
@@ -542,17 +576,17 @@
             <button type="submit" class="button">Start it elsewhere from the saved workspace</button>
           </form>
         {% endif %}
-        {% if can_end %}
+        {% if can_end and not override %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/end">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="button">End box</button>
           </form>
         {% endif %}
-        {% if can_cancel %}
+        {% if can_cancel and not override %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel"
-                data-confirm="{% if box %}End this box now, without waiting for its workspace to save?{% elif whole.state.value == 'queued' %}Cancel this job?{% elif cluster %}Cancel this job? All its machines stop and are given back, and anything they can't upload in time is lost.{% else %}Cancel this job? Its machine is given back, and anything it hasn't uploaded is lost.{% endif %}">
+                data-confirm="{{ cancel_question }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="button button--danger">{{ "End now" if box and job.state.value == "running" else ("End box" if box else "Cancel") }}</button>
+            <button type="submit" class="button button--danger">{{ cancel_label }}</button>
           </form>
         {% endif %}
       </div>
@@ -574,6 +608,12 @@
               {% if box %}A box stopped at its spend cap can be resumed once the cap is above what it has cost.
               {% else %}Krater stops the command a little before either limit, so that its outputs and checkpoints are
               saved by then. <a href="/help/compute-jobs#when-a-job-reaches-a-limit">How that works</a>.{% endif %}</p>
+            {% if override %}
+              <div class="field">
+                <label for="limit-reason">Reason (required; the team reads it)</label>
+                <input type="text" id="limit-reason" name="reason" maxlength="1000" required>
+              </div>
+            {% endif %}
             <button type="submit" class="button">Save limits</button>
           </form>
         </details>

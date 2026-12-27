@@ -443,12 +443,13 @@ def test_a_members_own_cancel_gets_no_notice_but_an_admins_does(
     mine = _submit(db_session, member, project, name="mine")
     theirs = _submit(db_session, member, project, name="theirs")
     compute_jobs.cancel_job(db_session, member, job=mine, now=NOW)
-    compute_jobs.cancel_job(db_session, admin, job=theirs, now=NOW)
+    compute_jobs.cancel_job(db_session, admin, job=theirs, now=NOW, reason="Too big")
 
     _pass(db_session, client, NOW + timedelta(minutes=1))
 
     notices = _audits(db_session, compute_jobs.AUDIT_JOB_ENDED)
     assert [n.payload["job_name"] for n in notices] == ["theirs"]
+    assert notices[0].payload["reason"] == "Cancelled by an admin. Reason: Too big"
     assert mine.end_notified_at is not None
 
 

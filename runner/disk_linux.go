@@ -22,6 +22,7 @@ type diskWatch struct {
 	shared string // the project's shared folder on this machine's disk, or blank
 	// relieve removes what is only kept there for later jobs, down to so many bytes. Optional.
 	relieve func(aim int64)
+	models  bool // the folder also has the job's links to files of the machine's store
 	box     cgroup
 	stop    func(StopRequest)
 	kill    func()
@@ -96,7 +97,11 @@ func (w *diskWatch) freeBelow(reserve int64) bool {
 
 // ownFault is why the job must end for what it wrote in its own folders, or blank.
 func (w *diskWatch) ownFault() string {
-	used, err := diskUse(filepath.Join(w.folder, "data"), filepath.Join(w.folder, "work"))
+	folders := []string{filepath.Join(w.folder, "data"), filepath.Join(w.folder, "work")}
+	if models := filepath.Join(w.folder, "models"); w.models {
+		folders = append(folders, models) // its model counts, as where it is in the job's own folder
+	}
+	used, err := diskUse(folders...)
 	if err == nil {
 		var deleted int64
 		deleted, err = deletedButOpen(w.box, w.folder)
