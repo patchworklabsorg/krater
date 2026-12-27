@@ -134,7 +134,8 @@ def test_a_waiting_job_gets_a_lent_machine_back_and_no_more_than_it_needs(
     site.run(35)
     assert len(_lent(site)) == 3
     [free] = _home(site)
-    jobs = [_job(db_session, member, project, name=f"job-{n}", now=site.now) for n in range(3)]
+    times = [site.now + timedelta(seconds=n) for n in range(3)]  # jobs of the same moment have no order
+    jobs = [_job(db_session, member, project, name=f"job-{n}", now=at) for n, at in enumerate(times)]
     asked = site.now
     site.run(4)
     assert [site.where(job) for job in jobs[:2]] == [free, free]  # two GPUs
