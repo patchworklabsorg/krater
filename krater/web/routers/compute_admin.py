@@ -704,15 +704,15 @@ def clear_partner_machine(
     actor: Annotated[Actor, Depends(require_admin)],
     reason: Annotated[str, Form()] = "",
 ):
-    """Let clusters use a machine again that they lost too often."""
+    """Let jobs use a machine again that Krater keeps them from."""
     try:
-        machine = partner_usage.clear_for_clusters(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
+        machine = partner_usage.clear(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
         flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
     else:
         db_session.commit()
-        flash(request, f"Jobs on several machines may use {machine.name} again.", "success")
+        flash(request, f"Jobs may use {machine.name} again.", "success")
     return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
