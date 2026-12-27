@@ -245,6 +245,8 @@ It added these to the seam:
 - `Instance.ends_at`: when the provider takes the machine back, if it says ahead. From the box sync deadline before
   then, the scheduler asks a running job's runner to save its checkpoints, then ends the machine (`ENDED_BY_PROVIDER`)
   and queues the job again.
+- `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
+  Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
 - `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
 - `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a

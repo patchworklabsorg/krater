@@ -279,7 +279,8 @@ def test_who_is_no_longer_an_admin_cannot_use_their_project(db_session, make_adm
         )
     with pytest.raises(NotAllowed):
         compute_jobs.cancel_job(db_session, former, job=test.job, now=NOW)
-    compute_jobs.cancel_job(db_session, make_admin(), job=test.job, now=NOW)  # another admin still may
+    # Another admin still may, with a reason: it isn't their project.
+    compute_jobs.cancel_job(db_session, make_admin(), job=test.job, now=NOW, reason="Left behind")
 
 
 def test_an_admin_cannot_add_to_their_own_test_budget_but_another_can(db_session, make_admin, weave) -> None:

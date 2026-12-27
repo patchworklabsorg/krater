@@ -10,11 +10,8 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings
 from krater.models import (
-    ComputeEscalation,
     ComputeInstance,
     ComputeInstanceState,
-    ComputeJob,
-    ComputeJobKind,
     ComputeJobState,
     EdgePing,
     GpuPrice,
@@ -25,12 +22,13 @@ from krater.models import (
     StashArchive,
     StashArchiveState,
     StashLastArchive,
+    StoredModel,
 )
 from krater.services import ops_alerts
 from krater.slack import SlackError
 from krater.slack.errors import SlackRequestFailedError
 from krater.slack.fake import FakeSlackClient
-from tests.factories import new_project
+from tests.factories import compute_job, new_project
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
 CHANNEL = "C_ALERTS"
@@ -162,8 +160,6 @@ def test_quilts_backlog_and_refused_events_open_an_alert(db_session: Session) ->
 
 
 def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
-    from tests.factories import new_project
-
     _fresh_prices(db_session)
     slack = FakeSlackClient()
     settings = Settings(stash_url="https://stash.example")
@@ -190,8 +186,6 @@ def test_stashs_backlog_opens_an_alert(db_session: Session, member) -> None:
 
 
 def test_a_last_archive_that_waits_counts_for_stashs_backlog(db_session: Session, member) -> None:
-    from tests.factories import new_project
-
     _fresh_prices(db_session)
     project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
     at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
@@ -294,10 +288,24 @@ def test_an_image_import_waiting_behind_a_long_build_is_normal(db_session: Sessi
 def test_a_model_waiting_behind_a_large_one_is_normal(db_session: Session) -> None:
     _fresh_prices(db_session)
     _job(db_session, "model_fetch", "todo", NOW - timedelta(hours=1))
-    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(hours=2))
-    _started(db_session, running, NOW - timedelta(hours=2))
-    assert _watch(db_session, FakeSlackClient(), NOW) == []
-    assert _watch(db_session, FakeSlackClient(), NOW + timedelta(hours=2)) == ["jobs_waiting"]  # it hangs
+    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(hours=5))
+    _started(db_session, running, NOW - timedelta(hours=5))
+    model = StoredModel(
+        source="hf:acme/large@c", name="acme/large", repo="acme/large", total_bytes=9, created_at=NOW, used_at=NOW
+    )
+    model.progress_at = NOW - timedelta(minutes=1)
+    db_session.add(model)
+    db_session.flush()
+    assert _watch(db_session, FakeSlackClient(), NOW) == []  # however long it takes, while something comes
+    assert _watch(db_session, FakeSlackClient(), NOW + timedelta(minutes=20)) == ["jobs_waiting"]  # it hangs
+
+
+def test_a_model_fetch_that_never_got_anything_opens_an_alert(db_session: Session) -> None:
+    _fresh_prices(db_session)
+    _job(db_session, "model_fetch", "todo", NOW - timedelta(minutes=20))
+    running = _job(db_session, "model_fetch", "doing", NOW - timedelta(minutes=21))
+    _started(db_session, running, NOW - timedelta(minutes=21))
+    assert _watch(db_session, FakeSlackClient(), NOW) == ["jobs_waiting"]
 
 
 def test_one_job_cut_off_by_its_worker_opens_an_alert(db_session: Session) -> None:
@@ -507,27 +515,7 @@ def test_the_outages_cleared_post_is_tried_again_when_slack_refuses_it(db_sessio
 
 
 def _machine(db_session: Session, member, **fields) -> ComputeInstance:
-    job = ComputeJob(
-        project_id=new_project(db_session, member).id,
-        submitter_id=member.user.id,
-        kind=ComputeJobKind.JOB,
-        name="train",
-        image="ghcr.io/a/b:1",
-        command="python t.py",
-        gpu_names=["RTX 3060"],
-        num_gpus=1,
-        disk_gb=32,
-        target_microusd=50_000,
-        max_microusd=60_000,
-        interruptible=True,
-        max_wait_minutes=60,
-        on_max_wait=ComputeEscalation.KEEP_WAITING,
-        max_runtime_minutes=60,
-        state=ComputeJobState.RUNNING,
-        queued_at=NOW,
-    )
-    db_session.add(job)
-    db_session.flush()
+    job = compute_job(db_session, new_project(db_session, member), member, state=ComputeJobState.RUNNING, queued_at=NOW)
     fields = {"state": ComputeInstanceState.RUNNING, "provider_instance_id": "77", "created_at": NOW} | fields
     row = ComputeInstance(
         job_id=job.id,

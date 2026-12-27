@@ -92,6 +92,22 @@ func sifJob(folder string) int {
 		}
 	}
 
+	view := ""
+	if spec.Models != "" {
+		spare := func() int64 { return freeBytes(spec.Models) - 2*spec.Limits.DiskReserve }
+		view = filepath.Join(folder, "models")
+		if err := os.MkdirAll(view, 0o700); err != nil {
+			logf("%v", err)
+			return SetupFailed
+		}
+		if store, err := openStore(spec.Models, view, spec.Limits.ModelsBytes, spare); err != nil {
+			journalf("the machine's models can't be used: %v", oneLine(err))
+		} else {
+			cfg.Models = store
+			defer store.Close()
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		logf("%v", err)
@@ -99,7 +115,7 @@ func sifJob(folder string) int {
 	}
 	box := &apptainerBox{
 		Exe: exe, SIF: spec.SIF, Data: filepath.Join(folder, "data"), Work: filepath.Join(folder, "work"),
-		Run: filepath.Join(folder, "run"), Shared: spec.Shared, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
+		Run: filepath.Join(folder, "run"), Shared: spec.Shared, Models: view, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
 		Limits: spec.Limits, Site: spec.SiteNetworks, Resolvers: spec.Resolvers,
 	}
 	if spec.Shared != "" {
@@ -164,7 +180,7 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 		return refused(err)
 	}
 	defer box.Relay.Close()
-	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, box: box.Cgroup.child("box"), stop: stop,
+	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, models: box.Models != "", box: box.Cgroup.child("box"), stop: stop,
 		kill: func() { box.Kill(nil) }}
 	if keep, ok := cfg.Keep.(*fileKeep); ok {
 		disk.relieve = keep.relieve
@@ -181,7 +197,7 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	gpus := jobGPUs(spec.GPUs)
 	cfg.Metrics = NewMetrics(gpus.nvidia, withTransfers(box.netTotals, transfers.Totals))
 	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath, cfg.Metrics.Disk = string(box.Cgroup.child("box")), "", disk.use
-	code, err := Run(context.Background(), cfg, apiClient(), storageClient(), gpus.use)
+	code, err := Run(context.Background(), cfg, apiClient(), jobStorageClient(), gpus.use)
 	switch {
 	case errors.Is(err, errInterrupted):
 		return ExitInterrupted

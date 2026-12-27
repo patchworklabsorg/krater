@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "compute/_unsaved.html" as unsaved %}
 
 {% block title %}Test runs{% endblock %}
 
@@ -97,7 +98,7 @@
               <td>{{ target.price }}</td>
               <td>
                 {% if row.last %}
-                  <a href="/projects/{{ row.last.project_id }}/compute/{{ row.last.id }}"><span class="badge badge--compute-{{ row.last.state.value }}">{{ row.last.state.value | capitalize }}</span></a>
+                  <a href="/projects/{{ row.last.project_id }}/compute/{{ row.last.id }}"><span class="badge badge--compute-{{ row.last.state.value }}">{{ row.last.state.value | capitalize }}</span></a>{{ unsaved.badge(unsaved_files(row.last)) }}
                   <span class="cell-sub">{{ row.last.queued_at | when }}</span>
                 {% else %}<span class="muted">Never</span>{% endif %}
               </td>
@@ -135,8 +136,9 @@
             <tr>
               <td class="cell-title"><a href="/projects/{{ job.project_id }}/compute/{{ job.id }}">{{ job.name }}</a></td>
               <td>
-                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>
+                <span class="badge badge--compute-{{ job.state.value }}">{{ job.state.value | capitalize }}</span>{{ unsaved.badge(unsaved_files(job)) }}
                 {% if job.state_reason %}<span class="cell-sub">{{ job.state_reason }}</span>{% endif %}
+                {% if unsaved_files(job) %}<span class="cell-sub">{{ unsaved_files(job).text }}</span>{% endif %}
               </td>
               <td>{{ names[job.project.submitter_id] }}</td>
               <td class="nowrap">{{ job.queued_at | when }}</td>

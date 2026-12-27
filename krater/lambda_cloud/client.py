@@ -7,7 +7,7 @@ Rules it follows, from Lambda's API reference:
 - About one request a second, and one launch every 12 seconds (the client waits out the gap); a 429
   (`global/rate-limited`) says when to retry in `Retry-After`, and a rate-limited launch is a refusal (nothing was
   made). Instance types (every type, its price and the regions with capacity) are one call, kept for
-  `catalog_seconds` so a scheduler pass searching for many jobs asks once.
+  `CATALOG_SECONDS` so a scheduler pass searching for many jobs asks once.
 - There is no stop or start: a machine runs, and bills, until it's terminated. `stop_instance` and `start_instance`
   refuse, and Lambda's registration says it can't stop machines.
 - A terminating or terminated machine is gone: `show_instance` is `None` and listings leave it out, as Vast's
@@ -70,7 +70,6 @@ class LambdaClient:
         timeout_seconds: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
-        catalog_seconds: float = CATALOG_SECONDS,
     ) -> None:
         if not api_key:
             raise ValueError("LambdaClient needs an API key")
@@ -83,7 +82,6 @@ class LambdaClient:
         self._sleep = sleep
         self._retry = LookupRetry("Lambda", sleep=lambda seconds: self._sleep(seconds))
         self._last_launch: float | None = None
-        self._catalog_seconds = catalog_seconds
         self._catalog: tuple[float, list[InstanceType]] | None = None
         self._unnamed: set[str] = set()
         #: Lambda has no search quota; kept for the `ComputeProvider` protocol.
@@ -95,9 +93,9 @@ class LambdaClient:
     # -- Offers ----------------------------------------------------------------------------------------
 
     def instance_types(self) -> list[InstanceType]:
-        """Every instance type, from Lambda at most once per `catalog_seconds`."""
+        """Every instance type, from Lambda at most once per `CATALOG_SECONDS`."""
         now = self._clock()
-        if self._catalog is not None and now - self._catalog[0] < self._catalog_seconds:
+        if self._catalog is not None and now - self._catalog[0] < CATALOG_SECONDS:
             return self._catalog[1]
         data = self._request("GET", "/api/v1/instance-types")
         if not isinstance(data, dict):

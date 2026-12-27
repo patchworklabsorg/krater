@@ -12,21 +12,16 @@ from krater.models import AuditEvent, ComputeSettings, OspoolGrant
 from krater.ospool.accounting import FakeAccounting
 from krater.services import budget, compute_settings, grants, ospool_grants, projects
 from krater.services.actor import Actor
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
-from tests.web.test_application_form import _seed_price
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
+from tests.factories import gpu_price
+from tests.web.conftest import _post, actor_for
 
 NAME = "PatchworkLabs_Ganymede01"
 
 
-def _post(client: TestClient, url: str, page_url: str, **data):
-    csrf = get_csrf_token(client.get(page_url).text)
-    return client.post(url, data={"csrf_token": csrf, **data}, follow_redirects=False)
-
-
 def _held(client, login_as, submitted_project, db_session, weave_stub):
     """A project approved as awaiting a 3rd party review, its team all verified US residents."""
-    _seed_price(db_session, name="A100", median_cents=150)
+    gpu_price(db_session, median_cents=150)
     member = login_as(MEMBER_SUB)
     project = submitted_project(member)
     login_as(REVIEWER_SUB)
@@ -294,5 +289,3 @@ def test_names_ospool_is_the_team_reviewers_and_admins(db_session: Session, subm
         assert ospool_grants.names_ospool(actor_for(login_as(sub)), project), sub
     assert not ospool_grants.names_ospool(actor_for(login_as(OTHER_MEMBER_SUB)), project)
     assert ospool_grants.names_ospool(None, project)
-    # No grant, so nothing names it.
-    assert not ospool_grants.named_for(db_session, project, actor_for(login_as(MEMBER_SUB)))

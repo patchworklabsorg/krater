@@ -80,10 +80,6 @@ class AzureUnavailableError(AzureError, ProviderUnavailableError):
     """Azure couldn't be reached, timed out, answered 5xx, rate-limited us, or had another operation under way on
     the resource. Safe to retry later. `not_done`: the request certainly made no machine."""
 
-    def __init__(self, message: str, *, not_done: bool = False) -> None:
-        super().__init__(message)
-        self.not_done = not_done
-
 
 class AzureRateLimitedError(AzureUnavailableError, ProviderRateLimitedError):
     """Azure answered 429. `retry_after` is its `Retry-After` in seconds, when it sent one."""

@@ -13,11 +13,7 @@ needs). It holds:
   each job names its own (`ComputeJob.provider`). Like the Vast key, a provider's
   credentials are read only by the worker.
 
-Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
-request, the runner's self-stop method, and the shapes the calls take and return (`krater.providers.types`: `Offer`,
-`Instance`, `Charge`, `OfferQuery`, `SearchQuota`; money helpers in `krater.providers.money`). Only a provider's own
-package imports it (`krater.vast`), apart from the registration below; docs/compute/providers.md lists what changes
-with a second provider.
+Nothing outside a provider's own package (like `krater.vast`) imports it, apart from the registration below.
 """
 
 from __future__ import annotations
@@ -41,7 +37,7 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.providers.types import Charge, ClusterMachine, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, ClusterMachine, Instance, NoRoom, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "FUNDING_CASH",
@@ -154,12 +150,29 @@ class ClusterProvider(ComputeProvider, Protocol):
         """Every machine that could take one of a cluster's places, also those that are busy now."""
         ...
 
+    def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
+        """How many machines aren't among `search_offers` (or for a `cluster`, `cluster_machines`) only because of
+        their disk."""
+        ...
+
     def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:
         """Rent all of these offers (`offer_id`, create request) or none, and answer their instance ids in order."""
         ...
 
     def bench(self, machine_ids: set[str]) -> None:
         """Keep these machines from clusters until an admin looks at them."""
+        ...
+
+
+class MovingProvider(ComputeProvider, Protocol):
+    """A provider between whose machines a running job can move (`ProviderInfo.moves_jobs`)."""
+
+    def stopped(self, instance_id: str) -> bool:
+        """Whether nothing of an instance that Krater destroyed runs any more."""
+        ...
+
+    def has_image(self, machine_id: str, sha256: str) -> bool:
+        """Whether the machine has this SIF already."""
         ...
 
 
@@ -244,6 +257,9 @@ class ProviderInfo:
     #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
     #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.
     own_offers: bool = False
+    #: A person may move a running job to another of its machines (`krater.compute.moves`): its client is a
+    #: `MovingProvider`, and an offer that Krater saw a moment ago is still there to be held.
+    moves_jobs: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -299,9 +315,7 @@ def enabled(settings: Settings) -> list[ProviderInfo]:
 
 
 def active(settings: Settings) -> ProviderInfo | None:
-    """The first enabled provider, or `None` when compute is off. The scheduler, the reconciler and the runner's
-    `/start` still work one provider at a time (docs/compute/providers.md, "Several providers"); each job names its own
-    (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
+    """The first enabled provider, or `None` when compute is off. Each job names its own (`ComputeJob.provider`)."""
     found = enabled(settings)
     return found[0] if found else None
 
@@ -516,5 +530,6 @@ register(
         clusters=True,
         relay=True,
         own_offers=True,
+        moves_jobs=True,
     )
 )

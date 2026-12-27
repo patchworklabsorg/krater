@@ -155,8 +155,6 @@ def test_bad_limits_redisplay_the_form(client: TestClient, login_as, db_session)
 def test_the_overview_lists_projects_and_switches_periods(
     client: TestClient, login_as, create_project, db_session
 ) -> None:
-    from datetime import UTC, datetime
-
     from krater.models import SpendSnapshot, SpendSource
 
     member = login_as(MEMBER_SUB)

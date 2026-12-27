@@ -22,8 +22,10 @@ from krater.models import (
 )
 from krater.registry import FakeRegistry, get_registry
 from krater.services import project_secrets
-from krater.weave import StubWeaveClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
+from tests.web.conftest import _as
+
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 JOB = {
     "name": "train",
@@ -35,23 +37,6 @@ JOB = {
     "max_usd_per_hour": "0.10",
     "max_runtime_minutes": 60,
 }
-
-
-@pytest.fixture(autouse=True)
-def cli_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 def test_cli_config_says_how_to_sign_in(client: TestClient) -> None:

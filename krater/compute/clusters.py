@@ -22,7 +22,6 @@ A machine's addresses go to the runners of its own cluster and to nothing else: 
 from __future__ import annotations
 
 import base64
-import binascii
 import ipaddress
 import uuid
 from collections import Counter
@@ -47,7 +46,7 @@ from krater.models import (
     ComputeJobState,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
-from krater.services import audit, smoke
+from krater.services import audit, saved_files, smoke
 from krater.services.errors import InvalidState, ValidationFailed
 
 #: How often the runner of a cluster's machine reports. Faster than a single job's: the other machines wait.
@@ -199,7 +198,7 @@ def _key(value: Any) -> str:
     try:
         if isinstance(value, str) and len(value) == 44 and len(base64.b64decode(value, validate=True)) == 32:
             return value
-    except (binascii.Error, ValueError):
+    except ValueError:
         pass
     raise ValidationFailed({"public_key": "Send a WireGuard public key."})
 
@@ -228,6 +227,14 @@ def _addresses(value: Any) -> list[dict[str, Any]]:
     if not found:
         raise wrong
     return found
+
+
+def private_addresses(value: Any) -> list[dict[str, Any]]:
+    """Those of a machine that said which addresses it has, without the public ones. None that makes sense: none."""
+    try:
+        return [each for each in _addresses(value) if _private(each["address"])]
+    except ValidationFailed:
+        return []
 
 
 def _copies(value: Any, machines: int) -> dict[str, dict[str, int]]:
@@ -451,6 +458,17 @@ def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeIns
         )
         is not None
     )
+
+
+def gets_checkpoint(session: Session, instance: ComputeInstance) -> bool:
+    """Whether this machine still gets the step that its round goes on from. The commands of all wait for it."""
+    cluster = instance.job.cluster
+    steps = [each["step"] for each in cluster.fetch if each["machine"] == instance.job.cluster_number]
+    if not steps or not _running(cluster):
+        return False
+    link = session.get(ComputeClusterLink, instance.id)
+    # Or a later one: jobs delete their old steps.
+    return link is not None and link.round == cluster.round and max(link.steps, default=-1) < max(steps)
 
 
 def fetch_failed(
@@ -976,10 +994,16 @@ def _finish_member(
 
 
 def machine_exited(
-    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, why: str | None = None
+    session: Session,
+    instance: ComputeInstance,
+    exit_code: int,
+    *,
+    now: datetime,
+    why: str | None = None,
+    saved: dict[str, Any] | None = None,
 ) -> None:
-    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran, or that
-    this machine ends the job for another reason: `why`."""
+    """The runner saved what it could (`saved`: `krater.services.saved_files`) and leaves. Before the cluster is over
+    that means that its command never ran, or that this machine ends the job for another reason: `why`."""
     job = instance.job
     cluster = lock(session, job.cluster_id)
     session.refresh(job)
@@ -989,17 +1013,30 @@ def machine_exited(
         why = why or f"it ended with code {exit_code} before the others"
         end(session, cluster, ComputeClusterState.FAILED, f"Machine {job.cluster_number}: {why}.", now=now)
     _finish_member(cluster, job, now=now, exit_code=exit_code)
+    job.saved_files = saved
+    trouble = saved_files.warning(job)
     event(
         session,
         job,
         "exited",
-        f"Machine {job.cluster_number} saved its results and ended.",
+        f"Machine {job.cluster_number} ended. {trouble.text}"
+        if trouble is not None
+        else f"Machine {job.cluster_number} saved its results and ended.",
         now=now,
         instance=instance,
         exit_code=exit_code,
     )
     session.flush()
     _forget_addresses(session, cluster)
+
+
+def _left_without_a_word(cluster: ComputeCluster, job: ComputeJob) -> bool:
+    """Whether the machine ran the cluster's command to its end and never reported what it saved. One that the cluster
+    had given up before its end isn't meant: the others went on without it."""
+    last = max(job.instances, key=lambda row: row.attempt, default=None)
+    if last is None or last.runner_starts == 0:
+        return False
+    return last.destroy_requested_at is None or last.destroy_requested_at >= cluster.ended_at
 
 
 def _forget_addresses(session: Session, cluster: ComputeCluster) -> None:
@@ -1035,6 +1072,8 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
                 continue
             if row is None or row.runner_starts == 0 or now - cluster.ended_at >= SAVE_LIMIT:
                 _finish_member(cluster, job, now=now)
+                if _left_without_a_word(cluster, job):
+                    job.saved_files = saved_files.unknown(saved_files.SILENT)
         session.flush()
         _forget_addresses(session, cluster)
         return
@@ -1076,19 +1115,28 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
             _count_loss(session, job, "its machine is gone", now=now)
         _degrade(session, cluster, missing[0], "its machine is gone", now=now)
     elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
-        for row in rows:
-            row.make_room_at = now
-        for job in missing:
-            job.made_room_at = now  # as the others get when they have left
-        cluster.state = ComputeClusterState.QUEUED
-        cluster.state_reason = (
+        give_back(
+            session,
+            cluster,
             "No other machine came free within an hour, so it gave its machines back. It is first in line and goes on "
-            "from its checkpoints."
+            "from its checkpoints.",
+            now=now,
         )
-        event(session, members[0], "cluster_gave_up", cluster.state_reason, now=now)
     else:
         _judge(session, cluster, now=now)
     session.flush()
+
+
+def give_back(session: Session, cluster: ComputeCluster, reason: str, *, now: datetime) -> None:
+    """All its machines leave, and it goes on first in line. The cluster is locked."""
+    members = members_of(session, cluster)
+    for job in members:
+        if (row := current(job)) is not None:
+            row.make_room_at = now
+        elif job.state is ComputeJobState.QUEUED:
+            job.made_room_at = now  # as the others get when they have left
+    cluster.state, cluster.state_reason = ComputeClusterState.QUEUED, reason
+    event(session, members[0], "cluster_gave_up", reason, now=now)
 
 
 def waits_for_machines(session: Session) -> bool:

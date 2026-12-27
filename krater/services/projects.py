@@ -1003,6 +1003,7 @@ def _requested_hold(session: Session, revision: ProjectRevision) -> FundingHold 
 def _apply_reject(session: Session, revision: ProjectRevision) -> None:
     """Apply the effect of a revision being rejected (by a reviewer or an admin override)."""
     revision.outcome = RevisionOutcome.REJECTED
+    revision.decided_at = datetime.now(UTC)
     project = revision.project
     stage = approval_policy.stage_for(revision)
 
@@ -1042,6 +1043,7 @@ def _apply_approve(
     stage = approval_policy.stage_for(revision)
 
     revision.outcome = RevisionOutcome.APPROVED
+    revision.decided_at = datetime.now(UTC)
     if stage is not ApprovalStage.COMPLETION:
         hold = funding_hold or _requested_hold(session, revision)
         if hold is not None:

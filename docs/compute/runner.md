@@ -30,7 +30,8 @@ The runner then:
    words how the last one failed (`waited_seconds`, `tries`, `failed`; never an address). Krater keeps them in the
    "runner started" event, whose text names a slow start's reason. A try takes 15 seconds at most, with at most 5 between
    two. Every connection of the runner's, also those to storage, is tried anew each 5 seconds until one gets through
-   (`runner/dial.go`): a network can lose new connections for minutes;
+   (`runner/dial.go`): a network can lose new connections for minutes (see
+   [When storage can't be reached](#when-storage-cant-be-reached));
 2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
    `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
    `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is
@@ -61,7 +62,7 @@ The runner then:
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   5 minutes, or an hour while nothing answers at all (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
    The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
    for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
@@ -71,8 +72,8 @@ The runner then:
 7. reports the exit code. The scheduler destroys the machine on its next pass. If the final upload still failed
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
-   carries only the code (with `smoke_stopped`, `limit_stopped`, or `setup_error` when the command never ran, which the job's page then
-   shows), so the job still shows as finished.
+   carries the code (with `smoke_stopped`, `limit_stopped`, or `setup_error` when the command never ran, which the job's
+   page then shows) and `unsaved`, what storage doesn't have ([When files weren't saved](#when-files-werent-saved)).
 
 ## Files a job can tamper with
 
@@ -364,6 +365,61 @@ with quotas.
 A runner that gets no `lifecycle` (an older Krater) or an `on_exit` it doesn't know waits, as before. A runner from
 before this field ignores it, and only ever runs under a waiting bootstrap. Until `/start` answers, the runner doesn't
 know which: one whose `/start` never gets through waits.
+
+## When storage can't be reached
+
+On 2026-12-27 the network of a partner site lost new connections for 4 to 25 minutes at a time, while open ones went on.
+Heartbeats use one connection that never rests, so Krater saw healthy machines. Uploads didn't: Go closes a connection
+after 90 idle seconds, the log goes up only if it changed and checkpoints every 10 minutes, so after one quiet minute the
+next upload needed a new connection. What the runner does about it, for a job's transfers (`jobStorageClient`):
+
+- **The connection stays open** for 12 idle minutes, with an HTTP/2 ping every 30 seconds, so that most uploads need no
+  new one. The pings are needed: Cloudflare, in front of storage, closes a silent connection after 6 to 7 minutes.
+- **While nobody answers, one attempt at a time** asks for all files that wait, each from another port, with a random
+  pause of up to 2 seconds. The log says once that there is no connection, for how long and after how many attempts,
+  again every 10 minutes, and once that storage can be reached again. It names storage, never an address.
+- **A push that failed for a reason that passes** (no connection, no answer, a 429 or 5xx) is tried again after a
+  minute, not after the whole interval.
+- **After the command** the last uploads are tried for an hour in that case, not 5 minutes. If they still fail, the job says
+  so ([below](#when-files-werent-saved)). An answer that won't change (a refusal, a full quota) still gets 5, so that
+  a rented machine doesn't bill for it. A machine that must be clear at a set time still stops uploading in time, and
+  Krater still ends a job 10 minutes past its limit, and a cluster's machine 15 minutes after its cluster ended.
+
+The agent's own transfers (images and models ahead of a job) use the older client.
+
+## When files weren't saved
+
+Krater's API can answer while storage doesn't, so the exit report says what the last uploads left behind:
+
+```json
+{"exit_code": 0, "unsaved": [{"area": "outputs", "files": 2, "bytes": 1500005}, {"area": "logs"}]}
+```
+
+- `area` is `checkpoints`, `outputs` or `logs`. It is there when the last upload of that kind failed for good. `files` and
+  `bytes` count what storage doesn't have as it is on the machine; they are left out when the runner can't tell. No names.
+- `[]` says that everything is stored. **Without the field the runner is older than it**, which isn't the same.
+- A job without outputs has nothing to upload there, so nothing fails and nothing is reported.
+
+`krater/services/saved_files.py` keeps it as `compute_jobs.saved_files` and writes every sentence about it, for the
+job's page, the lists, the API, the command and Slack. The job's state stays the command's own result. A report that
+makes no sense never keeps a job from ending.
+
+What Krater says when no such report came:
+
+| What happened | `saved_files` |
+| --- | --- |
+| The runner went silent and the job isn't run again, or Krater ended it at a limit without an answer | `unknown`, `silent` |
+| A machine of a cluster never said that its files are stored | `unknown`, `silent` |
+| An older runner's log in storage has the line that something was not saved | `lost`, only the kinds |
+| An older runner left no log in storage. Its log goes up last, so earlier uploads may have failed too | `unknown`, `no_log` |
+| An older runner's log in storage ends before the command did | `unknown`, `log_cut` |
+| Cancelled, or the command never ran | nothing: no warning |
+| A job that moved to another machine | what its last machine said |
+
+Krater reads the older runner's log once, during `/exit`, for at most 5 seconds. **What it can't tell for an older runner:**
+that outputs were lost when the log has no line about it because it was cut at 16 MB, or when storage doesn't answer
+Krater either at that moment. Then it says nothing. It also says nothing about jobs that ended before this existed. And
+if the runner can't reach Krater itself, no report comes: the job counts as silent.
 
 ## Restarts on the same machine
 

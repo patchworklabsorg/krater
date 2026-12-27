@@ -35,7 +35,6 @@ class GpuOffer:
     device_memory_gib: float | None
     price_dollars: float
     spot_price_dollars: float
-    region: str
 
 
 def _parse_float(value: str | None, *, default: float = 0.0) -> float:
@@ -91,7 +90,6 @@ def parse_vast_catalog_csv(text: str) -> list[GpuOffer]:
                 device_memory_gib=_parse_device_memory_gib(row.get("GpuInfo") or ""),
                 price_dollars=price,
                 spot_price_dollars=_parse_float(row.get("SpotPrice")),
-                region=(row.get("Region") or "").strip(),
             )
         )
     return offers
@@ -121,13 +119,13 @@ class LiveCatalog:
 #: A small stand-in for the real catalog: several regions and counts for one GPU, a GPU with no spot price, a
 #: multi-GPU count. Dev and tests only.
 DEFAULT_FAKE_OFFERS: tuple[GpuOffer, ...] = (
-    GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.35, "US, NA"),
-    GpuOffer("A100", 1, 16.0, 64.0, 40.0, 1.35, 0.40, "Germany, DE, EU"),
-    GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.0, "South Korea, KR, AS"),
-    GpuOffer("A100", 2, 32.0, 128.0, 40.0, 2.20, 0.70, "US, NA"),
-    GpuOffer("RTX4090", 1, 16.0, 32.0, 24.0, 0.35, 0.12, "US, NA"),
-    GpuOffer("RTX4090", 1, 16.0, 32.0, 24.0, 0.40, 0.15, "Canada, CA, NA"),
-    GpuOffer("H100", 1, 32.0, 128.0, 80.0, 2.50, 0.0, "US, NA"),
+    GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.35),
+    GpuOffer("A100", 1, 16.0, 64.0, 40.0, 1.35, 0.40),
+    GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.0),
+    GpuOffer("A100", 2, 32.0, 128.0, 40.0, 2.20, 0.70),
+    GpuOffer("RTX4090", 1, 16.0, 32.0, 24.0, 0.35, 0.12),
+    GpuOffer("RTX4090", 1, 16.0, 32.0, 24.0, 0.40, 0.15),
+    GpuOffer("H100", 1, 32.0, 128.0, 80.0, 2.50, 0.0),
 )
 
 
@@ -137,9 +135,6 @@ class FakeCatalog:
 
     def list_gpu_prices(self) -> list[GpuOffer]:
         return list(self._offers)
-
-    def set_gpu_offers(self, offers: list[GpuOffer]) -> None:
-        self._offers = list(offers)
 
 
 @lru_cache

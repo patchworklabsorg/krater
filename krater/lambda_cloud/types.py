@@ -82,7 +82,6 @@ class InstanceType:
     """One entry of `GET /api/v1/instance-types`: what it is, what it costs, where it has capacity now."""
 
     name: str
-    description: str
     gpu_description: str
     price_cents_per_hour: int
     vcpus: int
@@ -103,7 +102,6 @@ class InstanceType:
         )
         return cls(
             name=str(found.get("name") or name),
-            description=str(found.get("description") or ""),
             gpu_description=str(found.get("gpu_description") or ""),
             price_cents_per_hour=int(found.get("price_cents_per_hour") or 0),
             vcpus=int(specs.get("vcpus") or 0),
@@ -152,9 +150,6 @@ class LaunchRequest:
 
     label: str
     user_data: str = field(repr=False)
-
-    def __str__(self) -> str:
-        return repr(self)
 
 
 #: Most `user_data` Lambda takes.

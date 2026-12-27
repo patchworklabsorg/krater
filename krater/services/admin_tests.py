@@ -9,7 +9,7 @@ made at their first test. The admin leads it alone, so every rule for a member's
 exception to make: ID verification in Weave, the hourly cap, the budget and its hold, image scans, the organization's
 spending caps and the stop switch. It has no proposal, no Slack channel and no team, never finishes, and stays out of
 the lists of members' projects. Only its lead may launch on it, and only while they are an admin
-(`compute_jobs._can_launch_for`). It may use every enabled provider, also one that is off until an admin turns it on
+(`compute_jobs.can_launch_for`). It may use every enabled provider, also one that is off until an admin turns it on
 for a project (`provider_settings.choices`).
 
 **What it may spend.** The project gets `Settings.compute_test_budget_cents` once, and never a refill: an admin can't

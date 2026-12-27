@@ -473,13 +473,14 @@ job archives them then. Projects that finished before `finished_at` existed are 
 **Per-project reviewers-only channel** (`ganymede-rev-<slug>-<id>`): created with the first review message posted
 after it came in (never for older projects all at once) and reused after that. Members are every current reviewer
 **except** anyone the project's lead or has invited to its team, accepted or not: they may never review it. The review
-message and its buttons are posted here; the team's channel gets a notice that the revision is in review, which the
-decision then updates with the outcome and any reason. The periodic job invites new reviewers and takes out a reviewer
+message and its buttons are posted here; the team's channel gets a notice that the revision is in review. A decision
+posts a new message in both channels, with the amount and any reason; the team's mentions the lead. The review message
+and the notice then show the outcome too. The periodic job invites new reviewers and takes out a reviewer
 who has joined or been invited to the team (accepting an invitation does it at once). It's archived with the project
 channel. A revision whose review message was posted before this keeps it in the team channel, and is decided there.
 If the job that posts a submission's review message fails (Slack down, a bad bot token), the periodic job posts it
 later, with the channel, the invites and the feed line. It waits 10 minutes after the submission, so it doesn't race
-the submission's own job.
+the submission's own job. It does the same for a decision that didn't reach one of the channels, for a week.
 
 **Extra members** (`KRATER_SLACK_EXTRA_MEMBER_IDS`, empty by default): Slack accounts that belong in every project
 channel of both kinds without being reviewers or on a team, such as the community's bot or a shared admin account.
@@ -808,6 +809,9 @@ At any point an admin can:
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
+- cancel a team's job, change its limits or its place in the queue, move it to another machine while it runs, and stop, resume,
+  move or end its box;
+- start a changed copy of a team's queued, failed or cancelled job (see "Admin copies of a job");
 - withdraw a project.
 
 The exception is the admin's own project (they lead it, are on its team or are invited to it): they
@@ -823,6 +827,23 @@ Every override writes an `AuditEvent` with who, what, when and a required reason
 `BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them. A decision is
 also listed under its revision on the project page, with its reason, and the team reads why an application came back at the
 top of that page.
+
+### Admin copies of a job
+
+A team's job can be stuck in a way that its own settings cause: it asks for 12 machines and 10 fit. An admin can queue
+a copy with another number of machines, disk, max runtime or command (`krater.services.job_copies`), on the project's budget and
+with its secrets. Decided 2026-12-26:
+
+- **No conflict of interest.** The admin doesn't join the team, so their review of the project still counts. An admin on the
+  team or invited to it can't use this.
+- **The command may change too.** Admins can read a project's files and log in to its boxes anyway.
+- **The team is told, not asked:** in the history of both jobs, and in the channel, with the reason. It can cancel the copy.
+- **Nothing else is skipped.** Budget, caps, holds, verification, file approval and provider permissions hold as for the
+  team's own job.
+
+If the old job still waits, it is cancelled in the same transaction, and the copy gets its place in the queue (not a
+job that its max wait would cancel: the wait is counted from there, so it starts anew). The copy
+belongs to whoever queued the old job, so notices about it reach the team.
 
 ### Admin changes to the compute asked for
 

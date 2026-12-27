@@ -430,12 +430,33 @@ def _parser() -> argparse.ArgumentParser:
         help="every job of a sweep (or --count): the jobs named NAME-0, NAME-1, ... (with --project)",
     )
     compare.add_argument("--project", help="the project the sweep is in")
+    reason_help = "for admins, on a job of a team they aren't on: why; the team reads it"
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
     limits.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
     limits.add_argument(
         "--max-spend", metavar="DOLLARS", help="stop it once it has cost this much; `none` removes the cap"
     )
+    copy = commands.add_parser(
+        "copy", help="for admins: start a changed copy of a team's queued, failed or cancelled job"
+    )
+    copy.add_argument("job", help=job_help)
+    copy.add_argument("--reason", required=True, help="why; the team reads it")
+    copy.add_argument("--machines", type=int, metavar="N", help="on this many machines")
+    copy.add_argument("--disk", type=int, metavar="GB", help="of each machine")
+    copy.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
+    copy.add_argument("--command", dest="job_command", help="another command")
+    copy.add_argument(
+        "--command-for",
+        nargs=2,
+        action="append",
+        metavar=("NUMBER", "COMMAND"),
+        help="what one of the machines runs instead (repeatable). These replace all of the old job's: with '' as the "
+        "command, that machine runs what the others do",
+    )
+    copy.add_argument("--from-checkpoints", action="store_true", help="go on from the ended job's checkpoints")
+    copy.add_argument("--yes", action="store_true", help="don't ask before a new start or a costly transfer")
+    limits.add_argument("--reason", help=reason_help)
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
@@ -452,10 +473,19 @@ def _parser() -> argparse.ArgumentParser:
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
         ("stop", "stop a box (it saves /workspace first)"),
         ("resume", "start a stopped box again on the same machine"),
-        ("move", "start a stopped box on another machine from its saved /workspace"),
+        (
+            "move",
+            "move a running job to another machine after a save, or start a stopped box on another one",
+        ),
     ):
         command = commands.add_parser(action, help=text)
         command.add_argument("job", help=job_help)
+        command.add_argument("--reason", help=reason_help)
+        if action == "move":
+            command.add_argument("--wait", action="store_true", help="if no machine is free now, move once one is")
+            command.add_argument("--stop", action="store_true", help="stop a move that has begun: the job stays")
+            command.add_argument("--machine", metavar="ID", help="which machine (admins only)")
+            command.add_argument("--yes", action="store_true", help="don't ask, even if work could be lost")
 
     ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
     ssh.add_argument("job", help=job_help)
@@ -475,6 +505,19 @@ def _parser() -> argparse.ArgumentParser:
     secrets_rm = secret_commands.add_parser("rm")
     secrets_rm.add_argument("project")
     secrets_rm.add_argument("name")
+
+    models = commands.add_parser("models", help="models that Krater fetches from Hugging Face before a job needs them")
+    model_commands = models.add_subparsers(dest="models_command", required=True)
+    model_commands.add_parser("list", help="which ones, and how far they are").add_argument(
+        "project", help=project_help
+    )
+    for action, text in (
+        ("fetch", "have Krater fetch one now, so that your first job with it doesn't wait"),
+        ("cancel", "take one off the list; a model that Krater has stays stored"),
+    ):
+        each = model_commands.add_parser(action, help=text)
+        each.add_argument("project", help=project_help)
+        each.add_argument("model", metavar="MODEL", help="as in krater submit --model, such as Qwen/Qwen3-8B")
 
     definitions = commands.add_parser("definitions", help="a project's own Apptainer definition files, for its jobs")
     definition_commands = definitions.add_subparsers(dest="definitions_command", required=True)
@@ -840,6 +883,101 @@ def _may_have_arrived(exc: Exception) -> bool:
     if isinstance(exc, KraterError):
         return exc.status in (502, 504)
     return not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+
+
+def _copy(krater: Krater, args: argparse.Namespace, *, say, prompt, out) -> int:
+    """`krater copy`: an admin's changed copy of a team's job. Asks before each thing that Krater wants confirmed."""
+    body: dict = {"reason": args.reason}
+    for field, value in (
+        ("machines", args.machines),
+        ("disk_gb", args.disk),
+        ("max_runtime_minutes", args.max_runtime),
+        ("command", args.job_command),
+    ):
+        if value is not None:
+            body[field] = value
+    if args.command_for:
+        body["machine_commands"] = {number.strip(): text for number, text in args.command_for if text.strip()}
+    if args.from_checkpoints:
+        body["from_checkpoints"] = True
+    if args.yes:
+        body["confirm_restart"] = body["confirm_transfer_cost"] = True
+    job_id = resolve.resolve_job(krater, args.job)
+    while True:
+        try:
+            copied = krater.post(f"/jobs/{job_id}/copy", body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so the copy may or may not be queued. Look before you try again: "
+                    f"krater show {short(job_id)}",
+                    status=1,
+                ) from exc
+            confirm = getattr(exc, "confirm", None)
+            if confirm not in ("confirm_restart", "confirm_transfer_cost") or body.get(confirm):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Queue the copy anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes queues it without asking.")
+                return 1
+            body[confirm] = True
+
+    def render() -> None:
+        say(f"{copied['summary']} The team is told.")
+        say(f"  krater show {short(copied['id'])}")
+
+    out(copied, render)
+    return 0
+
+
+def _move(krater: Krater, args: argparse.Namespace, job: dict, *, say, prompt, out) -> int:
+    """`krater move` of a running job. Asks before a move that could lose work."""
+    path = f"/jobs/{job['id']}/{'stay' if args.stop else 'move'}"
+    body: dict = {"reason": args.reason} if args.reason else {}
+    if not args.stop:
+        body.update({"wait": True} if args.wait else {}, **({"machine": args.machine} if args.machine else {}))
+        if args.yes:
+            body["confirm_loss"] = True
+    while True:
+        try:
+            moved = krater.post(path, body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so it may or may not have heard. Look before you try again: "
+                    f"krater show {short(job['id'])}",
+                    status=1,
+                ) from exc
+            if getattr(exc, "confirm", None) != "confirm_loss" or body.get("confirm_loss"):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Move it anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes moves it without asking.")
+                return 1
+            body["confirm_loss"] = True
+
+    def render() -> None:
+        if args.stop:
+            say(f"{moved['name']}: the move is stopped. The job stays where it is.")
+            return
+        say(
+            f"{moved['name']}: moving. It saves its checkpoints first, and runs on where it is if no machine is free or "
+            "the save fails."
+        )
+        say(f"  krater show {short(moved['id'])}  says how it goes; krater move {short(moved['id'])} --stop  stops it.")
+
+    out(moved, render)
+    return 0
 
 
 def _queue(
@@ -1445,7 +1583,7 @@ def run(
             [
                 short(j["id"]),
                 j["kind"],
-                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else ""),
+                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else "") + _unsaved_mark(j),
                 _job_price(j),
                 f"${j['spend_cents'] / 100:.2f}",
                 j["name"],
@@ -1578,6 +1716,8 @@ def run(
                 f"{job['name']} ({job['kind']}): {job['state']}"
                 + (f" - {job['state_reason']}" if job["state_reason"] else "")
             )
+            if job.get("unsaved"):  # its reason, above, says what
+                say(f"  {_unsaved_help(job)}")
             say(f"  image {job['image']}; {_job_price(job, long=True)}")
             smoke = job.get("smoke_minutes")
             if smoke:
@@ -1622,7 +1762,8 @@ def run(
             for row in (job.get("cluster") or {}).get("members", []):
                 here = " (above)" if row["id"] == job["id"] else ""
                 ended = f", exit code {row['exit_code']}" if row["exit_code"] is not None else ""
-                say(f"  machine {row['number']}{here}: {row['state']}{ended}")
+                lacks = f". {row['unsaved']['message']}" if row.get("unsaved") else ""
+                say(f"  machine {row['number']}{here}: {row['state']}{ended}{lacks}")
             if job.get("cluster"):
                 say(f"  one machine's output: krater logs {resolve.short(job['id'])} --machine 2")
             box = job.get("box")
@@ -1728,6 +1869,8 @@ def run(
                 except argparse.ArgumentTypeError as exc:
                     say(str(exc))
                     return 2
+        if args.reason:
+            body["reason"] = args.reason
         job_id = resolve.resolve_job(krater, args.job)
         changed = krater.post(f"/jobs/{job_id}/limits", body)
         out(
@@ -1736,10 +1879,19 @@ def run(
                 ("Changed: " + "; ".join(changed["changed"]) + ".") if changed.get("changed") else "Nothing to change."
             ),
         )
+    elif args.command == "copy":
+        return _copy(krater, args, say=say, prompt=prompt, out=out)
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
+        if args.command == "move":
+            job = krater.get(f"/jobs/{job_id}")
+            if job["kind"] != "box":
+                return _move(krater, args, job, say=say, prompt=prompt, out=out)
+            if args.stop or args.wait or args.machine:
+                say("--stop, --wait and --machine are for a running job, not for a box.")
+                return 2
         try:
-            job = krater.post(f"/jobs/{job_id}/{args.command}")
+            job = krater.post(f"/jobs/{job_id}/{args.command}", {"reason": args.reason} if args.reason else None)
         except httpx.TimeoutException:
             # Krater may have done it and only been slow to answer (a slow Weave check of who you are, say). Asking
             # again could act twice, so look at the job instead of guessing.
@@ -1825,6 +1977,27 @@ def run(
         else:
             data = krater.delete(f"{base}/{args.name}")
             out(data, lambda: say(f"Deleted {args.name}."))
+    elif args.command == "models":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/models"
+        if args.models_command == "fetch":
+            data = krater.post(base, {"model": args.model})
+            if data["state"] == "ready":
+                told = f"Krater has {data['name']} already ({_size(data['total_bytes'])})."
+            else:
+                told = (
+                    f"Krater fetches {data['name']} ({_size(data['total_bytes'])}). "
+                    f"See how far it is: krater models list {args.project}"
+                )
+            out(data, lambda: say(told))
+        elif args.models_command == "cancel":
+            found = [m for m in krater.get(base)["models"] if args.model in (m["name"], m["id"])]
+            if not found:
+                raise ResolveError(f"The project's list has no model {args.model!r}. krater models list shows it.")
+            for each in found:  # the same name twice: two versions of the model
+                data = krater.delete(f"{base}/{each['id']}")
+            out(data, lambda: say(f"{found[0]['name']} is off the list."))
+        else:
+            _show_models(krater.get(base), out, say)
     elif args.command == "definitions":
         base = f"/projects/{resolve.resolve_project(krater, args.project)}/definitions"
         if args.definitions_command == "submit":
@@ -2236,6 +2409,25 @@ def _send_input(krater: Krater, http: httpx.Client, base: str, path: str, name: 
             krater.post(f"{base}/complete", {"name": name, "upload_id": upload["upload_id"], "etags": etags})
 
 
+def _show_models(data: dict, out, say: Callable[[str], None]) -> None:
+    def table() -> None:
+        if not data["models"]:
+            say("No models. krater models fetch <project> <model> has Krater fetch one before a job needs it.")
+            return
+        rows = [["NAME", "STATE", "SIZE"]]
+        for each in data["models"]:
+            size = _size(each["total_bytes"])
+            if each["state"] in ("waiting", "fetching"):
+                size = f"{_size(each['fetched_bytes'])} of {size}"
+            rows.append([each["name"], "not stored" if each["state"] == "gone" else each["state"], size])
+        _table(rows, say)
+        for each in data["models"]:
+            if each["note"]:
+                say(f"{each['name']}: {each['note']}")
+
+    out(data, table)
+
+
 def _show_sifs(data: dict, out, say: Callable[[str], None]) -> None:
     def table() -> None:
         if data["off"]:
@@ -2423,11 +2615,39 @@ def _fetch_once(http: httpx.Client, url: str, target: str) -> httpx.Response | N
     return None
 
 
+def _unsaved_mark(job: dict) -> str:
+    unsaved = job.get("unsaved")
+    if not unsaved:
+        return ""
+    return " (files not saved)" if unsaved["certain"] else " (files may be missing)"
+
+
+def _unsaved_help(job: dict) -> str:
+    name = short(job["id"])
+    return (
+        f"what Krater has: `krater download {name}`. If it has checkpoints, a new job can go on from them: "
+        f"`krater submit --checkpoints-from {name} ...`"
+    )
+
+
+def _unsaved_of(krater: Krater, job_id: str, only: str | None) -> str | None:
+    """What Krater says is missing of an ended job's files, unless it is all of another kind than `only`. None from a
+    Krater that doesn't say. Never a reason not to download the rest."""
+    try:
+        unsaved = krater.get(f"/jobs/{job_id}").get("unsaved")
+    except (KraterError, httpx.HTTPError):
+        return None
+    if not unsaved or (only and unsaved["areas"] and only not in unsaved["areas"]):
+        return None
+    return follow.clean(unsaved["message"])
+
+
 def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Namespace, say) -> int:
     """`krater download`. Presigned URLs last 15 minutes, so a long download asks for fresh ones when one runs out."""
     files = _file_list(krater, job_id, args.only)
+    lacks = _unsaved_of(krater, job_id, args.only)
     if not files:
-        say("Nothing to download yet.")
+        say("Nothing to download yet." if lacks is None else f"Nothing to download. {lacks}")
         return 0
     root = os.path.abspath(args.folder or args.to or ".")
     fetched = already = failed = total = 0
@@ -2473,6 +2693,8 @@ def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Na
     saved = f"{fetched} file" + ("" if fetched == 1 else "s")
     extra = (f", {already} already here" if already else "") + (f", {failed} failed" if failed else "")
     say(f"Saved {saved}{extra}: {_size(total)} in all, under {root}.")
+    if lacks is not None:
+        say(f"These aren't all of the job's files, or may not be. {lacks}")
     return 1 if failed else 0
 
 

@@ -512,12 +512,6 @@ func (m *Metrics) ack(seq int64) {
 	m.ring = append([]metricRecord(nil), m.ring[i:]...)
 }
 
-func (m *Metrics) held() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.ring)
-}
-
 // bootID tells this run of the runner from another on the same machine (a restart begins its seq again).
 func (m *Metrics) bootID() string {
 	m.bootOnce.Do(func() {

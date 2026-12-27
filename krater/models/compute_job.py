@@ -164,6 +164,9 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Whether its last checkpoints, its outputs and its log were stored when it ended, and what wasn't
+    # (`krater.services.saved_files`). Null: Krater claims nothing.
+    saved_files: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
 
     # Budget held for this job while it runs (its expected cost), so two jobs can't spend the same dollars, and
@@ -443,10 +446,6 @@ class SpendReconciliation(UUIDPrimaryKeyMixin, Base):
     # Per instance: {"provider_instance_id", "estimate_microusd", "actual_microusd"} (rows before 2026-10-15 say
     # "provider_instance_id", an integer).
     details: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
-
-    @property
-    def difference_microusd(self) -> int:
-        return self.actual_microusd - self.estimate_microusd
 
 
 class ComputeEvent(UUIDPrimaryKeyMixin, Base):

@@ -17,6 +17,11 @@ from typing import Any
 
 #: The longest header that Krater reads. The largest public models' files have about 1 MB.
 MAX_HEADER_BYTES = 32 * 1024**2
+#: The machines of a site pass a file on in blocks of this size, and check each. The runner holds one for each file that
+#: comes.
+SUM_BLOCK = 8 * 1024**2
+#: Smaller files come from storage each time (`keepFrom` in runner/weights.go), so they have no sums of blocks.
+SUMS_FROM = SUM_BLOCK
 #: A file with no order in it isn't cut into more pieces than this.
 MAX_PIECES = 2_000
 #: The number of a layer in a tensor's name: `model.layers.12.mlp...`, `transformer.h.3...`.
@@ -93,6 +98,32 @@ class Tensor:
     start: int  # from the first byte after the header
     end: int
     said: dict[str, Any]
+
+
+class BlockSums:
+    """The sums of a file's blocks, from its bytes in order."""
+
+    def __init__(self) -> None:
+        self.done: list[str] = []
+        self._sum, self._have = hashlib.sha256(), 0
+
+    def update(self, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            part = view[: SUM_BLOCK - self._have]
+            self._sum.update(part)
+            self._have, view = self._have + len(part), view[len(part) :]
+            if self._have == SUM_BLOCK:
+                self._end()
+
+    def _end(self) -> None:
+        self.done.append(self._sum.hexdigest())
+        self._sum, self._have = hashlib.sha256(), 0
+
+    def finish(self) -> list[str]:
+        if self._have:
+            self._end()
+        return self.done
 
 
 def header_length(first: bytes) -> int:
@@ -196,10 +227,15 @@ def _names(header: str | None) -> list[tuple[str, int]]:
 
 
 def manifest(
-    files: list[dict[str, Any]], done: dict[str, list[dict[str, Any]]], *, source: str
+    files: list[dict[str, Any]],
+    done: dict[str, list[dict[str, Any]]],
+    *,
+    source: str,
+    sums: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, Any], int | None]:
     """What a machine is told about the model, and how many layers it has (None: it can't be split). A machine that
-    needs all of it gets the `files`, as they are; one with a share of the layers gets `pieces`."""
+    needs all of it gets the `files`, as they are; one with a share of the layers gets `pieces`.
+    `sums` are those of the files' blocks of `SUM_BLOCK` bytes."""
     every = [(piece, _names(piece["header"])) for file in files for piece in done[file["name"]]]
     stack = stack_of((name, size) for _, names in every for name, size in names)
     numbers: set[int] = set()
@@ -227,8 +263,18 @@ def manifest(
         }
         for each in files
     ]
+    for each, file in zip(every_file, files, strict=True):
+        if file.get("part_bytes"):  # with the sums that come with its parts
+            each.update(part_bytes=file["part_bytes"], block_bytes=SUM_BLOCK)
+        if blocks := (sums or {}).get(each["name"]):
+            each.update(block_bytes=SUM_BLOCK, blocks=blocks)
     layers = count if whole else None
     return {"version": 1, "layers": layers, "files": every_file, "pieces": pieces}, layers
+
+
+def file_id(source: str, file: dict[str, Any]) -> str:
+    """The `id` of a whole file of the model with this `source`."""
+    return as_done(Piece(file["name"], file["name"], 0, file["size"]), sha256=file.get("sha256"), source=source)["id"]
 
 
 def as_done(piece: Piece, *, sha256: str | None, source: str) -> dict[str, Any]:

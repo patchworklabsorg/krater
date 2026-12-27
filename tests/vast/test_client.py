@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from krater.config import Settings
+from krater.providers import Phase
 from krater.vast import (
     CreateInstance,
     FakeVast,
@@ -166,7 +167,7 @@ def test_show_list_and_unknown_ids(client: VastClient, fake: FakeVast) -> None:
     fake.set_status(instance_id, "running", gpu_util=99.9)
 
     shown = client.show_instance(instance_id)
-    assert shown is not None and shown.is_running and shown.gpu_util == pytest.approx(99.9)
+    assert shown is not None and shown.phase is Phase.RUNNING and shown.gpu_util == pytest.approx(99.9)
     assert shown.machine_id == "501"
     assert client.show_instance(1) is None
     assert [i.id for i in client.list_instances()] == [instance_id]

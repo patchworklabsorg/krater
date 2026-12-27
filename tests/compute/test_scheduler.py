@@ -43,7 +43,7 @@ SETTINGS = Settings(compute_mode="vast", compute_max_hourly_cost_cents=500)
 CHEAPEST_3060_FULL = 63_767
 
 
-def _submit(db_session, member, project, *, now=NOW, **overrides) -> ComputeJob:  # noqa: F811
+def _submit(db_session, member, project, *, now=NOW, **overrides) -> ComputeJob:
     spec = {
         "name": "train",
         "image": "ghcr.io/alice/train:v3",
@@ -67,9 +67,16 @@ def _submit(db_session, member, project, *, now=NOW, **overrides) -> ComputeJob:
 RUNNER_SHA = "ab" * 32
 
 
-def _pass(db_session, client, now=NOW) -> scheduler.PassResult:
+def _pass(db_session, client, now=NOW, *, pacer=None, registry=None) -> scheduler.PassResult:
     return scheduler.run_pass(
-        db_session, client, SETTINGS, now=now, runner_sha256=RUNNER_SHA, weave_client=current_weave[0]
+        db_session,
+        client,
+        SETTINGS,
+        now=now,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        pacer=pacer,
+        registry=registry,
     )
 
 
@@ -113,7 +120,7 @@ def _events(db_session, job) -> list[str]:
 # -- Start when cheap ---------------------------------------------------------------------------------
 
 
-def test_a_job_waits_while_every_offer_is_over_its_target(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_waits_while_every_offer_is_over_its_target(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, target_microusd=50_000)
 
     result = _pass(db_session, client)
@@ -125,7 +132,7 @@ def test_a_job_waits_while_every_offer_is_over_its_target(db_session, member, pr
     assert fake.instances == {}
 
 
-def test_a_job_rents_the_cheapest_offer_at_or_under_its_target(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_rents_the_cheapest_offer_at_or_under_its_target(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
 
     result = _pass(db_session, client)
@@ -160,7 +167,7 @@ def test_a_job_rents_the_cheapest_offer_at_or_under_its_target(db_session, membe
     assert body["allocated_storage"] == 32 and body["reliability"] == {"gte": 0.95} and body["type"] == "bid"
 
 
-def test_the_job_runs_once_vast_reports_running(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_the_job_runs_once_vast_reports_running(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, client)
     row = _instance(db_session, job)
@@ -176,7 +183,7 @@ def test_the_job_runs_once_vast_reports_running(db_session, member, project, cli
     assert _events(db_session, job) == ["queued", "renting", "rented", "running"]
 
 
-def test_an_on_demand_job_pays_dph_base(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_on_demand_job_pays_dph_base(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, interruptible=False, target_microusd=80_000)
 
     _pass(db_session, client)
@@ -187,7 +194,7 @@ def test_an_on_demand_job_pays_dph_base(db_session, member, project, client, fak
     assert fake.instances[row.provider_instance_id]["is_bid"] is False
 
 
-def test_two_jobs_never_rent_the_same_offer(db_session, member, project, client) -> None:  # noqa: F811
+def test_two_jobs_never_rent_the_same_offer(db_session, member, project, client) -> None:
     first = _submit(db_session, member, project, target_microusd=90_000)
     second = _submit(db_session, member, project, target_microusd=90_000, now=NOW + timedelta(seconds=1))
 
@@ -202,7 +209,7 @@ def test_two_jobs_never_rent_the_same_offer(db_session, member, project, client)
 # -- Budget and caps -----------------------------------------------------------------------------------
 
 
-def test_no_rental_without_budget_for_one_hour(db_session, member, project, client, fake, monkeypatch) -> None:  # noqa: F811
+def test_no_rental_without_budget_for_one_hour(db_session, member, project, client, fake, monkeypatch) -> None:
     monkeypatch.setattr("krater.compute.scheduler.budget.remaining_cents", lambda session, project: 6)
     job = _submit(db_session, member, project)
 
@@ -213,7 +220,7 @@ def test_no_rental_without_budget_for_one_hour(db_session, member, project, clie
     assert fake.instances == {}
 
 
-def test_holds_keep_two_jobs_from_spending_the_same_dollars(db_session, member, project, client, monkeypatch) -> None:  # noqa: F811
+def test_holds_keep_two_jobs_from_spending_the_same_dollars(db_session, member, project, client, monkeypatch) -> None:
     # 60 cents left: the first job holds 52 (8 h at $0.0638/h); the second needs 8 for one hour and has 8.
     monkeypatch.setattr("krater.compute.scheduler.budget.remaining_cents", lambda session, project: 60)
     first = _submit(db_session, member, project, target_microusd=90_000)
@@ -227,7 +234,7 @@ def test_holds_keep_two_jobs_from_spending_the_same_dollars(db_session, member, 
     assert third.state is ComputeJobState.QUEUED and third.state_reason.startswith("Waiting for budget")
 
 
-def test_a_lowered_hourly_cap_wins_over_the_target(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_lowered_hourly_cap_wins_over_the_target(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     project.max_hourly_cost_cents = 5  # $0.05/h: under every offer, even at its minimum bid
     db_session.flush()
@@ -239,7 +246,7 @@ def test_a_lowered_hourly_cap_wins_over_the_target(db_session, member, project, 
     assert fake.instances == {}
 
 
-def test_a_finished_project_cancels_its_queued_jobs(db_session, member, project, client) -> None:  # noqa: F811
+def test_a_finished_project_cancels_its_queued_jobs(db_session, member, project, client) -> None:
     job = _submit(db_session, member, project)
     project.status = ProjectStatus.WITHDRAWN
     db_session.flush()
@@ -252,7 +259,7 @@ def test_a_finished_project_cancels_its_queued_jobs(db_session, member, project,
 # -- Max wait --------------------------------------------------------------------------------------------
 
 
-def test_after_max_wait_a_job_can_switch_to_on_demand_up_to_its_max(db_session, member, project, client) -> None:  # noqa: F811
+def test_after_max_wait_a_job_can_switch_to_on_demand_up_to_its_max(db_session, member, project, client) -> None:
     job = _submit(
         db_session,
         member,
@@ -271,7 +278,7 @@ def test_after_max_wait_a_job_can_switch_to_on_demand_up_to_its_max(db_session, 
     assert row.full_microusd <= 100_000
 
 
-def test_after_max_wait_a_job_can_raise_its_bid_to_its_max(db_session, member, project, client) -> None:  # noqa: F811
+def test_after_max_wait_a_job_can_raise_its_bid_to_its_max(db_session, member, project, client) -> None:
     job = _submit(
         db_session,
         member,
@@ -286,7 +293,7 @@ def test_after_max_wait_a_job_can_raise_its_bid_to_its_max(db_session, member, p
     assert _instance(db_session, job).interruptible is True
 
 
-def test_after_max_wait_a_job_can_cancel(db_session, member, project, client) -> None:  # noqa: F811
+def test_after_max_wait_a_job_can_cancel(db_session, member, project, client) -> None:
     job = _submit(
         db_session, member, project, target_microusd=40_000, max_wait_minutes=60, on_max_wait=ComputeEscalation.CANCEL
     )
@@ -296,19 +303,10 @@ def test_after_max_wait_a_job_can_cancel(db_session, member, project, client) ->
     assert job.state is ComputeJobState.CANCELLED
 
 
-# -- Lost creates and the sweep ----------------------------------------------------------------------------
-
-
 # -- Vast's daily search quota (staging, 2026-10-11) ----------------------------------------------------
 
 
-def _paced_pass(db_session, client, pacer, now) -> scheduler.PassResult:
-    return scheduler.run_pass(
-        db_session, client, SETTINGS, now=now, runner_sha256=RUNNER_SHA, weave_client=current_weave[0], pacer=pacer
-    )
-
-
-def test_searches_ask_for_a_limited_number_of_rows(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_searches_ask_for_a_limited_number_of_rows(db_session, member, project, client, fake) -> None:
     _submit(db_session, member, project, target_microusd=50_000)
 
     _pass(db_session, client)
@@ -316,7 +314,7 @@ def test_searches_ask_for_a_limited_number_of_rows(db_session, member, project, 
     assert fake.search_bodies[0]["limit"] == scheduler.SEARCH_LIMIT
 
 
-def test_a_search_asks_only_for_offers_under_the_jobs_price(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_search_asks_only_for_offers_under_the_jobs_price(db_session, member, project, client, fake) -> None:
     # Vast's quota counts rows, so a job waiting for a low price should cost none.
     job = _submit(db_session, member, project, target_microusd=20_000)
 
@@ -327,7 +325,7 @@ def test_a_search_asks_only_for_offers_under_the_jobs_price(db_session, member, 
     assert job.state_reason == "Waiting for a bid offer at or under $0.0200/h (none right now; see the price history)."
 
 
-def test_a_waiting_on_demand_job_says_so(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_waiting_on_demand_job_says_so(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, interruptible=False, target_microusd=20_000, max_microusd=100_000)
 
     _pass(db_session, client)
@@ -335,7 +333,7 @@ def test_a_waiting_on_demand_job_says_so(db_session, member, project, client, fa
     assert job.state_reason.startswith("Waiting for an on-demand offer at or under $0.0200/h")
 
 
-def test_an_on_demand_search_filters_on_the_full_price(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_on_demand_search_filters_on_the_full_price(db_session, member, project, client, fake) -> None:
     _submit(db_session, member, project, interruptible=False, target_microusd=90_000, max_microusd=100_000)
 
     _pass(db_session, client)
@@ -344,14 +342,14 @@ def test_an_on_demand_search_filters_on_the_full_price(db_session, member, proje
     assert "min_bid" not in fake.search_bodies[0]
 
 
-def test_a_waiting_job_is_searched_for_less_and_less_often(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_waiting_job_is_searched_for_less_and_less_often(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, target_microusd=50_000)
     pacer = SearchPacer()
 
     searched = []
     for minute in range(10):
         before = len(fake.search_bodies)
-        _paced_pass(db_session, client, pacer, NOW + timedelta(minutes=minute, seconds=2))
+        _pass(db_session, client, NOW + timedelta(minutes=minute, seconds=2), pacer=pacer)
         if len(fake.search_bodies) > before:
             searched.append(minute)
 
@@ -360,39 +358,39 @@ def test_a_waiting_job_is_searched_for_less_and_less_often(db_session, member, p
     assert "cheapest now $0.0638/h" in job.state_reason  # the reason from its last search stays
 
 
-def test_an_escalated_job_searches_at_once(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_escalated_job_searches_at_once(db_session, member, project, client, fake) -> None:
     job = _submit(
         db_session, member, project, target_microusd=40_000, max_wait_minutes=3, on_max_wait=ComputeEscalation.RAISE_BID
     )
     pacer = SearchPacer()
     for minute in range(3):  # searched at 0, 1 and 2; the next would be at 4
-        _paced_pass(db_session, client, pacer, NOW + timedelta(minutes=minute, seconds=2))
+        _pass(db_session, client, NOW + timedelta(minutes=minute, seconds=2), pacer=pacer)
     assert job.state is ComputeJobState.QUEUED
 
-    _paced_pass(db_session, client, pacer, NOW + timedelta(minutes=3, seconds=2))
+    _pass(db_session, client, NOW + timedelta(minutes=3, seconds=2), pacer=pacer)
 
     assert job.state is ComputeJobState.STARTING
 
 
-def test_with_the_search_quota_used_up_jobs_wait_for_the_reset(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_with_the_search_quota_used_up_jobs_wait_for_the_reset(db_session, member, project, client, fake) -> None:
     fake.set_search_quota(20_000, remaining=0, reset_at=int(datetime(2026, 10, 12, tzinfo=UTC).timestamp()))
     job = _submit(db_session, member, project)
     pacer = SearchPacer()
 
-    result = _paced_pass(db_session, client, pacer, NOW)
+    result = _pass(db_session, client, NOW, pacer=pacer)
 
     assert result.errors == 0
     assert job.state is ComputeJobState.QUEUED
     assert "Vast.ai's daily search quota is used up until 00:00 UTC" in job.state_reason  # the provider's title
-    _paced_pass(db_session, client, pacer, NOW + timedelta(minutes=5))
+    _pass(db_session, client, NOW + timedelta(minutes=5), pacer=pacer)
     assert len(fake.search_bodies) == 1  # nothing more is asked of Vast until the reset
 
     fake.set_search_quota(20_000, reset_at=int(datetime(2026, 10, 13, tzinfo=UTC).timestamp()))
-    _paced_pass(db_session, client, pacer, datetime(2026, 10, 12, 0, 1, tzinfo=UTC))
+    _pass(db_session, client, datetime(2026, 10, 12, 0, 1, tzinfo=UTC), pacer=pacer)
     assert job.state is ComputeJobState.STARTING
 
 
-def test_each_pass_saves_the_quota_for_admins(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_each_pass_saves_the_quota_for_admins(db_session, member, project, client, fake) -> None:
     from krater.compute import search_quota
 
     fake.set_search_quota(20_000, remaining=12_000)
@@ -414,12 +412,10 @@ def _timing_out_client(fake: FakeVast) -> VastClient:
             raise httpx.ReadTimeout("response lost")
         return response
 
-    client = fake.client()
-    client._http = httpx.Client(transport=httpx.MockTransport(handler))
-    return client
+    return _breaking(fake, handler)
 
 
-def test_a_create_whose_response_was_lost_is_found_by_its_label(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_create_whose_response_was_lost_is_found_by_its_label(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
 
     _pass(db_session, _timing_out_client(fake))
@@ -434,7 +430,7 @@ def test_a_create_whose_response_was_lost_is_found_by_its_label(db_session, memb
     assert len(fake.instances) == 1  # not swept, not rented twice
 
 
-def test_a_create_that_never_appears_is_given_up_and_requeued(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_create_that_never_appears_is_given_up_and_requeued(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, _timing_out_client(fake))
     row = _instance(db_session, job)
@@ -494,7 +490,7 @@ def test_a_failed_step_says_what_failed_and_why(db_session, fake) -> None:
     assert "Temporary failure in name resolution" in problem and "DNS lookup failed" in problem
 
 
-def test_a_refused_create_puts_the_job_back_in_its_place(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_refused_create_puts_the_job_back_in_its_place(db_session, member, project, fake) -> None:
     job = _submit(db_session, member, project)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -503,8 +499,7 @@ def test_a_refused_create_puts_the_job_back_in_its_place(db_session, member, pro
             return httpx.Response(400, json={"success": False, "error": "invalid_args", "msg": "GPU conflict"})
         return fake.handle(request)
 
-    client = fake.client()
-    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = _breaking(fake, handler)
 
     _pass(db_session, client)
 
@@ -515,7 +510,7 @@ def test_a_refused_create_puts_the_job_back_in_its_place(db_session, member, pro
     assert fake.instances == {}
 
 
-def test_a_create_answered_200_without_success_is_settled_by_its_label(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_create_answered_200_without_success_is_settled_by_its_label(db_session, member, project, fake) -> None:
     """Seen on staging: Vast answered `{"success": false}` with no message and rented the machine anyway."""
     job = _submit(db_session, member, project)
 
@@ -525,8 +520,7 @@ def test_a_create_answered_200_without_success_is_settled_by_its_label(db_sessio
             return httpx.Response(200, json={"success": False})
         return response
 
-    flaky = fake.client()
-    flaky._http = httpx.Client(transport=httpx.MockTransport(handler))
+    flaky = _breaking(fake, handler)
     _pass(db_session, flaky)
     row = _instance(db_session, job)
     assert row.state is ComputeInstanceState.CREATING and job.state is ComputeJobState.STARTING
@@ -539,7 +533,7 @@ def test_a_create_answered_200_without_success_is_settled_by_its_label(db_sessio
     assert len(fake.instances) == 1  # adopted: not swept, not rented again
 
 
-def test_a_redirected_create_is_still_a_refusal(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_redirected_create_is_still_a_refusal(db_session, member, project, fake) -> None:
     """A 308 means a path without its trailing slash: nothing happened, and it's a bug, not an unknown outcome."""
     job = _submit(db_session, member, project)
 
@@ -548,8 +542,7 @@ def test_a_redirected_create_is_still_a_refusal(db_session, member, project, fak
             return httpx.Response(308, headers={"location": str(request.url)})
         return fake.handle(request)
 
-    client = fake.client()
-    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = _breaking(fake, handler)
     _pass(db_session, client)
 
     assert _instance(db_session, job).state is ComputeInstanceState.CREATE_FAILED
@@ -559,7 +552,7 @@ def test_a_redirected_create_is_still_a_refusal(db_session, member, project, fak
 # -- Pauses, moves, limits ----------------------------------------------------------------------------------
 
 
-def _running_job(db_session, member, project, client, fake, **overrides):  # noqa: F811
+def _running_job(db_session, member, project, client, fake, **overrides):
     job = _submit(db_session, member, project, **overrides)
     _pass(db_session, client)
     row = _instance(db_session, job)
@@ -569,7 +562,7 @@ def _running_job(db_session, member, project, client, fake, **overrides):  # noq
     return job, row
 
 
-def test_an_outbid_job_waits_raises_its_bid_then_moves(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_outbid_job_waits_raises_its_bid_then_moves(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     vast_id = row.provider_instance_id
     fake.set_status(vast_id, "stopped")
@@ -594,7 +587,7 @@ def test_an_outbid_job_waits_raises_its_bid_then_moves(db_session, member, proje
     assert "KRATER_RESUMED=1" in fake.instances[new.provider_instance_id]["env"]
 
 
-def test_a_move_whose_gone_check_was_rate_limited_still_moves(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_move_whose_gone_check_was_rate_limited_still_moves(db_session, member, project, client, fake) -> None:
     """Staging, 2026-10-11: the destroy went through, the check that it was gone got a 429, and the next pass found
     the machine gone but left the job paused with nothing running."""
     job, row = _running_job(db_session, member, project, client, fake)
@@ -610,8 +603,7 @@ def test_a_move_whose_gone_check_was_rate_limited_still_moves(db_session, member
             return httpx.Response(429, json={"detail": "slow down"})
         return fake.handle(request)
 
-    limited = fake.client()
-    limited._http = httpx.Client(transport=httpx.MockTransport(handler))
+    limited = _breaking(fake, handler)
     _pass(db_session, limited, NOW + timedelta(minutes=37))
     assert vast_id not in fake.instances and row.state is not ComputeInstanceState.DESTROYED
 
@@ -622,7 +614,7 @@ def test_a_move_whose_gone_check_was_rate_limited_still_moves(db_session, member
     assert new.attempt == 2 and job.state is ComputeJobState.STARTING
 
 
-def test_an_active_job_left_without_a_machine_is_requeued(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_active_job_left_without_a_machine_is_requeued(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     row.state = ComputeInstanceState.DESTROYED  # however it happened
     fake.instances.pop(row.provider_instance_id)
@@ -645,7 +637,7 @@ def test_an_active_job_left_without_a_machine_is_requeued(db_session, member, pr
 )
 def test_a_requeued_job_says_why_it_lost_its_machine(
     db_session, member, project, client, fake, monkeypatch, reason, said
-) -> None:  # noqa: F811
+) -> None:
     """Every one of them used to say "paused too long"."""
     job, row = _running_job(db_session, member, project, client, fake)
     if reason.startswith("paused"):
@@ -659,7 +651,7 @@ def test_a_requeued_job_says_why_it_lost_its_machine(
     assert job.state is ComputeJobState.QUEUED and job.state_reason.startswith(said)
 
 
-def test_a_paused_job_that_resumes_runs_again(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_paused_job_that_resumes_runs_again(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")
     _pass(db_session, client, NOW + timedelta(minutes=6))
@@ -670,7 +662,7 @@ def test_a_paused_job_that_resumes_runs_again(db_session, member, project, clien
     assert job.state is ComputeJobState.RUNNING and row.paused_since is None
 
 
-def _limit_order(db_session, member, project, client, fake, limit=65_000):  # noqa: F811
+def _limit_order(db_session, member, project, client, fake, limit=65_000):
     """A limit order: one price, and it holds its machine when outbid. Rented on 1001 ($0.0638/h); the other 3060s
     can't be had under $0.0666/h (1003's min bid plus disk) and $0.0801/h, over the limit."""
     job, row = _running_job(
@@ -691,7 +683,7 @@ def _limit_order(db_session, member, project, client, fake, limit=65_000):  # no
 
 def test_a_limit_order_holds_its_outbid_machine_while_nothing_else_is_under_its_limit(
     db_session, member, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _limit_order(db_session, member, project, client, fake)
     assert job.state is ComputeJobState.PAUSED and "keeps the machine" in job.state_reason
 
@@ -709,7 +701,7 @@ def test_a_limit_order_holds_its_outbid_machine_while_nothing_else_is_under_its_
 
 def test_a_limit_order_moves_once_another_machine_is_free_under_its_limit(
     db_session, member, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     job, row = _limit_order(db_session, member, project, client, fake)
     vast_id = row.provider_instance_id
     _passes(db_session, client, 7, 40)
@@ -724,7 +716,7 @@ def test_a_limit_order_moves_once_another_machine_is_free_under_its_limit(
     assert "KRATER_RESUMED=1" in fake.instances[new.provider_instance_id]["env"]
 
 
-def test_an_ordinary_job_still_moves_after_the_move_time(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_ordinary_job_still_moves_after_the_move_time(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped", intended_status="stopped")
     _passes(db_session, client, 6, 37)
@@ -732,14 +724,14 @@ def test_an_ordinary_job_still_moves_after_the_move_time(db_session, member, pro
     assert row.state is ComputeInstanceState.DESTROYED and job.on_outbid is ComputeOutbid.MOVE
 
 
-def test_a_limit_order_needs_an_interruptible_machine(db_session, member, project) -> None:  # noqa: F811
+def test_a_limit_order_needs_an_interruptible_machine(db_session, member, project) -> None:
     with pytest.raises(ValidationFailed) as caught:
         _submit(db_session, member, project, interruptible=False, on_outbid=ComputeOutbid.HOLD)
 
     assert "on_outbid" in caught.value.errors
 
 
-def test_the_bid_never_goes_over_the_jobs_max(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_the_bid_never_goes_over_the_jobs_max(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake, max_microusd=70_000)
     fake.set_status(row.provider_instance_id, "stopped")
     for minute in range(6, 29):
@@ -750,7 +742,7 @@ def test_the_bid_never_goes_over_the_jobs_max(db_session, member, project, clien
     assert _events(db_session, job).count("bid_raised") <= 3
 
 
-def test_max_runtime_destroys_the_machine_and_fails_the_job(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_max_runtime_destroys_the_machine_and_fails_the_job(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
 
     _pass(db_session, client, NOW + timedelta(minutes=66))
@@ -762,7 +754,7 @@ def test_max_runtime_destroys_the_machine_and_fails_the_job(db_session, member, 
     assert job.hold_cents == 0
 
 
-def test_a_machine_that_never_starts_is_given_up(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_machine_that_never_starts_is_given_up(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, client)
 
@@ -781,11 +773,7 @@ def _host_fails(fake, row) -> None:
 
 
 def test_a_host_that_cannot_start_the_container_is_left_for_another_machine(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, client)
@@ -820,14 +808,7 @@ DENIED = 'Error response from daemon: Head "https://ghcr.io/v2/you/train/manifes
         {"actual_status": "created", "intended_status": "stopped"},  # and a few minutes later
     ],
 )
-def test_an_image_the_registry_refuses_fails_the_job_at_once(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-    status,
-) -> None:
+def test_an_image_the_registry_refuses_fails_the_job_at_once(db_session, member, project, client, fake, status) -> None:
     """Production, 2026-11-12: a box's image didn't exist, and Krater rented three machines, five minutes each,
     before failing it."""
     job = _submit(db_session, member, project)
@@ -885,13 +866,7 @@ def test_passing_and_host_errors_are_not_refusals(message) -> None:
     assert not scheduler.pull_refused(message)
 
 
-def test_a_refusal_after_the_image_has_run_waits_for_the_host(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-) -> None:
+def test_a_refusal_after_the_image_has_run_waits_for_the_host(db_session, member, project, client, fake) -> None:
     """The image pulled before, so the registry's refusal now is more likely a passing fault than a wrong name."""
     job, row = _running_job(db_session, member, project, client, fake)
     row.state = ComputeInstanceState.DESTROYED
@@ -908,13 +883,7 @@ def test_a_refusal_after_the_image_has_run_waits_for_the_host(
     assert second.state is ComputeInstanceState.PROVISIONING
 
 
-def test_a_passing_pull_error_still_waits_for_the_host(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-) -> None:
+def test_a_passing_pull_error_still_waits_for_the_host(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, client)
     row = _instance(db_session, job)
@@ -932,11 +901,7 @@ def test_a_passing_pull_error_still_waits_for_the_host(
 
 
 def test_a_later_attempt_doesnt_claim_to_resume_when_nothing_ran_before(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     job = _submit(db_session, member, project)
     _pass(db_session, client)
@@ -953,7 +918,7 @@ def test_a_later_attempt_doesnt_claim_to_resume_when_nothing_ran_before(
     assert said == "The runner started (attempt 2; no earlier attempt got this far)."
 
 
-def test_a_job_whose_containers_never_start_anywhere_fails(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_whose_containers_never_start_anywhere_fails(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, target_microusd=100_000)  # all three RTX 3060 machines qualify
     _pass(db_session, client)
     minute = 0
@@ -968,7 +933,7 @@ def test_a_job_whose_containers_never_start_anywhere_fails(db_session, member, p
     assert len({row.provider_machine_id for row in job.instances}) == scheduler.MAX_HOST_FAILURES
 
 
-def test_a_machine_vast_refused_and_left_stopped_is_dropped_at_once(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_machine_vast_refused_and_left_stopped_is_dropped_at_once(db_session, member, project, fake) -> None:
     """Staging, 2026-11-12: Vast answered a bid's create with `success: false` and an instance id, and left the instance
     stopped. Krater waited out HOST_START_GRACE on each one, and a job failed after three, blaming its image."""
     job = _submit(db_session, member, project, target_microusd=100_000)
@@ -979,8 +944,7 @@ def test_a_machine_vast_refused_and_left_stopped_is_dropped_at_once(db_session, 
             return httpx.Response(200, json={"success": False, "new_contract": response.json()["new_contract"]})
         return response
 
-    refusing = fake.client()
-    refusing._http = httpx.Client(transport=httpx.MockTransport(handler))
+    refusing = _breaking(fake, handler)
     _pass(db_session, refusing)
     row = _instance(db_session, job)
     fake.set_status(next(iter(fake.instances)), "loading", intended_status="stopped")
@@ -1009,17 +973,11 @@ def _unavailable_on(fake, machine: str, *, status: int = 410, error: str = "no_s
                 return httpx.Response(status, json={"success": False, "error": error, "msg": msg})
         return fake.handle(request)
 
-    refusing = fake.client()
-    refusing._http = httpx.Client(transport=httpx.MockTransport(handler))
+    refusing = _breaking(fake, handler)
     return refusing, bodies
 
 
-def test_a_bid_its_machine_cant_start_is_refused_and_that_machine_avoided(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    fake,  # noqa: F811
-) -> None:
+def test_a_bid_its_machine_cant_start_is_refused_and_that_machine_avoided(db_session, member, project, fake) -> None:
     """With `cancel_unavail` Vast makes nothing and answers 410 `no_such_ask`. The machine is kept from every job for
     UNAVAILABLE_WINDOW, so the job doesn't keep asking for the same cheapest offer."""
     refusing, bodies = _unavailable_on(fake, "501")
@@ -1045,7 +1003,7 @@ def test_a_bid_its_machine_cant_start_is_refused_and_that_machine_avoided(
     assert _instance(db_session, third).provider_machine_id == "501"
 
 
-def test_vasts_other_unavailable_answer_avoids_the_machine_too(db_session, member, project, fake) -> None:  # noqa: F811
+def test_vasts_other_unavailable_answer_avoids_the_machine_too(db_session, member, project, fake) -> None:
     """Vast's reference also gives a 404 `invalid_args` whose message names no_such_ask."""
     refusing, _ = _unavailable_on(fake, "501", status=404, error="invalid_args", msg="error 404/3603: no_such_ask")
     job = _submit(db_session, member, project, target_microusd=100_000)
@@ -1056,7 +1014,7 @@ def test_vasts_other_unavailable_answer_avoids_the_machine_too(db_session, membe
     assert second.provider_machine_id not in ("501", None)
 
 
-def test_a_gpu_conflict_avoids_the_machine_too(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_gpu_conflict_avoids_the_machine_too(db_session, member, project, fake) -> None:
     """Seen live 2026-11-19: Vast kept listing the offer, and the job asked for it again on every pass."""
     refusing, _ = _unavailable_on(
         fake,
@@ -1073,7 +1031,7 @@ def test_a_gpu_conflict_avoids_the_machine_too(db_session, member, project, fake
     assert second.provider_machine_id not in ("501", None)
 
 
-def test_a_pass_tries_only_so_many_gone_offers(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_pass_tries_only_so_many_gone_offers(db_session, member, project, fake) -> None:
     for number in range(6):
         fake.add_offer(
             3000 + number, 3000 + number, "RTX 3060", dph_base=0.06, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=12288
@@ -1096,12 +1054,7 @@ def test_a_pass_tries_only_so_many_gone_offers(db_session, member, project, fake
 
 @pytest.mark.parametrize("answer", [400, 410, None])
 def test_a_job_cancelled_while_krater_asks_for_a_machine_stays_cancelled(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-    answer,
+    db_session, member, project, client, fake, answer
 ) -> None:
     """The refusal put it back in the queue, and the next pass rented a machine for it."""
     job = _submit(db_session, member, project)
@@ -1109,13 +1062,7 @@ def test_a_job_cancelled_while_krater_asks_for_a_machine_stays_cancelled(
     def cancelled_meanwhile(request: httpx.Request) -> httpx.Response | None:
         if request.method != "PUT":
             return None
-        # As another request's transaction would: the pass's own copy of the row doesn't change.
-        db_session.execute(
-            sa.update(ComputeJob)
-            .where(ComputeJob.id == job.id)
-            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a team member.", ended_at=NOW)
-            .execution_options(synchronize_session=False)
-        )
+        _cancel_under_the_pass(db_session, job, "Cancelled by a team member.")
         if answer is None:
             raise httpx.ConnectError("no route")
         error = "no_such_ask" if answer == 410 else "invalid_args"
@@ -1128,7 +1075,7 @@ def test_a_job_cancelled_while_krater_asks_for_a_machine_stays_cancelled(
     assert job.attempts == 1 and fake.instances == {}
 
 
-def test_a_refused_create_without_a_machine_is_given_up_sooner(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_refused_create_without_a_machine_is_given_up_sooner(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     no = _breaking(fake, lambda r: httpx.Response(200, json={"success": False}) if r.method == "PUT" else None)
     _pass(db_session, no)
@@ -1140,7 +1087,7 @@ def test_a_refused_create_without_a_machine_is_given_up_sooner(db_session, membe
     assert job.attempts == 2 and len(fake.instances) == 1
 
 
-def test_a_create_refused_but_started_is_kept(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_create_refused_but_started_is_kept(db_session, member, project, fake) -> None:
     """The same refusal on 2026-10-11 rented a machine that ran: only a stopped one is dropped."""
     job = _submit(db_session, member, project)
 
@@ -1150,8 +1097,7 @@ def test_a_create_refused_but_started_is_kept(db_session, member, project, fake)
             return httpx.Response(200, json={"success": False})
         return response
 
-    refusing = fake.client()
-    refusing._http = httpx.Client(transport=httpx.MockTransport(handler))
+    refusing = _breaking(fake, handler)
     _pass(db_session, refusing)
     fake.set_status(next(iter(fake.instances)), "running")
 
@@ -1161,13 +1107,7 @@ def test_a_create_refused_but_started_is_kept(db_session, member, project, fake)
     assert row.attempt == 1 and row.state is ComputeInstanceState.RUNNING
 
 
-def test_a_machine_that_failed_one_job_is_kept_from_the_others(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-) -> None:
+def test_a_machine_that_failed_one_job_is_kept_from_the_others(db_session, member, project, client, fake) -> None:
     first = _submit(db_session, member, project, target_microusd=100_000)
     _pass(db_session, client)
     assert _instance(db_session, first).provider_machine_id == "501"
@@ -1186,11 +1126,7 @@ def test_a_machine_that_failed_one_job_is_kept_from_the_others(
 
 
 def test_a_machine_whose_runner_reported_is_not_taken_for_a_broken_host(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     # The container starts before Vast says `running`: a runner that reported means the host works.
     job = _submit(db_session, member, project)
@@ -1205,7 +1141,7 @@ def test_a_machine_whose_runner_reported_is_not_taken_for_a_broken_host(
     assert "host_failed" not in _events(db_session, job)
 
 
-def test_a_job_that_starts_again_holds_all_of_its_next_run(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_that_starts_again_holds_all_of_its_next_run(db_session, member, project, client, fake) -> None:
     """What it spent before counts against its hold, so without that a second job could count on the same money."""
     job, row = _running_job(db_session, member, project, client, fake)
     first_hold = job.hold_cents
@@ -1221,7 +1157,7 @@ def test_a_job_that_starts_again_holds_all_of_its_next_run(db_session, member, p
 
 def test_one_broken_machine_doesnt_stop_the_watch_of_the_others(
     db_session, member, project, client, fake, monkeypatch
-) -> None:  # noqa: F811
+) -> None:
     """The watch is what ends machines at their runtime and spend caps, so nothing about one may skip the rest."""
     first, first_row = _running_job(db_session, member, project, client, fake)
     second = _submit(db_session, member, project, name="second", now=NOW + timedelta(minutes=6))
@@ -1244,7 +1180,7 @@ def test_one_broken_machine_doesnt_stop_the_watch_of_the_others(
     assert "something nobody expected" in result.problems[0] and str(first.id) in result.problems[0]
 
 
-def test_a_refused_search_doesnt_hold_up_the_jobs_behind_it(db_session, member, project, fake) -> None:  # noqa: F811
+def test_a_refused_search_doesnt_hold_up_the_jobs_behind_it(db_session, member, project, fake) -> None:
     refused = _submit(db_session, member, project, name="refused", gpu_names=("RTX 4090",), max_microusd=5_000_000)
     behind = _submit(db_session, member, project, name="behind", now=NOW + timedelta(seconds=1))
 
@@ -1253,8 +1189,7 @@ def test_a_refused_search_doesnt_hold_up_the_jobs_behind_it(db_session, member, 
             return httpx.Response(400, json={"success": False, "error": "invalid_args", "msg": "bad query"})
         return fake.handle(request)
 
-    client = fake.client()
-    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = _breaking(fake, handler)
     result = _pass(db_session, client)
 
     db_session.refresh(refused)
@@ -1265,7 +1200,7 @@ def test_a_refused_search_doesnt_hold_up_the_jobs_behind_it(db_session, member, 
 
 
 @pytest.mark.parametrize("answer", [401, 503])
-def test_a_provider_that_answers_nobody_is_asked_once_a_pass(db_session, member, project, fake, answer) -> None:  # noqa: F811
+def test_a_provider_that_answers_nobody_is_asked_once_a_pass(db_session, member, project, fake, answer) -> None:
     for n, gpu in enumerate(("RTX 4090", "RTX 3060")):
         _submit(db_session, member, project, name=gpu, gpu_names=(gpu,), max_microusd=5_000_000, now=NOW + timedelta(n))
     searches = []
@@ -1276,26 +1211,20 @@ def test_a_provider_that_answers_nobody_is_asked_once_a_pass(db_session, member,
             return httpx.Response(answer, json={"success": False, "error": "no", "msg": "no"})
         return fake.handle(request)
 
-    client = fake.client()
-    client._http = httpx.Client(transport=httpx.MockTransport(handler))
+    client = _breaking(fake, handler)
     result = _pass(db_session, client, NOW + timedelta(days=2))
 
     assert result.errors == 1 and len(searches) >= 1
     assert len({r.content for r in searches}) == 1
 
 
-def test_a_cancel_isnt_undone_when_the_machine_vanishes(db_session, member, project, client, fake, monkeypatch) -> None:  # noqa: F811
+def test_a_cancel_isnt_undone_when_the_machine_vanishes(db_session, member, project, client, fake, monkeypatch) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.instances.pop(row.provider_instance_id)
     show = client.show_instance
 
     def cancelled_meanwhile(instance_id):
-        db_session.execute(
-            sa.update(ComputeJob)
-            .where(ComputeJob.id == job.id)
-            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
-            .execution_options(synchronize_session=False)
-        )
+        _cancel_under_the_pass(db_session, job, "Cancelled by a member.")
         return show(instance_id)
 
     monkeypatch.setattr(client, "show_instance", cancelled_meanwhile)
@@ -1306,7 +1235,7 @@ def test_a_cancel_isnt_undone_when_the_machine_vanishes(db_session, member, proj
     assert fake.instances == {}
 
 
-def test_a_withdrawn_project_stops_its_running_machines(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_withdrawn_project_stops_its_running_machines(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     project.status = ProjectStatus.WITHDRAWN
     db_session.flush()
@@ -1319,7 +1248,7 @@ def test_a_withdrawn_project_stops_its_running_machines(db_session, member, proj
     assert job.hold_cents == 0
 
 
-def test_a_completed_project_cancels_jobs_as_completed(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_completed_project_cancels_jobs_as_completed(db_session, member, project, client, fake) -> None:
     """Seen on staging: completing a project reclaims its unspent budget, so its running job failed as "reached its
     budget" and Slack got a budget-teardown alert, though nothing overspent."""
     job, row = _running_job(db_session, member, project, client, fake)
@@ -1342,7 +1271,7 @@ def test_a_completed_project_cancels_jobs_as_completed(db_session, member, proje
     assert not db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == "budget_teardown")).all()
 
 
-def test_a_settled_create_never_reuses_a_recorded_id(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_settled_create_never_reuses_a_recorded_id(db_session, member, project, client, fake) -> None:
     """Seen on staging: a restarted dev worker's fake Vast handed out an id again. Settling the create by its label
     then broke the unique instance id, and every later scheduler pass failed with it."""
     job, first = _running_job(db_session, member, project, client, fake)
@@ -1373,7 +1302,7 @@ def test_a_settled_create_never_reuses_a_recorded_id(db_session, member, project
     assert second.state is ComputeInstanceState.CREATE_FAILED
 
 
-def test_cancelling_destroys_the_machine_on_the_next_pass(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_cancelling_destroys_the_machine_on_the_next_pass(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
 
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
@@ -1387,7 +1316,7 @@ def test_cancelling_destroys_the_machine_on_the_next_pass(db_session, member, pr
 @pytest.mark.parametrize("was", ["starting", "paused"])
 def test_a_cancel_while_the_machine_comes_up_is_kept(
     db_session, member, project, client, fake, monkeypatch, was
-) -> None:  # noqa: F811
+) -> None:
     """The cancel commits after the pass read the job, and before it writes that the machine runs."""
     if was == "paused":
         job, row = _running_job(db_session, member, project, client, fake)
@@ -1401,12 +1330,7 @@ def test_a_cancel_while_the_machine_comes_up_is_kept(
     fake.set_status(row.provider_instance_id, "running")
 
     def cancelled_meanwhile(self, *args):
-        db_session.execute(
-            sa.update(ComputeJob)
-            .where(ComputeJob.id == job.id)
-            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
-            .execution_options(synchronize_session=False)
-        )
+        _cancel_under_the_pass(db_session, job, "Cancelled by a member.")
         return False
 
     monkeypatch.setattr(scheduler.Scheduler, "_ending", cancelled_meanwhile)
@@ -1417,7 +1341,7 @@ def test_a_cancel_while_the_machine_comes_up_is_kept(
     assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
 
 
-def test_a_destroy_vast_does_not_confirm_is_retried(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_destroy_vast_does_not_confirm_is_retried(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
     real_destroy = fake._destroy
@@ -1434,13 +1358,13 @@ def test_a_destroy_vast_does_not_confirm_is_retried(db_session, member, project,
 # -- Submitting ---------------------------------------------------------------------------------------------
 
 
-def test_only_the_project_team_submits(db_session, member, project, make_actor) -> None:  # noqa: F811
+def test_only_the_project_team_submits(db_session, member, project, make_actor) -> None:
     outsider = make_actor(groups=frozenset({"ganymede:member"}))
     with pytest.raises(NotAllowed):
         _submit(db_session, outsider, project)
 
 
-def test_prices_are_checked_against_the_cap(db_session, member, project) -> None:  # noqa: F811
+def test_prices_are_checked_against_the_cap(db_session, member, project) -> None:
     with pytest.raises(ValidationFailed) as excinfo:
         _submit(db_session, member, project, max_microusd=6_000_000)
     assert "max" in excinfo.value.errors
@@ -1449,7 +1373,7 @@ def test_prices_are_checked_against_the_cap(db_session, member, project) -> None
     assert "target" in excinfo.value.errors
 
 
-def test_a_draft_project_cannot_run_jobs(db_session, member) -> None:  # noqa: F811
+def test_a_draft_project_cannot_run_jobs(db_session, member) -> None:
     draft = new_project(db_session, member, title="Draft", write_up="w", budget_requested_cents=100)
     with pytest.raises(InvalidState):
         _submit(db_session, member, draft)
@@ -1478,11 +1402,21 @@ def _breaking(fake, broken):
     return client
 
 
+def _cancel_under_the_pass(db_session, job, reason: str) -> None:
+    """As another request's transaction would: the pass's own copy of the row doesn't change."""
+    db_session.execute(
+        sa.update(ComputeJob)
+        .where(ComputeJob.id == job.id)
+        .values(state=ComputeJobState.CANCELLED, state_reason=reason, ended_at=NOW)
+        .execution_options(synchronize_session=False)
+    )
+
+
 def _is_list(request: httpx.Request) -> bool:
     return request.method == "GET" and request.url.path == "/api/v1/instances/"
 
 
-def test_one_answer_that_a_machine_is_gone_isnt_believed(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_one_answer_that_a_machine_is_gone_isnt_believed(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     hidden = dict(fake.instances)
     fake.instances.clear()
@@ -1497,7 +1431,7 @@ def test_one_answer_that_a_machine_is_gone_isnt_believed(db_session, member, pro
     assert _events(db_session, job).count("missing") == 1 and len(job.instances) == 1
 
 
-def test_a_machine_that_stays_gone_is_replaced(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_machine_that_stays_gone_is_replaced(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.instances.pop(row.provider_instance_id)
 
@@ -1507,7 +1441,7 @@ def test_a_machine_that_stays_gone_is_replaced(db_session, member, project, clie
     assert _instance(db_session, job).attempt == 2
 
 
-def test_a_missing_machine_whose_runner_reports_is_kept_longer(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_missing_machine_whose_runner_reports_is_kept_longer(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.instances.pop(row.provider_instance_id)
 
@@ -1521,7 +1455,7 @@ def test_a_missing_machine_whose_runner_reports_is_kept_longer(db_session, membe
     assert row.state is ComputeInstanceState.DESTROYED
 
 
-def test_a_list_without_its_machines_moves_nothing(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_list_without_its_machines_moves_nothing(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     odd = _breaking(fake, lambda request: httpx.Response(200, json={"success": True}) if _is_list(request) else None)
 
@@ -1531,7 +1465,7 @@ def test_a_list_without_its_machines_moves_nothing(db_session, member, project, 
     assert job.state is ComputeJobState.RUNNING and "missing" not in _events(db_session, job)
 
 
-def test_limits_hold_while_the_list_is_down_and_nothing_is_rented(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_limits_hold_while_the_list_is_down_and_nothing_is_rented(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     row.run_seconds = job.max_runtime_minutes * 60
     waiting = _submit(db_session, member, project, name="waiting")
@@ -1545,7 +1479,7 @@ def test_limits_hold_while_the_list_is_down_and_nothing_is_rented(db_session, me
     assert waiting.state_reason == "Waiting: Vast.ai isn't answering right now. Krater keeps trying."
 
 
-def test_a_pass_gives_up_on_a_provider_that_answers_nothing(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_pass_gives_up_on_a_provider_that_answers_nothing(db_session, member, project, client, fake) -> None:
     for number in range(5):
         fake.add_offer(
             3000 + number, 3000 + number, "RTX 3060", dph_base=0.06, min_bid=0.04, storage_cost=0.1, gpu_ram_mb=1
@@ -1573,7 +1507,7 @@ def test_a_pass_gives_up_on_a_provider_that_answers_nothing(db_session, member, 
     }
 
 
-def test_a_second_machine_under_a_live_label_is_destroyed(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_second_machine_under_a_live_label_is_destroyed(db_session, member, project, client, fake) -> None:
     from krater.vast import CreateInstance
 
     job, row = _running_job(db_session, member, project, client, fake)
@@ -1586,7 +1520,7 @@ def test_a_second_machine_under_a_live_label_is_destroyed(db_session, member, pr
     assert row.provider_instance_id in fake.instances and job.state is ComputeJobState.RUNNING
 
 
-def test_a_create_that_never_left_keeps_the_jobs_place(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_create_that_never_left_keeps_the_jobs_place(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
     queued_at = job.queued_at
 
@@ -1603,24 +1537,7 @@ def test_a_create_that_never_left_keeps_the_jobs_place(db_session, member, proje
     assert job.state is ComputeJobState.STARTING
 
 
-def test_a_create_cut_off_midway_is_never_sent_twice(db_session, member, project, client, fake) -> None:  # noqa: F811
-    job = _submit(db_session, member, project)
-    sent = []
-
-    def cut(request: httpx.Request) -> None:
-        if request.method == "PUT" and "/asks/" in request.url.path:
-            sent.append(fake.handle(request))
-            raise httpx.ReadTimeout("cut off")
-
-    _pass(db_session, _breaking(fake, cut))
-    assert len(sent) == 1 and len(fake.instances) == 1 and job.state is ComputeJobState.STARTING
-
-    _pass(db_session, client, NOW + timedelta(minutes=1))
-    assert len(fake.instances) == 1
-    assert _instance(db_session, job).provider_instance_id in fake.instances
-
-
-def test_a_destroy_that_never_takes_is_said_once_an_hour(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_destroy_that_never_takes_is_said_once_an_hour(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
     stuck = _breaking(
@@ -1635,7 +1552,7 @@ def test_a_destroy_that_never_takes_is_said_once_an_hour(db_session, member, pro
 # -- The runner ---------------------------------------------------------------------------------------------
 
 
-def test_a_silent_runner_fails_the_job(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_silent_runner_fails_the_job(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     _passes(db_session, client, 6, 19)
     _beat(db_session, row, NOW + timedelta(minutes=20))
@@ -1648,7 +1565,7 @@ def test_a_silent_runner_fails_the_job(db_session, member, project, client, fake
     assert "stopped reporting" in job.state_reason
 
 
-def test_krater_being_down_does_not_fail_a_runner_that_reports_again(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_krater_being_down_does_not_fail_a_runner_that_reports_again(db_session, member, project, client, fake) -> None:
     """Krater down for over the heartbeat timeout: the runner kept trying, and must not be failed on Krater's first
     pass back, before its next heartbeat gets through."""
     job, row = _running_job(db_session, member, project, client, fake)
@@ -1663,7 +1580,7 @@ def test_krater_being_down_does_not_fail_a_runner_that_reports_again(db_session,
     assert job.state is ComputeJobState.RUNNING
 
 
-def test_a_runner_still_silent_after_krater_is_back_fails_the_job(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_runner_still_silent_after_krater_is_back_fails_the_job(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     _pass(db_session, client, NOW + timedelta(minutes=90))  # back after a long outage
 
@@ -1674,7 +1591,7 @@ def test_a_runner_still_silent_after_krater_is_back_fails_the_job(db_session, me
     assert job.state is ComputeJobState.FAILED and "stopped reporting" in job.state_reason
 
 
-def test_a_machine_that_stopped_itself_is_started_again(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_machine_that_stopped_itself_is_started_again(db_session, member, project, client, fake) -> None:
     """Staging 2026-10-14: Krater went down and a machine billed on for hours. Now its runner stops it after
     `runner_self_stop_minutes` without an answer; Krater, back, starts it again so the job carries on from the
     checkpoints on its disk."""
@@ -1693,7 +1610,7 @@ def test_a_machine_that_stopped_itself_is_started_again(db_session, member, proj
     assert row.runner_starts_needed == row.runner_starts + 1  # its runner must report again
 
 
-def test_a_failed_start_after_a_self_stop_is_retried(db_session, member, project, client, fake, monkeypatch) -> None:  # noqa: F811
+def test_a_failed_start_after_a_self_stop_is_retried(db_session, member, project, client, fake, monkeypatch) -> None:
     """Vast never resumes a machine stopped on purpose, so one failed start must not leave it stopped for good."""
     job, row = _running_job(db_session, member, project, client, fake)
     _beat(db_session, row, NOW + timedelta(minutes=6))
@@ -1715,7 +1632,7 @@ def test_a_failed_start_after_a_self_stop_is_retried(db_session, member, project
     assert job.state is ComputeJobState.RUNNING and row.start_requested_at is None
 
 
-def test_an_outbid_machine_is_still_a_pause(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_an_outbid_machine_is_still_a_pause(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     _beat(db_session, row, NOW + timedelta(minutes=6))
     fake.set_status(row.provider_instance_id, "stopped", intended_status="stopped")
@@ -1727,7 +1644,7 @@ def test_an_outbid_machine_is_still_a_pause(db_session, member, project, client,
 
 
 @pytest.mark.parametrize(("min_bid", "above"), [(9.99, True), (0.01, False), (None, None)])
-def test_a_pause_records_what_vast_said(db_session, member, project, client, fake, min_bid, above) -> None:  # noqa: F811
+def test_a_pause_records_what_vast_said(db_session, member, project, client, fake, min_bid, above) -> None:
     """Vast reports an outbid machine and one stopped by hand or by its host the same way (staging, 2026-11-19), so
     the paused event keeps the fields that could tell them apart later: the going bid against Krater's, and why."""
     job, row = _running_job(db_session, member, project, client, fake)
@@ -1760,7 +1677,7 @@ def test_a_pause_records_what_vast_said(db_session, member, project, client, fak
     }
 
 
-def test_a_stopped_on_demand_machine_is_not_called_outbid(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_stopped_on_demand_machine_is_not_called_outbid(db_session, member, project, client, fake) -> None:
     """Production, 2026-11-13: an on-demand box the provider stopped said "Outbid", which an on-demand machine can't
     be."""
     job, row = _running_job(db_session, member, project, client, fake, interruptible=False)
@@ -1778,7 +1695,7 @@ def test_a_stopped_on_demand_machine_is_not_called_outbid(db_session, member, pr
 
 def test_out_of_credit_machines_are_kept_and_started_again_once_credit_is_added(
     db_session, member, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     """Production, 2026-11-13: the Vast account ran out of credit and Vast stopped every machine. Moving one after
     the pause time would have thrown its disk away and couldn't have rented anything."""
     job, row = _running_job(db_session, member, project, client, fake, interruptible=False)
@@ -1811,7 +1728,7 @@ def test_out_of_credit_machines_are_kept_and_started_again_once_credit_is_added(
 
 def test_a_machine_stopped_for_credit_before_it_started_is_not_a_host_failure(
     db_session, member, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     """Three of those in a row would have failed the job with "Check that the image exists"."""
     job = _submit(db_session, member, project, interruptible=False)
     _pass(db_session, client)
@@ -1828,7 +1745,7 @@ def test_a_machine_stopped_for_credit_before_it_started_is_not_a_host_failure(
     assert "credit_out" in kinds and "host_failed" not in kinds
 
 
-def test_a_failed_credit_check_is_not_out_of_credit(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_failed_credit_check_is_not_out_of_credit(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake, interruptible=False)
     fake.set_status(row.provider_instance_id, "stopped", intended_status="stopped")
 
@@ -1837,15 +1754,14 @@ def test_a_failed_credit_check_is_not_out_of_credit(db_session, member, project,
             return httpx.Response(500, text="oops")
         return fake.handle(request)
 
-    broken = fake.client()
-    broken._http = httpx.Client(transport=httpx.MockTransport(handler))
+    broken = _breaking(fake, handler)
     _pass(db_session, broken, NOW + timedelta(minutes=7))
 
     assert job.state is ComputeJobState.PAUSED and "wasn't outbid" in job.state_reason
     assert row.start_requested_at is None
 
 
-def test_after_a_pause_the_runner_must_start_again(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_after_a_pause_the_runner_must_start_again(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")
     _pass(db_session, client, NOW + timedelta(minutes=6))
@@ -1861,7 +1777,7 @@ def test_after_a_pause_the_runner_must_start_again(db_session, member, project, 
 
 def test_a_runner_that_reports_before_the_scheduler_sees_running_counts(
     db_session, member, project, client, fake
-) -> None:  # noqa: F811
+) -> None:
     """The usual order: the container starts, the runner reports within seconds, and only the next pass sees Vast's
     `running`."""
     job = _submit(db_session, member, project)
@@ -1878,7 +1794,7 @@ def test_a_runner_that_reports_before_the_scheduler_sees_running_counts(
     assert job.state is ComputeJobState.RUNNING
 
 
-def test_a_start_from_before_a_pause_does_not_count_after_it(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_start_from_before_a_pause_does_not_count_after_it(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")
     _pass(db_session, client, NOW + timedelta(minutes=6))  # paused: the runner must start again
@@ -1892,7 +1808,7 @@ def test_a_start_from_before_a_pause_does_not_count_after_it(db_session, member,
     assert "runner_not_started" in _events(db_session, job)
 
 
-def test_a_runner_that_never_starts_is_tried_on_another_machine(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_runner_that_never_starts_is_tried_on_another_machine(db_session, member, project, client, fake) -> None:
     """Staging, 2026-11-12: a host's download of the runner was cut short, then hung past the deadline, and the job
     failed on its first machine although nothing was wrong with it."""
     job = _submit(db_session, member, project, target_microusd=100_000)
@@ -1913,7 +1829,7 @@ def test_a_runner_that_never_starts_is_tried_on_another_machine(db_session, memb
     assert job.state is ComputeJobState.STARTING
 
 
-def test_a_runner_that_starts_nowhere_fails_after_three_machines(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_runner_that_starts_nowhere_fails_after_three_machines(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project, target_microusd=100_000)  # all three RTX 3060 machines qualify
     _pass(db_session, client)
     minute = 0
@@ -1929,11 +1845,7 @@ def test_a_runner_that_starts_nowhere_fails_after_three_machines(db_session, mem
 
 
 def test_a_machine_whose_runner_didnt_start_is_still_offered_to_other_jobs(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     """An image without a shell or a downloader fails this way on any machine: that says nothing about the host."""
     job = _submit(db_session, member, project, target_microusd=100_000)
@@ -1949,7 +1861,7 @@ def test_a_machine_whose_runner_didnt_start_is_still_offered_to_other_jobs(
     assert _instance(db_session, other).provider_machine_id == "501"  # still the cheapest, and not held back
 
 
-def test_a_runner_restart_reported_before_the_resume_is_seen_counts(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_runner_restart_reported_before_the_resume_is_seen_counts(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     fake.set_status(row.provider_instance_id, "stopped")
     _pass(db_session, client, NOW + timedelta(minutes=6))
@@ -1962,7 +1874,7 @@ def test_a_runner_restart_reported_before_the_resume_is_seen_counts(db_session, 
     assert job.state is ComputeJobState.RUNNING
 
 
-def test_no_runner_binary_means_nothing_is_rented(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_no_runner_binary_means_nothing_is_rented(db_session, member, project, client, fake) -> None:
     job = _submit(db_session, member, project)
 
     scheduler.run_pass(db_session, client, SETTINGS, now=NOW, runner_sha256=None, weave_client=current_weave[0])
@@ -1971,7 +1883,7 @@ def test_no_runner_binary_means_nothing_is_rented(db_session, member, project, c
     assert fake.instances == {}
 
 
-def test_a_limit_order_speaks_of_its_limit(db_session, member, project, client) -> None:  # noqa: F811
+def test_a_limit_order_speaks_of_its_limit(db_session, member, project, client) -> None:
     job = _submit(
         db_session,
         member,
@@ -1991,7 +1903,7 @@ def test_a_limit_order_speaks_of_its_limit(db_session, member, project, client) 
     assert job.state_reason == "No offer met the limit within 2 hours."
 
 
-def test_a_job_whose_machine_only_looked_stopped_carries_on(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_whose_machine_only_looked_stopped_carries_on(db_session, member, project, client, fake) -> None:
     """As the box Sh35 in production (2026-11-15), for a batch job: before, Krater destroyed its machine for a runner
     that "didn't start", when it had never stopped, and started the job again elsewhere from its last checkpoint."""
     job, row = _running_job(db_session, member, project, client, fake, interruptible=False)
@@ -2010,7 +1922,7 @@ def test_a_job_whose_machine_only_looked_stopped_carries_on(db_session, member, 
     assert "runner_kept_running" in _events(db_session, job)
 
 
-def test_a_job_that_reaches_its_spend_cap_is_stopped(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_job_that_reaches_its_spend_cap_is_stopped(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake, max_spend_cents=3)
     assert job.state is ComputeJobState.RUNNING
 
@@ -2023,7 +1935,7 @@ def test_a_job_that_reaches_its_spend_cap_is_stopped(db_session, member, project
     assert fake.instances == {}
 
 
-def test_a_spend_cap_goes_by_the_exact_cost(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_a_spend_cap_goes_by_the_exact_cost(db_session, member, project, client, fake) -> None:
     """Staging, 2026-12-26: a job with a cap of $0.01 was stopped within a minute, having cost a tenth of a cent."""
     job, row = _running_job(db_session, member, project, client, fake, max_spend_cents=3)
     row.accrued_microusd = 25_000
@@ -2037,7 +1949,7 @@ def test_a_spend_cap_goes_by_the_exact_cost(db_session, member, project, client,
     assert job.state is ComputeJobState.FAILED and "spend cap" in job.state_reason
 
 
-def test_raising_a_running_jobs_runtime_raises_its_hold(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_raising_a_running_jobs_runtime_raises_its_hold(db_session, member, project, client, fake) -> None:
     job, _ = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
     before = job.hold_cents
 
@@ -2052,11 +1964,7 @@ def test_raising_a_running_jobs_runtime_raises_its_hold(db_session, member, proj
 
 
 def test_a_changed_runtime_holds_what_was_spent_and_the_rest_of_the_run(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     """What it cost on earlier machines counts too; else the project's other jobs could hold the same dollars."""
     job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
@@ -2069,11 +1977,7 @@ def test_a_changed_runtime_holds_what_was_spent_and_the_rest_of_the_run(
 
 
 def test_a_stopped_boxs_new_runtime_holds_nothing_until_it_is_resumed(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
     job.kind, job.state, row.state = ComputeJobKind.BOX, ComputeJobState.STOPPED, ComputeInstanceState.STOPPED
@@ -2086,11 +1990,11 @@ def test_a_stopped_boxs_new_runtime_holds_nothing_until_it_is_resumed(
 
 @pytest.mark.parametrize("why", ["runtime", "spend", "silent", "paused", "withdrawn"])
 def test_a_job_that_ends_during_the_pass_keeps_its_own_end(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session,
+    member,
+    project,
+    client,
+    fake,
     monkeypatch,
     why: str,
 ) -> None:
@@ -2125,13 +2029,7 @@ def test_a_job_that_ends_during_the_pass_keeps_its_own_end(
     assert not {"paused", "cancelled"} & set(_events(db_session, job))
 
 
-def test_the_watch_sees_what_happened_since_the_pass_began(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
-) -> None:
+def test_the_watch_sees_what_happened_since_the_pass_began(db_session, member, project, client, fake) -> None:
     """A heartbeat that arrived while other machines were watched counts: this runner isn't silent."""
     job, row = _running_job(db_session, member, project, client, fake)
     now = NOW + timedelta(minutes=60)
@@ -2149,11 +2047,7 @@ def test_the_watch_sees_what_happened_since_the_pass_began(
 
 
 def test_limits_refuse_a_cap_under_what_it_cost_and_a_smoke_tests_runtime(
-    db_session,  # noqa: F811
-    member,  # noqa: F811
-    project,  # noqa: F811
-    client,  # noqa: F811
-    fake,  # noqa: F811
+    db_session, member, project, client, fake
 ) -> None:
     job, _ = _running_job(db_session, member, project, client, fake)
     job.spend_cents = 50
@@ -2167,7 +2061,7 @@ def test_limits_refuse_a_cap_under_what_it_cost_and_a_smoke_tests_runtime(
     assert "smoke test" in refused.value.errors["max_runtime_minutes"]
 
 
-def test_limits_refuse_a_runtime_that_is_already_over(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_limits_refuse_a_runtime_that_is_already_over(db_session, member, project, client, fake) -> None:
     job, row = _running_job(db_session, member, project, client, fake)
     before = job.max_runtime_minutes
     row.run_seconds = 10 * 60 + 5
@@ -2192,12 +2086,13 @@ def test_a_box_at_its_spend_cap_is_not_resumed_until_the_cap_is_raised() -> None
 
 
 def test_overdue_checkpoints_are_warned_of_once_per_attempt(db_session, member, project, client, fake) -> None:  # noqa: F811
-    from krater.compute import checkpoint_watch
+    from krater.compute import checkpoint_watch, runner_api
     from krater.storage import FakeObjectStore
 
     job, row = _running_job(db_session, member, project, client, fake)
     store = FakeObjectStore()
     started = row.entered_running_at
+    runner_api.heartbeat(db_session, row, {"phase": "running"}, now=started + timedelta(minutes=1))
 
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=20)) == 0
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=26)) == 1
@@ -2208,7 +2103,7 @@ def test_overdue_checkpoints_are_warned_of_once_per_attempt(db_session, member, 
     ).one().payload["job_id"] == str(job.id)
 
 
-def test_fresh_checkpoints_are_not_warned_of(db_session, member, project, client, fake) -> None:  # noqa: F811
+def test_fresh_checkpoints_are_not_warned_of(db_session, member, project, client, fake) -> None:
     from krater.compute import checkpoint_watch
     from krater.storage import FakeObjectStore
 

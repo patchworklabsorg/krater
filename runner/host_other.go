@@ -22,4 +22,8 @@ func openKeep(string, int64, func() int64) (closingKeeper, error) {
 	return nil, errors.New("files are kept on Linux only")
 }
 
+func openStore(string, string, int64, func() int64) (modelStore, error) {
+	return nil, errors.New("files are kept on Linux only")
+}
+
 func freeBytes(string) int64 { return 1 << 40 }

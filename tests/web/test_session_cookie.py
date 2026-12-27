@@ -9,14 +9,8 @@ from krater.web.app import SESSION_COOKIE_NAME
 
 
 def _set_cookie_header(response) -> str:
-    # httpx/TestClient exposes multiple Set-Cookie headers via .headers.get_list in recent versions;
-    # for our purposes (asserting on attributes of *the* session cookie) grabbing the raw header text
-    # for the cookie we care about is enough, and works across versions.
-    for value in response.headers.get_list("set-cookie") if hasattr(response.headers, "get_list") else []:
-        if value.startswith(f"{SESSION_COOKIE_NAME}="):
-            return value
-    # Fallback: a single Set-Cookie header.
-    return response.headers.get("set-cookie", "")
+    cookies = response.headers.get_list("set-cookie")
+    return next((value for value in cookies if value.startswith(f"{SESSION_COOKIE_NAME}=")), "")
 
 
 def test_session_cookie_uses_the_configured_name(client: TestClient) -> None:

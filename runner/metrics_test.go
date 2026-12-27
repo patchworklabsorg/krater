@@ -454,7 +454,7 @@ func TestAnOlderKraterIsAskedRarely(t *testing.T) {
 	if k.tries != 1 {
 		t.Fatalf("tries = %d, want 1 (then wait for OldKrater)", k.tries)
 	}
-	if m.held() == 0 {
+	if len(m.pending(1)) == 0 {
 		t.Fatal("the records were dropped; keep them for when Krater takes them")
 	}
 }

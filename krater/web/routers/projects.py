@@ -342,7 +342,7 @@ def _success_redirect(
             after_commit()
         except Exception:
             # The change is saved, and an error page would have the member do it again. The periodic Slack job posts a
-            # review message or an update that was missed; a missed decision or override is only on the page.
+            # review message, an update or a decision that was missed; a missed override is only on the page.
             logger.exception("krater: a job after a saved change to project %s wasn't queued", project_id)
     kick_quilt_delivery()
     kick_stash_archiving()
@@ -1111,7 +1111,6 @@ def _build_detail_context(
         "updates": updates,
         "can_post_update": project_updates.can_post(actor, project),
         "can_request_topup": project_updates.can_post(actor, project) and project_updates.can_request_topup(project),
-        "is_lead": is_lead,
         "is_team": is_team,
         "team": team,
         "my_invitation": my_invitation,
@@ -1122,7 +1121,6 @@ def _build_detail_context(
         "compute_on": compute_on and (project.approved_revision_id is not None or project.admin_test),
         # A definition file may go to the reviewers with the proposal, so this doesn't wait for the approval.
         "definitions_on": compute_on and definition_files.enabled(),
-        "has_draft": has_draft,
         "can_edit_draft": is_team and has_draft,
         "can_submit": is_team and has_draft and current.kind is not RevisionKind.COMPLETION,
         "submit_checklist": _submit_checklist(session, actor, project, return_path=f"/projects/{project.id}")
@@ -1738,7 +1736,6 @@ def admin_decide(
         )
 
     revision = project.current_revision
-    hold = None
     try:
         # A hold picked with "Admin reject" means nothing: the select sits on the shared form.
         hold = funding_holds.parse(funding_hold) if decision_enum is ReviewDecision.APPROVE else None
@@ -2158,7 +2155,6 @@ def save_reviewer_notes(
 
 
 def _application_edit_context(
-    db_session: Session,
     project: Project,
     revision: ProjectRevision,
     *,
@@ -2213,7 +2209,7 @@ def edit_application_form(
     project, revision = _application_editable(request, db_session, actor, project_id)
     if revision is None:
         return _redirect_to_project(project.id)
-    context = _application_edit_context(db_session, project, revision)
+    context = _application_edit_context(project, revision)
     return templates.TemplateResponse(request, "projects/application_edit.html", context)
 
 
@@ -2239,9 +2235,7 @@ def edit_application(
         edited = application_edits.edit(db_session, actor, project, posted=posted, reason=reason)
     except ValidationFailed as exc:
         db_session.rollback()
-        context = _application_edit_context(
-            db_session, project, revision, values=values, errors=exc.errors, reason=reason
-        )
+        context = _application_edit_context(project, revision, values=values, errors=exc.errors, reason=reason)
         return templates.TemplateResponse(request, "projects/application_edit.html", context, status_code=422)
     except InvalidState as exc:
         return _invalid_state_redirect(db_session, request, project.id, exc)

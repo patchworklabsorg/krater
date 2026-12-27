@@ -114,7 +114,7 @@ def test_one_failed_import_opens_the_alert(db_session) -> None:
 
     ops_alerts.record_failure(db_session, "image_import", "Import x failed", now=datetime(2026, 12, 21, tzinfo=UTC))
     db_session.flush()
-    row = db_session.get(OpsAlert, "task:image_import") or db_session.query(OpsAlert).one()
+    row = db_session.get(OpsAlert, "image_import")
     assert row.opened_at is not None
 
 

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from krater.compute import clusters, runner_api, scheduler
 from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment
+from krater.partner.room import NO_DISK
 from krater.services.errors import NotAllowed
 from tests.compute.conftest import current_weave
 from tests.compute.test_partner_provider import RUN_SETTINGS
@@ -35,6 +36,8 @@ class Runner:
         self.running = False  # its command
         self.ended: int | None = None  # the command's exit code, until Krater says what it means
         self.exited = False
+        self.util: float = 90.0
+        self.files: tuple[int, int] | None = None  # how much of its large files is there, while they arrive
         self.last_code = 0
         self.ready: dict | None = None
         self.info = runner_api.start(fleet.session, self._instance(), now=fleet.now, settings=get_settings())
@@ -119,7 +122,9 @@ class Runner:
 
     def _step(self) -> None:
         session, now = self.fleet.session, self.fleet.now
-        beat: dict = {"gpu_util": 90.0}
+        beat: dict = {"phase": "running", "gpu_util": self.util}  # also before its command runs
+        if self.files is not None:
+            beat["files_bytes"], beat["files_total"] = self.files
         if self.running:
             silent = [peer["number"] for peer in self.ready["peers"] if not self.hears(peer["number"])]
             beat["cluster"] = {"round": self.round, "silent": sorted(silent)}
@@ -201,7 +206,10 @@ class Machine:
         self.copies: dict[str, dict[int, dict[int, tuple[int, int]]]] = {}  # cluster -> what its folder holds
         self._clusters: dict[str, str] = {}
         self.images: list[str] | None = None  # whole ones on its disk; None: an agent from before it says so
+        self.no_room = False  # its agent gives each new job back: the disk is full
+        self.refusals = 0
         self.fetches_models = False
+        self.model_parts = True
         self.model: dict | None = None  # the model that Krater's last answer wants it to download
         self.ahead: list[dict] = []  # what Krater's last answer wants it to download
         self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
@@ -215,7 +223,6 @@ class Fleet:
         self.session, self.sites, self.client, self.now = session, sites, client, now
         self.machines = {f"m-{n:02}": Machine(f"m-{n:02}", n) for n in range(1, count + 1)}
         self.unheard: str | None = None  # the machine that no other machine hears, though Krater does
-        self.passes = 0
         self.copying = False  # the runners copy checkpoints
         self.stored: dict[int, dict[int, int]] = {}  # in Krater's storage: number -> step -> the round of the save
         self.broken: set[int] = set()  # nobody gets a copy from these numbers' machines
@@ -230,7 +237,10 @@ class Fleet:
         return next(r for r in self.runners() if r.number == number)
 
     def _poll(self, machine: Machine) -> None:
-        reports = [{"id": key, "phase": phase, "detail": None} for key, phase in machine.jobs.items()]
+        reports = [
+            {"id": key, "phase": phase, "detail": NO_DISK[0] if phase == "interrupted" else None}
+            for key, phase in machine.jobs.items()
+        ]
         answer = poll(
             self.session,
             self.sites,
@@ -242,6 +252,7 @@ class Fleet:
             clusters=list(machine.copies),
             images=machine.images,
             fetches_models=machine.fetches_models,
+            model_parts=machine.model_parts,
         )
         machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
         for cluster in answer["forget_clusters"]:
@@ -254,6 +265,10 @@ class Fleet:
                     runner.keep_own()  # the agent stops it
         for job in answer["jobs"]:
             if job["id"] in machine.jobs or "env" not in job:
+                continue
+            if machine.no_room:
+                machine.jobs[job["id"]] = "interrupted"
+                machine.refusals += 1
                 continue
             machine.jobs[job["id"]] = "running"
             machine._clusters[job["env"]["KRATER_JOB_TOKEN"]] = job["cluster"]
@@ -269,7 +284,6 @@ class Fleet:
 
     def a_pass(self, *, only_clusters: bool = False) -> scheduler.PassResult:
         self.client._clock.now = self.now
-        self.passes += 1
         return scheduler.run_all(
             self.session,
             RUN_SETTINGS,
