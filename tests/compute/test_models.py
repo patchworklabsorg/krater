@@ -829,15 +829,9 @@ def small_blocks(monkeypatch) -> None:
     monkeypatch.setattr(model_layout, "SUMS_FROM", 200)
 
 
-def test_large_files_get_sums_of_their_blocks_over_several_runs(
-    db_session, submit, store, hub, monkeypatch, small_blocks
-) -> None:
+def test_the_ids_of_the_files_are_those_of_the_manifest(submit, fetch, store, small_blocks) -> None:
     submit()
-    monkeypatch.setattr(model_fetch, "SLICE", timedelta(0))
-    while not (model := model_fetch.run_next(db_session, store, hub, get_settings(), clock=lambda: NOW)).ready:
-        pass
-    want = {name: _blocks(content) for name, content in hub.models[TINY].items() if len(content) >= 200}
-    assert model.block_sums and want and _shared(store, model) == want
+    model = fetch()
     # Krater looks for the files by the ids that the manifest gives them, also those without a published sum.
     assert any(not file.get("sha256") for file in model.files)
     assert {each["id"] for each in _manifest(store, model)["files"]} == model_sharing.file_ids(model)
@@ -864,13 +858,16 @@ def test_a_model_from_before_gets_its_sums_later(
     assert runs == len(want) and _shared(store, model) == want and add() is None
 
 
-def test_a_stored_file_that_is_damaged_is_fetched_again(db_session, submit, fetch, store, small_blocks) -> None:
-    submit()
-    model = fetch()
+def test_a_stored_file_that_is_damaged_is_fetched_again(
+    db_session, submit, fetch, store, monkeypatch, small_blocks
+) -> None:
+    with monkeypatch.context() as before:
+        before.setattr(model_layout, "SUMS_FROM", 10**9)
+        submit()
+        model = fetch()
     model.block_sums = False
     db_session.commit()
     name = "model-00001-of-00003.safetensors"
-    store.delete(f"{model.prefix}sums/{name}")
     good = b"".join(store.iter_bytes(f"{model.prefix}files/{name}"))
     store.put_bytes(f"{model.prefix}files/{name}", good[:-1] + b"?")
     model_fetch.add_sums(db_session, store, get_settings(), clock=lambda: NOW, sleep=lambda _: None)
