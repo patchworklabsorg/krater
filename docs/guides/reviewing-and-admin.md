@@ -257,6 +257,11 @@ where 10 fit. You don't join the team, so you can still review the project.
 - It's for jobs, not boxes, and not for a project whose team you're on or invited to: run the job as a member then.
 - In a terminal: `krater copy <job> --machines 10 --reason "Only 10 machines fit"`.
 
+**Other changes to a team's job.** On its page you can also cancel it, change its limits, and stop, resume, move or end a
+box. Its place in the queue is on **Queue and priorities**. Each of these needs a reason, which the team reads in the job's
+history and in Slack. In a terminal, add `--reason "..."`; that needs `krater` 0.10.0 or newer. If you're on the team, you act
+as a member and need no reason.
+
 **Your own project** (you lead it, are on its team or are invited): you can't decide it, add to its budget, raise its
 hourly cap or clear its funding hold. Another admin, or the normal review, has to. You can still cut, reclaim or
 withdraw it.

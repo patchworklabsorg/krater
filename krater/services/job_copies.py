@@ -45,7 +45,6 @@ from krater.weave import WeaveClient
 AUDIT_COPY = "compute_job_copy"
 #: The event on the copy, and the one on the job it replaces.
 COPIED, REPLACED = "copied_by_admin", "replaced_by_admin"
-MAX_REASON = 1000
 #: What a job can be copied from: the names are the same for a cluster.
 SOURCE_STATES = frozenset({"queued", "failed", "cancelled"})
 
@@ -241,11 +240,7 @@ def copy(
     cluster. The caller commits, and rolls back on any error, which leaves the old job as it was. Raises
     `RestartRequired` when `job` ran before and the copy would start over, unless `confirm_restart`."""
     check(actor, job)
-    reason = (reason or "").strip()
-    if not reason:
-        raise ValidationFailed({"reason": "A reason is required."})
-    if len(reason) > MAX_REASON:
-        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
+    reason = compute_jobs.override_reason(actor, job, reason)
     was_queued = job.whole.state.value == "queued"
     spec, changed = _apply(spec_of(session, job), changes, job)
     if was_queued and not changed:
@@ -271,7 +266,7 @@ def copy(
     )
     rows = copied.cluster.members if copied.cluster is not None else [copied]
     if was_queued:
-        place = _cancel_queued(session, actor, job, now=now)
+        place = _cancel_queued(session, actor, job, reason=reason, now=now)
         # The old job's place in the queue. The max wait is counted from there too, so not where its end would cancel
         # the copy: a stuck job has often waited for most of it.
         if spec.on_max_wait is not ComputeEscalation.CANCEL:
@@ -293,7 +288,7 @@ def copy(
     return Copied(job=copied, source=job, changed=changed, replaced=was_queued)
 
 
-def _cancel_queued(session: Session, actor: Actor, job: ComputeJob, *, now: datetime) -> tuple:
+def _cancel_queued(session: Session, actor: Actor, job: ComputeJob, *, reason: str, now: datetime) -> tuple:
     """Cancel the old job, unless it got a machine since it was read. Returns its place in the queue: `queued_at`,
     `made_room_at` and `held_since`."""
     if job.cluster_id is not None:
@@ -310,7 +305,7 @@ def _cancel_queued(session: Session, actor: Actor, job: ComputeJob, *, now: date
     if not waits:
         raise InvalidState("The job isn't queued any more, so nothing was changed. Look at it again.")
     place = first.queued_at, first.made_room_at, first.held_since
-    compute_jobs.cancel_job(session, actor, job=job, now=now)
+    compute_jobs.cancel_job(session, actor, job=job, now=now, reason=reason)
     # The channel hears of the copy, which says so: no second notice that a job was cancelled.
     whole.end_notified_at = now
     return place

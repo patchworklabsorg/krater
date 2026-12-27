@@ -430,6 +430,7 @@ def _parser() -> argparse.ArgumentParser:
         help="every job of a sweep (or --count): the jobs named NAME-0, NAME-1, ... (with --project)",
     )
     compare.add_argument("--project", help="the project the sweep is in")
+    reason_help = "for admins, on a job of a team they aren't on: why; the team reads it"
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
     limits.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
@@ -455,6 +456,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     copy.add_argument("--from-checkpoints", action="store_true", help="go on from the ended job's checkpoints")
     copy.add_argument("--yes", action="store_true", help="don't ask before a new start or a costly transfer")
+    limits.add_argument("--reason", help=reason_help)
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
@@ -475,6 +477,7 @@ def _parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(action, help=text)
         command.add_argument("job", help=job_help)
+        command.add_argument("--reason", help=reason_help)
 
     ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
     ssh.add_argument("job", help=job_help)
@@ -1810,6 +1813,8 @@ def run(
                 except argparse.ArgumentTypeError as exc:
                     say(str(exc))
                     return 2
+        if args.reason:
+            body["reason"] = args.reason
         job_id = resolve.resolve_job(krater, args.job)
         changed = krater.post(f"/jobs/{job_id}/limits", body)
         out(
@@ -1823,7 +1828,7 @@ def run(
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
         try:
-            job = krater.post(f"/jobs/{job_id}/{args.command}")
+            job = krater.post(f"/jobs/{job_id}/{args.command}", {"reason": args.reason} if args.reason else None)
         except httpx.TimeoutException:
             # Krater may have done it and only been slow to answer (a slow Weave check of who you are, say). Asking
             # again could act twice, so look at the job instead of guessing.

@@ -227,6 +227,10 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
 job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
 
+An admin who isn't on the project's team gives `--reason` with `limits`, `cancel`, `end`, `stop`, `resume` and `move`, and the
+API's body takes it as `reason`: without it the answer is a 422 (`compute_jobs.override_reason`). A `krater` older than 0.10.0 can't
+send one, so an admin has to update it. A team's own actions need none.
+
 `krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
 team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old
 job if it still waits (`krater.services.job_copies`). `--command-for NUMBER COMMAND` replaces all of the old job's own

@@ -1,8 +1,8 @@
 /*
  * Keeps a page up to date while it is open: `data-live="seconds"` on its layout says how often. It gets the same page
  * again and replaces the cards that changed. Without this the page is as it was loaded.
- * - Whoever reads isn't disturbed: a card with an open fold, a chosen text, or the cursor in a form stays as it is,
- *   and a log keeps its place unless it was at its end.
+ * - Whoever reads isn't disturbed: a card with an open fold, a chosen text, the cursor in a form, or something typed in
+ *   one stays as it is, and a log keeps its place unless it was at its end.
  * - A hidden tab asks for nothing. It is brought up to date when it's shown again.
  * - The server leaves `data-live` out once nothing changes any more: then this stops.
  */
@@ -43,6 +43,10 @@
     var active = document.activeElement;
     if (active && active !== document.body && card.contains(active) && !active.hasAttribute("data-scroll-end")) return true;
     if (card.querySelector("details[open], form[data-sending]")) return true;
+    var typed = Array.from(card.querySelectorAll("input, textarea")).some(function (field) {
+      return field.type !== "hidden" && (field.value !== field.defaultValue || Boolean(field.checked) !== Boolean(field.defaultChecked));
+    });
+    if (typed) return true;
     var chosen = window.getSelection && window.getSelection();
     return Boolean(chosen && !chosen.isCollapsed && chosen.rangeCount && chosen.getRangeAt(0).intersectsNode(card));
   }
