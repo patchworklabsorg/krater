@@ -1095,19 +1095,28 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
             _count_loss(session, job, "its machine is gone", now=now)
         _degrade(session, cluster, missing[0], "its machine is gone", now=now)
     elif missing and now - cluster.degraded_at >= REPLACE_LIMIT:
-        for row in rows:
-            row.make_room_at = now
-        for job in missing:
-            job.made_room_at = now  # as the others get when they have left
-        cluster.state = ComputeClusterState.QUEUED
-        cluster.state_reason = (
+        give_back(
+            session,
+            cluster,
             "No other machine came free within an hour, so it gave its machines back. It is first in line and goes on "
-            "from its checkpoints."
+            "from its checkpoints.",
+            now=now,
         )
-        event(session, members[0], "cluster_gave_up", cluster.state_reason, now=now)
     else:
         _judge(session, cluster, now=now)
     session.flush()
+
+
+def give_back(session: Session, cluster: ComputeCluster, reason: str, *, now: datetime) -> None:
+    """All its machines leave, and it goes on first in line. The cluster is locked."""
+    members = members_of(session, cluster)
+    for job in members:
+        if (row := current(job)) is not None:
+            row.make_room_at = now
+        elif job.state is ComputeJobState.QUEUED:
+            job.made_room_at = now  # as the others get when they have left
+    cluster.state, cluster.state_reason = ComputeClusterState.QUEUED, reason
+    event(session, members[0], "cluster_gave_up", reason, now=now)
 
 
 def waits_for_machines(session: Session) -> bool:
