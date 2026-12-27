@@ -31,7 +31,7 @@ from krater.models.compute_move import (
     MOVE_SWITCHING,
     MOVE_WAITING,
 )
-from krater.partner.client import GIVEN_UP, PartnerClient
+from krater.partner.client import GIVEN_UP, STOPS_WITHIN, PartnerClient
 from krater.partner.sites import BusyTimes
 from krater.services import compute_halt, compute_jobs, compute_settings, job_moves
 from krater.services.compute_files import JobFile
@@ -692,6 +692,41 @@ def test_what_can_not_move(db_session, member, project, site) -> None:
     job.provider = "vast"
     with pytest.raises(InvalidState, match="can't be moved by hand"):
         _ask(site, member, job)
+
+
+def test_a_process_that_can_not_be_killed_does_not_keep_the_job_for_good(db_session, member, project, site) -> None:
+    """A crashed GPU driver can leave one: the old machine then says "not available" and goes on reporting the job."""
+    site.now -= timedelta(hours=3)  # the site lends its machines until 14:00
+    job = _start(site, member, project)
+    old = _on(site, job)
+    site.stuck.add(old)
+    move = _ask(site, member, job)
+    site.step(1)
+    site.closed.add(old)
+    site.step(int((GIVEN_UP + STOPS_WITHIN) / timedelta(seconds=30)) - 4)
+    assert move.state == MOVE_SWITCHING and job.state is ComputeJobState.QUEUED
+    site.check = lambda: None  # the process is still there
+    site.step(8)
+    assert move.state == MOVE_DONE and job.state is ComputeJobState.RUNNING and _on(site, job) != old
+
+
+@pytest.mark.parametrize("which", ["old", "new"])
+def test_a_machine_that_loses_its_gpu_after_the_job_moved(db_session, member, project, site, which) -> None:
+    """The agent says "not available" for a lost GPU, as when the partner takes the machine back."""
+    job = _start(site, member, project)
+    old, new = _on(site, job), _other(site, job)
+    move = _ask(site, member, job)
+    site.step(6)
+    assert move.state == MOVE_DONE and _on(site, job) == new
+    site.closed.add(old if which == "old" else new)
+    site.step(6)
+    if which == "old":
+        assert job.state is ComputeJobState.RUNNING and _on(site, job) == new
+        return
+    assert job.state is ComputeJobState.QUEUED  # not back to the one it left
+    site.closed.clear()
+    site.step(6)
+    assert job.state is ComputeJobState.RUNNING and _on(site, job) == new
 
 
 def test_an_ended_assignment_is_stopped_only_when_its_machine_says_so(db_session, member, project, site) -> None:

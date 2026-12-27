@@ -118,7 +118,11 @@ is held for it, and only after a confirmed save. The `compute_moves` row says ho
   when the old agent no longer reports the job (at most a few minutes: a command gets 30 seconds, then its files are
   saved). If that machine goes silent, the job waits for 30 minutes (`partner.client.GIVEN_UP`) and then starts: Krater
   can't tell a dead machine from one that only lost its network, and in the second case the old command may still run,
-  though it can store nothing any more. A held machine costs nothing until the job starts on it.
+  though it can store nothing any more. A machine that answers, but where a process can't be killed (a crashed GPU driver
+  can leave one), is waited for no longer than an hour. A held machine costs nothing until the job starts on it.
+- **A GPU that crashes** looks to Krater like a machine that the partner takes back: the agent says "not available" for
+  both. During the save the job goes on to the held machine, from its last stored checkpoint. But a command that ends with
+  an error because of the crash, before the agent notices it, ends the job as failed, as it does without a move.
 - **What counts as saved.** A confirmation that came after the runner was told of this move (`save_told_at`). A runner
   sends no heartbeat while it uploads, so its silence for up to 25 minutes doesn't fail the job then.
 - **Older runners.** A job keeps the runner that it started with, and every batch job's runner on partner compute knows the
