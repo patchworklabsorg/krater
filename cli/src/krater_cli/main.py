@@ -430,6 +430,7 @@ def _parser() -> argparse.ArgumentParser:
         help="every job of a sweep (or --count): the jobs named NAME-0, NAME-1, ... (with --project)",
     )
     compare.add_argument("--project", help="the project the sweep is in")
+    reason_help = "for admins, on a job of a team they aren't on: why; the team reads it"
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
     limits.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
@@ -455,6 +456,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     copy.add_argument("--from-checkpoints", action="store_true", help="go on from the ended job's checkpoints")
     copy.add_argument("--yes", action="store_true", help="don't ask before a new start or a costly transfer")
+    limits.add_argument("--reason", help=reason_help)
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
@@ -475,6 +477,7 @@ def _parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(action, help=text)
         command.add_argument("job", help=job_help)
+        command.add_argument("--reason", help=reason_help)
 
     ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
     ssh.add_argument("job", help=job_help)
@@ -494,6 +497,19 @@ def _parser() -> argparse.ArgumentParser:
     secrets_rm = secret_commands.add_parser("rm")
     secrets_rm.add_argument("project")
     secrets_rm.add_argument("name")
+
+    models = commands.add_parser("models", help="models that Krater fetches from Hugging Face before a job needs them")
+    model_commands = models.add_subparsers(dest="models_command", required=True)
+    model_commands.add_parser("list", help="which ones, and how far they are").add_argument(
+        "project", help=project_help
+    )
+    for action, text in (
+        ("fetch", "have Krater fetch one now, so that your first job with it doesn't wait"),
+        ("cancel", "take one off the list; a model that Krater has stays stored"),
+    ):
+        each = model_commands.add_parser(action, help=text)
+        each.add_argument("project", help=project_help)
+        each.add_argument("model", metavar="MODEL", help="as in krater submit --model, such as Qwen/Qwen3-8B")
 
     definitions = commands.add_parser("definitions", help="a project's own Apptainer definition files, for its jobs")
     definition_commands = definitions.add_subparsers(dest="definitions_command", required=True)
@@ -1797,6 +1813,8 @@ def run(
                 except argparse.ArgumentTypeError as exc:
                     say(str(exc))
                     return 2
+        if args.reason:
+            body["reason"] = args.reason
         job_id = resolve.resolve_job(krater, args.job)
         changed = krater.post(f"/jobs/{job_id}/limits", body)
         out(
@@ -1810,7 +1828,7 @@ def run(
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
         try:
-            job = krater.post(f"/jobs/{job_id}/{args.command}")
+            job = krater.post(f"/jobs/{job_id}/{args.command}", {"reason": args.reason} if args.reason else None)
         except httpx.TimeoutException:
             # Krater may have done it and only been slow to answer (a slow Weave check of who you are, say). Asking
             # again could act twice, so look at the job instead of guessing.
@@ -1896,6 +1914,27 @@ def run(
         else:
             data = krater.delete(f"{base}/{args.name}")
             out(data, lambda: say(f"Deleted {args.name}."))
+    elif args.command == "models":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/models"
+        if args.models_command == "fetch":
+            data = krater.post(base, {"model": args.model})
+            if data["state"] == "ready":
+                told = f"Krater has {data['name']} already ({_size(data['total_bytes'])})."
+            else:
+                told = (
+                    f"Krater fetches {data['name']} ({_size(data['total_bytes'])}). "
+                    f"See how far it is: krater models list {args.project}"
+                )
+            out(data, lambda: say(told))
+        elif args.models_command == "cancel":
+            found = [m for m in krater.get(base)["models"] if args.model in (m["name"], m["id"])]
+            if not found:
+                raise ResolveError(f"The project's list has no model {args.model!r}. krater models list shows it.")
+            for each in found:  # the same name twice: two versions of the model
+                data = krater.delete(f"{base}/{each['id']}")
+            out(data, lambda: say(f"{found[0]['name']} is off the list."))
+        else:
+            _show_models(krater.get(base), out, say)
     elif args.command == "definitions":
         base = f"/projects/{resolve.resolve_project(krater, args.project)}/definitions"
         if args.definitions_command == "submit":
@@ -2305,6 +2344,25 @@ def _send_input(krater: Krater, http: httpx.Client, base: str, path: str, name: 
                 _put(http, url, handle, n * part, min(part, size - n * part)) for n, url in enumerate(upload["parts"])
             ]
             krater.post(f"{base}/complete", {"name": name, "upload_id": upload["upload_id"], "etags": etags})
+
+
+def _show_models(data: dict, out, say: Callable[[str], None]) -> None:
+    def table() -> None:
+        if not data["models"]:
+            say("No models. krater models fetch <project> <model> has Krater fetch one before a job needs it.")
+            return
+        rows = [["NAME", "STATE", "SIZE"]]
+        for each in data["models"]:
+            size = _size(each["total_bytes"])
+            if each["state"] in ("waiting", "fetching"):
+                size = f"{_size(each['fetched_bytes'])} of {size}"
+            rows.append([each["name"], "not stored" if each["state"] == "gone" else each["state"], size])
+        _table(rows, say)
+        for each in data["models"]:
+            if each["note"]:
+                say(f"{each['name']}: {each['note']}")
+
+    out(data, table)
 
 
 def _show_sifs(data: dict, out, say: Callable[[str], None]) -> None:

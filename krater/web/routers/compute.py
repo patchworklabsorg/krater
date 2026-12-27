@@ -21,7 +21,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, image_scan, preparing, sif_upload
+from krater.compute import clusters, image_scan, model_fetch, preparing, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -55,6 +55,7 @@ from krater.services import (
     job_costs,
     job_files,
     live_prices,
+    model_requests,
     partner_usage,
     people,
     price_history,
@@ -87,7 +88,7 @@ from krater.web.forms import PostedForm
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
-from krater.worker.app import after_copy, kick_compute, kick_model_fetch
+from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
 OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
@@ -264,6 +265,7 @@ def _index_page(
             .order_by(ComputeJob.created_at.desc(), ComputeJob.queued_at.desc())  # a sweep's jobs share the first
         )
     )
+    wishes = model_requests.listed(db_session, project, now=datetime.now(UTC))
     return templates.TemplateResponse(
         request,
         "compute/index.html",
@@ -281,7 +283,16 @@ def _index_page(
             "definitions_on": definition_files.enabled(),
             "sifs_shown": sifs.shown(db_session, project),
             # Not after a form with errors: its address is no page to load again.
-            "is_live": not errors and any(job.whole.state.value not in OVER for job in jobs),
+            "is_live": not errors
+            and (
+                any(job.whole.state.value not in OVER for job in jobs)
+                or any(wish["state"] in ("waiting", "fetching") for wish in wishes)
+            ),
+            "models": wishes,
+            "can_fetch_models": model_requests.may(actor, project)
+            and project.status in LAUNCHABLE_STATUSES
+            and project.funding_hold is None
+            and model_fetch.limit_bytes(get_settings()) > 0,
             "can_launch": _is_team(actor, project)
             and project.status in LAUNCHABLE_STATUSES
             and project.funding_hold is None,  # held: launching is refused (`funding_holds`)
@@ -315,6 +326,60 @@ def _inputs_or_none(project: Project) -> list[compute_inputs.Row] | None:
         return compute_inputs.in_folder(compute_inputs.list_inputs(get_compute_store(), project.id))
     except StorageError:
         return None
+
+
+@router.post("/projects/{project_id}/compute/models", dependencies=[Depends(verify_csrf_token)])
+def fetch_model(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    model: Annotated[str, Form()] = "",
+):
+    """Have Krater fetch a model before any job names it (`krater.services.model_requests`)."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    try:
+        wish = model_requests.request(
+            db_session,
+            actor,
+            project=project,
+            name=model,
+            store=get_compute_store(),
+            weave_client=weave_client,
+            now=datetime.now(UTC),
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _index_page(request, db_session, actor, project, errors=exc.errors, posted={"model": model})
+    except InvalidState as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+        return RedirectResponse(f"/projects/{project.id}/compute", status_code=303)
+    name, ready = wish.name, wish.model.ready
+    db_session.commit()
+    if not ready:
+        kick_model_fetch()
+    said = f"Krater has {name} already." if ready else f"Krater fetches {name}. This page shows how far it is."
+    flash(request, said, "success")
+    return RedirectResponse(f"/projects/{project.id}/compute#models", status_code=303)
+
+
+@router.post("/projects/{project_id}/compute/models/{request_id}/cancel", dependencies=[Depends(verify_csrf_token)])
+def cancel_model(
+    request: Request,
+    project_id: uuid.UUID,
+    request_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+):
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    wish = model_requests.cancel(db_session, actor, project=project, request_id=request_id, now=datetime.now(UTC))
+    db_session.commit()
+    flash(request, f"{wish.name} is off the list. A download that a job waits for goes on.", "success")
+    return RedirectResponse(f"/projects/{project.id}/compute#models", status_code=303)
 
 
 @router.post("/projects/{project_id}/compute/secrets", dependencies=[Depends(verify_csrf_token)])
@@ -1275,8 +1340,13 @@ def job_page(
             "can_go_on": is_team and actor.is_member and _can_go_on(job, files),
             "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
             and result_archive.can_mark(db_session, actor, job),
-            "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
-            "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
+            "can_stop": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.RUNNING,
+            "override": compute_jobs.is_override(actor, job.project),
+            "can_resume": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,
             "can_read_files": can_read_files,
             "files": files,
@@ -1667,6 +1737,7 @@ def job_limits(
             now=datetime.now(UTC),
             max_runtime_minutes=runtime,
             max_spend_cents=_spend_cap(raw_cap) if raw_cap else None,
+            reason=str(form.get("reason", "")),
         )
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
@@ -1674,6 +1745,8 @@ def job_limits(
         flash(request, text, "error")
     else:
         db_session.commit()
+        if changed:
+            after_override(job, actor, "limits", reason=str(form.get("reason", "")), changed="; ".join(changed))
         flash(request, ("Changed: " + "; ".join(changed) + ".") if changed else "Nothing to change.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
@@ -1687,7 +1760,9 @@ def job_action(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    reason: Annotated[str, Form()] = "",
 ):
+    """`reason`: an admin's, for the team's job."""
     _require_compute()
     if action not in _ACTIONS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -1697,12 +1772,17 @@ def job_action(
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            extra["reason"] = reason
         service(db_session, actor, job=job, now=datetime.now(UTC), **extra)
-    except InvalidState as exc:
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        flash(request, exc.message, "error")
+        text = "; ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
+        flash(request, text, "error")
     else:
         db_session.commit()
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            after_override(job, actor, action, reason=reason)
         flash(request, message, "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 

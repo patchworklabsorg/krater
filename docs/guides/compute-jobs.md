@@ -693,6 +693,16 @@ krater submit vision ... --model llama/
 The first job with a model waits until Krater has it. The job's page says how far that is. Models are for jobs: in a
 box, download what you need into `/workspace`.
 
+**Fetch a large model before you need it**, on your project's **Compute** page under **Models**, or with
+
+```bash
+krater models fetch vision Qwen/Qwen3-8B
+krater models list vision                   # how far it is
+```
+
+Then no job waits for that part. It costs nothing, and a machine still downloads the model from Krater when the job starts.
+Write the name exactly as your job will, with the same files after the colon. Models that jobs already wait for come first.
+
 - **Disk.** Krater asks for a larger disk by itself when yours is too small for the model.
 - **It's read-only** on some machines. A program that changes the model writes the new one to `$KRATER_OUTPUT_DIR`.
 - **Size.** Krater refuses a model that is too large to store, and says how large it may be. Models that no job used for

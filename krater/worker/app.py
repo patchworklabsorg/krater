@@ -42,16 +42,18 @@ from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import CONNECTION_OPTIONS, get_sessionmaker
 from krater.hub import get_hub
-from krater.models import ComputeJob, ImageCopy, ImageImport, Project, ProjectRevision
+from krater.models import ComputeJob, ComputeJobKind, ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY
 from krater.ospool.accounting import get_accounting_client
+from krater.partner.model_sharing import port as share_port
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
 from krater.registry import get_registry, registry_behind_proxy, scheduler_registry
 from krater.services import (
     box_access,
+    compute_jobs,
     compute_watch,
     draft_reminders,
     grants,
@@ -738,6 +740,14 @@ def model_fetch(context: procrastinate.JobContext, timestamp: int) -> None:
             should_stop=context.should_abort,
         )
         if model is None:
+            if share_port(session) is not None and compute_model_fetch.add_sums(
+                session,
+                get_compute_store(),
+                settings,
+                clock=lambda: datetime.now(UTC),
+                should_stop=context.should_abort,
+            ):
+                kick_model_fetch()
             return
         if model.state == MODEL_READY:
             kick_compute()
@@ -1146,6 +1156,34 @@ def after_copy(job: ComputeJob, actor: Actor, *, reason: str, what: str) -> None
         kick_compute()
     if job.model is not None and not job.model.ready:
         kick_model_fetch()
+
+
+#: What the project's channel reads of an admin's action on a team's job. A cancelled job has a notice of its own, with
+#: the reason (`krater.compute.scheduler`), but a box hasn't.
+_OVERRIDES = {
+    "cancel": "Ended the box {name}.",
+    "end": "Ending the box {name}.",
+    "stop": "Stopping the box {name}, after a save of its /workspace.",
+    "resume": "Resuming the box {name}.",
+    "move": "Starting the box {name} on another machine, from its saved /workspace.",
+    "limits": "Changed the limits of {name}: {changed}.",
+    "priority": "Changed the priority of {name}: {changed}.",
+}
+
+
+def after_override(job: ComputeJob, actor: Actor, action: str, *, reason: str | None, changed: str = "") -> None:
+    """Tell the team what an admin did to their job, once that is saved. Nothing for the team's own actions, which the
+    channel doesn't hear of either."""
+    if not compute_jobs.is_override(actor, job.project) or (action == "cancel" and job.kind is not ComputeJobKind.BOX):
+        return
+    post_job_override(
+        job.project,
+        job.id,
+        action=f"compute_job_{action}",
+        actor_sub=actor.user.weave_sub,
+        reason=(reason or "").strip(),
+        what=_OVERRIDES[action].format(name=job.whole.name, changed=changed),
+    )
 
 
 def post_job_override(

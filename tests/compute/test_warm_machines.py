@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
+import sqlalchemy as sa
 
 from krater.compute import model_fetch
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeProviderSettings
+from krater.models import ComputeJob, ComputeProviderSettings, PartnerMachine
+from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models, provider_settings
 from krater.services.compute_jobs import JobSpec
 from krater.storage import FakeObjectStore
@@ -150,6 +152,10 @@ def test_one_machine_downloads_a_waiting_jobs_model_and_gets_the_job(db_session,
     job = submit(project)
     site.run(1)
     assert _fetching(site) == {first: str(job.model_id)} and job.model_ahead_on == f"PTN-4821/{first}"
+    machine = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == first)).one()
+    file_id = min(model_sharing.file_ids(job.model))
+    assert model_sharing.model_ahead(db_session, machine, file_id) is job.model
+    assert model_sharing.model_ahead(db_session, machine, "0" * 64) is None
     links = site.machines[first].model
     assert links["project"] == str(project.id) and "config.json" in links["files"] and links["manifest"]
     _all_end(site)  # both are free at once

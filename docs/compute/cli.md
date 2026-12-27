@@ -34,6 +34,7 @@ krater ssh <job> -- -L 8888:localhost:8888
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
+krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
 ```
 
 `krater login` prints a Weave link (and opens it). Sign in there, and Weave shows a code: paste it into the terminal.
@@ -225,6 +226,10 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 `krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
 job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
+
+An admin who isn't on the project's team gives `--reason` with `limits`, `cancel`, `end`, `stop`, `resume` and `move`, and the
+API's body takes it as `reason`: without it the answer is a 422 (`compute_jobs.override_reason`). A `krater` older than 0.10.0 can't
+send one, so an admin has to update it. A team's own actions need none.
 
 `krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
 team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old

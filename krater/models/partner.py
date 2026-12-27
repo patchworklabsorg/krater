@@ -96,6 +96,9 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     #: The clusters whose checkpoint copies are on it, by id, as the agent said.
     clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: How the site's other machines get models from it, and which files it has (`krater.partner.model_sharing`). It has
+    #: the key for tickets and addresses of the site: for no page, log or event. Null: it passes none on.
+    share: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: The newest reading of the machine's own use and when it was taken (`krater.compute.machine_use`); both null while
     #: the partner uses the machine and outside the site's hours.
     use: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
@@ -105,6 +108,28 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     def name(self) -> str:
         """`PTN-1234/m-7f3a`: what admins see, and the offer's machine id."""
         return f"{self.site_code}/{self.machine_key}"
+
+
+class PartnerFileFetch(Base):
+    """A machine is getting a file of a model that the site's machines share (`krater.partner.model_sharing`)."""
+
+    __tablename__ = "partner_file_fetches"
+    __table_args__ = (
+        sa.UniqueConstraint("machine_id", "file_id", name="uq_partner_file_fetches_machine_file"),
+        sa.Index("ix_partner_file_fetches_file_id", "file_id"),
+    )
+
+    #: Its place in the line: a machine gets the file only from one with a lower number, or from one that has it whole.
+    number: Mapped[int] = mapped_column(sa.BigInteger, sa.Identity(always=False), primary_key=True)
+    machine_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="CASCADE"), nullable=False
+    )
+    file_id: Mapped[str] = mapped_column(sa.String(64), nullable=False)
+    #: The machine that it was sent to. Null: storage.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("partner_machines.id", ondelete="SET NULL"), nullable=True
+    )
+    asked_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
 
 
 class PartnerMachineMetric(UUIDPrimaryKeyMixin, Base):

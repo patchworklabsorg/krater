@@ -18,7 +18,7 @@ from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
 from krater.models import DefinitionBuild, Project
-from krater.services import definition_files, teams
+from krater.services import compute_jobs, definition_files, teams
 from krater.services import projects as project_service
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
@@ -121,6 +121,7 @@ def _page(
             "describe_build": auto_build.describe,
             "jobs": jobs,
             "can_cancel_jobs": actor.is_admin or teams.on_team(project, actor.user.id),
+            "cancel_needs_reason": compute_jobs.is_override(actor, project),
             "errors": errors or {},
             "posted": posted or {},
             **extra,

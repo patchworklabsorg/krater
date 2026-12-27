@@ -14,13 +14,19 @@ site share it. And many jobs in a row use the same model.
 2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker
    may run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and
    each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One
-   that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20 and
-   60 minutes, from the start of that file. It ends when no job waits for the model any more; whole files stay. One
-   model comes at a time, and other work on the queue gets its turn between two files after 8 minutes. A worker that
-   serves the queue does one job more at a time than `--concurrency` says, so a model never holds up the scheduler.
+   that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20
+   and 60 minutes, from the start of that file. The page shows that error until the next try begins. It ends when no job
+   waits for the model any more; whole files stay. One model comes at a time, and other work on the queue gets its turn
+   between two files after 8 minutes. A worker that serves the queue does one job more at a time than `--concurrency`
+   says, so a model never holds up the scheduler.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
+
+**Before any job.** A team can ask for a model ahead of time, on its Compute page or with `krater models fetch`
+(`krater/services/model_requests.py`, `model_requests`). The worker then fetches it as if a job waited for it, but after
+those that jobs do wait for, and one that has begun isn't interrupted. A wish counts for 3 days, and a project can have 3
+on their way. It keeps no model in the storage: that goes by the last use, and asking counts as one.
 
 A folder of the project's inputs is a model too. Its files stay where they are. Krater doesn't know their sums, so the
 first machine that gets one notes the sum, and later uses are checked against that.
@@ -54,6 +60,34 @@ that could run the job probably has the model, nor for a split model, since a ma
 cluster has its machines. The agent leaves the disk that running jobs may still need, and stops while a job gets ready.
 
 On rented machines nothing outlives the job. A job that goes on after a pause finds its files, and they are checked again.
+
+## Between the machines of a site
+
+The machines of a partner's site pass public models on to each other, whatever job or project they are for, and also
+machines without a job. So a model leaves Krater's storage about once for each site. It is off until an admin sets a port
+at the provider on `/admin/compute`, and it needs agents from 1.5.0 and a network that allows this TCP port between the
+machines.
+
+- **Who gets it where.** An agent's poll says which files its machine has and how to reach it. A machine that needs a file
+  asks Krater (`POST /runner/v1/model/source`, or `/partner/v1/source` for a download in advance), and
+  `krater/partner/model_sharing.py` names a machine that has it, or else one that began earlier and is still getting it.
+  The machines so form a line, and each passes on what it has so far: the last one is done soon after the first. Only the
+  first asks storage.
+- **When a machine goes away** or takes too long, the next in line asks Krater again and goes on from the byte where it was,
+  in the end from storage. After two machines without a connection a job stops asking: a cluster then uses its own links
+  (below), another job storage.
+- **Nothing unchecked is used.** When Krater fetches a model it notes the SHA-256 of each 8 MB of a file, and the manifest
+  has these sums. A machine writes a block only after its sum is right, and checks the whole file at the end as always. So
+  a file that a job changed on one machine never gets to another one.
+- **Projects still can't see each other's files.** The agents and runners do this, outside the jobs' sandbox, and each
+  project keeps a copy of its own. A project's own inputs and models are never offered.
+- **Who may ask.** The agent (`runner/share.go`) listens on private addresses only, over TLS with a certificate whose sum
+  Krater tells the asker. Each file needs a ticket that Krater makes with a key that the agent changes every 30 minutes. It
+  gives nothing while the partner uses the machine or outside the site's hours.
+
+A model from before this gets its sums when a job uses it (`model_fetch.add_sums`): the worker reads it once from storage,
+one file at a time, no faster than `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND`, and only while sharing is on. A split
+model's pieces still go the way below. A machine that keeps no files (no shared folders) can get them, but passes none on.
 
 ## The machines of one job
 
