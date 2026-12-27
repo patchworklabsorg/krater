@@ -121,13 +121,7 @@ def get_client_ip(request: Request, settings: Settings) -> str:
 
 
 def _signed_in_user_id(request: Request) -> str | None:
-    try:
-        session = request.session
-    except AssertionError:
-        # No SessionMiddleware installed (shouldn't happen in this app, but keeps this function safe to
-        # call from anywhere). Falls back to IP-keying below.
-        return None
-    raw_user_id = session.get(SESSION_USER_ID_KEY)
+    raw_user_id = request.session.get(SESSION_USER_ID_KEY)
     return str(raw_user_id) if raw_user_id else None
 
 

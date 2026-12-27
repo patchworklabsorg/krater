@@ -8,17 +8,13 @@ the action that caused them -- see `krater.services.slack_notify.sync_budget_not
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from krater.db import Base
 from krater.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
-
-if TYPE_CHECKING:
-    from krater.models.audit_event import AuditEvent
 
 
 class SlackNotification(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -27,8 +23,6 @@ class SlackNotification(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     audit_event_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("audit_events.id"), nullable=False, unique=True, index=True
     )
-
-    audit_event: Mapped[AuditEvent] = relationship()
 
     def __repr__(self) -> str:
         return f"<SlackNotification audit_event_id={self.audit_event_id}>"

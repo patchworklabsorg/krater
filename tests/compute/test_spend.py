@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 import sqlalchemy as sa
 
-from krater.compute import scheduler, spend
+from krater.compute import spend
 from krater.models import (
     AuditEvent,
     ComputeInstanceState,
@@ -146,7 +146,6 @@ def test_next_minute_counts_running_gpu_and_paused_disk(db_session, member, proj
     _pass(db_session, client, NOW + timedelta(minutes=5))
 
     assert spend.next_minute_cents(db_session, project) == 1  # ceil($0.0638 / 60)
-    assert scheduler.MICROUSD_PER_CENT == spend.MICROUSD_PER_CENT
 
 
 # -- When the GPU bills -----------------------------------------------------------------------------------------

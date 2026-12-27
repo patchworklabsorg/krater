@@ -269,7 +269,6 @@ def check_table(
     clock: Callable[[], datetime],
     on_row: Callable[[], None] = lambda: None,
     pause_seconds: float = TABLE_PAUSE_SECONDS,
-    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """Search Vast for every "Cheapest now" row that's waiting, `pause_seconds` apart, calling `on_row` (the worker
     commits there, so the page fills in as it goes). A quota refusal or a rate limit ends the run, marking the rows
@@ -290,7 +289,7 @@ def check_table(
             on_row()
             return searched
         if searched and pause_seconds:
-            sleep(pause_seconds)
+            time.sleep(pause_seconds)
         query = offers.shape_query(
             rental_type=row.rental_type,
             gpu_names=(row.gpu_name,),

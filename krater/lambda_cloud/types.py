@@ -150,10 +150,6 @@ class LaunchRequest:
 
     label: str
     user_data: str = field(repr=False)
-    #: An image `{"family": ...}` or `{"id": ...}`; `None` for Lambda's default (the latest Lambda Stack).
-    image: dict[str, str] | None = None
-    #: Firewall rulesets to attach, by id (they must be in the instance's region).
-    firewall_ruleset_ids: tuple[str, ...] = ()
 
 
 #: Most `user_data` Lambda takes.
@@ -165,7 +161,7 @@ def launch_body(request: LaunchRequest, *, instance_type: str, region: str, ssh_
         raise ValueError(f"a Lambda instance can't be named {request.label!r}: 1 to {MAX_NAME} characters")
     if len(request.user_data.encode()) > MAX_USER_DATA:
         raise ValueError("Lambda takes at most 1 MB of user data")
-    body: dict[str, Any] = {
+    return {
         "region_name": region,
         "instance_type_name": instance_type,
         "ssh_key_names": [ssh_key_name],  # Lambda requires exactly one
@@ -173,22 +169,9 @@ def launch_body(request: LaunchRequest, *, instance_type: str, region: str, ssh_
         "user_data": request.user_data,
         "tags": [{"key": LABEL_TAG, "value": request.label}],
     }
-    if request.image is not None:
-        body["image"] = dict(request.image)
-    if request.firewall_ruleset_ids:
-        body["firewall_rulesets"] = [{"id": ruleset} for ruleset in request.firewall_ruleset_ids]
-    return body
 
 
 # -- Machines ----------------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, kw_only=True)
-class LambdaInstance(Instance):
-    """A machine as Lambda reports it. `status` is Lambda's own (`booting`, `active` ...)."""
-
-    instance_type: str | None = None
-    region: str | None = None
 
 
 #: Lambda's statuses (`InstanceStatus`) to phases. `terminating` and `terminated` never reach here: the client
@@ -213,15 +196,13 @@ def phase_for(status: str | None) -> Phase:
     return _PHASES.get((status or "").lower(), Phase.PROVISIONING)
 
 
-def instance_from_json(data: dict[str, Any]) -> LambdaInstance:
+def instance_from_json(data: dict[str, Any]) -> Instance:
     status = data.get("status") if isinstance(data.get("status"), str) else None
     tags = {t.get("key"): t.get("value") for t in data.get("tags") or () if isinstance(t, dict)}
     label = tags.get(LABEL_TAG) if isinstance(tags.get(LABEL_TAG), str) else None
     if label is None and isinstance(data.get("name"), str):
         label = data["name"]
-    region = data.get("region")
-    instance_type = data.get("instance_type")
-    return LambdaInstance(
+    return Instance(
         id=str(data.get("id")),
         label=label,
         phase=phase_for(status),
@@ -232,6 +213,4 @@ def instance_from_json(data: dict[str, Any]) -> LambdaInstance:
         ssh_host=None,
         ssh_port=None,
         public_ipaddr=data.get("ip") if isinstance(data.get("ip"), str) else None,
-        instance_type=instance_type.get("name") if isinstance(instance_type, dict) else None,
-        region=region.get("name") if isinstance(region, dict) else None,
     )

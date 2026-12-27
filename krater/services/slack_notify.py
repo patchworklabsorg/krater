@@ -55,6 +55,7 @@ from krater.services import (
     teams,
 )
 from krater.services.actor import GROUP_REVIEWER
+from krater.services.budget import format_cents
 from krater.services.budget_alerts import AUDIT_BUDGET_TEARDOWN, AUDIT_BUDGET_WARNING
 from krater.services.compute_jobs import (
     AUDIT_BOX_DESTROY_SOON,
@@ -66,7 +67,6 @@ from krater.services.compute_jobs import (
     AUDIT_TRANSFER_WARNING,
 )
 from krater.services.grants import AUDIT_GRANT_HELD, AUDIT_GRANT_RELEASED
-from krater.services.slack_membership import slack_id_for
 from krater.slack.client import SlackClient
 from krater.slack.errors import SlackChannelMissingError, SlackError, SlackRequestFailedError, SlackUnavailableError
 from krater.weave import links as weave_links
@@ -127,14 +127,6 @@ def _escape_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _format_cents(cents: int) -> str:
-    """A tiny, Slack-message-only formatter -- deliberately not importing `krater.web.money` (services
-    don't depend on the web layer; see CLAUDE.md)."""
-    sign = "-" if cents < 0 else ""
-    whole, remainder = divmod(abs(cents), 100)
-    return f"{sign}${whole:,}.{remainder:02d}"
-
-
 def _funding_hold_label(value: str | None) -> str | None:
     """A held grant's `funding_hold` payload value as the hold reads in a sentence ("awaiting funding"), or `None`
     when the grant waits on verification. An unknown value still reads as a hold, never as verification."""
@@ -146,20 +138,14 @@ def _funding_hold_label(value: str | None) -> str | None:
         return "on a funding hold"
 
 
-def _slack_ids(session: Session, slack_client: SlackClient, people: list[User]) -> set[str]:
-    """Slack ids for everyone in `people` who has a Slack account Krater can find (`slack_id_for`: the
-    stored id, else an email lookup whose result is cached on the user). Nobody is filtered by guest
-    status here: the live client invites with `force` and skips anyone Slack refuses (see
-    `LiveSlackClient.invite_users`), so one guest never blocks the rest."""
-    ids: set[str] = set()
-    for person in people:
-        slack_id = slack_id_for(session, slack_client, person)
-        if slack_id:
-            ids.add(slack_id)
-    return ids
+def _slack_ids(people: list[User]) -> set[str]:
+    """The Slack ids of everyone in `people` who has one. Nobody is filtered by guest status here: the live client
+    invites with `force` and skips anyone Slack refuses (see `LiveSlackClient.invite_users`), so one guest never
+    blocks the rest."""
+    return {person.slack_user_id for person in people if person.slack_user_id}
 
 
-def _reviewer_slack_ids(session: Session, slack_client: SlackClient, weave_client: WeaveClient) -> set[str]:
+def _reviewer_slack_ids(session: Session, weave_client: WeaveClient) -> set[str]:
     """Slack ids for every active user Weave says holds `ganymede:reviewer`: Weave's `slack_id`, else the
     one stored on their Krater user row."""
     ids: set[str] = set()
@@ -170,19 +156,17 @@ def _reviewer_slack_ids(session: Session, slack_client: SlackClient, weave_clien
         if not slack_id:
             user = session.scalars(sa.select(User).where(User.weave_sub == reviewer.sub)).first()
             if user is not None:
-                slack_id = slack_id_for(session, slack_client, user)
+                slack_id = user.slack_user_id
         if slack_id:
             ids.add(slack_id)
     return ids
 
 
-def _team_slack_ids(
-    session: Session, slack_client: SlackClient, weave_client: WeaveClient, *, project: Project
-) -> list[str]:
+def _team_slack_ids(session: Session, weave_client: WeaveClient, *, project: Project) -> list[str]:
     """The project's team (its lead and accepted members) and every current Ganymede reviewer -- everyone
     `docs/SPEC.md` says should be in a project's channel -- resolved to Slack user ids."""
     people = list(session.scalars(sa.select(User).where(User.id.in_(teams.team_user_ids(project)))))
-    ids = _slack_ids(session, slack_client, people) | _reviewer_slack_ids(session, slack_client, weave_client)
+    ids = _slack_ids(people) | _reviewer_slack_ids(session, weave_client)
     return sorted(ids)
 
 
@@ -214,7 +198,7 @@ def ensure_channel(session: Session, slack_client: SlackClient, weave_client: We
     current team -- cheap, and safe to re-run (`docs/SPEC.md`: "safe to retry: already_in_channel counts
     as success") -- so a team change (a new reviewer, a teammate who just joined) is picked up every call.
     """
-    team_ids = set(_team_slack_ids(session, slack_client, weave_client, project=project))
+    team_ids = set(_team_slack_ids(session, weave_client, project=project))
     if project.slack_channel_id is not None:
         try:
             _invite(slack_client, project.slack_channel_id, team_ids)
@@ -241,20 +225,20 @@ def remove_from_channel(
     if user_id in teams.team_user_ids(project):
         return False
     user = session.get(User, user_id)
-    slack_id = slack_id_for(session, slack_client, user) if user is not None else None
+    slack_id = user.slack_user_id if user is not None else None
     if not slack_id or slack_id in get_settings().slack_extra_member_ids:
         return False
-    if slack_id in _reviewer_slack_ids(session, slack_client, weave_client):
+    if slack_id in _reviewer_slack_ids(session, weave_client):
         return False
     slack_client.remove_user(project.slack_channel_id, slack_id)
     return True
 
 
-def _conflict_slack_ids(session: Session, slack_client: SlackClient, project: Project) -> set[str]:
+def _conflict_slack_ids(session: Session, project: Project) -> set[str]:
     """Slack ids of the project's lead and everyone invited to its team, accepted or not: never in its reviewer
     channel, as they may never review it (`teams.conflict_user_ids`)."""
     people = list(session.scalars(sa.select(User).where(User.id.in_(teams.conflict_user_ids(project)))))
-    return _slack_ids(session, slack_client, people)
+    return _slack_ids(people)
 
 
 def _sync_review_channel_members(
@@ -267,7 +251,7 @@ def _sync_review_channel_members(
     A reviewer Slack won't take out fails the call, after the others are out, so no review is posted where they'd read
     it. An extra member it refuses to take out is only logged, as asking again won't help: an admin listed that account
     as one that may see reviews, and Slack may refuse one that was never in the channel."""
-    conflicts = _conflict_slack_ids(session, slack_client, project)
+    conflicts = _conflict_slack_ids(session, project)
     _invite(slack_client, project.slack_review_channel_id, reviewer_ids - conflicts, keep_out=conflicts)
     failure: SlackRequestFailedError | None = None
     for slack_id in sorted((reviewer_ids | set(get_settings().slack_extra_member_ids)) & conflicts):
@@ -298,7 +282,7 @@ def ensure_review_channel(
 
     Only `notify_revision_submitted` calls this, when it posts a review message: a project's reviewer channel comes
     with its first submission after reviewer channels came in, never all at once for older projects."""
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     if project.slack_review_channel_id is not None:
         try:
             _sync_review_channel_members(session, slack_client, project, reviewer_ids)
@@ -335,7 +319,7 @@ def sync_review_channel(
     it. A no-op for a project without one (it's created with a review message, never here)."""
     if project.slack_review_channel_id is None or project.slack_review_channel_archived:
         return
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     _sync_review_channel_members(session, slack_client, project, reviewer_ids)
 
 
@@ -360,16 +344,16 @@ def _budget_fields(revision: ProjectRevision) -> list[dict]:
     topup = revision.topup
     if topup is not None:
         # A top-up request: what it adds, the total that makes, and how much of the budget is used.
-        used = f"{_format_cents(topup.spent_cents)} of {_format_cents(topup.ceiling_cents)}"
+        used = f"{format_cents(topup.spent_cents)} of {format_cents(topup.ceiling_cents)}"
         return [
-            {"type": "mrkdwn", "text": f"*Asks for:*\n{_format_cents(topup.topup_cents or 0)} more"},
-            {"type": "mrkdwn", "text": f"*New total:*\n{_format_cents(revision.budget_requested_cents)}"},
+            {"type": "mrkdwn", "text": f"*Asks for:*\n{format_cents(topup.topup_cents or 0)} more"},
+            {"type": "mrkdwn", "text": f"*New total:*\n{format_cents(revision.budget_requested_cents)}"},
             {"type": "mrkdwn", "text": f"*Spent when asked:*\n{used}"},
         ]
     label = "Proof of concept" if revision.kind is RevisionKind.PROPOSAL else "Requested budget"
-    fields = [{"type": "mrkdwn", "text": f"*{label}:*\n{_format_cents(revision.budget_requested_cents)}"}]
+    fields = [{"type": "mrkdwn", "text": f"*{label}:*\n{format_cents(revision.budget_requested_cents)}"}]
     if revision.kind is not RevisionKind.COMPLETION and revision.full_budget_cents:
-        amount = _format_cents(revision.full_budget_cents)
+        amount = format_cents(revision.full_budget_cents)
         fields.append({"type": "mrkdwn", "text": f"*Finished product (not requested yet):*\n~{amount}"})
     return fields
 
@@ -563,8 +547,8 @@ def _decision_details(revision: ProjectRevision) -> tuple[str | None, str | None
     what = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
     of_the = ", more than the" if revision.granted_more else " of the"
     granted = (
-        f"Approved for {what}{_format_cents(revision.budget_approved_cents)}{of_the} "
-        f"{_format_cents(revision.budget_requested_cents)} asked for."
+        f"Approved for {what}{format_cents(revision.budget_approved_cents)}{of_the} "
+        f"{format_cents(revision.budget_requested_cents)} asked for."
     )
     return granted, _grant_reason(revision)
 
@@ -601,7 +585,7 @@ def _decision_message(
         if revision.kind is not RevisionKind.COMPLETION:
             if granted is None and not grants.partner_funded(session, project):
                 total = "a new total of " if revision.kind is RevisionKind.AMENDMENT else ""
-                result += f" for {total}{_format_cents(revision.approved_budget_cents)}"
+                result += f" for {total}{format_cents(revision.approved_budget_cents)}"
             if hold is not None:
                 result += f" ({hold.lower()})"
         result += "."
@@ -677,7 +661,7 @@ def _tell_team(
         failed_edit = _show_outcome(slack_client, project.slack_channel_id, ts, revision, hold)
     if revision.slack_team_decision_at is not None:
         return failed_edit
-    lead = slack_id_for(session, slack_client, project.submitter)
+    lead = project.submitter.slack_user_id
     blocks, text = _decision_message(session, revision, hold, mention=lead)
     channel_id = project.slack_channel_id
     if channel_id is None:
@@ -731,7 +715,6 @@ def notify_decision(
 
 
 def post_admin_override(
-    session: Session,
     slack_client: SlackClient,
     *,
     project: Project,
@@ -742,8 +725,7 @@ def post_admin_override(
 ) -> None:
     """Post an admin-override notice to `project`'s channel, per `docs/SPEC.md` "Admin overrides"
     ("Overrides are posted in the project's channel so reviewers can see them"). A no-op if the project
-    has no channel yet (e.g. an admin withdrawing a project still in `draft`). Takes `session` for
-    signature symmetry with the rest of this module, though there's nothing to persist here."""
+    has no channel yet (e.g. an admin withdrawing a project still in `draft`)."""
     if project.slack_channel_id is None:
         return
 
@@ -875,7 +857,7 @@ def sync_reviewer_invites(session: Session, slack_client: SlackClient, weave_cli
     Slack refuses (archived or left by hand, say) is logged and skipped so it doesn't hold up every
     other channel.
     """
-    reviewer_ids = _reviewer_slack_ids(session, slack_client, weave_client)
+    reviewer_ids = _reviewer_slack_ids(session, weave_client)
     if not reviewer_ids and not get_settings().slack_extra_member_ids:
         return
 
@@ -911,7 +893,7 @@ def _budget_event_message(event: AuditEvent) -> tuple[list[dict], str]:
     payload = event.payload or {}
     if event.action == AUDIT_GRANT_HELD:
         link = f"{get_settings().base_url.rstrip('/')}/projects/{event.project_id}"
-        amount = _format_cents(payload.get("amount_cents", 0))
+        amount = format_cents(payload.get("amount_cents", 0))
         hold = _funding_hold_label(payload.get("funding_hold"))
         if hold:
             # A funding hold holds every grant whatever the team's verification (`grants._not_cleared`), and Weave
@@ -929,25 +911,25 @@ def _budget_event_message(event: AuditEvent) -> tuple[list[dict], str]:
     elif event.action == AUDIT_GRANT_RELEASED:
         text = (
             ":white_check_mark: *Budget released*: every team member has passed ID verification in Weave, so the held "
-            f"{_format_cents(payload.get('amount_cents', 0))} is now this project's to use."
+            f"{format_cents(payload.get('amount_cents', 0))} is now this project's to use."
         )
     elif event.action == AUDIT_BUDGET_TEARDOWN:
         text = (
             ":octagonal_sign: *Budget teardown*: this project's machines have been "
-            f"torn down. Ceiling: {_format_cents(payload.get('ceiling_cents', 0))}, "
-            f"spend: {_format_cents(payload.get('spend_cents', 0))}."
+            f"torn down. Ceiling: {format_cents(payload.get('ceiling_cents', 0))}, "
+            f"spend: {format_cents(payload.get('spend_cents', 0))}."
         )
     elif payload.get("final"):
         text = (
             f":rotating_light: *Final budget warning*: this project has used {payload.get('percent', 0)}% of its "
-            f"ceiling ({_format_cents(payload.get('spend_cents', 0))} of "
-            f"{_format_cents(payload.get('ceiling_cents', 0))}). Krater stops every job and machine just before 100%. "
+            f"ceiling ({format_cents(payload.get('spend_cents', 0))} of "
+            f"{format_cents(payload.get('ceiling_cents', 0))}). Krater stops every job and machine just before 100%. "
             "Save your work now."
         )
     else:
         text = (
             f":warning: *Budget warning*: this project has used {payload.get('percent', 0)}% of its ceiling "
-            f"({_format_cents(payload.get('spend_cents', 0))} of {_format_cents(payload.get('ceiling_cents', 0))})."
+            f"({format_cents(payload.get('spend_cents', 0))} of {format_cents(payload.get('ceiling_cents', 0))})."
         )
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}], text
 
@@ -977,7 +959,7 @@ def _dm_waiting_members(session: Session, slack_client: SlackClient, event: Audi
         return
     blocks, text = _held_grant_dm(project)
     for user in session.scalars(sa.select(User).where(User.weave_sub.in_(subs))):
-        slack_id = slack_id_for(session, slack_client, user)
+        slack_id = user.slack_user_id
         if not slack_id:
             continue
         try:
@@ -1062,7 +1044,7 @@ def _owner(session: Session, slack_client: SlackClient, event: AuditEvent) -> st
     """The mention of whoever's job or box a notice is about."""
     owner_id = (event.payload or {}).get("owner_id")
     owner = session.get(User, uuid.UUID(owner_id)) if owner_id else None
-    slack_id = slack_id_for(session, slack_client, owner) if owner is not None else None
+    slack_id = owner.slack_user_id if owner is not None else None
     # Without a Slack id there is no name to fall back on: Krater stores none (docs/weave-integration.md).
     owner_label = "Box owner" if event.action.startswith("compute_box_") else "Job owner"
     return f"<@{slack_id}>" if slack_id else owner_label
@@ -1085,7 +1067,7 @@ def _job_message(session: Session, slack_client: SlackClient, events: list[Audit
         events,
         who=_owner(session, slack_client, events[0]),
         name=name,
-        money=_format_cents,
+        money=format_cents,
         escape=_escape_mrkdwn,
     )
     if said is None:
@@ -1109,11 +1091,11 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
     if event.action == AUDIT_JOB_ENDED:
         icon, title = _ENDED.get(payload.get("state", ""), (":information_source:", "Job ended"))
         reason = (payload.get("reason") or "").strip()
-        spent = _format_cents(payload.get("spend_cents") or 0)
+        spent = format_cents(payload.get("spend_cents") or 0)
         parts = payload.get("cost_parts") or {}
         split = (
-            f" (GPU {_format_cents(parts.get('gpu', 0))}, disk {_format_cents(parts.get('disk', 0))}, "
-            f"data {_format_cents(parts.get('data', 0))})"
+            f" (GPU {format_cents(parts.get('gpu', 0))}, disk {format_cents(parts.get('disk', 0))}, "
+            f"data {format_cents(parts.get('data', 0))})"
             if parts and payload.get("spend_cents")
             else ""
         )
@@ -1183,8 +1165,8 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
     elif event.action == AUDIT_TRANSFER_WARNING:
         text = (
             f":warning: *Data transfer cost*: {who}, data in and out of *{name}*'s machine has cost "
-            f"{_format_cents(payload.get('transfer_cents', 0))} so far, {payload.get('percent', 0)}% of this "
-            f"project's {_format_cents(payload.get('budget_cents', 0))} budget. Vast bills it per GB on top of the "
+            f"{format_cents(payload.get('transfer_cents', 0))} so far, {payload.get('percent', 0)}% of this "
+            f"project's {format_cents(payload.get('budget_cents', 0))} budget. Vast bills it per GB on top of the "
             f"hourly price. <{link}|Check the job>, and cancel it if that's more than you expected."
         )
     elif event.action == AUDIT_BOX_SAVE_FAILING:
@@ -1202,7 +1184,7 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
         disk = payload.get("disk_microusd")  # absent from notices queued before Krater sent it
         cost = (
             f" While it's stopped only its disk bills: ${Decimal(int(disk)) / Decimal(1_000_000):.4f}/h, about "
-            f"{_format_cents(boxes.per_day_cents(int(disk)))} a day; end it to stop that sooner."
+            f"{format_cents(boxes.per_day_cents(int(disk)))} a day; end it to stop that sooner."
             if disk is not None
             else ""
         )
@@ -1333,7 +1315,7 @@ def sync_job_ending_messages(session: Session, slack_client: SlackClient, *, now
         project = session.get(Project, event.project_id)
         owner = session.get(User, uuid.UUID(payload["owner_id"])) if payload.get("owner_id") else None
         wanted = setting == DM_ALWAYS or payload.get("state") == "failed"
-        slack_id = slack_id_for(session, slack_client, owner) if wanted and owner is not None else None
+        slack_id = owner.slack_user_id if wanted and owner is not None else None
         if project is not None and slack_id is not None:
             blocks, text = _box_message(session, slack_client, event, project)
             try:
@@ -1465,12 +1447,12 @@ _MAX_UPDATE_EXCERPT_LENGTH = 2500
 def _update_message(session: Session, slack_client: SlackClient, update: ProjectUpdate) -> tuple[list[dict], str]:
     project = session.get(Project, update.project_id)
     author = session.get(User, update.author_id)
-    slack_id = slack_id_for(session, slack_client, author) if author is not None else None
+    slack_id = author.slack_user_id if author is not None else None
     who = f"<@{slack_id}>" if slack_id else "a team member"
     title = _escape_mrkdwn(project.title)
     if update.is_topup:
         header = f":moneybag: *Top-up request* on *{title}* from {who}"
-        text = f"Top-up request on {project.title}: {_format_cents(update.topup_cents or 0)} more"
+        text = f"Top-up request on {project.title}: {format_cents(update.topup_cents or 0)} more"
     else:
         header = f":memo: *Progress update* on *{title}* from {who}"
         text = f"Progress update on {project.title}"
@@ -1482,12 +1464,12 @@ def _update_message(session: Session, slack_client: SlackClient, update: Project
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _escape_mrkdwn(body)}})
     if update.is_topup:
         ask = (
-            f"*Asks for {_format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"
+            f"*Asks for {format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"
             "Reviewers decide it like an amendment; the outcome shows here."
         )
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": ask}})
     link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}#updates"
-    used = f"Spent {_format_cents(update.spent_cents)} of {_format_cents(update.ceiling_cents)}"
+    used = f"Spent {format_cents(update.spent_cents)} of {format_cents(update.ceiling_cents)}"
     if update.ceiling_cents > 0:
         used += f" ({round(update.spent_cents * 100 / update.ceiling_cents)}%)"
     jobs = "1 job or box" if update.jobs_since == 1 else f"{update.jobs_since} jobs and boxes"
@@ -1603,7 +1585,7 @@ def past_project_message(
     slack_id = record.slack_id if record is not None else None
     if not slack_id:
         member = session.scalar(sa.select(User).where(User.weave_sub == sub))
-        slack_id = slack_id_for(session, slack_client, member) if member is not None else None
+        slack_id = member.slack_user_id if member is not None else None
     if slack_id:
         slack_client.post_message(slack_id, blocks=_text_block(text), text=text)
 

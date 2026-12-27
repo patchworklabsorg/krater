@@ -62,19 +62,11 @@ class StashClient:
         """Ask Stash to archive `url`. 201 is a new archive; 200 means the same submission and URL were archived
         before (Stash answers with that archive)."""
         payload = {"url": url, "note": note, "reference": reference}
-        try:
-            response = self._http.post(self._url, json=payload, headers=self._headers(token))
-        except httpx.HTTPError as exc:
-            return StashResponse(status=None, error=f"network error: {type(exc).__name__}: {exc}")
-        return self._parse(response)
+        return self._send("POST", self._url, token, json=payload, follow=False)
 
     def get_archive(self, archive_id: str, *, token: str) -> StashResponse:
         """The current state of one archive."""
-        try:
-            response = self._http.get(f"{self._url}/{archive_id}", headers=self._headers(token))
-        except httpx.HTTPError as exc:
-            return StashResponse(status=None, error=f"network error: {type(exc).__name__}: {exc}")
-        return self._parse(response)
+        return self._send("GET", f"{self._url}/{archive_id}", token, follow=False)
 
     def check_access(self, url: str, *, token: str) -> AccessResponse:
         """Ask Stash whether it can read the GitHub repository at `url` (Stash asks GitHub with pwlbot's token).
@@ -126,19 +118,19 @@ class StashClient:
         nothing of Krater's to stop."""
         return self._send("DELETE", f"{self._follows_url}/{follow_id}", token)
 
-    def _send(self, method: str, url: str, token: str, **kwargs) -> StashResponse:
+    def _send(self, method: str, url: str, token: str, *, follow: bool = True, **kwargs) -> StashResponse:
         try:
             response = self._http.request(method, url, headers=self._headers(token), **kwargs)
         except httpx.HTTPError as exc:
             return StashResponse(status=None, error=f"network error: {type(exc).__name__}: {exc}")
-        return self._parse(response, follow=True)
+        return self._parse(response, follow=follow)
 
     @staticmethod
     def _headers(token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
 
     @staticmethod
-    def _parse(response: httpx.Response, *, follow: bool = False) -> StashResponse:
+    def _parse(response: httpx.Response, *, follow: bool) -> StashResponse:
         error = None
         archive = None
         try:

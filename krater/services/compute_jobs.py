@@ -69,7 +69,6 @@ from krater.storage import ObjectStore
 from krater.weave import WeaveClient
 
 MICROUSD_PER_CENT = 10_000
-BYTES_PER_GB = 1_000_000_000
 #: How a stop the member asked for is described; a stop Krater decided on (idle, a silent runner) gets a Slack notice.
 MEMBER_STOP_PREFIX = "stopped by "
 #: `actor=None` audit events about a member's box, posted to the project channel by `krater.services.slack_notify`.
@@ -361,7 +360,7 @@ def transfer_estimate(
     if spec.data_in_gb is None and spec.data_out_gb is None and not inputs_bytes:
         return None
     policy = compute_settings.effective_policy(session, project)
-    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB))
+    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / image_checks.BYTES_PER_GB))
     out_gb = jobs * (spec.data_out_gb or 0)
     cost_microusd = (in_gb + out_gb) * policy.transfer_cap_microusd_per_gb
     return TransferEstimate(
@@ -915,8 +914,8 @@ def _image_report(
     if own is None:
         return check_image(registry, spec.image, spec=spec, session=session, now=now)
     uploaded = isinstance(own, SifUpload)
-    if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
-        needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
+    if own.sif_bytes > spec.disk_gb * image_checks.BYTES_PER_GB:
+        needed, what = math.ceil(own.sif_bytes / image_checks.BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
         raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
     warnings = []
     if uploaded:
@@ -1137,7 +1136,7 @@ def resume_box(
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
     # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
-    free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+    free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:
         raise InvalidState(
@@ -1214,14 +1213,6 @@ def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, 
 UNCHANGED = object()
 
 
-def _rate_microusd(job: ComputeJob) -> int | None:
-    """What the job's current machine costs an hour, if it has one."""
-    live = [
-        i for i in job.instances if i.state not in (ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED)
-    ]
-    return live[-1].full_microusd if live else None
-
-
 def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hours: int) -> int:
     """What a stopped box holds of its project's budget: what it spent, plus its disk until the scheduler destroys it.
     Not a GPU run: it isn't running. Holding its whole run kept every other job of the project waiting (production,
@@ -1246,10 +1237,6 @@ def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob |
     if besides is not None:
         stmt = stmt.where(ComputeJob.id != besides.id)
     return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
-
-
-def _others_held(session: Session, job: ComputeJob) -> int:
-    return held_cents(session, job.project_id, besides=job)
 
 
 def _ran_minutes(jobs: list[ComputeJob]) -> int:
@@ -1320,7 +1307,8 @@ def change_limits(
     if max_spend_cents is not UNCHANGED:
         capped.max_spend_cents = max_spend_cents
     note = ""
-    rate = _rate_microusd(job)
+    live = _live_instance(job)
+    rate = live.full_microusd if live else None
     # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
     if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
         # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
@@ -1328,7 +1316,7 @@ def change_limits(
         session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         minutes_left = max_runtime_minutes - _ran_minutes([job])
         wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
-        free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+        free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:
             note = (

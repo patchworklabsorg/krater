@@ -249,7 +249,7 @@ def test_post_admin_override_posts_to_the_channel(db_session: Session, member: A
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
 
     slack_notify.post_admin_override(
-        db_session, slack_client, project=project, action="admin_approve", actor_name="Ana Admin", reason="urgent"
+        slack_client, project=project, action="admin_approve", actor_name="Ana Admin", reason="urgent"
     )
 
     ((channel_id, _ts), message) = next(iter(slack_client.messages.items()))
@@ -264,7 +264,7 @@ def test_post_admin_override_is_a_no_op_without_a_channel(db_session: Session, m
     slack_client = FakeSlackClient()
 
     slack_notify.post_admin_override(
-        db_session, slack_client, project=project, action="admin_withdraw", actor_name="Ana Admin", reason=None
+        slack_client, project=project, action="admin_withdraw", actor_name="Ana Admin", reason=None
     )
 
     assert slack_client.messages == {}
@@ -828,7 +828,6 @@ def test_post_admin_override_escapes_actor_name_and_reason(db_session: Session, 
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
 
     slack_notify.post_admin_override(
-        db_session,
         slack_client,
         project=project,
         action="admin_withdraw",

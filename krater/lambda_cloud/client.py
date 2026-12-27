@@ -33,7 +33,6 @@ from krater.lambda_cloud.types import (
     ENDED,
     IMAGE_CUDA,
     InstanceType,
-    LambdaInstance,
     LaunchRequest,
     canonical_gpu,
     instance_from_json,
@@ -44,7 +43,7 @@ from krater.net_retry import LookupRetry
 from krater.providers import gpus
 from krater.providers.launch import hide_logins
 from krater.providers.money import usd_to_microusd
-from krater.providers.types import SEARCH_RESULT_CAP, Charge, Offer, OfferQuery, SearchQuota
+from krater.providers.types import SEARCH_RESULT_CAP, Charge, Instance, Offer, OfferQuery, SearchQuota
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +172,7 @@ class LambdaClient:
             raise LambdaUnavailableError("Lambda's launch answer had no single instance id")
         return ids[0]
 
-    def show_instance(self, instance_id: str) -> LambdaInstance | None:
+    def show_instance(self, instance_id: str) -> Instance | None:
         """The machine, or `None` once it's terminating or gone."""
         try:
             data = self._request("GET", f"/api/v1/instances/{_safe(instance_id)}")
@@ -185,7 +184,7 @@ class LambdaClient:
             return None
         return instance_from_json(data)
 
-    def list_instances(self, *, label_prefix: str | None = None) -> list[LambdaInstance]:
+    def list_instances(self, *, label_prefix: str | None = None) -> list[Instance]:
         """Every machine on the account that hasn't ended, whose label starts with `label_prefix` if given. Without
         paging parameters Lambda answers with every instance at once."""
         data = self._request("GET", "/api/v1/instances")

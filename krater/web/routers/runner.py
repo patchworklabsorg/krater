@@ -53,7 +53,8 @@ async def _body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-# The JSON body, read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
+# The JSON body, for the routers `builds` and `partner_agent` too.
+# Read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
 # their database and storage calls block, and one upload's quota check listed a 41,980-file project for 16.6 s
 # (production, 2026-12-14). Run on the event loop, that froze every request to the web process, /healthz included.
 JsonBody = Annotated[dict[str, Any], Depends(_body)]
