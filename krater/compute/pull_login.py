@@ -37,10 +37,6 @@ def issue(instance: ComputeInstance, host: str, *, now: datetime) -> ImageLogin:
     return ImageLogin(host=host, user=instance.id.hex, token=token)
 
 
-def revoke(instance: ComputeInstance) -> None:
-    instance.pull_token_hash = None
-
-
 def authenticate(session: Session, user: str, token: str, *, now: datetime) -> ComputeInstance:
     """The machine this login is for: it may pull its job's `image_copy`, and nothing else. Raises `NotAllowed` for
     anything else, never saying what was wrong."""

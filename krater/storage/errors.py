@@ -1,9 +1,6 @@
 """Exception types raised by `krater.storage`.
 
-Mirrors `krater.slack.errors`: one error type for "storage couldn't be reached or failed
-unexpectedly". There's no "understood but rejected" counterpart here, because
-the two calls that can fail this way (`head`, `delete`) don't have a meaningful business-rejection case
-of their own -- a missing object is a normal `None`/no-op, not an error.
+A missing object is not an error: `head` returns `None` and `delete` does nothing.
 """
 
 from __future__ import annotations

@@ -6,22 +6,14 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.config import get_settings
 from krater.models import ComputeJob, ComputeJobState
 from krater.storage import FakeObjectStore
 from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.web.conftest import _as
 from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM, _job
-from tests.web.test_job_inputs_web import _as
-from tests.web.test_job_inputs_web import project as project_fixture
 
-project = project_fixture
-
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 @pytest.fixture

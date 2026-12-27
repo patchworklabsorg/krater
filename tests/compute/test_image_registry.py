@@ -153,7 +153,7 @@ def _expire(row, copy) -> None:
 
 
 def _revoke(row, copy) -> None:
-    pull_login.revoke(row)
+    row.pull_token_hash = None
 
 
 def _destroying(row, copy) -> None:

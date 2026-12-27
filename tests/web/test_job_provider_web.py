@@ -17,15 +17,11 @@ from krater.config import get_settings
 from krater.models import ComputeJob
 from krater.services import provider_settings
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
-from tests.web.test_api import JOB, _as
+from tests.web.conftest import _as, actor_for
+from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM, _job
 
-
-@pytest.fixture(autouse=True)
-def vast_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 @pytest.fixture
@@ -34,13 +30,6 @@ def two(monkeypatch) -> None:
     monkeypatch.setitem(providers._REGISTRY, "cloud", dataclasses.replace(vast, name="cloud", title="Test Cloud"))
     monkeypatch.setattr(get_settings(), "compute_mode", "off")
     monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
 
 
 def _jobs(db_session, project) -> list[ComputeJob]:

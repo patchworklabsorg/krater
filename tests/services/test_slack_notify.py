@@ -325,7 +325,7 @@ def test_ensure_channel_invites_reviewers_weave_lists_and_leaves_out_inactive_on
 ) -> None:
     locked_reviewer = make_actor(groups=reviewer.groups, slack_user_id="U_LOCKED")
     weave.set_active(locked_reviewer.user.weave_sub, False)
-    plain_member = make_actor(groups=frozenset({GROUP_MEMBER}), slack_user_id="U_PLAIN")
+    make_actor(groups=frozenset({GROUP_MEMBER}), slack_user_id="U_PLAIN")
     member.user.slack_user_id = "U_MEMBER"
     reviewer.user.slack_user_id = "U_REVIEWER"
     project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=1000)
@@ -333,7 +333,6 @@ def test_ensure_channel_invites_reviewers_weave_lists_and_leaves_out_inactive_on
     invited = _team_invites(db_session, weave, project)
 
     assert invited == {"U_MEMBER", "U_REVIEWER"}
-    assert plain_member.user.slack_user_id not in invited
 
 
 def test_ensure_channel_uses_the_slack_id_weave_reports_for_a_reviewer_krater_has_never_seen(
@@ -528,7 +527,6 @@ def test_a_held_grant_dms_each_member_it_waits_on(db_session: Session, member: A
 
     by_channel = {channel: message["text"] for (channel, _ts), message in slack_client.messages.items()}
     assert set(by_channel) == {project.slack_channel_id, "U_WAITING"}
-    assert "U_CLEARED" not in by_channel
     dm = by_channel["U_WAITING"]
     assert "budget is held until every team member has passed ID verification in Weave, you included" in dm
     assert f"/projects/{project.id}" in dm
@@ -953,7 +951,8 @@ def _box_notice(db_session: Session, project, member: Actor, name: str) -> Audit
 
 
 def test_a_failing_channel_does_not_hold_up_other_box_notices(db_session: Session, member: Actor) -> None:
-    slack_client = FakeSlackClient()
+    slack_client = _BrokenChannelSlack()
+    slack_client.broken_channel_id = "C_REMOVED"
     gone = new_project(db_session, member, title="Gone", write_up="w", budget_requested_cents=5000)
     gone.slack_channel_id = "C_REMOVED"
     fine = new_project(db_session, member, title="Fine", write_up="w", budget_requested_cents=5000)
@@ -964,14 +963,6 @@ def test_a_failing_channel_does_not_hold_up_other_box_notices(db_session: Sessio
     _box_notice(db_session, gone, member, "first")
     _box_notice(db_session, fine, member, "second")
     _box_notice(db_session, archived, member, "third")
-    real_post = slack_client.post_message
-
-    def post(channel_id, **kwargs):
-        if channel_id == "C_REMOVED":
-            raise SlackRequestFailedError("channel_not_found")
-        return real_post(channel_id, **kwargs)
-
-    slack_client.post_message = post
 
     slack_notify.sync_box_notifications(db_session, slack_client)
 

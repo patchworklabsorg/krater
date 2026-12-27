@@ -1,93 +1,21 @@
 # GPU pricing: source, refresh, and how the estimator uses it
 
-> Krater no longer runs SkyPilot (Krater Compute replaced it on 2026-10-11), but `/pricing` and the budget estimator
-> still read SkyPilot's public Vast catalog CSV, now through `krater/pricing/catalog.py`. The "why" below is kept as
-> written; its references to the SkyPilot integration and spike docs are history (see git).
-
 `/pricing` (public) and the proposal-form budget estimator both need "what does a GPU cost on Vast"
-figures. This documents where those figures come from, why, how they refresh, what happens when the
+figures. This documents where those figures come from, how they refresh, what happens when the
 source is unreachable, and how to run a refresh by hand.
 
-## The question: REST accelerator listing, or the catalog CSV directly?
+## Source
 
-`docs/dev/skypilot-spike.md` pinned down SkyPilot 0.13.0's wire formats for everything Krater already
-calls (workspaces, `cost_report`, launch gating) but never looked at pricing/catalog listing, so this
-is fresh spike work, done by reading the installed `skypilot==0.13.0` wheel
-(`skyvenv/lib/python3.12/site-packages/sky`) and confirming the network calls it implies.
-
-**Option A** — SkyPilot's REST `list_accelerators` (what `sky show-gpus`/the SDK's `list_accelerators`
-call hits): `POST /list_accelerators` on a running API server (`sky/server/server.py:1394`), async like
-every other admin-plane endpoint (`x-skypilot-request-id` + poll `GET /api/get`), body
-`{"clouds": ["vast"], ...}` (`payloads.ListAcceleratorsBody`).
-
-**Option B** — SkyPilot's public catalog CSV for Vast, fetched directly with no server involved.
-
-**What the code actually does, traced end to end:**
-
-- `sky/server/server.py`'s `/list_accelerators` handler calls `catalog.list_accelerators(clouds=...)`
-  (`sky/catalog/__init__.py:57`), which for `clouds=["vast"]` dispatches to
-  `sky/catalog/vast_catalog.py`'s `list_accelerators(...)` (`common.list_accelerators_impl('Vast', _df,
-  ...)`).
-- `vast_catalog.py`'s module-level `_df = common.read_catalog('vast/vms.csv')` (line 19) is the *only*
-  place Vast pricing data comes from. `common.read_catalog` (`sky/catalog/common.py`) downloads
-  `{HOSTED_CATALOG_DIR_URL}/{CATALOG_SCHEMA_VERSION}/{filename}` on first read and caches it locally.
-  Reading `sky/skylet/constants.py`: `HOSTED_CATALOG_DIR_URL =
-  'https://raw.githubusercontent.com/skypilot-org/skypilot-catalog/master/catalogs'` and
-  `CATALOG_SCHEMA_VERSION = 'v8'` — i.e. the exact file is
-  `https://raw.githubusercontent.com/skypilot-org/skypilot-catalog/master/catalogs/v8/vast/vms.csv`
-  (an S3-mirror fallback exists at `HOSTED_CATALOG_DIR_URL_S3_MIRROR`, same path shape, unused here).
-- **So Option A *is* Option B**, wrapped in a running API server, an admin bearer token, and
-  async-request-id polling: the REST endpoint's answer for Vast is computed by reading this exact CSV,
-  nothing else. There's no separate, more "live" price source behind the REST call.
-- Confirmed reachable from this environment: `curl` against that exact URL returned `HTTP 200`, 65
-  data rows, 11.6 KB, 17 distinct canonical accelerator names (A100, H100, H200, L40S, RTX3060/3090/
-  4060/4070/4090/5070/5090, RTX5880-Ada, RTX6000-Ada, RTXA5000, RTXA6000, RTXPRO6000WS, V100), columns
-  `InstanceType,AcceleratorName,AcceleratorCount,vCPUs,MemoryGiB,GpuInfo,Price,SpotPrice,Region`. A
-  sample row: `2x-RTX_5090-32-65536,RTX5090,2,32,64.0,"{'Gpus': [...],
-  'TotalGpuMemoryInMiB': 65214}",0.93,0.00,"Taiwan, TW, AS"`.
-- **Does the `default` workspace's disabled clouds affect this?** No — checked by reading the call
-  chain: `catalog.list_accelerators`/`vast_catalog.list_accelerators` never look at
-  `enabled_clouds`/workspace config at all; they're a pure read of the cached CSV, filtered only by the
-  function's own `gpus_only`/`name_filter`/`quantity_filter` arguments. The workspace's cloud
-  allow/deny-list (`docs/skypilot-integration.md`'s "no positive allowlist, deny every other cloud"
-  design) is enforced by a completely different code path — `sky check` / the optimizer's resource
-  search, which decides what a given workspace may *launch*, not what the catalog *lists*. This also
-  matches `sky/client/cli/command.py`'s `_show_gpus_impl`: `enabled_clouds` there only toggles whether
-  Kubernetes/SSH/Slurm-specific sections are shown; the plain per-cloud GPU table comes from
-  `sdk.list_accelerators(...)` regardless of what's enabled. **No workspace is needed either** — the
-  call takes no workspace argument at all.
-
-**Decision: Option B — fetch the CSV directly**, no SkyPilot API server involved for pricing at all.
-
-Reasoning, weighed the same way the spike weighed SDK-vs-REST for everything else:
-
-1. **Identical data.** Per the trace above, Option A's answer for Vast is this CSV; going through the
-   server adds nothing.
-2. **Fewer moving parts.** Option A needs a running API server, an admin service-account token, and
-   async request-id polling just to read a static file. Option B is one `httpx.get`. Krater's pricing
-   page and periodic refresh have no other reason to need a live SkyPilot server up — unlike budget
-   enforcement (`docs/skypilot-integration.md`), pricing isn't project-specific and doesn't need
-   SkyPilot's admin plane at all.
-3. **No auth/availability coupling.** `/pricing` is a public page (no login). Sourcing it from a plain
-   public GitHub URL means it never depends on `KRATER_SKYPILOT_SERVICE_TOKEN`/the API server being up;
-   sourcing it from Option A would make a public page's data depend on an internal admin credential and
-   an extra service's uptime for no benefit.
-4. **Consistent with the spike's SDK-vs-REST call** (`docs/dev/skypilot-spike.md` section 6): prefer the
-   smallest, most direct path to the same bytes SkyPilot itself reads, over routing through more of
-   SkyPilot's own machinery than the data requires.
-
-The trade-off, noted for completeness: Option A would also read whatever *locally modified* catalog a
-real SkyPilot deployment might have overridden (`is_catalog_modified`/`get_modified_catalog_file_mounts`
-in `common.py`). Ganymede's SkyPilot deployment doesn't override catalogs (nothing in
-`docker-compose.yml`/the server config touches `~/.sky/catalogs`), so this doesn't apply here — but if
-that ever changes, Krater's prices would silently diverge from what the optimizer actually uses. Worth
-a one-line check the next time `docs/skypilot-integration.md` is revisited.
+SkyPilot's public catalog CSV for Vast, fetched directly from GitHub:
+`https://raw.githubusercontent.com/skypilot-org/skypilot-catalog/master/catalogs/v8/vast/vms.csv`, with the columns
+`InstanceType,AcceleratorName,AcceleratorCount,vCPUs,MemoryGiB,GpuInfo,Price,SpotPrice,Region`. SkyPilot's own price
+listing reads the same file. It needs no credentials and no server, so the public `/pricing` page depends on neither.
 
 ## What Krater stores
 
 `krater.pricing.catalog` (`LiveCatalog`, or `FakeCatalog` with `KRATER_PRICING_MODE=fake`) `.list_gpu_prices()`
 returns one `GpuOffer` per CSV row (accelerator name/count, vCPUs, host memory, device (VRAM) memory
-parsed out of the `GpuInfo` column, on-demand price, spot price, region). `krater.services.pricing`
+parsed out of the `GpuInfo` column, on-demand price, spot price). `krater.services.pricing`
 aggregates these **per (accelerator name, accelerator count)** — the granularity the estimator and the
 `/pricing` table both want — into a `GpuPrice` row:
 

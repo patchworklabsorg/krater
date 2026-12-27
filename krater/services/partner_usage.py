@@ -45,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 AUDIT_CLEARED = "partner_machine_cleared"
 PROVIDER = "partner"
-TITLE = "Partner compute"
 MICROUSD_PER_CENT = 10_000
 NAME_MAX = 80
 AUDIT_NAMED = "partner_named"
@@ -453,7 +452,6 @@ __all__ = [
     "AUDIT_NAMED",
     "NAME_MAX",
     "PROVIDER",
-    "TITLE",
     "USE_HOURS",
     "MachineLine",
     "MachineUse",

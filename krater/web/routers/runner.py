@@ -302,7 +302,7 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
         return JSONResponse({"error": "size must be an integer"}, status_code=422)
 
     def _begin(instance: ComputeInstance) -> dict:
-        upload = runner_api.begin_upload(
+        return runner_api.begin_upload(
             db_session,
             get_compute_store(),
             instance,
@@ -312,7 +312,6 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
             quota_bytes=compute_settings.effective_policy(db_session, instance.job.project).storage_quota_gb * 1024**3,
             now=_now(),
         )
-        return upload
 
     return _files(request, db_session, _begin)
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from test_cli import JOB, PROJECT, _login, _show_ready, fake, http, job_row  # noqa: F401
+from test_cli import JOB, PROJECT, _login, _show_ready, fake, job_row  # noqa: F401
 
 from krater_cli.main import run
 

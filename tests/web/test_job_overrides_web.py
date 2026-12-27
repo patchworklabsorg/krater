@@ -9,9 +9,9 @@ from fastapi.testclient import TestClient
 from krater.config import get_settings
 from krater.models import AuditEvent, ComputeEvent, ComputeJobState
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.test_api import _as
+from tests.web.conftest import _as
 from tests.web.test_box_access_pages import box  # noqa: F401
-from tests.web.test_clusters_web import _submit, off, on, project  # noqa: F401
+from tests.web.test_clusters_web import _submit, off, on  # noqa: F401
 from tests.web.test_job_copies_web import cluster, told  # noqa: F401
 
 

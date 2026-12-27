@@ -358,9 +358,6 @@ class LiveRegistry:
         #: The last digest found, and where. The scheduler asks for that image's size next.
         self._found: tuple[tuple[str, bool], str] | None = None
 
-    def close(self) -> None:
-        self._http.close()
-
     def check_host(self, image: str) -> None:
         _require_public(f"https://{parse_reference(image).api_host}/v2/", self._resolve)
 

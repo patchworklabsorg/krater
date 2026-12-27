@@ -547,11 +547,6 @@ func TestAClustersMachinesShareTheModelOut(t *testing.T) {
 	}
 }
 
-func tensorFile(layer int, name, content string) (data []byte, header string) {
-	header = fmt.Sprintf(`{"%s":{"dtype":"U8","shape":[%d],"data_offsets":[0,%d]}}`, name, len(content), len(content))
-	return []byte(content), header
-}
-
 func TestASplitModelGivesEachMachineItsLayers(t *testing.T) {
 	quickFiles(t)
 	c := newFakeCluster(3)
@@ -561,7 +556,8 @@ func TestASplitModelGivesEachMachineItsLayers(t *testing.T) {
 		all = append(all, c.start(t, n, "sleep 0.2; echo $KRATER_MODEL_LAYERS $KRATER_MODEL_PARTITION > $DIR/env", func(m *memberRun) {
 			stored, pieces := []byte{}, []map[string]any{}
 			add := func(layer any, name, content string) {
-				data, header := tensorFile(0, name, content)
+				data := []byte(content)
+				header := fmt.Sprintf(`{"%s":{"dtype":"U8","shape":[%d],"data_offsets":[0,%d]}}`, name, len(data), len(data))
 				pieces = append(pieces, map[string]any{"id": hexSum([]byte(name)), "file": "model-00001-of-00001.safetensors",
 					"name": fmt.Sprintf("model-00001-of-00001.part%04d.safetensors", len(pieces)), "start": len(stored),
 					"end": len(stored) + len(data), "header": header, "sha256": hexSum(data), "layer": layer})

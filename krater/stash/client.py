@@ -46,7 +46,6 @@ class AccessResponse:
     status: int | None
     result: str | None = None
     bot: str | None = None  # the GitHub account Stash reads with, such as `pwlbot`
-    hint: str | None = None  # Stash's sentence for a person; it speaks to a Stash user
     error: str | None = None  # Stash's `error` key, or a description of the network error
 
 
@@ -95,12 +94,11 @@ class StashClient:
         result = body.get("result")
         if response.status_code != 200 or result not in ACCESS_RESULTS:
             return AccessResponse(status=response.status_code, error=error)
-        bot, hint = body.get("bot"), body.get("hint")
+        bot = body.get("bot")
         return AccessResponse(
             status=response.status_code,
             result=result,
             bot=bot if isinstance(bot, str) else None,
-            hint=hint if isinstance(hint, str) else None,
         )
 
     def create_follow(

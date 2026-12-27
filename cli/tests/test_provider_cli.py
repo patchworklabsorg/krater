@@ -31,11 +31,6 @@ def fake() -> ProviderFake:
     return ProviderFake()
 
 
-@pytest.fixture
-def http(fake: ProviderFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_provider_is_sent(http, fake) -> None:
     _login(http, [])
     assert run([*SUBMIT, "--limit", "0.1", "--provider", "Azure"], http=http, say=lambda _: None) == 0

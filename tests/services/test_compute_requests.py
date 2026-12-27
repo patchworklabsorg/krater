@@ -218,11 +218,11 @@ def test_an_amendment_whose_team_changed_its_ask_keeps_the_teams_new_ask(
 ) -> None:
     project = approved_project(db_session, weave, reviewer, member)
     amendment = projects.start_amendment(db_session, member, project=project)
-    projects.update_draft(db_session, member, project=project, budget_estimate=estimate(5_000, hours=250.0))
+    projects.update_draft(db_session, member, project=project, full_budget_estimate=estimate(5_000, hours=250.0))
 
     _adjust(db_session, admin, project, full=AskChange(hours=400.0))
 
-    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, {"hours": 400.0})
+    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, None)
 
 
 def test_a_rejected_revisions_change_carries_to_the_reopened_draft(
