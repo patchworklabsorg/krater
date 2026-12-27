@@ -29,6 +29,7 @@ from krater.hub import HubError, HubModel, NeedsLicense, NoSuchModel
 from krater.models import ComputeCluster, ComputeInstance, ComputeJob, ComputeJobKind, Project, StoredModel
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
+from krater.partner.model_sharing import machines_with
 from krater.services.errors import ValidationFailed
 from krater.storage import ObjectStore, StorageError
 
@@ -283,7 +284,7 @@ KEPT_INPUT_BYTES = 64 * 1024**2
 
 def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> set[str]:
     """The machines (by the provider's id) that probably still have `job`'s model or large inputs, because a job of its
-    project had them there. Wrong is no harm: the runner looks what is there."""
+    project had them there, or because they say so. Wrong is no harm: the runner looks what is there."""
     same = []
     if job.model_id is not None:
         same.append(ComputeJob.model_id == job.model_id)
@@ -303,7 +304,15 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
         )
         .distinct()
     )
-    kept = set(found)
+    kept, say = set(found), set()
+    if job.provider == "partner" and job.model is not None and job.model.repo is not None and not job.model_split:
+        # Any project's job can use a public model that is there, and a machine deletes one that others have too.
+        have, say = machines_with(session, job.model)  # those that say what they have are believed
+        if len(same) == 1:
+            kept -= say
+        kept |= have
+        if job.model_ahead_on is not None:
+            kept.add(job.model_ahead_on)
     if job.model_id is not None:  # or got the model for one that waited
         ahead = sa.select(ComputeJob.model_ahead_on).where(
             ComputeJob.project_id == job.project_id,
@@ -312,7 +321,7 @@ def machines_that_kept(session: Session, job: ComputeJob, *, now: datetime) -> s
             ComputeJob.model_ahead_on.is_not(None),
             ComputeJob.created_at >= now - KEPT_ON_MACHINES,
         )
-        kept.update(session.scalars(ahead))
+        kept.update(set(session.scalars(ahead)) - say)
     return kept
 
 

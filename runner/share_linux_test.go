@@ -89,7 +89,7 @@ func newSite(t *testing.T, machines, size, block, rate int) *aSite {
 	for n := range machines {
 		m := &siteMachine{name: "m-" + strconv.Itoa(n), root: t.TempDir()}
 		m.open.Store(true)
-		m.share = newFileShare(func() string { return m.root }, m.open.Load)
+		m.share = newFileShare(func() []string { return projectFolders(m.root) }, m.open.Load)
 		free, err := net.Listen("tcp4", "127.0.0.1:0")
 		must(t, err)
 		m.port = free.Addr().(*net.TCPAddr).Port

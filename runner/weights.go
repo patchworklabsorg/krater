@@ -170,8 +170,8 @@ type fileKeeper interface {
 	// Sum is what the file's sum was when it came, or blank.
 	Sum(f largeFile) string
 	Drop(id string)
-	// Link is where the job sees it.
-	Link(id string) string
+	// Link makes the job see it, and says where.
+	Link(id string) (string, error)
 }
 
 var errNotKept = errors.New("there is no room to keep it")
@@ -447,7 +447,11 @@ func (l *loader) place(f largeFile) error {
 		return err
 	}
 	if job, ok := l.files.(*jailTree); ok && !f.Own {
-		return job.Symlink(l.keep.Link(f.ID), f.Path)
+		to, err := l.keep.Link(f.ID)
+		if err != nil {
+			return err
+		}
+		return job.Symlink(to, f.Path)
 	}
 	in, err := l.keep.Open(f.ID)
 	if err != nil {
@@ -840,12 +844,14 @@ func upTo(machines int) []int {
 	return every
 }
 
-// jobModel reads which files of the model this machine gets, into `dir`.
-func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files tree, storage *http.Client, keep fileKeeper) (*jobFiles, error) {
+// jobModel reads which files of the model this machine gets, into `dir`. A public model's are kept in the machine's
+// `store`, if it has one, and a project's own in `keep`.
+func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files tree, storage *http.Client, keep, store fileKeeper) (*jobFiles, error) {
 	var answer struct {
 		Manifest string            `json:"manifest"`
 		Files    map[string]string `json:"files"`
 		Shares   bool              `json:"shares"` // the site's machines pass its files on
+		Public   bool              `json:"public"` // anyone can have it
 	}
 	ask := func(ctx context.Context) (map[string]string, error) {
 		err := api.post(ctx, "/model", nil, &answer)
@@ -875,6 +881,9 @@ func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files 
 	})
 	if err = errors.Join(refused, err); err != nil {
 		return nil, err
+	}
+	if answer.Public && store != nil {
+		l.keep = store
 	}
 	number, machines := 1, 1
 	if info.Cluster != nil {

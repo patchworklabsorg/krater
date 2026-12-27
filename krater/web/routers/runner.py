@@ -245,7 +245,8 @@ def model_files(request: Request, db_session: Annotated[Session, Depends(get_ses
     def answer(instance: ComputeInstance) -> dict[str, Any]:
         links = job_models.for_runner(get_compute_store(), instance)
         machine = machine_of(db_session, instance)
-        return {**links, "shares": shares(db_session, machine, instance.job.model)}
+        model = instance.job.model
+        return {**links, "shares": shares(db_session, machine, model), "public": model.repo is not None}
 
     return _files(request, db_session, answer, storage_only=True)
 

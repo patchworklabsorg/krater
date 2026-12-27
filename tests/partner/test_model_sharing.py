@@ -40,7 +40,7 @@ def on(db_session):
 def site(db_session):
     sites = always_open()
 
-    def say(n: int, *, now=NOW, files=(), coming=(), address=None, **more):
+    def say(n: int, *, now=NOW, files=(), coming=(), idle=(), address=None, **more):
         """Machine `n` polls."""
         share = {
             "port": PORT,
@@ -49,6 +49,7 @@ def site(db_session):
             "addresses": [{"address": address or f"10.0.0.{n}", "prefix": 24, "mbps": 1000}],
             "files": list(files),
             "coming": list(coming),
+            "idle": list(idle),
         }
         answer = poll(db_session, sites, now, machine=f"m-{n}", shares_models=True, share=share, **more)
         return answer, db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == f"m-{n}")).one()
@@ -210,3 +211,51 @@ def test_over_http_a_runner_and_an_agent_ask_with_their_own_tokens(client, db_se
 def test_only_the_model_that_krater_told_the_machine_to_get_counts_in_advance(db_session, monkeypatch) -> None:
     machine = SimpleNamespace(name="PTN-4821/m-1")
     assert model_sharing.model_ahead(db_session, machine, FILE) is None
+
+
+# -- One copy for a site -----------------------------------------------------------------------------------------------
+
+
+def _idle(site, n: int, **more) -> list[str]:
+    """What machine `n` is told to delete, when it has the file and no job uses it."""
+    return site(n, **{"files": [FILE], "idle": [FILE], **more})[0]["forget_files"]
+
+
+def test_one_machine_keeps_a_model_that_no_job_uses(db_session, site) -> None:
+    assert _idle(site, 1) == []  # the only one
+    assert _idle(site, 2) == [FILE]
+    # Machine 2 may have deleted it already, so machine 1 can't count on it.
+    assert _idle(site, 1) == []
+    assert ask(db_session, site(3)[1]) == "m-1"
+
+
+def test_two_that_poll_after_each_other_dont_both_delete_it(db_session, site) -> None:
+    site(1, files=[FILE])  # a job uses it
+    site(2, files=[FILE])
+    assert [_idle(site, 1), _idle(site, 2)] == [[FILE], []]
+
+
+def test_an_admin_can_have_two_copies_or_turn_it_off(db_session, site) -> None:
+    settings = db_session.get(ComputeProviderSettings, "partner")
+    settings.share_copies = 2
+    for n in (1, 2):
+        assert _idle(site, n) == []
+    assert _idle(site, 3) == [FILE]
+    settings.share_port = None  # then no machine could get it from another
+    assert _idle(site, 3) == []
+
+
+def test_a_copy_that_the_others_cant_get_doesnt_count(db_session, site) -> None:
+    _idle(site, 1)
+    later = NOW + timedelta(minutes=3)
+    assert _idle(site, 2, now=later) == []  # machine 1 is silent
+    site(1, now=later, files=[FILE], available=False)  # the partner uses it
+    assert _idle(site, 2, now=later) == []
+    site(1, now=later, files=[FILE])
+    assert _idle(site, 2, now=later) == [FILE]
+
+
+def test_a_model_that_jobs_need_stays_everywhere(db_session, site, monkeypatch) -> None:
+    _idle(site, 1)
+    monkeypatch.setattr(model_sharing, "_wanted", lambda session, machine, now: {FILE})
+    assert _idle(site, 2) == []

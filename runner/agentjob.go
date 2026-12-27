@@ -574,7 +574,10 @@ func (a *Agent) spec(gpus []GPUDevice, disk int64, relays []int) JobSpec {
 	for _, n := range relay.order(relays) {
 		endpoints = append(endpoints, all[n])
 	}
-	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
+	if a.models != nil {
+		limits.ModelsBytes = a.modelsBytes()
+	}
+	return JobSpec{Version: jobSpecVersion, Models: a.modelsAt, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
 		Relay: RelaySpec{Endpoint: endpoints[0], More: endpoints[1:], PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
 }
 
@@ -798,6 +801,7 @@ func (a *Agent) liveProjects() map[string]bool {
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
 	a.clusters.Clean(a.liveClusters)
+	a.oldModels()
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
 		used[filepath.Base(j.runner)] = true

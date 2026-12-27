@@ -204,6 +204,8 @@ class ComputeProviderSettings(Base):
     relay_shares: Mapped[list[int] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # The port on which its machines pass models on to each other (`krater.partner.model_sharing`). Null: they don't.
     share_port: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # On how many machines of a site a model stays that no job uses. Null: one.
+    share_copies: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

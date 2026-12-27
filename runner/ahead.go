@@ -34,6 +34,7 @@ type aheadModel struct {
 	Manifest string            `json:"manifest"`
 	Files    map[string]string `json:"files"`
 	Shares   bool              `json:"shares"` // the site's machines pass its files on
+	Public   bool              `json:"public"` // it goes into the machine's store, for any project
 }
 
 type closingKeeper interface {
@@ -154,7 +155,7 @@ func (a *Agent) askSource(ctx context.Context, token string, q siteAsk) (from si
 	return from, err
 }
 
-// modelAhead brings the model's large files to the project's shared folder, where the job's runner looks for them
+// modelAhead brings the model's large files to the machine's store or the project's shared folder, where the job's runner looks for them
 // (keep_linux.go), and returns their size. The small ones come with the job.
 func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 	latest := func() *aheadModel {
@@ -177,9 +178,12 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 	if err := json.Unmarshal(data, &said); err != nil {
 		return 0, errors.New("the model's list of files can't be read")
 	}
-	folder, err := a.shared.Folder(item.model.Project)
-	if err != nil {
-		return 0, err
+	folder, most := a.modelsAt, a.modelsBytes()
+	if !item.model.Public || a.models == nil {
+		most = a.Config.SharedGB << 30 / 10 * 8
+		if folder, err = a.shared.Folder(item.model.Project); err != nil {
+			return 0, err
+		}
 	}
 	spare := func() int64 {
 		free, err := a.Host.Free(folder)
@@ -188,7 +192,7 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 		}
 		return free - a.keepFree()
 	}
-	keep, err := openKeep(folder, a.Config.SharedGB<<30/10*8, spare)
+	keep, err := openKeep(folder, most, spare)
 	if err != nil {
 		return 0, err
 	}

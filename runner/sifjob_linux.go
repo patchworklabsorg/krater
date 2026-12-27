@@ -92,6 +92,22 @@ func sifJob(folder string) int {
 		}
 	}
 
+	view := ""
+	if spec.Models != "" {
+		spare := func() int64 { return freeBytes(spec.Models) - 2*spec.Limits.DiskReserve }
+		view = filepath.Join(folder, "models")
+		if err := os.MkdirAll(view, 0o700); err != nil {
+			logf("%v", err)
+			return SetupFailed
+		}
+		if store, err := openStore(spec.Models, view, spec.Limits.ModelsBytes, spare); err != nil {
+			journalf("the machine's models can't be used: %v", oneLine(err))
+		} else {
+			cfg.Models = store
+			defer store.Close()
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
 		logf("%v", err)
@@ -99,7 +115,7 @@ func sifJob(folder string) int {
 	}
 	box := &apptainerBox{
 		Exe: exe, SIF: spec.SIF, Data: filepath.Join(folder, "data"), Work: filepath.Join(folder, "work"),
-		Run: filepath.Join(folder, "run"), Shared: spec.Shared, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
+		Run: filepath.Join(folder, "run"), Shared: spec.Shared, Models: view, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
 		Limits: spec.Limits, Site: spec.SiteNetworks, Resolvers: spec.Resolvers,
 	}
 	if spec.Shared != "" {

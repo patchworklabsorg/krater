@@ -8,6 +8,9 @@ machine that began later, so no two wait for each other.
 
 Only files of public models from Hugging Face have a ticket made for them, never a project's own inputs. The asker
 checks each block against the sums that Krater made as it fetched the model, so it needn't trust the machine.
+
+A model that no job uses stays on one machine of the site (`share_copies`), and the others are told to delete it
+(`spare_files`).
 """
 
 from __future__ import annotations
@@ -22,7 +25,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import clusters, model_layout
-from krater.models import ComputeInstance, ComputeJob, ComputeJobState, PartnerFileFetch, PartnerMachine, StoredModel
+from krater.models import (
+    ComputeInstance,
+    ComputeJob,
+    ComputeJobState,
+    PartnerAssignment,
+    PartnerFileFetch,
+    PartnerMachine,
+    StoredModel,
+)
 from krater.partner.client import AGENT_FRESH
 from krater.services import provider_settings
 
@@ -33,6 +44,8 @@ _MOST_ADDRESSES = 8
 JUST_ASKED = timedelta(minutes=2)
 #: One that asks again after this long, with nothing of the file there, goes to the end of the line.
 FORGOTTEN = timedelta(minutes=10)
+#: So long after a job ended its machines keep its model: a team often queues the next one then.
+AFTER_A_JOB = timedelta(minutes=10)
 
 
 def port(session: Session) -> int | None:
@@ -59,6 +72,7 @@ def parse(value: object) -> dict[str, Any] | None:
         "addresses": addresses,
         "files": _ids(value.get("files")),
         "coming": _ids(value.get("coming")),
+        "idle": _ids(value.get("idle")),
     }
 
 
@@ -109,7 +123,7 @@ def model_ahead(session: Session, machine: PartnerMachine, file_id: str) -> Stor
     return next((model for model in models if file_id in file_ids(model)), None)
 
 
-def file_ids(model: StoredModel) -> set[str]:
+def file_ids(model: StoredModel, *, only: set[str] | None = None) -> set[str]:
     """What the machines call the model's files, for one from Hugging Face: a project's own files are never shared."""
     if model.repo is None:
         return set()
@@ -120,6 +134,7 @@ def file_ids(model: StoredModel) -> set[str]:
             source=model.source,
         )["id"]
         for file in model.files
+        if only is None or file["name"] in only
     }
 
 
@@ -137,18 +152,7 @@ def source(
     failed = asked.get("failed") if isinstance(asked.get("failed"), list) else []
     # One at a time for each file: two that ask at once must not both be the first.
     session.execute(sa.select(sa.func.pg_advisory_xact_lock(sa.func.hashtext(f"{machine.site_code}/{file_id}"))))
-    others = {
-        each.id: each
-        for each in session.scalars(
-            sa.select(PartnerMachine).where(
-                PartnerMachine.site_code == machine.site_code,
-                PartnerMachine.available,
-                PartnerMachine.trusted,
-                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
-                PartnerMachine.share.is_not(None),
-            )
-        )
-    }
+    others = {each.id: each for each in _sharing(session, machine.site_code, now)}
     fetches = {
         row.machine_id: row
         for row in session.scalars(
@@ -205,6 +209,83 @@ def source(
     }
 
 
+def _sharing(session: Session, site_code: str, now: datetime) -> list[PartnerMachine]:
+    """The site's machines that can pass files on now."""
+    return list(
+        session.scalars(
+            sa.select(PartnerMachine).where(
+                PartnerMachine.site_code == site_code,
+                PartnerMachine.available,
+                PartnerMachine.trusted,
+                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
+                PartnerMachine.share.is_not(None),
+            )
+        )
+    )
+
+
+def spare_files(session: Session, machine: PartnerMachine, *, now: datetime) -> list[str]:
+    """The files that `machine` should delete: no job needs them there, and enough other machines have them. Call it
+    last before the commit: it takes a lock of the site, so that two machines don't both rely on the other's copy."""
+    if machine.share is None or not machine.share.get("idle") or port(session) is None:
+        return []
+    idle = set(machine.share["idle"]) - _wanted(session, machine, now)
+    if not idle:
+        return []
+    locked = sa.func.pg_try_advisory_xact_lock(sa.func.hashtext(f"{machine.site_code}/copies"))
+    if not session.scalar(sa.select(locked)):
+        return []  # the next poll asks again
+    others = [
+        set(other.share["files"])
+        for other in _sharing(session, machine.site_code, now)
+        if other.id != machine.id and _way(machine, other) is not None
+    ]
+    enough = provider_settings.get(session, "partner").share_copies or 1
+    spare = sorted(each for each in idle if sum(each in files for files in others) >= enough)
+    if spare:  # from now on nobody counts on them
+        gone = set(spare)
+        left = {kind: [each for each in machine.share[kind] if each not in gone] for kind in ("files", "idle")}
+        machine.share = {**machine.share, **left}
+        session.flush()
+    return spare
+
+
+def _wanted(session: Session, machine: PartnerMachine, now: datetime) -> set[str]:
+    """The files of models that jobs wait for, or had until just now, or have on `machine`."""
+    here = (
+        sa.select(ComputeInstance.job_id)
+        .join(PartnerAssignment, PartnerAssignment.label == ComputeInstance.label)
+        .where(PartnerAssignment.machine_id == machine.id, PartnerAssignment.released_at.is_(None))
+    )
+    waits = (ComputeJobState.QUEUED, ComputeJobState.STARTING, ComputeJobState.PAUSED)
+    models = session.scalars(
+        sa.select(StoredModel).where(
+            StoredModel.repo.is_not(None),
+            sa.exists().where(
+                ComputeJob.model_id == StoredModel.id,
+                ComputeJob.provider == "partner",
+                sa.or_(ComputeJob.state.in_(waits), ComputeJob.ended_at >= now - AFTER_A_JOB, ComputeJob.id.in_(here)),
+            ),
+        )
+    )
+    ids: set[str] = set()
+    for model in models:
+        ids |= file_ids(model) | {piece["id"] for pieces in model.done.values() for piece in pieces}
+    return ids
+
+
+def machines_with(session: Session, model: StoredModel) -> tuple[set[str], set[str]]:
+    """The names of the machines that say they have all large files of `model`, and of all that say what they have."""
+    large = {file["name"] for file in model.files if file["size"] >= model_layout.SUMS_FROM}
+    needed = file_ids(model, only=large)
+    have, say = set(), set()
+    for machine in session.scalars(sa.select(PartnerMachine).where(PartnerMachine.share.is_not(None))):
+        say.add(machine.name)
+        if needed and needed <= set(machine.share["files"]):
+            have.add(machine.name)
+    return have, say
+
+
 def _coming(row: PartnerFileFetch, machine: PartnerMachine, now: datetime, *, within: timedelta = JUST_ASKED) -> bool:
     return now - row.asked_at <= within or row.file_id in (machine.share or {}).get("coming", ())
 
@@ -217,4 +298,15 @@ def _way(machine: PartnerMachine, other: PartnerMachine) -> str | None:
     return pair[1] if pair is not None else None
 
 
-__all__ = ["file_ids", "machine_of", "model_ahead", "parse", "port", "record", "shares", "source"]
+__all__ = [
+    "file_ids",
+    "machine_of",
+    "machines_with",
+    "model_ahead",
+    "parse",
+    "port",
+    "record",
+    "shares",
+    "source",
+    "spare_files",
+]

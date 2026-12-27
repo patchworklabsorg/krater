@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.4.0"
+const agentVersion = "1.5.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -110,7 +110,10 @@ type Agent struct {
 
 	ahead aheadFiles
 	share *fileShare
-	use   *useSampler // the machine's own use, while it is free for jobs
+	// Public models, once for all projects (modelstore.go); nil: the projects' folders have them.
+	models   modelStore
+	modelsAt string
+	use      *useSampler // the machine's own use, while it is free for jobs
 }
 
 // machine is what Krater calls one: GPUs of one model on this host.
@@ -208,6 +211,8 @@ type pollAnswer struct {
 	PrefetchModel *aheadModel `json:"prefetch_model"`
 	// Pass models on to the site's other machines. nil: don't.
 	Share *shareOrder `json:"share"`
+	// Files of models that another machine of the site has too, and that no job needs here.
+	ForgetFiles []string `json:"forget_files"`
 }
 
 const (
@@ -232,7 +237,7 @@ func (a *Agent) Setup() error {
 		}
 	}
 	a.images = &imageCache{Dir: filepath.Join(a.State, "images"), Max: a.Config.ImageCacheGB << 30,
-		Reserve: a.keepFree, HTTP: a.HTTP, Free: a.Host.Free}
+		Reserve: a.keepFree, HTTP: a.HTTP, Free: a.Host.Free, Relieve: a.relieveModels}
 	var err error
 	if a.shared, err = newSharedFolders(a.State, a.Config.SharedKeepDays); err != nil { // also with shared_gb 0: old ones go
 		return err
@@ -240,7 +245,10 @@ func (a *Agent) Setup() error {
 	if a.clusters, err = keptFolders(a.State, "clusters", "the checkpoint copies of cluster", clusterKeepDays); err != nil {
 		return err
 	}
-	a.share = newFileShare(func() string { return a.shared.root }, func() bool {
+	if err := a.openModels(); err != nil {
+		return err
+	}
+	a.share = newFileShare(a.kept, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.busy == "" && a.open(time.Now())
@@ -572,7 +580,7 @@ func (a *Agent) idle() bool {
 const biggestImage = 30 << 30
 
 // spare is the disk for new jobs, beside all that the jobs here may still need: accept and the promise to Krater both go
-// by it, and keepFree is never more than what is taken off here. Images that no job needs make room. `more` are jobs that
+// by it, and keepFree is never more than what is taken off here. Images and models that no job needs make room. `more` are jobs that
 // aren't here yet. a.mu is held.
 func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	free, err := a.Host.Free(a.State)
@@ -590,7 +598,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 			}
 		}
 	}
-	return free + a.images.spare(images) - int64(len(projects))*a.Config.SharedGB<<30, nil
+	return free + a.images.spare(images) + a.idleBytes() - int64(len(projects))*a.Config.SharedGB<<30, nil
 }
 
 // request describes the machine now, and returns the jobs whose end Krater learns with it. Krater may give a job to each
@@ -601,7 +609,9 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	jobs := a.held(m)
 	var share *shareReport // before the lock: it reads folders
 	if a.Config.SharedGB > 0 {
-		share = a.share.report(a.addresses())
+		if share = a.share.report(a.addresses()); share != nil {
+			share.Idle = a.idleModels()
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -754,6 +764,7 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	a.mu.Unlock()
 	if a.Config.SharedGB > 0 {
 		a.share.follow(m.ID, answer.Share, a.addresses())
+		a.forgetModels(answer.ForgetFiles)
 	}
 	a.fetchAhead(m, answer.Prefetch, answer.PrefetchModel)
 	return min(max(time.Duration(answer.PollSeconds)*time.Second, 5*time.Second), 5*time.Minute)

@@ -231,7 +231,7 @@ The request:
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
 - `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
   `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
-  tickets), its private `addresses` as for clusters, and the ids of its `files` and of those that are `coming`. Krater
+  tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
   shows the key and the addresses nowhere.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
@@ -281,6 +281,8 @@ The answer:
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
 - `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
   the port.
+- `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
+  agent deletes them, unless a job uses one by now.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
