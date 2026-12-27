@@ -495,6 +495,19 @@ def _parser() -> argparse.ArgumentParser:
     secrets_rm.add_argument("project")
     secrets_rm.add_argument("name")
 
+    models = commands.add_parser("models", help="models that Krater fetches from Hugging Face before a job needs them")
+    model_commands = models.add_subparsers(dest="models_command", required=True)
+    model_commands.add_parser("list", help="which ones, and how far they are").add_argument(
+        "project", help=project_help
+    )
+    for action, text in (
+        ("fetch", "have Krater fetch one now, so that your first job with it doesn't wait"),
+        ("cancel", "take one off the list; a model that Krater has stays stored"),
+    ):
+        each = model_commands.add_parser(action, help=text)
+        each.add_argument("project", help=project_help)
+        each.add_argument("model", metavar="MODEL", help="as in krater submit --model, such as Qwen/Qwen3-8B")
+
     definitions = commands.add_parser("definitions", help="a project's own Apptainer definition files, for its jobs")
     definition_commands = definitions.add_subparsers(dest="definitions_command", required=True)
     definition_commands.add_parser("list").add_argument("project", help=project_help)
@@ -1896,6 +1909,27 @@ def run(
         else:
             data = krater.delete(f"{base}/{args.name}")
             out(data, lambda: say(f"Deleted {args.name}."))
+    elif args.command == "models":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/models"
+        if args.models_command == "fetch":
+            data = krater.post(base, {"model": args.model})
+            if data["state"] == "ready":
+                told = f"Krater has {data['name']} already ({_size(data['total_bytes'])})."
+            else:
+                told = (
+                    f"Krater fetches {data['name']} ({_size(data['total_bytes'])}). "
+                    f"See how far it is: krater models list {args.project}"
+                )
+            out(data, lambda: say(told))
+        elif args.models_command == "cancel":
+            found = [m for m in krater.get(base)["models"] if args.model in (m["name"], m["id"])]
+            if not found:
+                raise ResolveError(f"The project's list has no model {args.model!r}. krater models list shows it.")
+            for each in found:  # the same name twice: two versions of the model
+                data = krater.delete(f"{base}/{each['id']}")
+            out(data, lambda: say(f"{found[0]['name']} is off the list."))
+        else:
+            _show_models(krater.get(base), out, say)
     elif args.command == "definitions":
         base = f"/projects/{resolve.resolve_project(krater, args.project)}/definitions"
         if args.definitions_command == "submit":
@@ -2305,6 +2339,25 @@ def _send_input(krater: Krater, http: httpx.Client, base: str, path: str, name: 
                 _put(http, url, handle, n * part, min(part, size - n * part)) for n, url in enumerate(upload["parts"])
             ]
             krater.post(f"{base}/complete", {"name": name, "upload_id": upload["upload_id"], "etags": etags})
+
+
+def _show_models(data: dict, out, say: Callable[[str], None]) -> None:
+    def table() -> None:
+        if not data["models"]:
+            say("No models. krater models fetch <project> <model> has Krater fetch one before a job needs it.")
+            return
+        rows = [["NAME", "STATE", "SIZE"]]
+        for each in data["models"]:
+            size = _size(each["total_bytes"])
+            if each["state"] in ("waiting", "fetching"):
+                size = f"{_size(each['fetched_bytes'])} of {size}"
+            rows.append([each["name"], "not stored" if each["state"] == "gone" else each["state"], size])
+        _table(rows, say)
+        for each in data["models"]:
+            if each["note"]:
+                say(f"{each['name']}: {each['note']}")
+
+    out(data, table)
 
 
 def _show_sifs(data: dict, out, say: Callable[[str], None]) -> None:

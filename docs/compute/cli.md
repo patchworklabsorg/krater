@@ -34,6 +34,7 @@ krater ssh <job> -- -L 8888:localhost:8888
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
+krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
 ```
 
 `krater login` prints a Weave link (and opens it). Sign in there, and Weave shows a code: paste it into the terminal.

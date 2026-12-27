@@ -23,6 +23,11 @@ site share it. And many jobs in a row use the same model.
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
 
+**Before any job.** A team can ask for a model ahead of time, on its Compute page or with `krater models fetch`
+(`krater/services/model_requests.py`, `model_requests`). The worker then fetches it as if a job waited for it, but after
+those that jobs do wait for, and one that has begun isn't interrupted. A wish counts for 3 days, and a project can have 3
+on their way. It keeps no model in the storage: that goes by the last use, and asking counts as one.
+
 A folder of the project's inputs is a model too. Its files stay where they are. Krater doesn't know their sums, so the
 first machine that gets one notes the sum, and later uses are checked against that.
 
