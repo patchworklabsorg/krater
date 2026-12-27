@@ -1500,7 +1500,11 @@ class Scheduler:
             row.idle_since = self.now
 
     def _idle_for(self, row: ComputeInstance) -> timedelta:
-        return self.now - row.idle_since if row.idle_since is not None else timedelta()
+        """How long its GPU has been idle by now. Nothing while the runner reports no use, as when it saves the results
+        after the command ended."""
+        if row.idle_since is None or "gpu_util" not in (row.last_heartbeat or {}):
+            return timedelta()
+        return self.now - row.idle_since
 
     def _check_job_idle(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """Warn a batch job's team once when its GPU has stayed under `IDLE_GPU_PERCENT` for the policy's idle warning
