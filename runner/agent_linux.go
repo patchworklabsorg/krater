@@ -254,6 +254,8 @@ func parseSMI(data []byte) ([]GPU, string, error) {
 
 // InUse says if a person is logged in at the machine itself (logind gives such a session a seat). Remote sessions
 // don't count, nor does the login screen.
+func (h *linuxHost) Addresses() ([]localAddress, error) { return localAddresses("/sys/class/net") }
+
 func (h *linuxHost) InUse() bool { return seated("/run/systemd/sessions") }
 
 func seated(dir string) bool {
