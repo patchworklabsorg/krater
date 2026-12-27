@@ -372,8 +372,10 @@ func (a *Agent) copiesFolder(j *agentJob) (string, int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	spare, err := a.spare()
-	// What Krater must still find free for a next job here (request), so that the machine that has the copies fits.
-	spare -= int64(a.places()) * (biggestImage + a.Config.SharedGB<<30)
+	// The cluster's next job here must still fit by what Krater then reads (disk), or the machine that has the copies is
+	// the one that it can't have. It needs just what this one gives back. But each kind of GPU here shows only its part
+	// of the free disk, so for each other kind as much must be free again. The 1 GB is for rounding.
+	spare -= int64(len(a.machines)-1)*(j.disk+roundUpGB(j.sif.Bytes)<<30+a.Config.SharedGB<<30) + 1<<30
 	most := min(used+max(spare, 0), j.disk)
 	if err != nil || most < leastCopies {
 		logf("%s: there is no room for checkpoint copies", j.Label)
