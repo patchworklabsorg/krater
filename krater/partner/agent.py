@@ -390,6 +390,7 @@ def poll(
             "runner_sha256": row.launch.get("runner_sha256"),
             "sif": _sif(row, store, now, link=not ran),
             "relays": relays.for_job(shares, report.relays, row.id),
+            "models": [] if ran else model_sharing.files_of_job(session, row.label),
         }
         if row.launch_env is not None:
             job["env"] = row.launch_env
@@ -401,6 +402,7 @@ def poll(
         if report.fetches_models and takes_jobs and closes
         else None
     )
+    forget = model_sharing.spare_files(session, machine, now=now)  # last: it takes a lock
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
     free = takes_jobs and closes is not None and len(used) < machine.num_gpus
@@ -417,6 +419,7 @@ def poll(
         "prefetch_model": model,
         "relays": relays.order(shares, report.relays),
         "share": {"port": share_port} if share_port is not None else None,
+        "forget_files": forget,
         "forget_clusters": sorted(str(each) for each in over),
     }
 

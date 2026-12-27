@@ -36,7 +36,8 @@ files, which are JSON.
 
 ## What a machine keeps
 
-Where the job has its project's shared folder ([partner.md](partner.md#shared-files)), files of 8 MB and more are kept in
+Files of a **public** model go into the machine's own store ("Stored once" below). For a project's own models and its
+inputs: where the job has its project's shared folder ([partner.md](partner.md#shared-files)), files of 8 MB and more are kept in
 `.krater/files/<id>` there (`runner/keep_linux.go`), and inputs from 64 MB on. The model's folder has links to them; inputs
 are copied, because jobs may change their inputs.
 
@@ -50,6 +51,27 @@ are copied, because jobs may change their inputs.
 A job starts on a free machine that had the same model or the same large inputs for its project in the last 14 days, if
 there is one (`job_models.machines_that_kept`). A split model's machines get the numbers that they had. Nobody waits for
 such a machine.
+
+### Stored once
+
+With agents from 1.5.0 a public model is stored once on a machine, and once at a site while no job uses it.
+
+- **On a machine** the store is `/var/lib/krater-agent/models` (`runner/modelstore.go`), for all projects. It is in no
+  sandbox. The runner gives its job a folder with hard links to the files that the job uses, at `/.krater/models`,
+  mounted read-only. So a job sees no other model, and can't change one that another project's job reads. The files take
+  nothing from the project's shared folder, but count as part of the disk that the job asked for, as on a rented machine.
+  All together may take 4 times `shared_gb`.
+- **At a site**, while machines pass models on ("Between the machines of a site"), each agent says in its polls which files
+  no job uses. Krater answers with those that enough other machines have (`forget_files`,
+  `krater/partner/model_sharing.py`), and the agent deletes them. "Copies of an unused model per site" on
+  `/admin/compute` says how many stay; blank is one. Only copies on machines that can pass them on now count.
+- **While jobs run**, each of their machines has a copy: a job reads its model from its own disk. A model also stays on
+  its machines while a job that needs it waits, and for 10 minutes after one ended.
+- The last copy goes when a job that doesn't use it needs the room, or after `shared_keep_days` without a job. Then, or when its machine is
+  away, the next job gets the model from Krater's storage again.
+- A job prefers a machine that says it has the model, whatever project brought it there.
+- Pieces of a split model are kept in the store too. Other machines have other pieces, so those mostly stay until they are old.
+- Copies that older agents kept in projects' folders go as before, after `shared_keep_days`.
 
 ### While a job waits
 

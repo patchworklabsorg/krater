@@ -137,6 +137,11 @@ def test_an_admin_turns_on_that_machines_pass_models_on(client: TestClient, logi
     client.post(where, data=_form(page, share_port="21099"))
     client.post(where, data=_form(page))  # a page from before this field
     assert provider_settings.get(db_session, "partner").share_port == 21099
+    client.post(where, data=_form(page, share_copies="2"))
+    assert provider_settings.get(db_session, "partner").share_copies == 2
+    assert 'name="share_copies" value="2"' in client.get("/admin/compute").text
+    bad = client.post(where, data=_form(page, share_copies="0"))
+    assert bad.status_code == 422 and "from 1 to 64" in bad.text
     bad = client.post(where, data=_form(page, share_port="80"))
     assert bad.status_code == 422 and "from 1024 to 65535" in bad.text
     client.post(where, data=_form(page, share_port=""))

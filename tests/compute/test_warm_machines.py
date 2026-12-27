@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from krater.compute import model_fetch
+from krater.compute import model_fetch, model_layout
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeProviderSettings, PartnerMachine
+from krater.models import ComputeInstance, ComputeJob, ComputeProviderSettings, PartnerMachine
 from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models, provider_settings
 from krater.services.compute_jobs import JobSpec
@@ -195,3 +195,42 @@ def test_older_agents_and_split_models_get_nothing(project, submit, busy) -> Non
     submit(project)
     site.run(1)
     assert _fetching(site) == {}
+
+
+def test_a_job_goes_where_the_site_has_the_model_and_its_jobs_keep_it(db_session, project, submit, site) -> None:
+    """Machines that say what they have are believed, over what this project's jobs had there."""
+    _only(site, "m-01", "m-02")
+    job = submit(project)
+    site.run(2)
+    used = site.where(job)
+    other = "m-02" if used == "m-01" else "m-01"
+    rows = {each.machine_key: each for each in db_session.scalars(sa.select(PartnerMachine))}
+    ids = sorted(model_sharing.file_ids(job.model))
+    share = {"port": 21099, "cert": "a" * 64, "key": "b" * 64, "coming": [], "idle": ids}
+    share["addresses"] = [{"address": "10.0.0.1", "prefix": 24, "mbps": 1000}]
+    rows[used].share, rows[other].share = {**share, "files": []}, {**share, "files": ids}
+    db_session.flush()
+
+    assert ids
+    assert set(ids) <= model_sharing._wanted(db_session, rows[used], site.now)  # its job is there
+    assert not model_sharing._wanted(db_session, rows[other], site.now)  # it runs elsewhere
+    again = submit(project)
+    assert set(ids) <= model_sharing._wanted(db_session, rows[other], site.now)  # one waits
+    again.model_ahead_on = None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_layout, "SUMS_FROM", 1)
+        assert job_models.machines_that_kept(db_session, again, now=site.now) == {rows[other].name}
+
+
+def test_a_machine_hears_which_files_its_new_job_uses(db_session, project, submit, site, monkeypatch) -> None:
+    monkeypatch.setattr(model_layout, "SUMS_FROM", 1)
+    _only(site, "m-01")
+    job = submit(project)
+    site.run(2)
+    label = db_session.scalars(sa.select(ComputeInstance.label).where(ComputeInstance.job_id == job.id)).one()
+    assert model_sharing.files_of_job(db_session, label) == sorted(model_sharing.file_ids(job.model))
+    repo, job.model.repo = job.model.repo, None  # a project's own
+    assert model_sharing.files_of_job(db_session, label) == []
+    job.model.repo, job.model_split = repo, True
+    assert model_sharing.files_of_job(db_session, label) == []
+    assert model_sharing.files_of_job(db_session, "another") == []

@@ -235,7 +235,7 @@ The request:
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
 - `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
   `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
-  tickets), its private `addresses` as for clusters, and the ids of its `files` and of those that are `coming`. Krater
+  tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
   shows the key and the addresses nowhere.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
@@ -285,6 +285,9 @@ The answer:
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
 - `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
   the port.
+- `models` in a job are the files of its public model that may be in the machine's store. An older agent ignores it.
+- `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
+  agent deletes them, unless a job uses one by now.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -440,7 +443,7 @@ after the next such job in a row for 20, then 40, then 60. So a job can't use up
 **Disk.** An agent from 1.4.0 reports the figures as they are (`disk` in the poll), and Krater works out what a job needs
 on that machine (`Room` in `krater/partner/room.py`):
 
-- **`free_gb`** is the free disk and the images that no job needs, less `reserve_disk_gb` and all that the jobs here may
+- **`free_gb`** is the free disk, the images that no job needs and, from 1.5.0, the public models that none uses, less `reserve_disk_gb` and all that the jobs here may
   still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
   folders may still grow by.
 - **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
@@ -461,9 +464,14 @@ or a model comes, and until it is counted, the folder needs all of `shared_gb`. 
 another is still counted with too much, never with too little. If a download begins between a report and the job that
 comes for it, the agent can give the job back; that uses up none of its tries.
 
-A job's own disk still includes its [model](models.md), also when the model is kept in the shared folder. A machine that
-can't keep it (the folder holds other files that jobs use, or the disk filled up) puts it into the job's own folder, and
-the runner ends a job whose folder is over the disk that it asked for.
+A job's own disk includes its [model](models.md), also when it is kept outside the job's folder. From 1.5.0 a public model
+is in the machine's store. There it counts once: as free while no job uses it, and as part of the disk of the job that
+does. So the store never makes a job need more disk, and the shared folder has all of its room for other files. Krater
+names the files of a job's model (`models` in the job), and the agent keeps those when it makes room for that job.
+
+A project's own models are kept in its shared folder, and an older agent keeps all models there. A machine that can't
+keep one puts it into the job's own folder. The runner ends a job whose folder, with the files that it uses of the store,
+is over the disk that it asked for.
 
 **An older agent** reports only `disk_free_gb`: the same free disk, less `shared_gb` and room for an image (30 GB) for each
 free GPU, or half of what is left before the images where that is more. A job on several GPUs has one image. So Krater
@@ -478,7 +486,8 @@ When a machine gives a job back because its disk is full, it gets no job that ne
 isn't one of the job's 4 attempts before the start (`MAX_UNSTARTED_ENDS`).
 
 Free disk that a machine with 2 GPUs needs for a job on both, in GiB, with a `reserve_disk_gb` of 20, a `shared_gb` of 50
-and an image of 2 GB. "Model there" is a project whose shared folder holds 32 GB already:
+and an image of 2 GB. "Model there" is a project whose shared folder holds 32 GB already. With 1.5.0 the same holds for a public model of 32 GB
+in the machine's store, for any project:
 
 | Disk that the job asks for | Before December 2026 | Older agent | Agent 1.4.0 | Agent 1.4.0, model there |
 | --- | --- | --- | --- | --- |

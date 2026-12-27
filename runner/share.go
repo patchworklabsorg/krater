@@ -61,6 +61,7 @@ type shareReport struct {
 	Addresses []localAddress `json:"addresses"`
 	Files     []string       `json:"files"`  // whole ones, by id
 	Coming    []string       `json:"coming"` // of which there is a part
+	Idle      []string       `json:"idle"`   // whole ones that no job here uses and that the agent can remove
 }
 
 type shareOrder struct {
@@ -68,8 +69,8 @@ type shareOrder struct {
 }
 
 type fileShare struct {
-	folder func() string // with a folder for each project
-	open   func() bool   // whether Krater may use the machine now
+	places func() []string // the folders whose kept files it gives
+	open   func() bool     // whether Krater may use the machine now
 
 	mu        sync.Mutex
 	orders    map[string]int // the port, by the id of the machine that Krater told: a host can poll as several
@@ -83,8 +84,8 @@ type fileShare struct {
 	streams   chan struct{}
 }
 
-func newFileShare(folder func() string, open func() bool) *fileShare {
-	return &fileShare{folder: folder, open: open, orders: map[string]int{}, listening: map[string]net.Listener{}, streams: make(chan struct{}, shareStreams)}
+func newFileShare(places func() []string, open func() bool) *fileShare {
+	return &fileShare{places: places, open: open, orders: map[string]int{}, listening: map[string]net.Listener{}, streams: make(chan struct{}, shareStreams)}
 }
 
 // follow does what Krater said last to the host's machines: listen on the port, or on none when no machine has one.
@@ -194,7 +195,7 @@ func (s *fileShare) report(addresses []localAddress) *shareReport {
 			r.Addresses = append(r.Addresses, a)
 		}
 	}
-	r.Files, r.Coming = keptIDs(s.folder(), 1000)
+	r.Files, r.Coming = keptIDs(s.places(), 1000)
 	return r
 }
 
@@ -241,7 +242,7 @@ func (s *fileShare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var f *os.File
 	for end := time.Now().Add(shareAppear); ; {
-		if f = openKept(s.folder(), id, from, size); f != nil {
+		if f = openKept(s.places(), id, from, size); f != nil {
 			break
 		}
 		if time.Now().After(end) || !s.open() || !waitFor(r.Context(), shareLook) {
@@ -275,14 +276,21 @@ func (s *fileShare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// eachKeep calls fn with the open folder of kept files of each project. No path leads out of a project's folder.
-func eachKeep(folder string, fn func(files *os.Root) (more bool)) {
-	entries, _ := os.ReadDir(folder)
+// projectFolders are the shared folders of the projects.
+func projectFolders(root string) (folders []string) {
+	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if !e.IsDir() || !uuidPattern.MatchString(e.Name()) {
-			continue
+		if e.IsDir() && uuidPattern.MatchString(e.Name()) {
+			folders = append(folders, filepath.Join(root, e.Name()))
 		}
-		project, err := os.OpenRoot(filepath.Join(folder, e.Name()))
+	}
+	return folders
+}
+
+// eachKeep calls fn with the open folder of kept files of each place. No path leads out of a project's folder.
+func eachKeep(places []string, fn func(files *os.Root) (more bool)) {
+	for _, place := range places {
+		project, err := os.OpenRoot(place)
 		if err != nil {
 			continue
 		}
@@ -302,10 +310,10 @@ func eachKeep(folder string, fn func(files *os.Root) (more bool)) {
 const keptFiles = ".krater/files"
 
 // openKept opens the file, or the part of it that has come furthest.
-func openKept(folder, id string, from, size int64) *os.File {
+func openKept(places []string, id string, from, size int64) *os.File {
 	var best *os.File
 	have := int64(-1)
-	eachKeep(folder, func(files *os.Root) bool {
+	eachKeep(places, func(files *os.Root) bool {
 		for _, name := range []string{id, id + ".part"} {
 			f, err := files.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			if err != nil {
@@ -326,10 +334,10 @@ func openKept(folder, id string, from, size int64) *os.File {
 	return best
 }
 
-func keptIDs(folder string, most int) (whole, coming []string) {
+func keptIDs(places []string, most int) (whole, coming []string) {
 	whole, coming = []string{}, []string{}
 	seen := map[string]bool{}
-	eachKeep(folder, func(files *os.Root) bool {
+	eachKeep(places, func(files *os.Root) bool {
 		dir, err := files.Open(".")
 		if err != nil {
 			return true

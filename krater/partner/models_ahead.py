@@ -65,6 +65,7 @@ def for_machine(
             "id": str(job.model_id),
             "project": str(job.project_id),
             "shares": model_sharing.shares(session, machine, job.model),
+            "public": job.model.repo is not None,
             **links,
         }
     return None

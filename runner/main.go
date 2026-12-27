@@ -91,6 +91,7 @@ type Config struct {
 	Files   tree
 	Stops   <-chan StopRequest
 	Keep    fileKeeper // keeps large files for the project's next job; nil: nothing does
+	Models  fileKeeper // keeps public models for any project's jobs; nil: they are kept in Keep
 	Copies  *copyStore // where a cluster's machine keeps copies of checkpoints; nil: nowhere
 }
 
@@ -460,7 +461,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		dir, err := usableDir(modelDir, fallbacks...)
 		if err == nil {
 			modelDir = dir
-			whileRestoring(ctx, api, beatEvery, func() { model, err = jobModel(ctx, api, info, dir, cfg.Files, storageHTTP, cfg.Keep) })
+			whileRestoring(ctx, api, beatEvery, func() { model, err = jobModel(ctx, api, info, dir, cfg.Files, storageHTTP, cfg.Keep, cfg.Models) })
 		}
 		if code, err := stopped(); err != nil {
 			return code, err

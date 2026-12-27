@@ -87,6 +87,7 @@ type fakeKrater struct {
 
 	// What /start says of the job's model, and its manifest. Its files are the objects "model/<name>".
 	model    map[string]any
+	public   bool
 	manifest map[string]any
 	reads    []string // "<key> <range>" of each GET of storage
 
@@ -183,7 +184,7 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		data, _ := json.Marshal(f.manifest)
 		f.objects["manifest.json"] = data
-		f.writeJSON(w, map[string]any{"manifest": f.server.URL + "/storage/manifest.json", "files": urls})
+		f.writeJSON(w, map[string]any{"manifest": f.server.URL + "/storage/manifest.json", "files": urls, "public": f.public})
 	case path == "/runner/v1/heartbeat":
 		f.heartbeats = append(f.heartbeats, body)
 		if f.onBeat != nil {

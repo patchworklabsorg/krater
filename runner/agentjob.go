@@ -32,6 +32,7 @@ type agentJob struct {
 	sharesFolder  bool  // it has the project's shared folder, or had it
 	sharedFull    bool  // the runner didn't start it for that
 	copies        int64 // bytes that its cluster's checkpoint copies may take here
+	lent          int64 // bytes of its model that were in the store when it came (lendModels)
 
 	cancel context.CancelFunc
 	proc   jobProcess
@@ -414,7 +415,11 @@ func (a *Agent) keepFree() int64 {
 	for _, j := range a.held(nil) {
 		if !j.gone {
 			data := filepath.Join(a.State, "jobs", j.ID, "data")
-			keep += left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			own := left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			if lent, err := a.Host.Used(filepath.Join(filepath.Dir(data), "models")); err == nil {
+				own = max(own-lent, 0) // of its model, for which its disk has room
+			}
+			keep += own
 			projects[j.Project] = true
 			if j.copies > 0 {
 				keep += left(j.copies, filepath.Join(a.State, "clusters", j.Cluster))
@@ -446,6 +451,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 		}
 		return phaseInterrupted, detail
 	}
+	a.lendModels(j, folder, job.Models) // before anything makes room
 	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
 	switch {
 	case errors.Is(err, errWrongImage), errors.Is(err, errNoRoom):
@@ -577,7 +583,10 @@ func (a *Agent) spec(gpus []GPUDevice, disk int64, relays []int) JobSpec {
 	for _, n := range relay.order(relays) {
 		endpoints = append(endpoints, all[n])
 	}
-	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
+	if a.models != nil {
+		limits.ModelsBytes = a.modelsBytes()
+	}
+	return JobSpec{Version: jobSpecVersion, Models: a.modelsAt, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
 		Relay: RelaySpec{Endpoint: endpoints[0], More: endpoints[1:], PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
 }
 
@@ -801,6 +810,7 @@ func (a *Agent) liveProjects() map[string]bool {
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
 	a.clusters.Clean(a.liveClusters)
+	a.oldModels()
 	a.countSharedFolders(a.shared.Names(maxProjects))
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
