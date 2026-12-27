@@ -98,7 +98,7 @@ def shares(session: Session, machine: PartnerMachine | None, model: StoredModel)
         machine is not None
         and machine.share is not None
         and model.repo is not None
-        and model.block_sums
+        and (model.block_sums or model.in_parts)
         and port(session) is not None
     )
 
@@ -127,15 +127,7 @@ def file_ids(model: StoredModel, *, only: set[str] | None = None) -> set[str]:
     """What the machines call the model's files, for one from Hugging Face: a project's own files are never shared."""
     if model.repo is None:
         return set()
-    return {
-        model_layout.as_done(
-            model_layout.Piece(file["name"], file["name"], 0, file["size"]),
-            sha256=file.get("sha256"),
-            source=model.source,
-        )["id"]
-        for file in model.files
-        if only is None or file["name"] in only
-    }
+    return {model_layout.file_id(model.source, file) for file in model.files if only is None or file["name"] in only}
 
 
 def source(

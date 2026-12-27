@@ -70,7 +70,11 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    - job finished (cancelled, failed, succeeded) → machine destroyed;
    - a running batch job whose runner reports GPU use under 5% for `job_idle_warn_minutes` (per project, default 30;
      0 is off) → one `compute_job_idle` audit event, posted in the project's channel. Warn only: nothing stops. It
-     warns again only after the GPU has been busy in between. Never for a CPU-only job: it has no GPU, and its
+     warns again only after the GPU has been busy in between. The time counts from the command's start
+     (`preparing.command_since`, "When the command started" below), again after a restart. A job on several machines
+     gets one warning, which says how many of them are idle and which (`_check_clusters_idle`, after the clusters are
+     settled). It waits up to 5 minutes for machines that became idle a little later. After a warning about some of
+     them, one more comes if all of them are idle. Never for a CPU-only job: it has no GPU, and its
      runner sends no `gpu_util` (without `nvidia-smi` the runner reports no GPU use rather than 0%).
 5. **Notify endings.** Every batch job that finished since the last pass gets one `compute_job_ended` audit event
    (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
@@ -170,9 +174,45 @@ no CUDA filter. Live price checks and Krater's GPU price history skip CPU-only j
 
 Every 15 minutes the worker (`compute_checkpoint_watch`, `krater.compute.checkpoint_watch`) lists the checkpoints of
 each running interruptible job that isn't a smoke test. When none has been stored for two upload intervals since the
-newest one or since the machine started running, whichever is later (plus 5 minutes before the first), it writes a
+newest one or since the command started, whichever is later (plus 5 minutes before the first), it writes a
 `checkpoint_overdue` event once per attempt and an audit event that `slack_notify` posts to the project's channel,
 mentioning the submitter. The job page uses the same rule (`compute_files.checkpoint_freshness`).
+
+### When the command started
+
+The runner doesn't report it. `preparing.command_since` works it out from the heartbeats, to within one of them, and
+gives nothing while the command can't run yet:
+
+- A job on one machine says `restoring` until its files are there, and `running` with `gpu_util` only from the command's
+  start. Runners from before `restoring` sent no heartbeat until then.
+- A cluster's machines say `running` with `gpu_util` from before they join the round, also while its model and large
+  inputs arrive. Their commands count as started when the round has begun, no machine reports `files_bytes` and
+  `files_total` any more, and each has the checkpoint that the round goes on from. A machine that has its files stops
+  reporting them, but waits for the others, so one that still gets them holds the count for all. Runners from before
+  large files get everything before they join.
+
+With each heartbeat that says a machine is still preparing, `preparing.note` keeps the time in `last_heartbeat`
+(`preparing_at`), and later ones carry it on.
+
+Files that stop arriving give no warning of their own. A download that gets nothing for 30 minutes ends the job, and its
+team reads that in the channel. One that goes on very slowly shows only on the job's page.
+
+### Notices that share a message
+
+`slack_notify.sync_box_notifications` groups the notices about jobs (`krater.services.job_notices`), so that 13 similar
+jobs don't give 13 messages of each kind. A notice joins a message by editing it, which Slack tells nobody about:
+
+| Notice | Joins the message of |
+|---|---|
+| Idle GPU, no checkpoint, data transfer cost | the same person's jobs, for an hour; the same job or sweep, for a day. A matter that the message didn't have is also a reply in its thread, with a mention |
+| Finished | the same, without replies |
+| Failed, or cancelled by Krater or an admin | the same sweep's jobs that ended for the same reason, for an hour, and any of the same person's that did so before the message was posted. Any other is a new message |
+| Machine lost, running again | the same job's lost machine, for a day |
+
+A job that was submitted after a message was posted never joins it, so a second try that fails again is a new message.
+A sweep's jobs are known by their names (`train-0`, `train-1`). Budget warnings and boxes' notices never join another.
+The first notice's audit event keeps where its message is (`slack` in its payload), and the others which one they
+joined. When Slack can't edit the message, they get a new one.
 
 ### Credit reserve
 

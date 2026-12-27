@@ -361,12 +361,13 @@ def split_before(session: Session, cluster: ComputeCluster, *, now: datetime) ->
 def for_runner(store: ObjectStore, instance: ComputeInstance) -> dict[str, Any]:
     """Where the model's manifest and files are, for an hour. The runner asks again for later."""
     model = instance.job.model
-    if model is None or not model.ready:
+    if model is None or not (model.ready or model.arriving):
         raise ValidationFailed({"model": "The job's model isn't stored any more."})
     return links(store, model)
 
 
 def links(store: ObjectStore, model: StoredModel) -> dict[str, Any]:
+    """Files that are stored in parts aren't in it (`krater.compute.model_parts.answer`)."""
     if model.repo is not None:
         prefix = f"{model.prefix}files/"
     else:
@@ -374,7 +375,11 @@ def links(store: ObjectStore, model: StoredModel) -> dict[str, Any]:
     expires = runner_api.URL_EXPIRES_SECONDS
     return {
         "manifest": store.presign_download(model.manifest_key, expires=expires),
-        "files": {f["name"]: store.presign_download(prefix + f["name"], expires=expires) for f in model.files},
+        "files": {
+            f["name"]: store.presign_download(prefix + f["name"], expires=expires)
+            for f in model.files
+            if not f.get("part_bytes")
+        },
     }
 
 

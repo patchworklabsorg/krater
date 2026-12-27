@@ -51,6 +51,7 @@ from krater.services import (
     compute_jobs,
     compute_settings,
     definition_files,
+    job_copies,
     job_costs,
     job_files,
     live_prices,
@@ -87,7 +88,7 @@ from krater.web.forms import PostedForm
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
-from krater.worker.app import kick_compute, kick_model_fetch
+from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
 OVER = frozenset(state.value for state in FINISHED_JOB_STATES)
@@ -157,11 +158,12 @@ def _starter_posted(folder: str) -> dict:
 def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *, now: datetime) -> dict | None:
     """For a running job's page: when a checkpoint last reached storage, and whether that's overdue (what a move
     would lose). Overdue: running longer than twice the upload interval (and 5 minutes for the first upload) with
-    nothing stored, or the newest stored more than twice the interval ago. None for a box or a job not running."""
+    nothing stored, or the newest stored more than twice the interval ago. Counted from the command's start, so never
+    overdue while the job still gets its files. None for a box or a job not running."""
     if job.kind is not ComputeJobKind.JOB or job.state is not ComputeJobState.RUNNING:
         return None
     live = [row for row in getattr(job, "instances", None) or () if getattr(row, "is_live", False)]
-    running_since = live[-1].entered_running_at if live else None
+    running_since = (preparing.command_since(job) or now) if live else None
     return compute_files.checkpoint_freshness(
         files,
         every_minutes=job.checkpoint_upload_minutes or compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
@@ -1335,11 +1337,17 @@ def job_page(
             and job.state is ComputeJobState.RUNNING
             and job.end_requested_at is None,
             "can_rerun": is_team and actor.is_member,
+            "can_copy": job_copies.can_copy(actor, job),
             "can_go_on": is_team and actor.is_member and _can_go_on(job, files),
             "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
             and result_archive.can_mark(db_session, actor, job),
-            "can_stop": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.RUNNING,
-            "can_resume": is_team and job.kind is ComputeJobKind.BOX and job.state is ComputeJobState.STOPPED,
+            "can_stop": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.RUNNING,
+            "override": compute_jobs.is_override(actor, job.project),
+            "can_resume": (is_team or actor.is_admin)
+            and job.kind is ComputeJobKind.BOX
+            and job.state is ComputeJobState.STOPPED,
             "escalations": ESCALATION_LABELS,
             "can_read_files": can_read_files,
             "files": files,
@@ -1570,6 +1578,125 @@ def delete_workspace(
     return RedirectResponse(f"/projects/{project.id}/files", status_code=303)
 
 
+def _copy_page(
+    request: Request, job: ComputeJob, *, posted: dict, errors: dict[str, str], ask: str | None = None, code: int = 200
+):
+    """The form of an admin's changed copy (`krater.services.job_copies`), filled in from the job or as it was sent.
+    `ask`: what a costly data transfer needs a tick for."""
+    return templates.TemplateResponse(
+        request,
+        "compute/copy.html",
+        {
+            "project": job.project,
+            "job": job,
+            "posted": posted,
+            "errors": errors,
+            "ran_before": job_copies.ran_before(job),
+            "waits": job.whole.state.value == "queued",
+            "transfer_warning": ask,
+        },
+        status_code=code,
+    )
+
+
+def _copy_source(session: Session, actor: Actor, project_id: uuid.UUID, job_id: uuid.UUID) -> ComputeJob:
+    job = _job(session, _project(session, actor, project_id), job_id)
+    job_copies.check(actor, job)
+    return job
+
+
+@router.get("/projects/{project_id}/compute/{job_id}/copy")
+def copy_job_form(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+):
+    _require_compute()
+    try:
+        job = _copy_source(db_session, actor, project_id, job_id)
+    except InvalidState as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse(f"/projects/{project_id}/compute/{job_id}", status_code=303)
+    return _copy_page(request, job, posted=_posted_from(job), errors={})
+
+
+@router.post("/projects/{project_id}/compute/{job_id}/copy", dependencies=[Depends(verify_csrf_token)])
+def copy_job(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    registry: Annotated[Registry, Depends(get_registry)],
+    form: PostedForm,
+):
+    """An admin's changed copy of a team's job."""
+    _require_compute()
+    # As in `submit_job`: a browser sends CRLF, and `sh` on the machine would take each CR for text.
+    posted = {key: str(value).replace("\r\n", "\n") for key, value in form.items() if key != "csrf_token"}
+    posted["commands"] = [
+        {"machine": str(number).strip(), "command": str(text).replace("\r\n", "\n")}
+        for number, text in zip(form.getlist("command_machine"), form.getlist("machine_command"), strict=False)
+    ]
+    try:
+        job = _copy_source(db_session, actor, project_id, job_id)
+    except InvalidState as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse(f"/projects/{project_id}/compute/{job_id}", status_code=303)
+    source = job.id
+    if posted.get("seen_state") != job.whole.state.value:
+        # Sent twice, or from an old page: the job that it would have replaced is over, and this would be one more copy.
+        flash(request, "The job changed since you opened that page, so nothing was queued. Look at it again.", "error")
+        return RedirectResponse(f"/projects/{project_id}/compute/{source}", status_code=303)
+    errors, ask, code = {}, None, 422
+    try:
+        changes = job_copies.Changes(
+            machines=_int(posted.get("machines") or str(job.machines), "machines", "machines"),
+            disk_gb=_int(posted.get("disk_gb", ""), "disk_gb", "disk"),
+            max_runtime_minutes=_int(posted.get("max_runtime_minutes", ""), "max_runtime_minutes", "max runtime"),
+            command=posted.get("command", ""),
+            # An emptied one: that machine runs the same as the others.
+            machine_commands=_machine_commands([row for row in posted["commands"] if row["command"].strip()]),
+            from_checkpoints=posted.get("from_checkpoints") == "on",
+        )
+        copied = job_copies.copy(
+            db_session,
+            actor,
+            job=job,
+            changes=changes,
+            reason=posted.get("reason", ""),
+            cap_cents=hourly_cap_cents(job.project, get_settings()),
+            now=datetime.now(UTC),
+            weave_client=weave_client,
+            confirm_restart=posted.get("confirm_restart") == "on",
+            confirm_transfer_cost=posted.get("confirm_transfer_cost") == "on",
+            store=get_compute_store() if job_copies.needs_store(job, changes) else None,
+            registry=registry,
+        )
+    except job_copies.RestartRequired as exc:
+        errors = {"confirm_restart": exc.message}
+    except ConfirmationRequired as exc:
+        ask, code = exc.message, 200
+    except ValidationFailed as exc:
+        errors = exc.errors
+    except StorageError:
+        errors, code = {"form": "Krater's storage didn't answer. Try again in a minute."}, 503
+    except InvalidState as exc:
+        errors, code = {"form": exc.message}, 409
+    else:
+        summary = copied.summary
+        db_session.commit()
+        new = copied.job
+        after_copy(new, actor, reason=posted["reason"].strip(), what=summary)
+        flash(request, f"{summary} The team is told.", "success")
+        return RedirectResponse(f"/projects/{project_id}/compute/{new.id}", status_code=303)
+    db_session.rollback()
+    return _copy_page(request, db_session.get(ComputeJob, source), posted=posted, errors=errors, ask=ask, code=code)
+
+
 _ACTIONS = {
     "cancel": (compute_jobs.cancel_job, "Cancelled. Its machine, if any, is destroyed within a minute."),
     "end": (
@@ -1611,6 +1738,7 @@ def job_limits(
             now=datetime.now(UTC),
             max_runtime_minutes=runtime,
             max_spend_cents=_spend_cap(raw_cap) if raw_cap else None,
+            reason=str(form.get("reason", "")),
         )
     except (ValidationFailed, InvalidState) as exc:
         db_session.rollback()
@@ -1618,6 +1746,8 @@ def job_limits(
         flash(request, text, "error")
     else:
         db_session.commit()
+        if changed:
+            after_override(job, actor, "limits", reason=str(form.get("reason", "")), changed="; ".join(changed))
         flash(request, ("Changed: " + "; ".join(changed) + ".") if changed else "Nothing to change.", "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 
@@ -1631,7 +1761,9 @@ def job_action(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    reason: Annotated[str, Form()] = "",
 ):
+    """`reason`: an admin's, for the team's job."""
     _require_compute()
     if action not in _ACTIONS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -1641,12 +1773,17 @@ def job_action(
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            extra["reason"] = reason
         service(db_session, actor, job=job, now=datetime.now(UTC), **extra)
-    except InvalidState as exc:
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        flash(request, exc.message, "error")
+        text = "; ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
+        flash(request, text, "error")
     else:
         db_session.commit()
+        if action in compute_jobs.AUDIT_OVERRIDES:
+            after_override(job, actor, action, reason=reason)
         flash(request, message, "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 

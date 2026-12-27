@@ -52,6 +52,9 @@
         {% if can_cancel_jobs %}
           <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/cancel" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if cancel_needs_reason %}
+              <input type="text" name="reason" maxlength="1000" required aria-label="Reason for cancelling {{ job.name }}" placeholder="Reason (the team reads it)">
+            {% endif %}
             <button type="submit" class="button button--small">Cancel job</button>
           </form>
         {% endif %}

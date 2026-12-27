@@ -36,6 +36,8 @@ class Runner:
         self.running = False  # its command
         self.ended: int | None = None  # the command's exit code, until Krater says what it means
         self.exited = False
+        self.util: float = 90.0
+        self.files: tuple[int, int] | None = None  # how much of its large files is there, while they arrive
         self.last_code = 0
         self.ready: dict | None = None
         self.info = runner_api.start(fleet.session, self._instance(), now=fleet.now, settings=get_settings())
@@ -120,7 +122,9 @@ class Runner:
 
     def _step(self) -> None:
         session, now = self.fleet.session, self.fleet.now
-        beat: dict = {"gpu_util": 90.0}
+        beat: dict = {"phase": "running", "gpu_util": self.util}  # also before its command runs
+        if self.files is not None:
+            beat["files_bytes"], beat["files_total"] = self.files
         if self.running:
             silent = [peer["number"] for peer in self.ready["peers"] if not self.hears(peer["number"])]
             beat["cluster"] = {"round": self.round, "silent": sorted(silent)}
@@ -205,6 +209,7 @@ class Machine:
         self.no_room = False  # its agent gives each new job back: the disk is full
         self.refusals = 0
         self.fetches_models = False
+        self.model_parts = True
         self.model: dict | None = None  # the model that Krater's last answer wants it to download
         self.ahead: list[dict] = []  # what Krater's last answer wants it to download
         self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
@@ -248,6 +253,7 @@ class Fleet:
             clusters=list(machine.copies),
             images=machine.images,
             fetches_models=machine.fetches_models,
+            model_parts=machine.model_parts,
         )
         machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
         for cluster in answer["forget_clusters"]:

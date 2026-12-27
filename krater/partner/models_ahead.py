@@ -30,10 +30,10 @@ JOBS = 10
 
 
 def for_machine(
-    session: Session, store: ObjectStore, machine: PartnerMachine, *, now: datetime
+    session: Session, store: ObjectStore, machine: PartnerMachine, *, now: datetime, in_parts: bool = True
 ) -> dict[str, Any] | None:
     """The model that `machine` should download now, with addresses that last an hour. Notes on the job that this
-    machine gets it."""
+    machine gets it. `in_parts`: its agent can get a model that is stored in parts."""
     waiting = (
         sa.select(ComputeJob)
         .join(StoredModel, StoredModel.id == ComputeJob.model_id)
@@ -52,6 +52,8 @@ def for_machine(
     )
     info = providers.registered()["partner"]
     for job in session.scalars(waiting):
+        if job.model.in_parts and not in_parts:
+            continue
         if not could_run(machine, job) or not provider_settings.allows(session, job.project, info):
             continue
         if not _is_for(session, job, machine, now):

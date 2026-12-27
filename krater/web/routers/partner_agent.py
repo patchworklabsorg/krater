@@ -18,6 +18,7 @@ from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.partner.agent import ask_for_token
+from krater.partner.agent import parts as agent_parts
 from krater.partner.agent import poll as agent_poll
 from krater.partner.agent import source as agent_source
 from krater.partner.sites import SitesError, current
@@ -87,6 +88,27 @@ def source(
         return JSONResponse({"error": "Partner compute isn't set up here."}, status_code=503)
     except NotAllowed as exc:
         return JSONResponse({"error": exc.message}, status_code=403)
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/parts")
+def parts(
+    request: Request,
+    body: Annotated[dict[str, Any], Depends(_body)],
+    db_session: Annotated[Session, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> JSONResponse:
+    """The parts of a file that the agent gets from storage."""
+    try:
+        answer = agent_parts(
+            db_session, get_job_image_store(), current(settings.partner_sites_file), _token(request), body
+        )
+    except SitesError:
+        return JSONResponse({"error": "Partner compute isn't set up here."}, status_code=503)
+    except NotAllowed as exc:
+        return JSONResponse({"error": exc.message}, status_code=403)
+    except ValidationFailed as exc:
+        return JSONResponse({"error": "invalid", "fields": exc.errors}, status_code=422)
     return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
 
