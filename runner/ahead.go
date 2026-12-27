@@ -158,14 +158,25 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 
 // askSource asks Krater where this machine gets a model's file from.
 func (a *Agent) askSource(ctx context.Context, token string, q siteAsk) (from siteAnswer, err error) {
-	answer, err := a.send(ctx, "source", token, q)
+	err = a.ask(ctx, "source", token, q, &from)
+	return from, err
+}
+
+// askParts asks Krater for the stored parts of one.
+func (a *Agent) askParts(ctx context.Context, token string, q partsAsk) (parts partsAnswer, err error) {
+	err = a.ask(ctx, "parts", token, q, &parts)
+	return parts, err
+}
+
+func (a *Agent) ask(ctx context.Context, path, token string, q, out any) error {
+	answer, err := a.send(ctx, path, token, q)
 	if err == nil && answer.status != http.StatusOK {
 		err = fmt.Errorf("Krater answered %d", answer.status)
 	}
 	if err == nil {
-		err = json.Unmarshal(answer.text, &from)
+		err = json.Unmarshal(answer.text, out)
 	}
-	return from, err
+	return err
 }
 
 // modelAhead brings the model's large files to the machine's store or the project's shared folder, where the job's runner looks for them
@@ -215,6 +226,7 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 	if item.model.Shares {
 		l.site = &site{ask: func(ctx context.Context, q siteAsk) (siteAnswer, error) { return a.askSource(ctx, item.token, q) }}
 	}
+	l.parts = newStoredParts(func(ctx context.Context, q partsAsk) (partsAnswer, error) { return a.askParts(ctx, item.token, q) })
 	var files []largeFile
 	var ids []string
 	var total int64
