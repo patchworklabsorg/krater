@@ -49,6 +49,7 @@ from krater.services import (
     compute_watch,
     funding_holds,
     grants,
+    job_notices,
     ospool_grants,
     result_archive,
     teams,
@@ -1057,13 +1058,44 @@ _ENDED = {
 }
 
 
-def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent, project: Project):
-    payload = event.payload or {}
-    owner = session.get(User, uuid.UUID(payload["owner_id"])) if payload.get("owner_id") else None
+def _owner(session: Session, slack_client: SlackClient, event: AuditEvent) -> str:
+    """The mention of whoever's job or box a notice is about."""
+    owner_id = (event.payload or {}).get("owner_id")
+    owner = session.get(User, uuid.UUID(owner_id)) if owner_id else None
     slack_id = slack_id_for(session, slack_client, owner) if owner is not None else None
     # Without a Slack id there is no name to fall back on: Krater stores none (docs/weave-integration.md).
     owner_label = "Box owner" if event.action.startswith("compute_box_") else "Job owner"
-    who = f"<@{slack_id}>" if slack_id else owner_label
+    return f"<@{slack_id}>" if slack_id else owner_label
+
+
+def _plain(text: str) -> str:
+    """Links as their words, for the notification."""
+    return re.sub(r"<[^|>]*\|([^>]*)>", r"\1", text)
+
+
+def _job_message(session: Session, slack_client: SlackClient, events: list[AuditEvent], project: Project):
+    """One message for several notices (`krater.services.job_notices`)."""
+    page = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/compute"
+
+    def name(event: AuditEvent) -> str:
+        payload = event.payload
+        return f"<{page}/{payload.get('job_id', '')}|{_escape_mrkdwn(payload.get('job_name', 'a job'))}>"
+
+    said = job_notices.text(
+        events,
+        who=_owner(session, slack_client, events[0]),
+        name=name,
+        money=_format_cents,
+        escape=_escape_mrkdwn,
+    )
+    if said is None:
+        return _box_message(session, slack_client, events[-1], project)
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": each}} for each in said], _plain(" ".join(said))
+
+
+def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent, project: Project):
+    payload = event.payload or {}
+    who = _owner(session, slack_client, event)
     name = _escape_mrkdwn(payload.get("job_name", "a box"))
     link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/compute/{payload.get('job_id', '')}"
     hours = payload.get("destroy_after_hours")
@@ -1189,13 +1221,14 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
             f":wastebasket: *Box destroyed*: {who}, your box *{name}* was stopped for {hours} hours, so its machine "
             f"and disk are gone. {kept}"
         )
-    plain = re.sub(r"<[^|>]*\|([^>]*)>", r"\1", text)  # links as their words, for the notification
-    return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}], plain
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}], _plain(text)
 
 
-def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
-    """Post every not-yet-posted box notice (stopped by Krater, destroyed soon, destroyed) and data transfer warning
-    to its project's channel, mentioning the box's or job's owner, once each (`SlackNotification`)."""
+def sync_box_notifications(session: Session, slack_client: SlackClient, *, now: datetime | None = None) -> None:
+    """Post every not-yet-posted notice about a job or a box to its project's channel, mentioning its owner, once each
+    (`SlackNotification`). Notices about jobs that belong together share a message, which is edited when more of them
+    come (`krater.services.job_notices`)."""
+    now = now or datetime.now(UTC)
     already_posted = sa.select(SlackNotification.audit_event_id)
     stmt = (
         sa.select(AuditEvent)
@@ -1207,6 +1240,7 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
         )
         .order_by(AuditEvent.created_at, AuditEvent.id)
     )
+    messages: dict[uuid.UUID, list[job_notices.Message]] = {}
     for event in list(session.scalars(stmt)):
         project = session.get(Project, event.project_id)
         if project is None or project.slack_channel_id is None:
@@ -1216,18 +1250,58 @@ def sync_box_notifications(session: Session, slack_client: SlackClient) -> None:
             session.add(SlackNotification(audit_event_id=event.id))
             session.flush()
             continue
-        blocks, text = _box_message(session, slack_client, event, project)
+        if project.id not in messages:
+            messages[project.id] = job_notices.posted(session, project.id, project.slack_channel_id, now=now)
+        if event.action in job_notices.GROUPED:
+            job_notices.put(session, event, messages[project.id], now=now)
+        else:
+            messages[project.id].append(job_notices.Message([event], [event]))
+    for project_id, theirs in messages.items():
+        project = session.get(Project, project_id)
+        for message in theirs:
+            if not message.new:
+                continue
+            try:
+                _send(session, slack_client, message, project, now=now)
+            except SlackRequestFailedError:
+                # One channel Slack refuses (removed, bot kicked) mustn't hold up every other notice: retried next tick.
+                logger.exception(
+                    "krater.slack notice %s for project %s failed; continuing", message.new[0].id, project_id
+                )
+                continue
+            except SlackUnavailableError:
+                session.commit()  # what was posted before this stays recorded, or the next run would post it again
+                raise
+            session.add_all(SlackNotification(audit_event_id=event.id) for event in message.new)
+            session.flush()
+
+
+def _send(
+    session: Session, slack_client: SlackClient, message: job_notices.Message, project: Project, *, now: datetime
+) -> None:
+    """Post a message, or edit it when it is there. A matter that is new to it is a reply too: an edit tells nobody."""
+    channel_id, ts = project.slack_channel_id, message.ts
+    if ts is not None:
+        blocks, text = _job_message(session, slack_client, message.events, project)
         try:
-            slack_client.post_message(project.slack_channel_id, blocks=blocks, text=text)
-        except SlackRequestFailedError:
-            # One channel Slack refuses (removed, bot kicked) mustn't hold up every other notice: retried next tick.
-            logger.exception("krater.slack box notice %s for project %s failed; continuing", event.id, project.id)
-            continue
-        except SlackUnavailableError:
-            session.commit()  # what was posted before this stays recorded, or the next run would post it again
+            slack_client.update_message(channel_id, ts, blocks=blocks, text=text)
+        except SlackChannelMissingError:
             raise
-        session.add(SlackNotification(audit_event_id=event.id))
-        session.flush()
+        except SlackRequestFailedError:
+            # Someone deleted it, or it can't be edited any more: the new notices get a message of their own.
+            logger.warning("krater.slack couldn't edit message %s of project %s; posting anew", ts, project.id)
+            message.events = list(message.new)
+        else:
+            message.keep(ts, channel_id, now=now)
+            if fresh := message.new_matters():
+                blocks, text = _job_message(session, slack_client, fresh, project)
+                try:
+                    slack_client.post_message(channel_id, blocks=blocks, text=text, thread_ts=ts)
+                except SlackRequestFailedError:
+                    logger.exception("krater.slack reply to message %s of project %s failed", ts, project.id)
+            return
+    blocks, text = _job_message(session, slack_client, message.events, project)
+    message.keep(slack_client.post_message(channel_id, blocks=blocks, text=text), channel_id, now=now)
 
 
 def sync_job_ending_messages(session: Session, slack_client: SlackClient, *, now: datetime | None = None) -> None:

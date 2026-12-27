@@ -1623,6 +1623,7 @@ class Scheduler:
             payload={
                 "job_id": str(first.id),
                 "job_name": first.whole.name,
+                "whole_id": str(first.whole.id),  # the same whichever machine `job_id` is
                 "owner_id": str(first.submitter_id),
                 "minutes": minutes,
                 "gpu_util": max((row.last_heartbeat or {}).get("gpu_util") or 0 for _, row in idle),

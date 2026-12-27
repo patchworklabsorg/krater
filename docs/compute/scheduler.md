@@ -197,6 +197,23 @@ With each heartbeat that says a machine is still preparing, `preparing.note` kee
 Files that stop arriving give no warning of their own. A download that gets nothing for 30 minutes ends the job, and its
 team reads that in the channel. One that goes on very slowly shows only on the job's page.
 
+### Notices that share a message
+
+`slack_notify.sync_box_notifications` groups the notices about jobs (`krater.services.job_notices`), so that 13 similar
+jobs don't give 13 messages of each kind. A notice joins a message by editing it, which Slack tells nobody about:
+
+| Notice | Joins the message of |
+|---|---|
+| Idle GPU, no checkpoint, data transfer cost | the same person's jobs, for an hour; the same job or sweep, for a day. A matter that the message didn't have is also a reply in its thread, with a mention |
+| Finished | the same, without replies |
+| Failed, or cancelled by Krater or an admin | the same sweep's jobs that ended for the same reason, for an hour, and any of the same person's that did so before the message was posted. Any other is a new message |
+| Machine lost, running again | the same job's lost machine, for a day |
+
+A job that was submitted after a message was posted never joins it, so a second try that fails again is a new message.
+A sweep's jobs are known by their names (`train-0`, `train-1`). Budget warnings and boxes' notices never join another.
+The first notice's audit event keeps where its message is (`slack` in its payload), and the others which one they
+joined. When Slack can't edit the message, they get a new one.
+
 ### Credit reserve
 
 Off by default. With the organization limit "Credit reserve" above 0 hours, a job doesn't rent while the provider
