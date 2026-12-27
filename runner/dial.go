@@ -52,7 +52,7 @@ func newTransport() *http.Transport {
 
 // The connection to storage stays open between uploads. Go closes one after 90 idle seconds, and a job's log goes up each
 // minute only if it changed, checkpoints every 10: so nearly every upload after a quiet minute needed a new connection,
-// just what a site's network can lose for minutes (production, 2026-12-27: up to 17). Cloudflare, in front of storage,
+// just what a site's network can lose for minutes (production, 2026-12-27: up to 25). Cloudflare, in front of storage,
 // closes a silent one after 6 to 7 minutes, and one with these pings not within 14 (measured the same day). They also
 // keep it alive in the site's router, and find a dead one.
 var (

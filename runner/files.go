@@ -569,7 +569,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 					logf("uploading %s failed: %v", quoted(name), oneLine(err))
 				}
 			}
-			if firstErr == nil {
+			if firstErr == nil || (passing(err) && !passing(firstErr)) { // one that passes is worth another try soon
 				firstErr = fmt.Errorf("uploading %s: %w", quoted(name), oneLine(err))
 			}
 			continue

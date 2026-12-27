@@ -1040,9 +1040,9 @@ const smokeStopWhy = "smoke test: the command ran its time without failing; stop
 var finalPushWindow = 5 * time.Minute
 
 // finalPushPatience is finalPushWindow while storage or Krater can't be reached at all. A partner site's network lost new
-// connections for up to 17 minutes at a time (2026-12-27): a job that ended then would have shown as succeeded without
+// connections for up to 25 minutes at a time (2026-12-27): a job that ended then would have shown as succeeded without
 // its last files.
-var finalPushPatience = 30 * time.Minute
+var finalPushPatience = time.Hour
 
 // retryFinal retries an upload after the command, which ended at `ended`.
 func retryFinal(ctx context.Context, ended time.Time, push func() error) error {

@@ -62,7 +62,7 @@ The runner then:
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes, or 30 while nothing answers at all (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   5 minutes, or an hour while nothing answers at all (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
    The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
    for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
@@ -368,7 +368,7 @@ know which: one whose `/start` never gets through waits.
 
 ## When storage can't be reached
 
-On 2026-12-27 the network of a partner site lost new connections for 5 to 17 minutes at a time, while open ones went on.
+On 2026-12-27 the network of a partner site lost new connections for 4 to 25 minutes at a time, while open ones went on.
 Heartbeats use one connection that never rests, so Krater saw healthy machines. Uploads didn't: Go closes a connection
 after 90 idle seconds, the log goes up only if it changed and checkpoints every 10 minutes, so after one quiet minute the
 next upload needed a new connection. What the runner does about it, for a job's transfers (`jobStorageClient`):
@@ -380,10 +380,10 @@ next upload needed a new connection. What the runner does about it, for a job's 
   again every 10 minutes, and once that storage can be reached again. It names storage, never an address.
 - **A push that failed for a reason that passes** (no connection, no answer, a 429 or 5xx) is tried again after a
   minute, not after the whole interval.
-- **After the command** the last uploads are tried for 30 minutes in that case, not 5. Before, a job that ended then
+- **After the command** the last uploads are tried for an hour in that case, not 5 minutes. Before, a job that ended then
   showed as succeeded without its last files. An answer that won't change (a refusal, a full quota) still gets 5, so that
   a rented machine doesn't bill for it. A machine that must be clear at a set time still stops uploading in time, and
-  Krater still ends a job 10 minutes past its limit.
+  Krater still ends a job 10 minutes past its limit, and a cluster's machine 15 minutes after its cluster ended.
 
 The agent's own transfers (images and models ahead of a job) use the older client.
 

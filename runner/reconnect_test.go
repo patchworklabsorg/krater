@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// badNetwork loses new connections while `lost`, as a partner site did on 2026-12-27 for 5 to 17 minutes at a time:
+// badNetwork loses new connections while `lost`, as a partner site did on 2026-12-27 for 4 to 25 minutes at a time:
 // nobody answers them, and connections that are open go on.
 type badNetwork struct {
 	dial       dialFunc
@@ -318,5 +318,24 @@ func TestOneAttemptAtATimeWhileNobodyAnswers(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 	if _, err := dial(ctx, "tcp", "storage.test:443"); err == nil || errors.As(err, new(*noConnection)) {
 		t.Errorf("cancelled: %v", err)
+	}
+}
+
+// One file is refused for good and another finds no connection: the push is worth another try soon.
+func TestAPushThatFailedInBothWaysIsTriedAgainSoon(t *testing.T) {
+	quickLine(t)
+	keepLog(t)
+	f := newFakeKrater(t)
+	f.refuse = "a.txt"
+	bad := &badNetwork{}
+	bad.lost.Store(true)
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.txt"), "a", 0o644)
+	write(t, filepath.Join(dir, "b.txt"), "b", 0o644)
+	cfg := f.cfg(t)
+	s := NewSyncer(&API{BaseURL: cfg.RunnerURL, Token: cfg.Token, HTTP: http.DefaultClient}, "checkpoints", dir,
+		&http.Client{Transport: storageTransport(bad.DialContext)})
+	if _, err := s.Push(context.Background()); !errors.As(err, new(*noConnection)) {
+		t.Errorf("%v", err)
 	}
 }
