@@ -14,6 +14,14 @@ RUN version=$(sed -n 's/^const agentVersion = "\([0-9.]*\)"$/\1/p' agent.go) && 
     && printf '{"version": "%s", "setup_sha256": "%s"}\n' "$version" "$(sha256sum <setup-machine.sh | cut -d' ' -f1)" \
         >/out/agent.json
 
+# The gateway for shells in running jobs (docs/compute/shell.md). It is in the app's image, so a deploy has one image, and
+# runs as a service of its own: `/app/gateway/dist/krater-gateway`.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS gateway
+ARG TARGETARCH
+WORKDIR /src
+COPY gateway/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/krater-gateway .
+
 # Apptainer, for the `import-worker` target only: the upstream package for Debian, at a version and checksum.
 FROM scratch AS apptainer-amd64
 ADD --checksum=sha256:d860e47bad0fc271415d68fe8529ad9ab47cb01dc2c23c204aa646174f4a69de \
@@ -65,6 +73,7 @@ RUN --mount=type=cache,target=/home/krater/.cache/uv,uid=999,gid=999 \
     uv sync --frozen --no-dev
 # Root's, so the app can't change what it serves.
 COPY --from=runner /out/krater-runner-linux-amd64 /out/agent.json /app/runner/dist/
+COPY --from=gateway /out/krater-gateway /app/gateway/dist/
 
 # The commit this image was built from, for /healthz (CI passes it; a local build leaves it empty).
 ARG KRATER_REVISION=""
