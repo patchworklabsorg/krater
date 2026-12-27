@@ -114,6 +114,7 @@ def test_an_answer_longer_than_a_page_runs_onto_the_next_pages() -> None:
 
 def test_windows_line_breaks_print_as_line_breaks_not_question_marks() -> None:
     # A browser sends a textarea's line breaks as CRLF, and the PDF font has no glyph for CR.
+    funder_export._register_fonts()
     assert funder_export._printable("First\r\nSecond\rThird") == "First<br/>Second<br/>Third"
 
 
