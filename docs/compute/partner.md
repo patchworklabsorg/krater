@@ -784,9 +784,9 @@ each machine. The notional value is what the rental accrued at its stored rate.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
-  add up exactly to its total. The totals report has the right total. The last column, `use`, is `projects`, or
-  `testing` where `KRATER_COMPUTE_PARTNER_USE=testing` is set. Set it on staging: a lent machine's hours are only in
-  staging's report, and a grant's report needs both files.
+  add up exactly to its total. The totals report has the right total. Once a machine can be
+  lent, the last column, `use`, says `projects`, or `testing` where `KRATER_COMPUTE_PARTNER_USE=testing` is set. Set it
+  on staging: a lent machine's hours are only in staging's report, and a grant's report needs both files.
 
 ## After an upgrade from a release before #229
 
