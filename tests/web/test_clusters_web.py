@@ -418,6 +418,21 @@ def test_an_admin_lets_clusters_use_a_machine_again(client: TestClient, login_as
     assert event.reason == "New cable"
 
 
+def test_the_partner_page_says_that_a_machine_is_left_out(
+    client: TestClient, login_as, off, db_session, monkeypatch
+) -> None:
+    now = datetime.now(UTC)
+    seen = {"first_seen_at": now, "last_seen_at": now, "token_sha256": "a" * 64, "token_at": now}
+    db_session.add(PartnerMachine(site_code="PTN-1234", machine_key="m-1", gpu_name="RTX 3090", num_gpus=2, **seen))
+    db_session.flush()
+    login_as(ADMIN_SUB)
+    assert "Left out" not in client.get("/admin/compute/partner").text
+    until = {"PTN-1234/m-1": now + timedelta(hours=5)}
+    monkeypatch.setattr("krater.compute.scheduler.bad_machines", lambda session, provider, now: until)
+    page = client.get("/admin/compute/partner").text
+    assert "Left out" in page and "Use this machine again" in page and "Not for clusters" not in page
+
+
 def test_only_admins_see_how_fast_a_clusters_links_are(client, login_as, project, cluster, db_session) -> None:
     cluster.state = ComputeClusterState.RUNNING
     now = datetime.now(UTC)
