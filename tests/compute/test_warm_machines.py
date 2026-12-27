@@ -235,6 +235,9 @@ def test_a_job_goes_where_the_site_has_the_model_and_its_jobs_keep_it(db_session
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(model_layout, "SUMS_FROM", 1)
         assert job_models.machines_that_kept(db_session, again, now=site.now) == {rows[other].name}
+        # A job that gave its machine back before all of the model was there finds the first parts on it.
+        job.made_room_at = site.now
+        assert job_models.machines_that_kept(db_session, job, now=site.now) == {rows[other].name, rows[used].name}
 
 
 def test_a_machine_hears_which_files_its_new_job_uses(db_session, project, submit, site, monkeypatch) -> None:

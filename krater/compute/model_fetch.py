@@ -1,8 +1,9 @@
 """Fetches the models that jobs name from Hugging Face (docs/compute/models.md): the worker's `model_fetch` task.
 
-A model comes file by file, straight from the download into the storage, so the worker's disk holds none of it. On its
-way each file is checked against the sum that Hugging Face publishes, and each piece of it (`model_layout`) gets a sum
-of its own, which the machines check. Krater never loads a model.
+A model comes file by file, straight from the download into the storage, so the worker's disk holds none of it. A large
+file is stored in parts (`model_parts`), and a download that ended goes on after the last one. On its way each file is
+checked against the sum that Hugging Face publishes, and each piece of it (`model_layout`) gets a sum of its own, which
+the machines check. Krater never loads a model.
 
 One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn. It
 also ends when Hugging Face sends next to nothing (`STALL_SECONDS`), and when nobody waits for the model any more:
@@ -27,11 +28,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from krater.compute import image_room, model_layout
+from krater.compute import image_room, model_layout, model_parts
 from krater.compute.image_room import GB, NoRoom
 from krater.config import Settings
 from krater.hub import Hub, HubError, NeedsLicense, NoSuchModel
-from krater.models import ComputeJob, ComputeJobState, ModelRequest, StoredModel
+from krater.models import ComputeJob, ComputeJobState, ModelRequest, StoredModel, StoredModelPart
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
 from krater.storage import ObjectStore, StorageError
@@ -50,13 +51,20 @@ WORTH_RESUMING = 1024 * 1024
 #: and then keep a connection from timing out.
 STALL_SECONDS = 300.0
 STALL_BYTES = 16 * 1024 * 1024
-#: How many blocks of a file come at once, and their size. The worker holds one more than that in memory.
+#: How many blocks of a file come at once, and their size. The worker holds one more than that in memory, and the
+#: part that it stores.
 STREAMS = 4
 BLOCK = 32 * 1024 * 1024
 #: What a whole block is passed on in.
 CHUNK = 1024 * 1024
 #: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
+#: A job's machines start when the rest of its model should come within this time. They cost budget meanwhile.
+START_AHEAD = timedelta(minutes=15)
+#: What has moved so lately is still coming.
+MOVES = timedelta(minutes=2)
+#: The speed is measured over the last `PACE_SECONDS`, and isn't known before `PACE_FROM`.
+PACE_SECONDS, PACE_FROM = 300.0, 60.0
 #: How long a team's wish for a model counts, when no job names it.
 ASKED_FOR = timedelta(days=3)
 #: How often the worker's log does.
@@ -85,8 +93,68 @@ def limit_bytes(settings: Settings) -> int:
     return settings.compute_store_capacity_gb * GB * settings.compute_model_store_percent // 100
 
 
+class _Sums:
+    """The sums of a file, from its bytes in order. Afterwards `pieces` are its pieces with theirs."""
+
+    def __init__(self, model: StoredModel, file: dict[str, Any]):
+        self.file, self.source = file, model.source
+        self.at = 0
+        self.whole = hashlib.sha256()
+        self.pieces: list[dict[str, Any]] = []
+        self._cut = [model_layout.Piece(file["name"], file["name"], 0, file["size"])]
+        self._first: bytearray | None = (
+            bytearray() if file["name"].endswith(".safetensors") else None
+        )  # with its header
+        self._now, self._sum, self._summed = 0, hashlib.sha256(), 0
+
+    def update(self, data: bytes) -> None:
+        self.at += len(data)
+        self.whole.update(data)
+        if self._first is None:
+            self._note(data)
+            return
+        self._first += data
+        if len(self._first) < 8:
+            return
+        length = model_layout.header_length(bytes(self._first[:8]))
+        if len(self._first) >= 8 + length:
+            self._cut = model_layout.cut(self.file["name"], bytes(self._first[8 : 8 + length]), self.file["size"])
+            first, self._first = bytes(self._first), None
+            self._note(first)
+
+    def _note(self, data: bytes) -> None:
+        """Count `data`, the file's next bytes, toward the sums of its pieces."""
+        view = memoryview(data)
+        while view and self._now < len(self._cut):
+            piece = self._cut[self._now]
+            if self._summed < piece.start:  # the file's own header
+                skipped = min(len(view), piece.start - self._summed)
+                self._summed, view = self._summed + skipped, view[skipped:]
+                continue
+            part = view[: piece.end - self._summed]
+            self._sum.update(part)
+            self._summed, view = self._summed + len(part), view[len(part) :]
+            if self._summed == piece.end:
+                self._end_piece(piece)
+
+    def _end_piece(self, piece: model_layout.Piece) -> None:
+        self.pieces.append(model_layout.as_done(piece, sha256=self._sum.hexdigest(), source=self.source))
+        self._now, self._sum = self._now + 1, hashlib.sha256()
+
+    def check(self) -> None:
+        """Once all of it came."""
+        if self._first is not None:
+            raise model_layout.Unusable("One of its .safetensors files is cut off.")
+        while self._now < len(self._cut) and self._cut[self._now].start == self._cut[self._now].end == self._summed:
+            self._end_piece(self._cut[self._now])  # an empty file
+        said = self.file.get("sha256")
+        if self.at != self.file["size"] or (said and self.whole.hexdigest() != said) or self._now < len(self._cut):
+            raise Damaged(f"{self.file['name']} isn't what Hugging Face says it is.")
+
+
 class _Download:
-    """One file on its way, for `ObjectStore.put_stream`. Afterwards `pieces` are its pieces with their sums."""
+    """One file on its way from the byte `start` on, to read in order (`ObjectStore.put_stream`). `sums` hear of what
+    is read."""
 
     def __init__(
         self,
@@ -98,36 +166,16 @@ class _Download:
         should_stop: Callable[[], bool],
         came: Callable[[int], None],
         sleep: Callable[[float], None] = time.sleep,
+        start: int = 0,
+        sums: _Sums | None = None,
     ):
         self.hub, self.model, self.file, self.rate = hub, model, file, rate
         self.should_stop, self.came, self.sleep = should_stop, came, sleep
-        self.at = 0  # bytes that were passed on, in order
+        self.start, self.sums = start, sums
         self.arrived = 0  # bytes that came from Hugging Face, also those of blocks that aren't whole yet
         self._arriving = threading.Lock()
-        self.whole = hashlib.sha256()
-        self.blocks = model_layout.BlockSums()
-        self.buffer = bytearray()
+        self._pending = bytearray()
         self.chunks = self._chunks()
-        self.pieces: list[dict[str, Any]] = []
-        self._cut = [model_layout.Piece(file["name"], file["name"], 0, file["size"])]
-        self._now, self._sum, self._summed = 0, hashlib.sha256(), 0
-        try:
-            self._begin(file)
-        except BaseException:
-            self.close()
-            raise
-
-    def _begin(self, file: dict[str, Any]) -> None:
-        if file["name"].endswith(".safetensors"):
-            self._fill(8)
-            length = model_layout.header_length(bytes(self.buffer[:8]))
-            self._fill(8 + length)
-            header = bytes(self.buffer[8 : 8 + length])
-            if len(header) < length:
-                raise model_layout.Unusable("One of its .safetensors files is cut off.")
-            self._cut = model_layout.cut(file["name"], header, file["size"])
-        self._pending = bytes(self.buffer)
-        self._note(self._pending)
 
     def _block(self, start: int, end: int, over: threading.Event) -> bytearray:
         """These bytes of the file. A download that breaks off goes on where it was. In a thread of its own."""
@@ -165,7 +213,7 @@ class _Download:
     def _chunks(self) -> Iterator[bytes]:
         """The file in order. `STREAMS` blocks come at once, also while the storage takes what is there."""
         size = self.file["size"]
-        blocks = iter([(at, min(at + BLOCK, size)) for at in range(0, size, BLOCK)])
+        blocks = iter([(at, min(at + BLOCK, size)) for at in range(self.start, size, BLOCK)])
         began, paced, over = time.monotonic(), 0, threading.Event()
         pool = ThreadPoolExecutor(STREAMS, thread_name_prefix="model-fetch")
         try:
@@ -186,9 +234,6 @@ class _Download:
                     chunk = bytes(block[at : at + CHUNK])
                     if self.should_stop():
                         raise Stopped
-                    self.at += len(chunk)
-                    self.whole.update(chunk)
-                    self.blocks.update(chunk)
                     self.came(self.arrived)
                     yield chunk
                     paced += len(chunk)
@@ -203,47 +248,53 @@ class _Download:
         """Ends what is still coming, when the storage didn't take all of it."""
         self.chunks.close()
 
-    def _fill(self, n: int) -> None:
-        while len(self.buffer) < n and (chunk := next(self.chunks, None)) is not None:
-            self.buffer += chunk
-
-    def _note(self, data: bytes) -> None:
-        """Count `data`, the file's next bytes, toward the sums of its pieces."""
-        view = memoryview(data)
-        while view and self._now < len(self._cut):
-            piece = self._cut[self._now]
-            if self._summed < piece.start:  # the file's own header
-                skipped = min(len(view), piece.start - self._summed)
-                self._summed, view = self._summed + skipped, view[skipped:]
-                continue
-            part = view[: piece.end - self._summed]
-            self._sum.update(part)
-            self._summed, view = self._summed + len(part), view[len(part) :]
-            if self._summed == piece.end:
-                self._end_piece(piece)
-
-    def _end_piece(self, piece: model_layout.Piece) -> None:
-        self.pieces.append(model_layout.as_done(piece, sha256=self._sum.hexdigest(), source=self.model.source))
-        self._now, self._sum = self._now + 1, hashlib.sha256()
-
     def read(self, n: int | None = -1, /) -> bytes:
         while n is None or n < 0 or len(self._pending) < n:
             chunk = next(self.chunks, None)
             if chunk is None:
                 break
-            self._note(chunk)
+            if self.sums is not None:
+                self.sums.update(chunk)
             self._pending += chunk
         size = len(self._pending) if n is None or n < 0 else n
-        out, self._pending = self._pending[:size], self._pending[size:]
+        out = bytes(self._pending[:size])
+        del self._pending[:size]
         return out
 
-    def check(self) -> None:
-        """Once all of it was read."""
-        while self._now < len(self._cut) and self._cut[self._now].start == self._cut[self._now].end == self._summed:
-            self._end_piece(self._cut[self._now])  # an empty file
-        said = self.file.get("sha256")
-        if self.at != self.file["size"] or (said and self.whole.hexdigest() != said) or self._now < len(self._cut):
-            raise Damaged(f"{self.file['name']} isn't what Hugging Face says it is.")
+
+class _Pace:
+    """How fast a model comes."""
+
+    def __init__(self, stored: int) -> None:
+        self._seen = deque([(time.monotonic(), stored)])
+
+    def left(self, stored: int, total: int) -> timedelta | None:
+        """How long the rest takes. `None`: can't tell."""
+        now = time.monotonic()
+        self._seen.append((now, stored))
+        while len(self._seen) > 2 and now - self._seen[1][0] >= PACE_SECONDS:
+            self._seen.popleft()
+        since, had = self._seen[0]
+        if now - since < PACE_FROM or stored <= had:
+            return None
+        return timedelta(seconds=(total - stored) * (now - since) / (stored - had))
+
+
+def comes_soon(model: StoredModel, now: datetime) -> bool:
+    """Whether machines may start now: what they need first is stored, and the rest is on its way and nearly there."""
+    return (
+        model.arriving
+        and model.error is None
+        and model.expected_at is not None
+        and model.expected_at - now <= START_AHEAD
+        and model.progress_at is not None
+        and now - model.progress_at <= MOVES
+    )
+
+
+def all_came(session: Session, model: StoredModel) -> bool:
+    """Every byte of it is stored: machines can get all of it, whether or not Krater has read it again."""
+    return model.ready or (model.arriving and _stored_bytes(session, model) >= model.total_bytes)
 
 
 def is_asked(now: datetime) -> sa.ColumnElement[bool]:
@@ -269,15 +320,24 @@ def _reason(exc: Exception) -> str:
     return type(exc).__name__ + (f" from {type(exc.__cause__).__name__}" if exc.__cause__ else "")
 
 
-def _stored_bytes(model: StoredModel) -> int:
-    """The size of its files that are stored whole. What came of another one is gone when its download ends early."""
-    return sum(f["size"] for f in model.files if f["name"] in model.done)
+def _stored_bytes(session: Session, model: StoredModel) -> int:
+    """What the storage has of it: its whole files, and the parts of the others."""
+    total = 0
+    for file in model.files:
+        if file["name"] in model.done:
+            total += file["size"]
+        elif size := file.get("part_bytes"):
+            parts = model_parts.stored(session, model, model_layout.file_id(model.source, file))
+            total += min(parts * size, file["size"])
+    return total
 
 
 def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
     """Delete its files. The row stays: jobs that ran with it name it. Commits first, so nobody starts with it."""
     model.state, model.done, model.fetched_bytes, model.finished_at = MODEL_REMOVED, {}, 0, None
-    model.block_sums = False
+    model.block_sums, model.expected_at = False, None
+    model.files = [{key: value for key, value in file.items() if key != "part_bytes"} for file in model.files]
+    session.execute(sa.delete(StoredModelPart).where(StoredModelPart.model_id == model.id))
     session.commit()
     for item in store.list_prefix(model.prefix):
         store.delete(item.key)
@@ -370,13 +430,14 @@ def run_next(
         return None
     except Unneeded:
         session.rollback()
-        model.fetched_bytes = _stored_bytes(model)
+        model.fetched_bytes, model.expected_at = _stored_bytes(session, model), None
         session.commit()
         logger.info("krater.model_fetch: %s stopped, nobody waits for it any more", model.id)
         return model  # it stays pending: the next one who names it goes on with the files that are stored
     except NoRoom as exc:
         session.rollback()
         model.error, model.next_try_at = f"Krater's storage for models is full: {exc}.", clock() + NO_ROOM_RETRY
+        model.expected_at = None
         session.commit()
         return model
     except (model_layout.Unusable, NoSuchModel, NeedsLicense) as exc:
@@ -396,8 +457,9 @@ def run_next(
         )
         if not isinstance(exc, HubError | StorageError | Damaged):
             logger.exception("krater.model_fetch: %s", model.id)
+        model.expected_at = None
         why = str(exc) if isinstance(exc, HubError | Damaged) else "Krater couldn't store it."
-        model.attempts, model.fetched_bytes = model.attempts + 1, _stored_bytes(model)
+        model.attempts, model.fetched_bytes = model.attempts + 1, _stored_bytes(session, model)
         if model.attempts > len(RETRY_AFTER):
             _fail(session, model, clock(), why)
         else:
@@ -421,12 +483,14 @@ GONE = "It isn't public on Hugging Face any more."
 
 def _fail(session: Session, model: StoredModel, now: datetime, why: str) -> None:
     model.state, model.error, model.finished_at, model.next_try_at = MODEL_FAILED, why, now, None
-    model.fetched_bytes = _stored_bytes(model)
+    model.expected_at = None
+    model.fetched_bytes = _stored_bytes(session, model)
     session.commit()
 
 
 def _large(model: StoredModel) -> list[dict[str, Any]]:
-    return [file for file in model.files if file["size"] >= model_layout.SUMS_FROM]
+    """The large files that aren't in parts: an older Krater stored them."""
+    return [file for file in model.files if file["size"] >= model_layout.SUMS_FROM and not file.get("part_bytes")]
 
 
 def _sums_key(model: StoredModel, name: str) -> str:
@@ -435,8 +499,7 @@ def _sums_key(model: StoredModel, name: str) -> str:
 
 def _keep_sums(store: ObjectStore, model: StoredModel, file: dict[str, Any], sums: list[str]) -> None:
     """Beside the file, since the model may take several runs."""
-    if file["size"] >= model_layout.SUMS_FROM:
-        store.put_bytes(_sums_key(model, file["name"]), json.dumps(sums).encode(), content_type="application/json")
+    store.put_bytes(_sums_key(model, file["name"]), json.dumps(sums).encode(), content_type="application/json")
 
 
 def _sums(store: ObjectStore, model: StoredModel) -> dict[str, list[str]]:
@@ -527,7 +590,7 @@ def _fetch(
     sleep: Callable[[float], None],
 ) -> bool:
     """True when all of it is stored."""
-    model.fetched_bytes = _stored_bytes(model)  # a worker that died left it as it was
+    model.fetched_bytes = _stored_bytes(session, model)  # a worker that died left it as it was
     logger.info(
         "krater.model_fetch: %s begins, %.1f of %.1f GB stored",
         model.id,
@@ -538,24 +601,34 @@ def _fetch(
     until, fetched = clock() + SLICE, False  # from here: else a slow look at the storage left time for one file a run
     # An earlier try's error is over: its jobs' page would say "It tries again soon" for as long as this one runs.
     model.progress_at, model.error, model.next_try_at = clock(), None, None
+    model.expected_at = None
     session.commit()
-    for file in model.files:
+    pace = _Pace(model.fetched_bytes)
+    for file in _in_order(model):
         if file["name"] in model.done:
             continue
-        if fetched and clock() >= until:
+        if fetched and clock() >= until and not comes_soon(model, clock()):  # else machines wait for the rest
             return False
         if should_stop():
             raise Stopped
-        before = _stored_bytes(model)
+        if file["size"] >= model_layout.SUMS_FROM and not file.get("part_bytes"):
+            _begin_parts(session, store, model)  # the small files are there now
+            file = next(each for each in model.files if each["name"] == file["name"])
+        before = _stored_bytes(session, model)
         said, logged = [time.monotonic(), 0], [time.monotonic()]
 
-        def came(arrived: int, before=before, said=said, logged=logged) -> None:
+        def came(arrived: int, checks: bool = False, before=before, said=said, logged=logged) -> None:
+            """`checks`: it is read again, and nothing comes meanwhile."""
             if time.monotonic() - said[0] < PROGRESS_SECONDS:
                 return
-            if arrived > said[1]:
+            if checks:
+                model.progress_at = clock()
+            elif arrived > said[1]:
                 model.fetched_bytes, model.progress_at = before + arrived, clock()
+                if (left := pace.left(before + arrived, model.total_bytes)) is not None:
+                    model.expected_at = clock() + left
             said[:] = time.monotonic(), arrived
-            if time.monotonic() - logged[0] >= LOG_SECONDS:
+            if time.monotonic() - logged[0] >= LOG_SECONDS and not checks:
                 logged[0] = time.monotonic()
                 done, total = (before + arrived) / 1e9, model.total_bytes / 1e9
                 logger.info("krater.model_fetch: %s, %.1f of %.1f GB came", model.id, done, total)
@@ -564,28 +637,19 @@ def _fetch(
             if not needed:
                 raise Unneeded
 
-        download = _Download(
-            hub,
-            model,
-            file,
+        how = dict(
             rate=settings.compute_model_fetch_mbytes_per_second * 1_000_000,
             should_stop=should_stop,
             came=came,
             sleep=sleep,
         )
-        key = f"{model.prefix}files/{file['name']}"
-        try:
-            store.put_stream(key, download, size_bytes=file["size"])
-            download.check()
-        except Damaged:
-            store.delete(key)
-            raise
-        finally:
-            download.close()
-        _keep_sums(store, model, file, download.blocks.finish())
-        model.done[file["name"]] = download.pieces
+        if file.get("part_bytes"):
+            pieces = _in_parts(session, store, hub, model, file, **how)
+        else:
+            pieces = _whole(store, hub, model, file, **how)
+        model.done[file["name"]] = pieces
         flag_modified(model, "done")
-        model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
+        model.fetched_bytes, model.error, model.attempts, fetched = _stored_bytes(session, model), None, 0, True
         model.progress_at = clock()
         session.commit()
     sums = _sums(store, model)
@@ -593,6 +657,80 @@ def _fetch(
     model.block_sums = all(file["name"] in sums for file in _large(model))
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")
     model.layers, model.state, model.finished_at, model.error = layers, MODEL_READY, clock(), None
-    model.next_try_at, model.attempts = None, 0
+    model.next_try_at, model.attempts, model.expected_at = None, 0, None
     session.commit()
     return True
+
+
+def _in_order(model: StoredModel) -> list[dict[str, Any]]:
+    """The small files first: with them there, machines can begin with the parts of the large ones."""
+    return sorted(model.files, key=lambda file: file["size"] >= model_layout.SUMS_FROM)
+
+
+def _begin_parts(session: Session, store: ObjectStore, model: StoredModel) -> None:
+    """From now on its large files come in parts, but for those that an older Krater stored whole. The manifest says all
+    but the pieces, which nobody knows before the files are there."""
+    model.files = [
+        {**file, "part_bytes": model_parts.PART}
+        if file["size"] >= model_layout.SUMS_FROM and file["name"] not in model.done
+        else file
+        for file in model.files
+    ]
+    said, _ = model_layout.manifest(model.files, {f["name"]: [] for f in model.files}, source=model.source)
+    store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")
+    session.commit()
+
+
+def _whole(store: ObjectStore, hub: Hub, model: StoredModel, file: dict[str, Any], **how: Any) -> list[dict[str, Any]]:
+    """Fetches a small file, and returns its pieces."""
+    key, sums = f"{model.prefix}files/{file['name']}", _Sums(model, file)
+    download = _Download(hub, model, file, sums=sums, **how)
+    try:
+        store.put_stream(key, download, size_bytes=file["size"])
+        sums.check()
+    except (Damaged, model_layout.Unusable):
+        store.delete(key)
+        raise
+    finally:
+        download.close()
+    return sums.pieces
+
+
+def _in_parts(
+    session: Session, store: ObjectStore, hub: Hub, model: StoredModel, file: dict[str, Any], **how: Any
+) -> list[dict[str, Any]]:
+    """Fetches what is missing of a large file, and returns its pieces."""
+    file_id, size = model_layout.file_id(model.source, file), file["part_bytes"]
+    had = model_parts.stored(session, model, file_id)
+    session.commit()
+    sums = _Sums(model, file)
+    download = _Download(hub, model, file, start=min(had * size, file["size"]), sums=None if had else sums, **how)
+    try:
+        number = had
+        while part := download.read(size):
+            blocks = model_layout.BlockSums()
+            blocks.update(part)
+            store.put_bytes(model_parts.key(model, file_id, number), part)
+            # After the part itself: machines ask for what has a row.
+            session.add(StoredModelPart(model_id=model.id, file_id=file_id, number=number, blocks=blocks.finish()))
+            session.commit()
+            number += 1
+        if had:
+            # A sum can't go on where another worker left it. This comes last: machines may be waiting for the parts,
+            # and they check the whole file themselves.
+            for number in range(-(-file["size"] // size)):
+                for chunk in store.iter_bytes(model_parts.key(model, file_id, number)):
+                    if how["should_stop"]():
+                        raise Stopped
+                    sums.update(chunk)
+                    how["came"](0, checks=True)
+        sums.check()
+    except (Damaged, model_layout.Unusable) as exc:
+        session.rollback()
+        model_parts.drop(session, store, model, file_id)
+        if had:  # also when its header is wrong: the storage may have damaged that
+            raise Damaged(f"{file['name']} isn't what Hugging Face says it is.") from exc
+        raise
+    finally:
+        download.close()
+    return sums.pieces
