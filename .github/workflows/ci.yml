@@ -29,6 +29,7 @@ jobs:
     outputs:
       runner: ${{ steps.changed.outputs.runner }}
       relay: ${{ steps.changed.outputs.relay }}
+      gateway: ${{ steps.changed.outputs.gateway }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,7 +40,8 @@ jobs:
           files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
           echo "$files"
           # The sandbox job tests with the relay, so relay/ counts as the runner's too.
-          for job in 'runner ^(runner/|relay/|\.github/workflows/ci\.yml$)' 'relay ^(relay/|\.github/workflows/ci\.yml$)'; do
+          for job in 'runner ^(runner/|relay/|\.github/workflows/ci\.yml$)' 'relay ^(relay/|\.github/workflows/ci\.yml$)' \
+            'gateway ^(gateway/|\.github/workflows/ci\.yml$)'; do
             if grep -qE "${job#* }" <<<"$files"; then needed=true; else needed=false; fi
             echo "${job%% *}=$needed" | tee -a "$GITHUB_OUTPUT"
           done
@@ -238,6 +240,24 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -qy wireguard-tools nftables conntrack iptables
           go build -o krater-relay .
           sudo KRATER_DISPOSABLE=1 python3 test_relay.py ./krater-relay
+
+  gateway:
+    # What joins a member and the runner for a shell in a job (gateway/, docs/compute/shell.md).
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.gateway == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: gateway/go.sum
+      - name: Vet and test
+        working-directory: gateway
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
 
   sandbox:
     # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
