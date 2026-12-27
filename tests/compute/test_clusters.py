@@ -938,8 +938,8 @@ def _ahead(site, images) -> list[set[str]]:
 def test_machines_get_the_images_of_the_next_queued_jobs(db_session, member, project, fleet, images) -> None:
     site = _full_site(db_session, member, project, fleet)
     assert _ahead(site, images) == [set(), set(), set()]
-    for name in ("first", "second", "third"):
-        _job(db_session, member, project, name=name, now=site.now)
+    for at, name in enumerate(("first", "second", "third")):  # jobs of the same moment have no order
+        _job(db_session, member, project, name=name, now=site.now + timedelta(seconds=at))
     site.run(1)
     assert _ahead(site, images) == [{"first", "second"}] * 3
     # One that has an image gets no more links to it, nor the third job's image instead.
