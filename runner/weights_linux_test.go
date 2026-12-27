@@ -672,3 +672,40 @@ func TestAMachineGetsWhatNobodyBrings(t *testing.T) {
 		t.Error("not all came")
 	}
 }
+
+func TestAFileOnItsWayElsewhereIsNotFetchedTwiceWhenThatMachineMissesALook(t *testing.T) {
+	quickFiles(t)
+	content := []byte(strings.Repeat("x", 100))
+	var stored, looks atomic.Int64
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stored.Add(1)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+	}))
+	defer storage.Close()
+	// Machine 2 gets the file for a long time, and doesn't answer one look meanwhile.
+	began := time.Now()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("id") != "":
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+		case time.Since(began) > 4*filePatience:
+			_, _ = w.Write([]byte(`{"here":["f"]}`))
+		case time.Since(began) > 2*filePatience && looks.Add(1) <= 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			_, _ = w.Write([]byte(`{"coming":["f"]}`))
+		}
+	}))
+	defer other.Close()
+	l := newLoader(http.DefaultClient, nil, nil, &storedURLs{ask: func(context.Context) (map[string]string, error) {
+		return map[string]string{"x": storage.URL}, nil
+	}}, "inputs")
+	files := []largeFile{{ID: "f", Path: filepath.Join(t.TempDir(), "f"), Stored: "x", End: 100, Needs: []int{2, 1}}}
+	c := &fakeCluster{ports: map[int]string{2: strings.TrimPrefix(other.URL, "http://")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	must(t, l.withOthers(ctx, newRunnersPort(nil, &loopback{number: 1, cluster: c}), 1, 2, files))
+	if stored.Load() != 0 || len(l.missing(files)) != 0 {
+		t.Errorf("it left storage %d times more", stored.Load())
+	}
+}

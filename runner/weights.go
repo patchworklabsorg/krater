@@ -707,6 +707,11 @@ func (s *sharer) fromAnother(f largeFile, machine int) source {
 
 // look asks the others again and again what they have.
 func (s *sharer) look(ctx context.Context) {
+	type word struct {
+		gets []string
+		at   time.Time
+	}
+	last := map[int]word{}
 	for {
 		gets := map[string]bool{}
 		for _, machine := range s.others {
@@ -725,8 +730,14 @@ func (s *sharer) look(ctx context.Context) {
 			for _, id := range said.Here {
 				held[id] = true
 			}
-			for _, id := range said.Coming {
-				gets[id] = true
+			// One that misses a look still gets what it said: else another would get the same from storage.
+			if err == nil {
+				last[machine] = word{said.Coming, time.Now()}
+			}
+			if time.Since(last[machine].at) <= filePatience {
+				for _, id := range last[machine].gets {
+					gets[id] = true
+				}
 			}
 			s.mu.Lock()
 			s.held[machine] = held // nothing, when it didn't answer
