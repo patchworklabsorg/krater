@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from krater import providers
 from krater.models import ComputeInstance, ComputeJob, ComputeJobState, PartnerAssignment, PartnerMachine
 from krater.models.stored_model import MODEL_READY, StoredModel
+from krater.partner import model_sharing
 from krater.partner.client import AGENT_FRESH, could_run
 from krater.services import job_models, provider_settings, queue_priority, smoke
 from krater.storage import ObjectStore
@@ -60,7 +61,12 @@ def for_machine(
         except Exception as exc:  # noqa: BLE001 - the poll also says what to stop: storage must not break it
             logger.error("krater.partner: %s: no links to a model in advance (%s)", machine.name, type(exc).__name__)
             return None
-        return {"id": str(job.model_id), "project": str(job.project_id), **links}
+        return {
+            "id": str(job.model_id),
+            "project": str(job.project_id),
+            "shares": model_sharing.shares(session, machine, job.model),
+            **links,
+        }
     return None
 
 

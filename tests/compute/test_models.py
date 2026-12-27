@@ -21,6 +21,7 @@ from krater.config import get_settings
 from krater.db import get_session
 from krater.hub import FakeHub, HubError, LiveHub, NeedsLicense, NoSuchModel
 from krater.models import ComputeJobKind, ComputeJobState, StorageUsage
+from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ValidationFailed
@@ -789,3 +790,69 @@ def test_a_file_is_read_from_where_it_redirects_to_but_only_over_https() -> None
         _live(lambda r: answer(r, "http://cdn.example/x")).read("acme/tiny", "main", "a b.json", 3),
     ):
         pass
+
+
+# -- The sums that a site's machines check what they pass on to each other with --------------------------------------
+
+
+def _shared(store, model) -> dict[str, list[str]]:
+    return {each["name"]: each["blocks"] for each in _manifest(store, model)["files"] if "blocks" in each}
+
+
+def _blocks(content: bytes) -> list[str]:
+    size = model_layout.SUM_BLOCK
+    return [hashlib.sha256(content[at : at + size]).hexdigest() for at in range(0, len(content), size)]
+
+
+@pytest.fixture
+def small_blocks(monkeypatch) -> None:
+    monkeypatch.setattr(model_layout, "SUM_BLOCK", 100)
+    monkeypatch.setattr(model_layout, "SUMS_FROM", 200)
+
+
+def test_large_files_get_sums_of_their_blocks_over_several_runs(
+    db_session, submit, store, hub, monkeypatch, small_blocks
+) -> None:
+    submit()
+    monkeypatch.setattr(model_fetch, "SLICE", timedelta(0))
+    while not (model := model_fetch.run_next(db_session, store, hub, get_settings(), clock=lambda: NOW)).ready:
+        pass
+    want = {name: _blocks(content) for name, content in hub.models[TINY].items() if len(content) >= 200}
+    assert model.block_sums and want and _shared(store, model) == want
+    # Krater looks for the files by the ids that the manifest gives them, also those without a published sum.
+    assert any(not file.get("sha256") for file in model.files)
+    assert {each["id"] for each in _manifest(store, model)["files"]} == model_sharing.file_ids(model)
+
+
+def test_a_model_from_before_gets_its_sums_later(
+    db_session, submit, fetch, store, hub, monkeypatch, small_blocks
+) -> None:
+    def add(**rest):
+        return model_fetch.add_sums(db_session, store, get_settings(), clock=lambda: NOW, sleep=lambda _: None, **rest)
+
+    with monkeypatch.context() as before:
+        before.setattr(model_layout, "SUMS_FROM", 10**9)
+        submit()
+        model = fetch()
+    model.block_sums = False
+    db_session.commit()
+    assert _shared(store, model) == {} and add(should_stop=lambda: True) is None
+    runs = 0
+    while not model.block_sums:
+        assert add() is model
+        runs += 1
+    want = {name: _blocks(content) for name, content in hub.models[TINY].items() if len(content) >= 200}
+    assert runs == len(want) and _shared(store, model) == want and add() is None
+
+
+def test_a_stored_file_that_is_damaged_is_fetched_again(db_session, submit, fetch, store, small_blocks) -> None:
+    submit()
+    model = fetch()
+    model.block_sums = False
+    db_session.commit()
+    name = "model-00001-of-00003.safetensors"
+    store.delete(f"{model.prefix}sums/{name}")
+    good = b"".join(store.iter_bytes(f"{model.prefix}files/{name}"))
+    store.put_bytes(f"{model.prefix}files/{name}", good[:-1] + b"?")
+    model_fetch.add_sums(db_session, store, get_settings(), clock=lambda: NOW, sleep=lambda _: None)
+    assert model.state == "removed" and not model.block_sums

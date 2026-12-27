@@ -57,7 +57,13 @@ from krater.models.monthly_report import (
 )
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
-from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerMachineMetric, PartnerName
+from krater.models.partner import (
+    PartnerAssignment,
+    PartnerFileFetch,
+    PartnerMachine,
+    PartnerMachineMetric,
+    PartnerName,
+)
 from krater.models.past_project import PastProject, PastProjectInvite
 from krater.models.project import Project
 from krater.models.project_member import ProjectMember
@@ -124,6 +130,7 @@ __all__ = [
     "OspoolGrant",
     "OspoolUsageDay",
     "PartnerAssignment",
+    "PartnerFileFetch",
     "PartnerContact",
     "PartnerReport",
     "PartnerReportState",

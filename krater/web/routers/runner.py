@@ -21,6 +21,7 @@ from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
+from krater.partner import model_sharing
 from krater.services import compute_settings, job_models
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
@@ -237,13 +238,30 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
 
 @router.post("/model")
 def model_files(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    """Where the files of the job's model are, for an hour (`krater.services.job_models`)."""
-    return _files(
-        request,
-        db_session,
-        lambda instance: job_models.for_runner(get_compute_store(), instance),
-        storage_only=True,
-    )
+    """Where the files of the job's model are, for an hour (`krater.services.job_models`), and whether the machines of
+    its site pass them on to each other."""
+
+    def answer(instance: ComputeInstance) -> dict[str, Any]:
+        links = job_models.for_runner(get_compute_store(), instance)
+        machine = model_sharing.machine_of(db_session, instance)
+        return {**links, "shares": model_sharing.shares(db_session, machine, instance.job.model)}
+
+    return _files(request, db_session, answer, storage_only=True)
+
+
+@router.post("/model/source")
+def model_source(request: Request, body: JsonBody, db_session: Annotated[Session, Depends(get_session)]):
+    """Where the machine gets a file of its job's model from: another machine of the site, or storage."""
+    try:
+        instance = _instance(request, db_session)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    machine = model_sharing.machine_of(db_session, instance)
+    model = instance.job.model if instance.job is not None else None
+    answer = model_sharing.source(db_session, machine, model, body, now=_now())
+    db_session.commit()
+    return answer
 
 
 @router.post("/files/{area}/list")

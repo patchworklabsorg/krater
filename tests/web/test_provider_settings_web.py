@@ -129,6 +129,21 @@ def test_a_free_provider_has_a_limit_on_jobs_at_once(client: TestClient, login_a
     assert provider_settings.get(db_session, "cloud").max_concurrent_per_project is None
 
 
+def test_an_admin_turns_on_that_machines_pass_models_on(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    where = "/admin/compute/providers/partner"
+    assert page.count('name="share_port"') == 1 and provider_settings.get(db_session, "partner").share_port is None
+    client.post(where, data=_form(page, share_port="21099"))
+    client.post(where, data=_form(page))  # a page from before this field
+    assert provider_settings.get(db_session, "partner").share_port == 21099
+    bad = client.post(where, data=_form(page, share_port="80"))
+    assert bad.status_code == 422 and "from 1024 to 65535" in bad.text
+    client.post(where, data=_form(page, share_port=""))
+    assert provider_settings.get(db_session, "partner").share_port is None
+    assert client.post("/admin/compute/providers/vast", data=_form(page, share_port="21099")).status_code == 422
+
+
 def test_an_admin_shares_out_the_jobs_over_the_relays_servers(client: TestClient, login_as, db_session) -> None:
     login_as(ADMIN_SUB)
     page = client.get("/admin/compute").text

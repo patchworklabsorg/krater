@@ -203,6 +203,7 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),
                 "relay": info.relay,
                 "relay_shares": mine.get("relay_shares", "") if mine else ", ".join(map(str, own.relay_shares or [])),
+                "share_port": mine.get("share_port", "") if mine else str(own.share_port or ""),
                 **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
@@ -942,7 +943,7 @@ def update_provider_settings(
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
     # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
-    for field in ("machine_hour", "max_runtime", "max_cluster_machines", "relay_shares"):
+    for field in ("machine_hour", "max_runtime", "max_cluster_machines", "relay_shares", "share_port"):
         if field in form:
             posted[field] = str(form.get(field, "")).strip()
     clusters = {}
@@ -959,6 +960,8 @@ def update_provider_settings(
             concurrent = _whole_or_none(posted["max_concurrent"], "max_concurrent")
         if "max_cluster_machines" in posted:
             clusters["max_cluster_machines"] = _whole_or_none(posted["max_cluster_machines"], "max_cluster_machines")
+        if "share_port" in posted:
+            clusters["share_port"] = _whole_or_none(posted["share_port"], "share_port")
         if "relay_shares" in posted:
             try:
                 clusters["relay_shares"] = relays.parse(posted["relay_shares"])
