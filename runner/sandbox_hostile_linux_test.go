@@ -240,6 +240,10 @@ func TestPathsAndMountsThatTell(t *testing.T) {
 		"/@/var/lib/krater-agent/jobs/1/data" + at + "btrfs /dev/sda1 rw":               true,
 		"/jobs/1/data" + at + "zfs tank/jobs rw":                                        true,
 		neutralRoot + "/jobs/1/data" + at + "ext4 /dev/mapper/ubuntu--vg-ubuntu--lv rw": true,
+		stagingRoot + "/jobs/1/data" + at + "ext4 /dev/sda1 rw":                         true, // staging's agent
+		"/lib/krater-agent-staging/jobs/1/data" + at + "ext4 /dev/sda1 rw":              true,
+		stagingRoot + "/jobs/2/data" + at + "ext4 /dev/sda1 rw":                         false,
+		"/var/lib/krater-agent-other/jobs/1/data" + at + "ext4 /dev/sda1 rw":            false,
 		"/home/someone/jobs/1/data" + at + "ext4 /dev/sda1 rw":                          false,
 		neutralRoot + "/jobs/1/data" + at + "ext4 /dev/mapper/big--box--vg-root rw":     false,
 		neutralRoot + "/jobs/1/data" + at + "zfs tank/al/jobs rw":                       false,
