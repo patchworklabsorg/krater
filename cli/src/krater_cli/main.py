@@ -473,11 +473,19 @@ def _parser() -> argparse.ArgumentParser:
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
         ("stop", "stop a box (it saves /workspace first)"),
         ("resume", "start a stopped box again on the same machine"),
-        ("move", "start a stopped box on another machine from its saved /workspace"),
+        (
+            "move",
+            "move a running job to another machine after a save, or start a stopped box on another one",
+        ),
     ):
         command = commands.add_parser(action, help=text)
         command.add_argument("job", help=job_help)
         command.add_argument("--reason", help=reason_help)
+        if action == "move":
+            command.add_argument("--wait", action="store_true", help="if no machine is free now, move once one is")
+            command.add_argument("--stop", action="store_true", help="stop a move that has begun: the job stays")
+            command.add_argument("--machine", metavar="ID", help="which machine (admins only)")
+            command.add_argument("--yes", action="store_true", help="don't ask, even if work could be lost")
 
     ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
     ssh.add_argument("job", help=job_help)
@@ -924,6 +932,51 @@ def _copy(krater: Krater, args: argparse.Namespace, *, say, prompt, out) -> int:
         say(f"  krater show {short(copied['id'])}")
 
     out(copied, render)
+    return 0
+
+
+def _move(krater: Krater, args: argparse.Namespace, job: dict, *, say, prompt, out) -> int:
+    """`krater move` of a running job. Asks before a move that could lose work."""
+    path = f"/jobs/{job['id']}/{'stay' if args.stop else 'move'}"
+    body: dict = {"reason": args.reason} if args.reason else {}
+    if not args.stop:
+        body.update({"wait": True} if args.wait else {}, **({"machine": args.machine} if args.machine else {}))
+        if args.yes:
+            body["confirm_loss"] = True
+    while True:
+        try:
+            moved = krater.post(path, body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so it may or may not have heard. Look before you try again: "
+                    f"krater show {short(job['id'])}",
+                    status=1,
+                ) from exc
+            if getattr(exc, "confirm", None) != "confirm_loss" or body.get("confirm_loss"):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Move it anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes moves it without asking.")
+                return 1
+            body["confirm_loss"] = True
+
+    def render() -> None:
+        if args.stop:
+            say(f"{moved['name']}: the move is stopped. The job stays where it is.")
+            return
+        say(
+            f"{moved['name']}: moving. It saves its checkpoints first, and runs on where it is if no machine is free or "
+            "the save fails."
+        )
+        say(f"  krater show {short(moved['id'])}  says how it goes; krater move {short(moved['id'])} --stop  stops it.")
+
+    out(moved, render)
     return 0
 
 
@@ -1830,6 +1883,13 @@ def run(
         return _copy(krater, args, say=say, prompt=prompt, out=out)
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
+        if args.command == "move":
+            job = krater.get(f"/jobs/{job_id}")
+            if job["kind"] != "box":
+                return _move(krater, args, job, say=say, prompt=prompt, out=out)
+            if args.stop or args.wait or args.machine:
+                say("--stop, --wait and --machine are for a running job, not for a box.")
+                return 2
         try:
             job = krater.post(f"/jobs/{job_id}/{args.command}", {"reason": args.reason} if args.reason else None)
         except httpx.TimeoutException:

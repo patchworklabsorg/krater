@@ -164,6 +164,18 @@ class ClusterProvider(ComputeProvider, Protocol):
         ...
 
 
+class MovingProvider(ComputeProvider, Protocol):
+    """A provider between whose machines a running job can move (`ProviderInfo.moves_jobs`)."""
+
+    def stopped(self, instance_id: str) -> bool:
+        """Whether nothing of an instance that Krater destroyed runs any more."""
+        ...
+
+    def has_image(self, machine_id: str, sha256: str) -> bool:
+        """Whether the machine has this SIF already."""
+        ...
+
+
 #: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
 DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60
 
@@ -245,6 +257,9 @@ class ProviderInfo:
     #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
     #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.
     own_offers: bool = False
+    #: A person may move a running job to another of its machines (`krater.compute.moves`): its client is a
+    #: `MovingProvider`, and an offer that Krater saw a moment ago is still there to be held.
+    moves_jobs: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -515,5 +530,6 @@ register(
         clusters=True,
         relay=True,
         own_offers=True,
+        moves_jobs=True,
     )
 )

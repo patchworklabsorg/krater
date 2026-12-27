@@ -499,4 +499,3 @@ func (k *fileKeep) Forget(which func(id string, unused time.Duration) bool) (cou
 	})
 	return count, err
 }
-

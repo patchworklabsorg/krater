@@ -1166,6 +1166,8 @@ _OVERRIDES = {
     "stop": "Stopping the box {name}, after a save of its /workspace.",
     "resume": "Resuming the box {name}.",
     "move": "Starting the box {name} on another machine, from its saved /workspace.",
+    "move_job": "Moving {name} to another machine. It saves its checkpoints first, and stays where it is if it can't.",
+    "stay": "Stopped the move of {name}: it stays on its machine.",
     "limits": "Changed the limits of {name}: {changed}.",
     "priority": "Changed the priority of {name}: {changed}.",
 }
@@ -1182,7 +1184,9 @@ def after_override(job: ComputeJob, actor: Actor, action: str, *, reason: str | 
         action=f"compute_job_{action}",
         actor_sub=actor.user.weave_sub,
         reason=(reason or "").strip(),
-        what=_OVERRIDES[action].format(name=job.whole.name, changed=changed),
+        what=_OVERRIDES["move_job" if action == "move" and job.kind is ComputeJobKind.JOB else action].format(
+            name=job.whole.name, changed=changed
+        ),
     )
 
 
