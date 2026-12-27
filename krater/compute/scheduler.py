@@ -81,6 +81,7 @@ from krater.models import (
     ComputeOutbid,
     DefinitionBuild,
     ImageCopy,
+    PartnerMachine,
     Project,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, cores_text
@@ -269,6 +270,42 @@ END_NOTICE_WINDOW = timedelta(hours=1)
 #: Rows a scheduler search asks for, cheapest first: plenty to choose from, and each row counts against Vast's daily
 #: search quota.
 SEARCH_LIMIT = 64
+
+
+def not_cleared_since(provider: providers.ProviderInfo, failed_at) -> sa.ColumnElement[bool]:
+    """Whether no admin has let jobs use the rental's machine again since `failed_at`. Only partner compute has machines
+    that an admin can clear (`krater.services.partner_usage.clear`)."""
+    if provider.name != "partner":
+        return sa.true()
+    cleared = sa.select(PartnerMachine.id).where(
+        PartnerMachine.site_code + "/" + PartnerMachine.machine_key == ComputeInstance.provider_machine_id,
+        PartnerMachine.cluster_cleared_at >= failed_at,
+    )
+    return ~cleared.correlate(ComputeInstance).exists()
+
+
+def bad_machines(session: Session, provider: providers.ProviderInfo, *, now: datetime) -> dict[str, datetime]:
+    """The machines of `provider` that get no job now because one failed on them (`Scheduler._bad_machines`), and until
+    when."""
+    rules = [(ComputeInstance.created_at, [UNAVAILABLE], UNAVAILABLE_WINDOW)]
+    if provider.machine_is_host:
+        rules.append((ComputeInstance.destroy_requested_at, [HOST_FAILED, NOT_STARTED], BAD_HOST_WINDOW))
+    found: dict[str, datetime] = {}
+    for at, reasons, window in rules:
+        stmt = (
+            sa.select(ComputeInstance.provider_machine_id, sa.func.max(at))
+            .where(
+                ComputeInstance.provider == provider.name,
+                ComputeInstance.provider_machine_id.is_not(None),
+                ComputeInstance.destroy_reason.in_(reasons),
+                at >= now - window,
+                not_cleared_since(provider, at),
+            )
+            .group_by(ComputeInstance.provider_machine_id)
+        )
+        for machine, last in session.execute(stmt):
+            found[machine] = max(found.get(machine, last + window), last + window)
+    return found
 
 
 @dataclass
@@ -1621,9 +1658,10 @@ class Scheduler:
         cluster_schedule.notify_endings(self.session, now=self.now, window=END_NOTICE_WINDOW)
         self.session.commit()
 
-    def _failed_machines(self, job: ComputeJob, *reasons: str) -> set[str]:
+    def _failed_machines(self, job: ComputeJob, *reasons: str, cleared: bool = False) -> set[str]:
         """The machines `job` had that were destroyed for one of `reasons`. Only where a machine id names one physical
-        host (`ProviderInfo.machine_is_host`): elsewhere the next machine with that id is another."""
+        host (`ProviderInfo.machine_is_host`): elsewhere the next machine with that id is another. `cleared`: without
+        those that an admin has let jobs use again since."""
         if not self.provider.machine_is_host:
             return set()
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
@@ -1632,6 +1670,8 @@ class Scheduler:
             ComputeInstance.destroy_reason.in_(reasons),
             ComputeInstance.provider_machine_id.is_not(None),
         )
+        if cleared:
+            stmt = stmt.where(not_cleared_since(self.provider, ComputeInstance.destroy_requested_at))
         return set(self.session.scalars(stmt))
 
     def _failures(self, job: ComputeJob, row: ComputeInstance) -> int:
@@ -1659,20 +1699,7 @@ class Scheduler:
         job found the same broken hosts for itself, a few minutes apiece. Host failures count only where a machine id
         names one host (`ProviderInfo.machine_is_host`); an offer the provider couldn't start is kept out a while on
         any provider, since that means "not now", not "broken"."""
-        unavailable = sa.and_(
-            ComputeInstance.destroy_reason == UNAVAILABLE,
-            ComputeInstance.created_at >= self.now - UNAVAILABLE_WINDOW,
-        )
-        host_failed = sa.and_(
-            ComputeInstance.destroy_reason.in_([HOST_FAILED, NOT_STARTED]),
-            ComputeInstance.destroy_requested_at >= self.now - BAD_HOST_WINDOW,
-        )
-        stmt = sa.select(ComputeInstance.provider_machine_id).where(
-            self._ours(),
-            ComputeInstance.provider_machine_id.is_not(None),
-            sa.or_(host_failed, unavailable) if self.provider.machine_is_host else unavailable,
-        )
-        return set(self.session.scalars(stmt))
+        return set(bad_machines(self.session, self.provider, now=self.now))
 
     def _create_was_refused(self, row: ComputeInstance) -> bool:
         """Whether the provider answered `row`'s create with a refusal yet made the machine (found by its label)."""
@@ -2868,7 +2895,7 @@ class Scheduler:
         if rental_type == "bid" and not self.provider.machine_is_host:
             found = interruptions.rate(self.session, self.provider.name, found, now=self.now)
         never_started = (HOST_FAILED, RUNNER_NOT_STARTED, image_copy.COPY_REFUSED)
-        failed = self._failed_machines(job, *never_started) | self._bad_machines()
+        failed = self._failed_machines(job, *never_started, cleared=True) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
         if self.held_machines:

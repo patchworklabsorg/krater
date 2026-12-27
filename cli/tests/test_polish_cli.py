@@ -243,3 +243,11 @@ def test_code_that_builds_cuda_is_warned_of_on_a_runtime_image(http, fake, tmp_p
     (warning,) = [line for line in said if "builds CUDA code" in line]
     assert "flash-attn in requirements.txt" in warning and "cpp_extension in train.py" in warning
     assert "-devel" in warning
+
+
+def test_an_admin_gives_a_reason(http, fake) -> None:
+    _login(http, [])
+    said: list[str] = []
+    argv = ["limits", JOB, "--max-runtime", "600", "--reason", "Too long"]
+    assert run(argv, http=http, say=said.append) == 0
+    assert fake.limits == [{"max_runtime_minutes": 600, "reason": "Too long"}]

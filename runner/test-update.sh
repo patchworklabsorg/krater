@@ -70,8 +70,10 @@ update() { # as the timer starts it; its result is in $code, what it said in $sa
   sed 's/^/     /' <<<"$said"
 }
 installed() { grep -qx "# stand-in $1" $at; }
-running() { [ "$(systemctl show -P ActiveState krater-agent)" = active ] && grep -qaF krater-runner "/proc/$(systemctl show -P MainPID krater-agent)/cmdline" &&
+is_running() { [ "$(systemctl show -P ActiveState krater-agent)" = active ] && grep -qaF krater-runner "/proc/$(systemctl show -P MainPID krater-agent)/cmdline" &&
   journalctl "_SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID krater-agent)" -o cat --no-pager | grep -q "^agent $1 as $(id -u krater-agent)$"; }
+# A restart returns before the new program has said its first line, so give it a moment.
+running() { for _ in $(seq 50); do ! is_running "$1" || return 0; sleep 0.2; done; return 1; }
 says() { grep -q "$1" <<<"$said"; }
 
 echo "== turning it on"
