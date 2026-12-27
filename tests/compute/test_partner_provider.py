@@ -16,8 +16,15 @@ from krater import providers
 from krater.compute import scheduler
 from krater.compute.search_pacing import SearchPacer
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobState, ComputeOutbid, PartnerAssignment
-from krater.partner.client import MIN_WINDOW_LEFT
+from krater.models import (
+    ComputeEvent,
+    ComputeInstanceState,
+    ComputeJobState,
+    ComputeOutbid,
+    PartnerAssignment,
+    PartnerMachine,
+)
+from krater.partner.client import MIN_WINDOW_LEFT, NO_DISK, NO_DISK_FOR, usable_disk_gb
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
 from krater.services import admin_tests, budget, compute_jobs, compute_settings, provider_settings
@@ -492,6 +499,76 @@ def test_a_job_the_agent_hasnt_picked_up_counts_against_the_machines_free_disk(
 
     assert _offers(client, disk_gb=100) == []
     assert len(_offers(client, disk_gb=80)) == 1
+
+
+def _agent_says(spare: int, free_gpus: int) -> int:
+    """`disk_free_gb` as `Agent.request` works it out (runner/agent.go), with `spare` GB left for jobs and images."""
+    return max(spare - max(free_gpus, 1) * 30, spare // 2)
+
+
+def test_a_job_on_all_gpus_gets_the_image_room_of_the_others(db_session, partner) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, disk_free_gb=_agent_says(119, 2))  # 59
+
+    assert _offers(client, num_gpus=1, disk_gb=64) == []
+    assert len(_offers(client, num_gpus=2, disk_gb=64)) == 1
+    assert len(_offers(client, num_gpus=2, disk_gb=88)) == 1  # 118, less one image
+    assert _offers(client, num_gpus=2, disk_gb=89) == []
+    # A cluster's job gets the whole machine, also when it asks for one GPU.
+    query = OfferQuery(rental_type="bid", gpu_names=("RTX 3090",), num_gpus=1, disk_gb=88)
+    assert len(client.cluster_machines(query)) == 1
+    assert client.cluster_machines(dataclasses.replace(query, disk_gb=89)) == []
+
+
+def test_a_machine_that_says_it_has_no_disk_gets_no_job_however_many_gpus_it_has(db_session, partner) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, gpus=8, disk_free_gb=0)  # also what it says while it takes no new jobs
+
+    assert _offers(client, num_gpus=8, disk_gb=1) == []
+
+
+def test_krater_never_counts_more_disk_than_the_agent_accepts() -> None:
+    for gpus in (1, 2, 4, 8):
+        for free in range(gpus + 1):
+            for spare in range(0, 700):
+                machine = PartnerMachine(num_gpus=gpus, disk_free_gb=_agent_says(spare, free))
+                for wanted in range(1, free + 1):
+                    # Room for its own image and for one on each GPU that stays free, or half as for one GPU today.
+                    most = max(spare - 30 * (free - wanted + 1), spare // 2)
+                    usable = usable_disk_gb(machine, wanted)
+                    assert machine.disk_free_gb <= usable <= most, (gpus, free, spare, wanted)
+    assert usable_disk_gb(PartnerMachine(num_gpus=2, disk_free_gb=None), 2) is None
+
+
+def test_two_jobs_at_once_never_get_more_than_the_disk(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, gpus=4, disk_free_gb=_agent_says(300, 4))  # 180
+    _job(db_session, member, project, num_gpus=2, disk_gb=200)
+    _run(db_session, client, NOW)  # the agent hasn't heard of it when the next one comes
+
+    assert _offers(client, num_gpus=2, disk_gb=11) == []  # 300 less 200, and an image for each and for the free GPUs
+    assert len(_offers(client, num_gpus=2, disk_gb=10)) == 1
+
+
+@pytest.mark.parametrize("words", NO_DISK)
+def test_a_full_disk_uses_up_no_tries_and_the_machine_rests(db_session, member, project, partner, words) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job = _job(db_session, member, project, disk_gb=100)
+    at = NOW - timedelta(hours=5)
+    for _ in range(scheduler.MAX_UNSTARTED_ENDS + 1):
+        poll(db_session, sites, at)
+        _run(db_session, client, at)
+        assert job.state is ComputeJobState.STARTING, job.state_reason
+        at += timedelta(seconds=10)
+        given = poll(db_session, sites, at)
+        poll(db_session, sites, at, jobs=report(given, "interrupted", words))
+        _run(db_session, client, at)
+        assert job.state is ComputeJobState.QUEUED
+        poll(db_session, sites, at)
+        # It gets neither this job nor a larger one again at once, but still one that needs less.
+        assert _offers(client, disk_gb=100) == [] and _offers(client, disk_gb=200) == []
+        assert len(_offers(client, disk_gb=99)) == 1
+        at += NO_DISK_FOR
 
 
 def test_with_no_live_site_left_the_jobs_on_partner_machines_move(db_session, member, project, partner) -> None:  # noqa: F811
