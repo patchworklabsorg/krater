@@ -9,8 +9,8 @@ from fastapi.testclient import TestClient
 from krater.models import ComputeJob, ComputeJobState
 from krater.worker import app as worker
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.test_api import _as
-from tests.web.test_clusters_web import _clusters, _submit, off, on, project  # noqa: F401
+from tests.web.conftest import _as
+from tests.web.test_clusters_web import _clusters, _submit, off, on  # noqa: F401
 
 
 @pytest.fixture

@@ -176,9 +176,7 @@ def test_the_team_sees_the_change_log_and_another_member_does_not(
     assert "Save compute" not in page.text
 
     login_as(OTHER_MEMBER_SUB)
-    page = client.get(f"/projects/{project.id}")
-    if page.status_code == 200:
-        assert "Asked for 40 hours." not in page.text
+    assert client.get(f"/projects/{project.id}").status_code == 404
 
 
 def test_a_non_admin_cannot_change_the_compute(client: TestClient, login_as, approved_project) -> None:

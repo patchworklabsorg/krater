@@ -6,12 +6,11 @@ slugs: go through this interface. See `docs/weave-integration.md` for the contra
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from krater.weave.types import WeaveIdentity, WeaveUser
 
 
-@runtime_checkable
 class WeaveClient(Protocol):
     def authorization_url(self, *, state: str, nonce: str, code_verifier: str, redirect_uri: str) -> str:
         """The URL to send the browser to, to start sign-in (PKCE S256 challenge included)."""

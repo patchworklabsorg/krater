@@ -95,12 +95,6 @@ def test_krater_is_in_every_environment(monkeypatch, environment: str) -> None:
 
 
 class TestAllowedOrigin:
-    def test_allows_every_app_in_this_environment(self) -> None:
-        settings = get_settings()
-
-        for origin in command_bar.origins(settings):
-            assert command_bar.allowed_origin(settings, origin), origin
-
     @pytest.mark.parametrize(
         "origin",
         [

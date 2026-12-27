@@ -28,7 +28,6 @@ from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, dig
 from tests.compute.test_image_import import DIGEST, PINNED, _events, _pass, _submit
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_scheduler import NOW, _instance, _runner_starts
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the scans' tools and disk checks are Linux")

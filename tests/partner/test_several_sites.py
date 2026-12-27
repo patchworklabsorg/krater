@@ -156,7 +156,7 @@ def test_a_blackout_until_further_notice_closes_its_site_for_good() -> None:
 
 
 def test_an_unforeseen_error_in_an_entry_affects_only_its_own_site(monkeypatch) -> None:
-    read, last = sites._site, _last()
+    read, last = sites._site, _sites()
 
     def broken(raw, index):
         if raw["code"] == ALWAYS:
@@ -174,11 +174,6 @@ def test_an_unforeseen_error_in_an_entry_affects_only_its_own_site(monkeypatch) 
     assert ALWAYS in logged[0] and "RuntimeError" in logged[0]
 
 
-def _last() -> Sites:
-    """The three sites as they were used so far."""
-    return sites.parse({"sites": _entries()})
-
-
 @pytest.mark.parametrize("copy_first", [True, False])
 def test_a_copied_token_stays_with_the_site_that_had_it(copy_first: bool) -> None:
     tokyo, always, berlin = _entries()
@@ -191,7 +186,7 @@ def test_a_copied_token_stays_with_the_site_that_had_it(copy_first: bool) -> Non
     assert new.for_token(_token(ALWAYS)).code == ALWAYS
 
     # A site that ran before keeps its last good entry, as with any other wrong entry.
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token(_token(TOKYO)).code == TOKYO
     assert running.for_token(_token(BERLIN)).code == BERLIN
 
@@ -213,8 +208,8 @@ def test_a_code_listed_twice_stays_with_the_entry_that_has_its_token(copy_first:
     copy = {**always, "code": TOKYO, "token_sha256": hashlib.sha256(b"new").hexdigest()}
     data = {"sites": [copy, tokyo, berlin] if copy_first else [tokyo, copy, berlin]}
 
-    running = sites.parse_each(data, _last())
-    assert running.get(TOKYO) == _last().get(TOKYO) and running.for_token("new") is None
+    running = sites.parse_each(data, _sites())
+    assert running.get(TOKYO) == _sites().get(TOKYO) and running.for_token("new") is None
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
 
 
@@ -222,7 +217,7 @@ def test_the_same_site_listed_twice_keeps_its_last_good_entry() -> None:
     tokyo = _entries()[0]
     data = {"sites": [{**tokyo, "windows": []}, {**tokyo, "timezone": "UTC"}]}
 
-    assert sites.parse_each(data, _last()).sites == (_last().get(TOKYO),)
+    assert sites.parse_each(data, _sites()).sites == (_sites().get(TOKYO),)
 
 
 @pytest.mark.parametrize("ended_first", [True, False])
@@ -231,7 +226,7 @@ def test_an_ended_entry_ends_its_site_also_when_it_is_listed_twice(ended_first: 
     ended = {**tokyo, "ended": True}
     data = {"sites": [ended, tokyo] if ended_first else [tokyo, ended]}
 
-    for last in (_last(), Sites()):
+    for last in (_sites(), Sites()):
         found = sites.parse_each(data, last)
         assert found.for_token(_token(TOKYO)) is None and TOKYO in found.codes
 
@@ -256,7 +251,7 @@ def test_a_wrong_entrys_token_isnt_free_for_another_site(order: int) -> None:
     assert fresh.for_token(_token(TOKYO)) is None
     assert [site.code for site in fresh.sites] == [BERLIN]
 
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
 
 
@@ -268,7 +263,7 @@ def test_a_new_token_in_a_wrong_entry_and_a_right_one_belongs_to_neither(order: 
     data = {"sites": [tokyo, always, berlin][::order]}
 
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token("new") is None
     assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
 
@@ -279,7 +274,7 @@ def test_an_ended_sites_token_stays_dead_when_its_entry_is_wrong(order: int) -> 
     tokyo["ended"], tokyo["timezone"], always["token_sha256"] = True, "Nowhere/Here", tokyo["token_sha256"]
     data = {"sites": [tokyo, always, berlin][::order]}
 
-    for last in (Sites(), _last()):
+    for last in (Sites(), _sites()):
         found = sites.parse_each(data, last)
         assert found.for_token(_token(TOKYO)) is None
         assert TOKYO in found.codes and found.get(TOKYO).ended  # its code is never given out again
@@ -292,7 +287,7 @@ def test_a_code_listed_twice_with_one_wrong_entry_is_not_live_without_a_last_goo
     data = {"sites": [tokyo, {**tokyo, "timezone": "Nowhere/Here"}, berlin]}
 
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
-    assert sites.parse_each(data, _last()).get(TOKYO) == _last().get(TOKYO)
+    assert sites.parse_each(data, _sites()).get(TOKYO) == _sites().get(TOKYO)
 
 
 def test_a_file_that_isnt_text_keeps_the_last_good_one(tmp_path, monkeypatch) -> None:

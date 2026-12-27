@@ -26,6 +26,13 @@ def ceiling_cents(session: Session, project: Project) -> int:
     return int(total or 0)
 
 
+def format_cents(cents: int) -> str:
+    """Format integer cents as a dollar string, e.g. `-4050 -> "-$40.50"`, `100000 -> "$1,000.00"`."""
+    sign = "-" if cents < 0 else ""
+    whole, remainder = divmod(abs(cents), 100)
+    return f"{sign}${whole:,}.{remainder:02d}"
+
+
 def latest_snapshot(session: Session, project: Project) -> SpendSnapshot | None:
     """The project's latest spend snapshot, or `None` before any spend."""
     return session.scalars(
@@ -38,13 +45,8 @@ def latest_snapshot(session: Session, project: Project) -> SpendSnapshot | None:
 
 def latest_spend_cents(session: Session, project: Project) -> int:
     """The project's most recent estimated spend, or 0 if no `SpendSnapshot` has been taken yet."""
-    latest = session.scalar(
-        sa.select(SpendSnapshot.estimated_spend_cents)
-        .where(SpendSnapshot.project_id == project.id)
-        .order_by(SpendSnapshot.taken_at.desc())
-        .limit(1)
-    )
-    return int(latest or 0)
+    latest = latest_snapshot(session, project)
+    return latest.estimated_spend_cents if latest else 0
 
 
 def ceilings_and_spends(session: Session, project_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:

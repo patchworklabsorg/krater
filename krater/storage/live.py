@@ -402,8 +402,6 @@ class S3ObjectStore:
         except self._internal.exceptions.NoSuchUpload:
             return  # finished or aborted since it was listed
         except (ClientError, BotoCoreError) as exc:
-            if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") == "NoSuchUpload":
-                return
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 
 

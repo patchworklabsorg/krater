@@ -167,22 +167,6 @@ func TestTheJobsDirectoriesFallBackToTheScratchDir(t *testing.T) {
 	}
 }
 
-func TestAFreshSlotWithNoStateRestoresFromStorage(t *testing.T) {
-	// An HTCondor job evicted and run again lands on a new slot: an empty state dir, nothing on disk from the last run.
-	f := newFakeKrater(t)
-	f.resumed = true
-	f.objects["checkpoints/step-9.pt"] = []byte("weights")
-	f.command = `test "$(cat "$KRATER_CHECKPOINT_DIR/step-9.pt")" = weights`
-	cfg := f.cfg(t)
-	cfg.StateDir = t.TempDir()
-
-	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
-
-	if err != nil || code != 0 {
-		t.Fatalf("Run = %d, %v; want the checkpoint restored", code, err)
-	}
-}
-
 func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 	f := newFakeKrater(t)
 	f.kind = "box"

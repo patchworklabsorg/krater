@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -52,9 +52,6 @@ class _Instance:
     instance_type: str
     region: str
     tags: list[dict[str, str]]
-    user_data: str = field(repr=False)
-    image: dict[str, str] | None
-    firewall_rulesets: list[dict[str, str]]
     ssh_key_names: list[str]
     status: str = "booting"
     #: Ticks left until the status moves on (booting -> active, terminating -> terminated).
@@ -83,20 +80,12 @@ class FakeLambda:
     """See the module docstring. `boot_ticks` and `terminate_ticks` set how long a machine takes to come up and to
     end."""
 
-    def __init__(
-        self,
-        *,
-        api_key: str = FAKE_API_KEY,
-        ssh_keys: tuple[str, ...] = (FAKE_SSH_KEY,),
-        boot_ticks: int = 2,
-        terminate_ticks: int = 1,
-        launch_limit: bool = False,
-    ) -> None:
-        self.api_key = api_key
-        self.ssh_keys = set(ssh_keys)
-        self.boot_ticks = boot_ticks
-        self.terminate_ticks = terminate_ticks
-        self.launch_limit = launch_limit
+    def __init__(self) -> None:
+        self.api_key = FAKE_API_KEY
+        self.ssh_keys = {FAKE_SSH_KEY}
+        self.boot_ticks = 2
+        self.terminate_ticks = 1
+        self.launch_limit = False
         self.types = {t[0]: t for t in FAKE_TYPES}
         #: Regions with capacity now, per type; `no_capacity` takes them away.
         self.capacity: dict[str, set[str]] = {t[0]: set(t[8]) for t in FAKE_TYPES}
@@ -257,9 +246,6 @@ class FakeLambda:
             instance_type=body["instance_type_name"],
             region=body["region_name"],
             tags=list(body.get("tags") or []),
-            user_data=body.get("user_data") or "",
-            image=body.get("image"),
-            firewall_rulesets=list(body.get("firewall_rulesets") or []),
             ssh_key_names=list(keys),
             ticks=self.boot_ticks,
         )

@@ -12,8 +12,10 @@ from krater.models import ComputeJobState
 from krater.services import saved_files
 from krater.storage import FakeObjectStore
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB
-from tests.web.test_api import _as, cli_on  # noqa: F401
-from tests.web.test_compute_pages import _job, project  # noqa: F401
+from tests.web.conftest import _as
+from tests.web.test_compute_pages import _job
+
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 TEXT = "2 output files (1.5 KB) weren't saved."
 LOST = saved_files.lost([{"area": "outputs", "files": 2, "bytes": 1536}])

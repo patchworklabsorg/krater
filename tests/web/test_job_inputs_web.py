@@ -7,21 +7,16 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.compute import scheduler
-from krater.config import get_settings
 from krater.models import ComputeJob
 from krater.storage import FakeObjectStore
-from krater.weave import StubWeaveClient
-from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.web.conftest import _as
 from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM
 
+pytestmark = pytest.mark.usefixtures("compute_on")
+
 GB = 1_000_000_000
-
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
 
 
 @pytest.fixture
@@ -30,17 +25,6 @@ def store(monkeypatch) -> FakeObjectStore:
     for router in ("api", "compute"):
         monkeypatch.setattr(f"krater.web.routers.{router}.get_compute_store", lambda: store)
     return store
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 def _stored(store: FakeObjectStore, project, name: str, size: int) -> None:

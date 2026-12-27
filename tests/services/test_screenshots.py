@@ -10,12 +10,12 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import ProjectRevision, ProjectStatus, ReviewDecision, ReviewSource
+from krater.models import ProjectRevision, ReviewDecision, ReviewSource
 from krater.services import projects, screenshots
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage.fake import FakeObjectStore
-from tests.factories import new_project
+from tests.factories import approve, new_project
 
 
 @pytest.fixture
@@ -36,16 +36,7 @@ def _completion_draft(db_session: Session, member: Actor, reviewer: Actor, weave
     """An approved project with a fresh, unsubmitted completion draft."""
     project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=100_000)
     project = projects.submit(db_session, member, project=project, criteria_read=True)
-    projects.record_review(
-        db_session,
-        reviewer,
-        revision=project.current_revision,
-        decision=ReviewDecision.APPROVE,
-        source=ReviewSource.WEB,
-        weave_client=weave,
-    )
-    db_session.refresh(project)
-    assert project.status is ProjectStatus.APPROVED
+    approve(db_session, reviewer, project, weave)
 
     draft = projects.start_completion(db_session, member, project=project)
     return project, draft

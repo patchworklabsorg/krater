@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectRevision, ProjectStatus, RevisionKind, RevisionOutcome
-from krater.services import audit, private_keys, quilt_events, stash_archives, stash_follows, teams
+from krater.services import audit, private_keys, quilt_events, reviewer_notes, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.application_edits import (
     AUDIT_TEAM_EDIT,
@@ -106,7 +106,7 @@ def can_edit(actor: Actor, project: Project) -> bool:
 def _value(project: Project, revision: ProjectRevision, field: str) -> Any:
     value = getattr(project if field in PROJECT_FIELDS else revision, field)
     if field in _TEXT_FIELDS:
-        return (value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        return reviewer_notes.normalized_text(value)
     if field == "repo_url":
         return value or ""
     if field == "links":

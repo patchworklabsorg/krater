@@ -37,7 +37,7 @@ def test_the_request_names_the_machine_by_label_and_carries_the_script() -> None
 
     assert isinstance(request, LaunchRequest)
     assert request.label == "krater-lambdatest-0123456789ab-1"
-    assert request.user_data.startswith("#!/bin/sh\n") and request.image is None
+    assert request.user_data.startswith("#!/bin/sh\n")
 
 
 def test_the_script_runs_the_image_with_the_gpus_and_the_bootstrap_as_sh() -> None:

@@ -154,9 +154,9 @@ def stop_waiting(session: Session, actor: Actor, *, definition: DefinitionFile) 
     session.flush()
 
 
-def _want(definition: DefinitionFile, user: User, *, now: datetime, wait: str | None = None) -> None:
+def _want(definition: DefinitionFile, user: User, *, now: datetime) -> None:
     definition.build_wanted_at, definition.build_wanted_by_id = now, user.id
-    definition.build_wait, definition.build_checked_at = wait, None
+    definition.build_wait = definition.build_checked_at = None
 
 
 def unwant(definition: DefinitionFile, wait: str | None = None) -> None:

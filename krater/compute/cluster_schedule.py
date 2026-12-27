@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from krater.compute import clusters, offers, sif, spend
 from krater.compute.cluster_plan import CLEARING, Machine, Need, Placement, Work, place
+from krater.compute.spend import MICROUSD_PER_CENT
 from krater.models import (
     ComputeCluster,
     ComputeClusterState,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MICROUSD_PER_CENT = 10_000
 #: To start a cluster, jobs are stopped only when they ran this long, and not this often within the window.
 STOP_AFTER = timedelta(hours=1)
 STOPS_MAX, STOPS_WINDOW = 2, timedelta(hours=24)

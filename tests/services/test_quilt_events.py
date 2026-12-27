@@ -41,7 +41,7 @@ from krater.services.quilt_events import (
     SUBMISSION_UPDATED,
     event_id,
 )
-from tests.factories import new_project
+from tests.factories import approve, new_project
 
 
 def _rows(session: Session, project: Project) -> list[QuiltOutbox]:
@@ -62,21 +62,8 @@ def _submit(session: Session, member: Actor, *, budget_cents: int = 100_000, tit
     return projects.submit(session, member, project=project, criteria_read=True)
 
 
-def _approve(session: Session, reviewer: Actor, project: Project, weave) -> Project:
-    projects.record_review(
-        session,
-        reviewer,
-        revision=project.current_revision,
-        decision=ReviewDecision.APPROVE,
-        source=ReviewSource.WEB,
-        weave_client=weave,
-    )
-    session.refresh(project)
-    return project
-
-
 def _approved(session: Session, member: Actor, reviewer: Actor, weave, *, budget_cents: int = 100_000) -> Project:
-    return _approve(session, reviewer, _submit(session, member, budget_cents=budget_cents), weave=weave)
+    return approve(session, reviewer, _submit(session, member, budget_cents=budget_cents), weave=weave)
 
 
 def _spend(session: Session, project: Project, cents: int) -> None:
@@ -199,7 +186,7 @@ def test_an_approval_that_does_not_meet_the_policy_yet_sends_nothing(
     db_session.add(ApprovalPolicy(stage=ApprovalStage.PROPOSAL, min_approvals=2))
     project = _submit(db_session, member)
     before = _types(db_session, project)
-    _approve(db_session, reviewer, project, weave=weave)
+    approve(db_session, reviewer, project, weave=weave)
 
     assert _types(db_session, project) == before
 
@@ -211,7 +198,7 @@ def test_an_amendment_increase_sends_the_new_request_then_the_added_budget(
     projects.start_amendment(db_session, member, project=project)
     projects.update_draft(db_session, member, project=project, budget_requested_cents=150_000)
     projects.submit(db_session, member, project=project, criteria_read=True)
-    _approve(db_session, reviewer, project, weave=weave)
+    approve(db_session, reviewer, project, weave=weave)
 
     rows = _rows(db_session, project)[3:]
     assert [row.type for row in rows] == [SUBMISSION_UPDATED, BUDGET_COMMITTED]
@@ -226,7 +213,7 @@ def test_an_amendment_decrease_sends_budget_released(
     projects.start_amendment(db_session, member, project=project)
     projects.update_draft(db_session, member, project=project, budget_requested_cents=60_000)
     projects.submit(db_session, member, project=project, criteria_read=True)
-    _approve(db_session, reviewer, project, weave=weave)
+    approve(db_session, reviewer, project, weave=weave)
 
     last = _rows(db_session, project)[-1]
     assert last.type == BUDGET_RELEASED
@@ -244,7 +231,7 @@ def test_an_unchanged_amendment_budget_is_skipped(db_session: Session, member: A
         db_session, member, project=project, write_up="A bigger rover.", budget_requested_cents=100_000
     )
     projects.submit(db_session, member, project=project, criteria_read=True)
-    _approve(db_session, reviewer, project, weave=weave)
+    approve(db_session, reviewer, project, weave=weave)
 
     zero = db_session.scalars(
         sa.select(BudgetEntry).where(BudgetEntry.project_id == project.id, BudgetEntry.amount_cents == 0)
@@ -306,7 +293,7 @@ def test_completion_sends_the_statuses_and_releases_the_unspent_budget(
     _spend(db_session, project, 30_000)
     projects.start_completion(db_session, member, project=project)
     projects.submit_completion(db_session, member, project=project)
-    _approve(db_session, reviewer, project, weave=weave)
+    approve(db_session, reviewer, project, weave=weave)
 
     rows = _rows(db_session, project)[3:]
     assert [(row.type, row.payload) for row in rows] == [
@@ -498,7 +485,7 @@ def test_backfill_enqueues_existing_projects_once(
     _spend(db_session, completed, 40_000)
     projects.start_completion(db_session, member, project=completed)
     projects.submit_completion(db_session, member, project=completed)
-    _approve(db_session, reviewer, completed, weave=weave)
+    approve(db_session, reviewer, completed, weave=weave)
     pending = _submit(db_session, member, title="Pending")
     live_budget_ids = {row.id for row in _rows(db_session, completed) if row.type.startswith("budget.")}
 

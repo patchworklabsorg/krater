@@ -298,7 +298,6 @@ def test_a_machine_that_only_lost_krater_runs_on(db_session, member, project, fl
     site, cluster = _running(db_session, member, project, fleet, 3, 1)
     quiet = site.runner(2)
     quiet._step = lambda: None  # its command and its links run; Krater hears nothing
-    quiet.machine.available = True
     site.run(20)
     assert cluster.state is RUNNING and cluster.round == 1
 
@@ -673,7 +672,6 @@ def test_a_machine_that_gets_the_rounds_checkpoint_holds_the_count_for_all(db_se
 
 
 def test_a_machine_of_a_cluster_deletes_its_own_steps_and_nothing_else(db_session, member, project, fleet) -> None:
-    from krater.compute import runner_api
     from krater.services.errors import NotAllowed
     from krater.storage import FakeObjectStore
 
@@ -1169,8 +1167,6 @@ def test_commands_that_crash_because_a_machine_was_lost_start_again(db_session, 
 
 
 def test_a_machine_that_couldnt_prepare_ends_it(db_session, member, project, fleet) -> None:
-    from krater.compute import runner_api
-
     site, cluster = _running(db_session, member, project, fleet, 2, 0)
     runner_api.report_exit(
         db_session, site.runner(2)._instance(), 125, now=site.now, setup_error="copying the job's inputs failed."
@@ -1476,12 +1472,11 @@ def test_speeds_are_gone_when_a_round_ends(db_session, member, project, fleet) -
     cluster = _cluster(db_session, member, project, 3)
     site.run(3)
     speeds = [{"machine": 2, "in_bps": 1.0, "out_bps": 1.0}]
-    first = _beat(db_session, site, 1, links=speeds)
+    _beat(db_session, site, 1, links=speeds)
     clusters._next_round(db_session, cluster, "Again.", now=site.now)
     assert clusters.link_speeds(db_session, cluster, now=site.now) is None
     # Its next heartbeat, still of the old round, clears what is stored.
     assert _beat(db_session, site, 1, links=speeds).speeds is None
-    db_session.refresh(first)
 
     site.run(2)
     assert cluster.state is RUNNING

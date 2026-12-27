@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from krater import providers
+from krater.config import get_settings
+from krater.db import get_session
 from krater.models import ReviewDecision
 from krater.services import projects
 from krater.services.actor import Actor
@@ -32,6 +38,30 @@ def fake() -> FakeVast:
 @pytest.fixture
 def client(fake: FakeVast) -> VastClient:
     return fake.client()
+
+
+@pytest.fixture
+def http(app, db_session):
+    app.dependency_overrides[get_session] = lambda: db_session
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def sif_cloud(monkeypatch):
+    """A provider that runs SIF files, beside Vast."""
+    vast = providers.registered()["vast"]
+    cloud = dataclasses.replace(
+        vast,
+        name="cloud",
+        title="Test Cloud",
+        capabilities=dataclasses.replace(vast.capabilities, bids=False, outbid_pauses=False, ssh=False),
+        runs_sif=True,
+    )
+    monkeypatch.setitem(providers._REGISTRY, "cloud", cloud)
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
+    return cloud
 
 
 @pytest.fixture
