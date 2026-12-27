@@ -131,7 +131,9 @@ def test_only_public_models_with_sums_are_shared(db_session, site) -> None:
     own = SimpleNamespace(**{**vars(MODEL), "repo": None})
     assert ask(db_session, two, model=own) is None and model_sharing.file_ids(own) == set()
     assert ask(db_session, two, model=SimpleNamespace(**{**vars(MODEL), "block_sums": False})) is None
-    assert ask(db_session, two, model=SimpleNamespace(**{**vars(MODEL), "block_sums": False, "in_parts": True})) == "m-1"
+    assert (
+        ask(db_session, two, model=SimpleNamespace(**{**vars(MODEL), "block_sums": False, "in_parts": True})) == "m-1"
+    )
     assert ask(db_session, two, file="b" * 64) is None  # another file that machine 1 has
     assert ask(db_session, two, file=["x"]) is None and ask(db_session, two, model=None) is None
     assert ask(db_session, None) is None
