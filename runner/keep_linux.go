@@ -437,17 +437,30 @@ func (k *fileKeep) Idle() (map[string]int64, error) {
 	return idle, nil
 }
 
-// idle are the whole files that no job uses, those unused for longest first. `held`: this has the room.
+// idle are the files that no job uses, those unused for longest first, and also parts that nobody brings any more: each
+// may hold the room of a whole file. `held`: this has the room.
 func (k *fileKeep) idle(held bool) (files []keptFile) {
 	inUse := k.inUse(held)
 	entries, _ := fs.ReadDir(k.root.FS(), "files")
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && sha256Hex.MatchString(e.Name()) && !inUse[e.Name()] && info.Mode().IsRegular() {
+		id, part := strings.CutSuffix(e.Name(), ".part")
+		info, err := e.Info()
+		if err == nil && sha256Hex.MatchString(id) && !inUse[id] && info.Mode().IsRegular() && !(part && k.isComing(e.Name())) {
 			files = append(files, keptFile{e.Name(), info.Sys().(*syscall.Stat_t).Blocks * 512, info.ModTime()})
 		}
 	}
 	slices.SortFunc(files, func(a, b keptFile) int { return a.used.Compare(b.used) })
 	return files
+}
+
+// isComing: a runner or the agent writes to the part.
+func (k *fileKeep) isComing(name string) bool {
+	f, err := k.openFile("files/"+name, os.O_RDWR)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	return lock(f) != nil
 }
 
 func (k *fileKeep) Forget(which func(id string, unused time.Duration) bool) (count int, err error) {

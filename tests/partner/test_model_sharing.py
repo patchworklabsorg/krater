@@ -259,3 +259,29 @@ def test_a_model_that_jobs_need_stays_everywhere(db_session, site, monkeypatch) 
     _idle(site, 1)
     monkeypatch.setattr(model_sharing, "_wanted", lambda session, machine, now: {FILE})
     assert _idle(site, 2) == []
+
+
+def test_a_copy_that_went_since_the_poll_began_doesnt_count(db_session, site, monkeypatch) -> None:
+    """Another machine's poll commits its deletion after this one read the machines, as `models_ahead` does."""
+    _, one = site(1, files=[FILE])
+    kept_in_session = one.share
+
+    def deleted_meanwhile(session, machine, now):
+        changed = sa.update(PartnerMachine).where(PartnerMachine.id == one.id).values(share={**one.share, "files": []})
+        session.execute(changed.execution_options(synchronize_session=False))
+        assert one.share == kept_in_session  # what this session still believes
+        return set()
+
+    monkeypatch.setattr(model_sharing, "_wanted", deleted_meanwhile)
+    assert _idle(site, 2) == []
+
+
+def test_a_host_that_polls_as_two_machines_has_one_copy(db_session, site) -> None:
+    _, one = site(1, files=[FILE])
+    _, two = site(2, files=[FILE])
+    two.share = {**two.share, "cert": one.share["cert"]}
+    db_session.get(ComputeProviderSettings, "partner").share_copies = 2
+    db_session.flush()
+    assert _idle(site, 3) == []
+    site(2, files=[FILE])  # a host of its own after all
+    assert _idle(site, 3) == [FILE]

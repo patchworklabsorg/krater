@@ -206,3 +206,32 @@ func TestAPublicModelInAdvanceGoesToTheStore(t *testing.T) {
 		t.Errorf("the job gets the store %q with %d bytes", spec.Models, spec.Limits.ModelsBytes)
 	}
 }
+
+func TestPartsThatNobodyBringsMakeWayToo(t *testing.T) {
+	_, a, id, whole := storeAgent(t, &fakeHost{})
+	files := filepath.Dir(whole)
+	left, comes := filepath.Join(files, hexSum([]byte("left"))+".part"), filepath.Join(files, hexSum([]byte("comes"))+".part")
+	must(t, errors.Join(os.WriteFile(left, make([]byte, 100_000), 0o644), os.WriteFile(comes, make([]byte, 100_000), 0o644)))
+	writer, err := os.OpenFile(comes, os.O_RDWR, 0)
+	must(t, err)
+	defer writer.Close()
+	must(t, lock(writer))
+	if got := a.idleModels(); !slices.Equal(got, []string{id}) {
+		t.Errorf("Krater hears of %v", got)
+	}
+	if got := a.idleBytes(); got < 100_000 || got > 150_000 {
+		t.Errorf("%d bytes can make way", got)
+	}
+	old := time.Now().Add(-15 * 24 * time.Hour)
+	must(t, errors.Join(os.Chtimes(left, old, old), os.Chtimes(comes, old, old)))
+	a.clean()
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	if there(left) || !there(comes) || !there(whole) {
+		t.Errorf("after 15 days: left over %v, coming %v, new %v", there(left), there(comes), there(whole))
+	}
+	must(t, os.WriteFile(left, make([]byte, 100_000), 0o644))
+	a.relieveModels(func() bool { return false })
+	if there(left) || !there(comes) || there(whole) {
+		t.Errorf("when a job needs room: left over %v, coming %v, idle %v", there(left), there(comes), there(whole))
+	}
+}

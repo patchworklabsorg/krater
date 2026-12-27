@@ -18,7 +18,7 @@ import (
 // modelStore is the agent's view of it.
 type modelStore interface {
 	closingKeeper
-	// Idle are the whole files that no job uses, with their size.
+	// Idle are the files that no job uses, with their size: whole ones by id, and what is left of others as `<id>.part`.
 	Idle() (map[string]int64, error)
 	// Forget removes those of them that `which` chooses.
 	Forget(which func(id string, unused time.Duration) bool) (int, error)
@@ -74,7 +74,9 @@ func (a *Agent) idleModels() []string {
 	}
 	ids := []string{}
 	for id := range idle {
-		ids = append(ids, id)
+		if sha256Hex.MatchString(id) {
+			ids = append(ids, id)
+		}
 	}
 	slices.Sort(ids)
 	return ids[:min(len(ids), 1000)]

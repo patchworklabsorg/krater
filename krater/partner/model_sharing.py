@@ -210,16 +210,19 @@ def source(
 
 
 def _sharing(session: Session, site_code: str, now: datetime) -> list[PartnerMachine]:
-    """The site's machines that can pass files on now."""
+    """The site's machines that can pass files on now, as the database has them now: another machine's poll may have
+    changed one that this session read earlier."""
     return list(
         session.scalars(
-            sa.select(PartnerMachine).where(
+            sa.select(PartnerMachine)
+            .where(
                 PartnerMachine.site_code == site_code,
                 PartnerMachine.available,
                 PartnerMachine.trusted,
                 PartnerMachine.last_seen_at >= now - AGENT_FRESH,
                 PartnerMachine.share.is_not(None),
             )
+            .execution_options(populate_existing=True)
         )
     )
 
@@ -232,16 +235,17 @@ def spare_files(session: Session, machine: PartnerMachine, *, now: datetime) -> 
     idle = set(machine.share["idle"]) - _wanted(session, machine, now)
     if not idle:
         return []
+    session.flush()  # what this poll said, before the machines are read again
     locked = sa.func.pg_try_advisory_xact_lock(sa.func.hashtext(f"{machine.site_code}/copies"))
     if not session.scalar(sa.select(locked)):
         return []  # the next poll asks again
-    others = [
-        set(other.share["files"])
+    others = {  # by certificate: a host can poll as two machines, and has one store
+        other.share["cert"]: set(other.share["files"])
         for other in _sharing(session, machine.site_code, now)
-        if other.id != machine.id and _way(machine, other) is not None
-    ]
+        if other.share["cert"] != machine.share["cert"] and _way(machine, other) is not None
+    }
     enough = provider_settings.get(session, "partner").share_copies or 1
-    spare = sorted(each for each in idle if sum(each in files for files in others) >= enough)
+    spare = sorted(each for each in idle if sum(each in files for files in others.values()) >= enough)
     if spare:  # from now on nobody counts on them
         gone = set(spare)
         left = {kind: [each for each in machine.share[kind] if each not in gone] for kind in ("files", "idle")}
