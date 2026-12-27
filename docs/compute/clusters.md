@@ -118,7 +118,7 @@ too, and are then stopped. Each machine stores its files before it is given back
 cluster goes first in the queue. While it is short of several machines, it waits for all of them, and those that are
 there meanwhile are kept for it. Five losses within an hour end it; machines lost within 3 minutes of each other, as in a
 power cut, are one loss. A machine that clusters lost twice within 6 hours gets no more of
-their work until an admin allows it again on `/admin/compute/partner`; other jobs still run on it.
+their work until an admin presses **Use this machine again** on `/admin/compute/partner`; other jobs still run on it.
 
 ## Copies on another machine
 
