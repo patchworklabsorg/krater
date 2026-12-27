@@ -42,7 +42,7 @@ from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import CONNECTION_OPTIONS, get_sessionmaker
 from krater.hub import get_hub
-from krater.models import ImageCopy, ImageImport, Project, ProjectRevision
+from krater.models import ComputeJob, ComputeJobKind, ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY
@@ -53,9 +53,11 @@ from krater.quilt import sender as quilt_sender
 from krater.registry import get_registry, registry_behind_proxy, scheduler_registry
 from krater.services import (
     box_access,
+    compute_jobs,
     compute_watch,
     draft_reminders,
     grants,
+    job_copies,
     job_history,
     job_models,
     live_prices,
@@ -68,6 +70,7 @@ from krater.services import (
     slack_notify,
     slack_reviews,
 )
+from krater.services.actor import Actor
 from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
@@ -1142,6 +1145,59 @@ def slack_notify_decision(revision_id: str, attempt: int = 0) -> None:
         _report_failure("slack", f"slack_notify_decision: {_failure(exc)}")
     finally:
         session.close()
+
+
+def after_copy(job: ComputeJob, actor: Actor, *, reason: str, what: str) -> None:
+    """What follows once an admin's copy of a job (`krater.services.job_copies`) is saved."""
+    post_job_override(
+        job.project, job.id, action=job_copies.AUDIT_COPY, actor_sub=actor.user.weave_sub, reason=reason, what=what
+    )
+    if job.provider == "partner":
+        kick_compute()
+    if job.model is not None and not job.model.ready:
+        kick_model_fetch()
+
+
+#: What the project's channel reads of an admin's action on a team's job. A cancelled job has a notice of its own, with
+#: the reason (`krater.compute.scheduler`), but a box hasn't.
+_OVERRIDES = {
+    "cancel": "Ended the box {name}.",
+    "end": "Ending the box {name}.",
+    "stop": "Stopping the box {name}, after a save of its /workspace.",
+    "resume": "Resuming the box {name}.",
+    "move": "Starting the box {name} on another machine, from its saved /workspace.",
+    "limits": "Changed the limits of {name}: {changed}.",
+    "priority": "Changed the priority of {name}: {changed}.",
+}
+
+
+def after_override(job: ComputeJob, actor: Actor, action: str, *, reason: str | None, changed: str = "") -> None:
+    """Tell the team what an admin did to their job, once that is saved. Nothing for the team's own actions, which the
+    channel doesn't hear of either."""
+    if not compute_jobs.is_override(actor, job.project) or (action == "cancel" and job.kind is not ComputeJobKind.BOX):
+        return
+    post_job_override(
+        job.project,
+        job.id,
+        action=f"compute_job_{action}",
+        actor_sub=actor.user.weave_sub,
+        reason=(reason or "").strip(),
+        what=_OVERRIDES[action].format(name=job.whole.name, changed=changed),
+    )
+
+
+def post_job_override(
+    project: Project, job_id: uuid.UUID, *, action: str, actor_sub: str, reason: str, what: str
+) -> None:
+    """Defer the channel's notice of what an admin did to a team's job, once that is saved. Never fails the caller, who
+    would do it again: the job's history says the same."""
+    link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/compute/{job_id}"
+    try:
+        slack_post_admin_override.defer(
+            project_id=str(project.id), action=action, actor_sub=actor_sub, reason=reason, extra=f"{what} {link}"
+        )
+    except Exception:
+        logger.warning("krater: could not defer the notice of %s on job %s", action, job_id, exc_info=True)
 
 
 @app.task(name="slack_post_admin_override")
