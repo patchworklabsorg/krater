@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 
 from krater.models import PartnerAssignment, PartnerMachine
 from krater.partner import notional
-from krater.partner.room import Room, could_run, fits_shape, gpus_in_use, no_disk, short_of_disk
+from krater.partner.room import Need, Room, could_run, fits_shape, gpus_in_use, no_disk, short_of_disk
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
 from krater.providers.errors import ProviderError, ProviderRequestFailedError, ProviderUnavailableError
@@ -189,7 +189,7 @@ class PartnerClient:
             for machine in machines:
                 if machine.num_gpus - len(used.get(machine.id, ())) < query.num_gpus:
                     continue
-                if not room.fits(machine, query.num_gpus, query.disk_gb):
+                if not room.fits(machine, query.num_gpus, Need.of(query)):
                     continue
                 found.append(_offer(machine, query.num_gpus, rate))
         found.sort(key=lambda offer: offer.interruptible_price)
@@ -246,7 +246,7 @@ class PartnerClient:
 
                 # A busy machine's free disk says little: the jobs on it give theirs back when they end.
                 # A cluster's job gets all its GPUs.
-                if not rows and not room.fits(machine, machine.num_gpus, query.disk_gb):
+                if not rows and not room.fits(machine, machine.num_gpus, Need.of(query)):
                     continue
                 found.append(
                     ClusterMachine(
@@ -267,9 +267,9 @@ class PartnerClient:
         with self._db() as session:
             machines = [m for m in self._usable(session, query) if not (cluster and m.cluster_benched_at)]
             short = short_of_disk(
-                session, machines, num_gpus=query.num_gpus, disk_gb=query.disk_gb, cluster=cluster, now=self._clock()
+                session, machines, num_gpus=query.num_gpus, job=Need.of(query), cluster=cluster, now=self._clock()
             )
-            closed = sum(machine.disk_free_gb == 0 for machine, _ in short)
+            closed = sum(machine.disk is None and machine.disk_free_gb == 0 for machine, _ in short)
             return NoRoom(full=len(short) - closed, closed=closed)
 
     def bench(self, machine_ids: set[str]) -> None:

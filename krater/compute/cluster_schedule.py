@@ -195,7 +195,7 @@ def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_
     """The search for machines that could each take the place of one of `jobs`."""
     lead = jobs[0]
     policy = sched._policy(lead.project)
-    return offers.shape_query(
+    query = offers.shape_query(
         rental_type=rental_type,
         gpu_names=tuple(lead.gpu_names),
         min_gpu_ram_gb=lead.min_gpu_ram_gb,
@@ -213,6 +213,7 @@ def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_
         min_cpu_cores=lead.cpu_cores,
         min_memory_gb=lead.memory_gb,
     )
+    return sif.on_disk(query, lead)
 
 
 def _fitting(sched: Scheduler, query: OfferQuery, *, taken: set[str]) -> dict[str, ClusterMachine]:

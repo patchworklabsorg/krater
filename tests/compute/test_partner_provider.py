@@ -604,6 +604,105 @@ def test_a_job_that_waits_for_a_busy_machine_says_nothing_of_disk(db_session, me
     assert waits.state_reason == "Waiting for a free machine."
 
 
+IMAGE, GIB = "a" * 64, 1024**3
+THEIRS = "44444444-4444-4444-4444-444444444444"
+
+
+def _figures(free: int, *, left: dict | None = None, images: tuple = ()) -> dict:
+    """What an agent from 1.4.0 says of its disk, with the figure for an older Krater, which must no longer count."""
+    disk = {"free_gb": free, "shared_gb": 50, "shared_left_gb": left or {}, "images_in_use": list(images)}
+    return {"disk": disk, "disk_free_gb": 1}
+
+
+def _most(client, **query) -> int:
+    """The most disk that a job may ask for."""
+    fits, not_ = 0, 400
+    while not_ - fits > 1:
+        middle = (fits + not_) // 2
+        fits, not_ = (middle, not_) if _offers(client, disk_gb=middle, **query) else (fits, middle)
+    return fits
+
+
+def test_a_job_is_counted_by_what_it_needs_on_that_machine(db_session, partner) -> None:
+    sites, clock, client = partner
+    image = {"sif_sha256": IMAGE, "sif_bytes": 2 * GIB - 5}
+    poll(db_session, sites, NOW, **_figures(200))
+    assert _most(client) == 200 - 50 - 30  # nothing is known of the job
+    assert _most(client, project_id=THEIRS, **image) == 200 - 50 - 2
+    assert _most(client, project_id=THEIRS, sif_sha256=IMAGE) == 200 - 50 - 30  # an image of unknown size
+    assert _most(client, num_gpus=2, project_id=THEIRS, **image) == 200 - 50 - 2  # one image on two GPUs too
+
+    poll(db_session, sites, NOW, **_figures(200, left={THEIRS: 18}, images=(IMAGE,)))
+    assert _most(client, project_id=THEIRS, **image) == 200 - 18
+    assert _most(client, project_id="55555555-5555-5555-5555-555555555555", **image) == 200 - 50
+
+    poll(db_session, sites, NOW, disk_free_gb=0)  # it takes no new job, and says no figures
+    assert _most(client, project_id=THEIRS, **image) == 0
+    poll(db_session, sites, NOW, disk_free_gb=70)  # an older agent again
+    assert _most(client) == 70
+
+
+def test_a_shared_folder_that_filled_up_leaves_less_for_the_next_job(db_session, partner) -> None:
+    sites, clock, client = partner
+    image = {"sif_sha256": IMAGE, "sif_bytes": 2 * GIB}
+    most = []
+    # 200 GB free with 10 GB in the folder; a job then filled it, and the files are off the free disk.
+    for held in (10, 50):
+        poll(db_session, sites, NOW, **_figures(210 - held, left={THEIRS: 50 - held}))
+        most.append((_most(client, project_id=THEIRS, **image), _most(client, **image)))
+    # The project itself loses nothing, and another one what the folder took.
+    assert most == [(158, 148), (158, 108)]
+
+
+@pytest.mark.parametrize("bad", [None, [], {"free_gb": 200}, {"free_gb": "200", "shared_gb": 0}, {"free_gb": -1}])
+def test_figures_that_krater_cant_read_leave_the_old_one(db_session, partner, bad) -> None:
+    sites, clock, client = partner
+    rest = {"shared_gb": 0, "shared_left_gb": {}, "images_in_use": []}
+    if isinstance(bad, dict) and "shared_gb" not in bad and bad["free_gb"] != 200:
+        bad = {**rest, **bad}
+    poll(db_session, sites, NOW, disk=bad, disk_free_gb=70)
+
+    assert db_session.scalars(sa.select(PartnerMachine)).one().disk is None
+    assert _most(client) == 70
+
+
+def test_two_jobs_at_once_count_with_all_that_they_need(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
+    _job(db_session, member, project, disk_gb=100)
+    _run(db_session, client, NOW)  # its image is of unknown size: 100, 30 and 20 are gone
+    left = {"sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
+    assert _most(client, project_id=str(project.id), **left) == 150 - 7  # they share the project's folder
+    assert _most(client, project_id=THEIRS, **left) == 150 - 7 - 50
+
+    assignment = db_session.scalars(sa.select(PartnerAssignment)).one()
+    assignment.launch = {**assignment.launch, "sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
+    db_session.flush()
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 20 - 7  # and here the image too
+    # Ended after the agent got it, and before it said so: it may still take all that.
+    poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
+    client.destroy_instance(str(assignment.id))
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 20 - 7
+
+
+def test_the_scheduler_counts_a_jobs_own_image_and_project(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, **_figures(96, left={str(project.id): 0}))
+    job = _job(db_session, member, project, num_gpus=2, disk_gb=67)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.QUEUED and "1 more is online but has too little" in job.state_reason
+    [(_, disk)] = partner_usage.without_disk(db_session, job, now=NOW)
+    assert disk == 66
+
+    poll(db_session, sites, NOW, **_figures(97, left={str(project.id): 0}))
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_other_providers_searches_stay_shared_between_projects() -> None:
+    assert providers.registered()["partner"].clusters and not providers.registered()["vast"].clusters
+
+
 def test_with_no_live_site_left_the_jobs_on_partner_machines_move(db_session, member, project, partner) -> None:  # noqa: F811
     from krater.partner import get_partner_client
     from krater.partner.sites import Sites

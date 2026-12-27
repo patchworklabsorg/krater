@@ -41,7 +41,12 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     gpu_ram_mb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     #: The newest CUDA version the machine's driver supports, as the agent said ("12.4").
     cuda: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    #: What an agent before 1.4.0 says: free disk less room for a job on each free GPU. 0: it takes no new job.
     disk_free_gb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    #: The plain figures, in GB, from which Krater works out what each job needs there (`krater.partner.client.Room`):
+    #: `free_gb`, `shared_gb`, `shared_left_gb` (by project) and `images_in_use`. Null from an older agent, and while
+    #: the machine takes no new job.
+    disk: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: Whether the partner lets Krater use it now. False takes back every job on it.
     available: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=True)
     agent_version: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)

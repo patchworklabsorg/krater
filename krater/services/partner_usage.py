@@ -23,7 +23,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from krater.compute import machine_use
+from krater.compute import machine_use, sif
 from krater.models import (
     ComputeInstance,
     ComputeJob,
@@ -35,7 +35,7 @@ from krater.models import (
 )
 from krater.partner.agent import AGENT_FRESH, polling
 from krater.partner.machine_tokens import fingerprint
-from krater.partner.room import Room, could_run, short_of_disk
+from krater.partner.room import Need, Room, could_run, short_of_disk
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
@@ -292,7 +292,9 @@ def without_disk(session: Session, job: ComputeJob, *, now: datetime) -> list[tu
     )
     cluster = job.cluster_id is not None
     fits = [each for each in machines if could_run(each, job) and not (cluster and each.cluster_benched_at)]
-    return short_of_disk(session, fits, num_gpus=job.num_gpus, disk_gb=job.disk_gb, cluster=cluster, now=now)
+    image = sif.for_job(job)
+    need = Need(job.disk_gb, str(job.project_id), image and image.sha256, image and image.bytes)
+    return short_of_disk(session, fits, num_gpus=job.num_gpus, job=need, cluster=cluster, now=now)
 
 
 @dataclass(frozen=True)

@@ -3104,7 +3104,7 @@ class Scheduler:
         return pace_key, self._searches[key]
 
     def _query_for(self, job: ComputeJob, *, rental_type: RentalType, limit: int, policy: ComputePolicy) -> OfferQuery:
-        return offers.shape_query(
+        query = offers.shape_query(
             rental_type=rental_type,
             gpu_names=tuple(job.gpu_names),
             min_gpu_ram_gb=job.min_gpu_ram_gb,
@@ -3120,6 +3120,7 @@ class Scheduler:
             min_cpu_cores=job.cpu_cores,
             min_memory_gb=job.memory_gb,
         )
+        return sif.on_disk(query, job) if self.provider.clusters else query
 
     def budget_offer(self, offer: Offer) -> Offer:
         """The provider's offer at what the budget pays for it."""
