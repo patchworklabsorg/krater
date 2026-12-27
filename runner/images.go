@@ -362,6 +362,19 @@ func (c *imageCache) Names(most int) []string {
 	return names
 }
 
+// stored is what all images take, also the parts of those on their way.
+func (c *imageCache) stored() (total int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, _ := os.ReadDir(c.Dir)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // spare is what the images that no job needs take, less what is still to come of the images in `need` (sum and size).
 func (c *imageCache) spare(need map[string]int64) int64 {
 	c.mu.Lock()

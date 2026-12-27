@@ -39,7 +39,8 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=True, index=True
     )
-    # Its files: `{"name", "size", "sha256"}`, the last only from Hugging Face.
+    # Its files: `{"name", "size", "sha256"}`, the last only from Hugging Face. One that is stored in parts, each an
+    # object of its own, has their size too: `part_bytes` (`StoredModelPart`).
     files: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     # The files that are stored whole, with their pieces: `{name: [piece, ...]}` (`krater.compute.model_layout`).
     done: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
@@ -69,6 +70,16 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
         return self.state == MODEL_READY
 
     @property
+    def in_parts(self) -> bool:
+        """Some of its files are stored in parts, or will be. Then its manifest is there too, before the model is."""
+        return any(file.get("part_bytes") for file in self.files)
+
+    @property
+    def arriving(self) -> bool:
+        """Machines can begin to get it: its small files are stored, and the large ones come part by part."""
+        return self.state == MODEL_PENDING and self.in_parts
+
+    @property
     def prefix(self) -> str:
         """Where its own files are in the compute bucket."""
         return f"models/{self.id}/"
@@ -79,3 +90,18 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
 
     def __repr__(self) -> str:
         return f"<StoredModel {self.id} {self.state}>"
+
+
+class StoredModelPart(Base):
+    """One part of a model's file, stored whole as `krater.compute.model_parts.key`. A file's parts come in order."""
+
+    __tablename__ = "stored_model_parts"
+
+    model_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("stored_models.id", ondelete="CASCADE"), primary_key=True
+    )
+    #: `krater.compute.model_layout.file_id`, as the manifest has it.
+    file_id: Mapped[str] = mapped_column(sa.String(64), primary_key=True)
+    number: Mapped[int] = mapped_column(sa.Integer, primary_key=True, autoincrement=False)
+    #: The sums of its blocks of `model_layout.SUM_BLOCK` bytes.
+    blocks: Mapped[list[str]] = mapped_column(JSONB, nullable=False)

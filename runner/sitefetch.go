@@ -63,7 +63,7 @@ func (s *site) isOff() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.off }
 func (l *loader) shareable(f largeFile) bool {
 	size := f.End - f.Start
 	return l.site != nil && !f.Own && f.Start == 0 && len(f.Prefix) == 0 && f.BlockBytes > 0 && f.BlockBytes <= 64<<20 && size > 0 &&
-		f.size() >= keepFrom && int64(len(f.Blocks)) == (size+f.BlockBytes-1)/f.BlockBytes
+		f.size() >= keepFrom && (f.PartBytes > 0 || int64(len(f.Blocks)) == (size+f.BlockBytes-1)/f.BlockBytes)
 }
 
 // fromBest is fromStorage for a file that the site's machines may have.
@@ -73,7 +73,18 @@ func (l *loader) fromBest(f largeFile) source {
 		return storage
 	}
 	var failed []string // one goroutine gets a file
+	// While Krater doesn't have the next bytes no machine has them: then it's none of their fault, and there is nobody to ask.
+	notYet := func(ctx context.Context, at int64) bool {
+		if f.PartBytes == 0 {
+			return false
+		}
+		_, err := l.parts.of(ctx, f.Whole, at/f.PartBytes)
+		return errors.Is(err, errNotYet)
+	}
 	return func(ctx context.Context, at int64) (io.ReadCloser, error) {
+		if notYet(ctx, at) {
+			return nil, errNotYet
+		}
 		for len(failed) < 8 && !l.site.isOff() {
 			answer, err := l.site.ask(ctx, siteAsk{File: f.ID, Keeps: l.keep != nil, Failed: failed})
 			if ctx.Err() != nil {
@@ -86,7 +97,12 @@ func (l *loader) fromBest(f largeFile) source {
 			start := at - at%f.BlockBytes
 			body, err := openPeer(ctx, from, f.ID, start, f.size())
 			if err == nil {
-				return &blockReader{body: body, f: f, at: start, skip: at - start, count: &l.stats.machines, fails: func(why error) {
+				return &blockReader{body: body, f: f, at: start, skip: at - start, count: &l.stats.machines, sum: func(block int64) (string, error) {
+					return l.blockSum(ctx, f, block)
+				}, fails: func(at int64, why error) {
+					if notYet(ctx, at) {
+						return
+					}
 					logf("%s from another machine stopped: %v", quoted(filepath.Base(f.Path)), oneLine(why))
 					failed = append(failed, from.Machine)
 				}}, nil
@@ -116,7 +132,8 @@ type blockReader struct {
 	block []byte
 	left  []byte
 	count *atomic.Int64
-	fails func(error)
+	sum   func(block int64) (string, error)
+	fails func(at int64, why error)
 	moved *progress // of the transfer
 	err   error
 }
@@ -169,12 +186,14 @@ func (r *blockReader) next() {
 	stop()
 	if err != nil {
 		err = errors.New("it broke off")
-	} else if sum := sha256.Sum256(r.block[:n]); hex.EncodeToString(sum[:]) != r.f.Blocks[r.at/r.f.BlockBytes] {
+	} else if want, wrong := r.sum(r.at / r.f.BlockBytes); wrong != nil {
+		err = wrong
+	} else if sum := sha256.Sum256(r.block[:n]); hex.EncodeToString(sum[:]) != want {
 		err = errors.New("it came damaged")
 	}
 	if err != nil {
 		r.err = err
-		r.fails(err)
+		r.fails(r.at, err)
 		return
 	}
 	r.at, r.left, r.skip = r.at+n, r.block[r.skip:n], 0

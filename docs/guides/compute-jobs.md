@@ -803,12 +803,16 @@ Open the job from your project's **Compute** page. It shows:
   from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
   work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
-  interval: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
+  interval, counted from your command's start: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
 - **What happened**: every step, with times: queued, rented, started, outbid, bid raised, moved, finished;
 - **Machine**: the GPU and price it was rented at, and for a box, how to connect, when `/workspace` was last saved,
   and, once it's stopped, what it costs while stopped and when it will be destroyed;
 - **Actions**: **Run again** (the form, filled in from this job), **Cancel** (and for a box: **Stop**, **Resume**,
   **Start it elsewhere**, **End box**, **End now**).
+
+If your job is stuck, an admin can start a changed copy of it for you, for example on fewer machines. It runs on your
+project's budget. **What happened** says what they changed and why, and Slack says so too. The old job is cancelled if it was still
+queued. You can cancel the copy like any other job.
 
 **Cancel** destroys the machine within a minute or so. Anything not yet uploaded is lost, so let a job finish if you
 want its last outputs. For a box, see [Ending a box](#ending-a-box).
@@ -830,7 +834,13 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 - **When a job ends**, Krater posts in your project's Slack channel: finished, failed (with why), or stopped by Krater
   or an admin, with what it cost, mentioning whoever submitted it. Your own cancels aren't posted.
 - **A GPU that sits idle** (under 5% use for 30 minutes by default) gets one warning in the channel. The job keeps
-  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output.
+  running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output. The
+  time counts from your command's start, not while the job still gets its model and files. A job on several machines
+  gets one warning, which says how many of them are idle, and says so if later all of them are.
+- **Notices about several jobs share a message.** What Krater says about the jobs of a sweep, or about several of your
+  jobs within an hour, is one message that it edits when there is more, and you're mentioned once. A new kind of warning
+  also mentions you in that message's thread. A job that fails is always a new message in the channel, except when
+  others of its sweep failed for the same reason within the last hour: then it's added to theirs.
 - **Machines at once.** A project can have 4 machines running, starting or outbid at once by default (an admin can
   change it for your project). More jobs wait in the queue until one ends. A stopped box doesn't count, but resuming
   one needs a free place.
