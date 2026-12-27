@@ -815,7 +815,7 @@ logs or the project's inputs. The organization's Vast key never reaches a machin
 ## Tests
 
 ```bash
-docker run --rm -v "$PWD/runner:/src" -w /src golang:1.25 go test -race ./...
+docker run --rm -v "$PWD/runner:/src" -w /src golang:1.26 go test -race ./...
 ```
 
 The sandbox's own tests need a machine set up for them: see "Testing the sandbox".
