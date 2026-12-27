@@ -35,6 +35,7 @@ from krater.models import (
 )
 from krater.models.compute_settings import GLOBAL_ID
 from krater.partner.loans import HOURS_MAX as LEND_HOURS_MAX
+from krater.partner.loans import possible as loans_possible
 from krater.partner.loans import release as release_to_staging
 from krater.partner.loans import take_back as take_back_from_staging
 from krater.partner.machine_tokens import approve as approve_machine
@@ -205,6 +206,9 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "max_runtime": mine.get("max_runtime", "") if mine else _days_text(own.max_runtime_minutes),
                 "default_max_runtime": _days_text(info.max_runtime_minutes),
                 "clusters": info.clusters,
+                # Also with a number set: an admin must be able to clear it.
+                "lends": info.clusters
+                and (loans_possible(db_session) or own.lend_most is not None or own.lend_keep is not None),
                 "max_cluster_machines": mine.get("max_cluster_machines", "")
                 if mine
                 else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),

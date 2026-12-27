@@ -249,7 +249,7 @@
               {% if row.errors.share_copies %}<p class="field-error">{{ row.errors.share_copies }}</p>{% endif %}
             </div>
           {% endif %}
-          {% if row.clusters %}
+          {% if row.lends %}
             <div class="field">
               <label for="{{ row.name }}-lend-most">Idle machines to lend to staging</label>
               <input type="text" inputmode="numeric" id="{{ row.name }}-lend-most" name="lend_most" value="{{ row.lend_most }}" placeholder="Off">
