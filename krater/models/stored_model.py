@@ -49,6 +49,8 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
     # When some of it last came, or its fetch began: one that runs without this moving has hung
     # (`krater.services.ops_alerts`). Null: none began.
     progress_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When all of it will have come, going by how fast it comes. Null: that isn't known, or it isn't coming now.
+    expected_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # How many layers it has, once known. Null: it can't be split by layers.
     layers: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
 
