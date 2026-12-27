@@ -180,10 +180,11 @@ unlimited free compute and grant reports can say what it was worth.
 
 An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds, or more often when Krater says so
 (`poll_seconds`), with its machine's own token in `Authorization: Bearer` ("Tokens" below). Nothing connects into the
-partner's network. This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
+partner's network. The site's machines connect to each other for a cluster ([clusters.md](clusters.md)) and, if an admin
+turns it on, to pass models on ([models.md](models.md#between-the-machines-of-a-site)). This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
-inbound:
+inbound from outside the site:
 
 - Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
 - Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): the job's image, inputs, checkpoints and outputs, by
@@ -228,6 +229,10 @@ The request:
   images that are whole on its disk.
 - `relays` (optional) is how many servers of the relay the machine's configuration names. Left out: one.
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
+- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
+  `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
+  tickets), its private `addresses` as for clusters, and the ids of its `files` and of those that are `coming`. Krater
+  shows the key and the addresses nowhere.
 - `use` (optional) is what the machine itself does now (["The machine's own use"](#the-machines-own-use)). Any figure can
   be missing, and one that can't be true is dropped. It never fails a poll.
 - A site registers 256 machines at most, with those that wait for an admin.
@@ -274,6 +279,8 @@ The answer:
   only the first ("More than one server for the relay" below).
 - `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
+- `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
+  the port.
 - `stop` lists jobs the agent reported that it must stop: jobs Krater ended, jobs the agent said `exited` or
   `interrupted`, and every job when it said `available: false`. Stop them before starting new `jobs`.
 - `stop_by` is when the site's window closes, or now while it is closed. The agent stops its jobs by then, also when it
@@ -541,7 +548,8 @@ sudo bash setup-machine.sh install --runner krater-runner --sha256 <sum> --confi
 
 It says what it will change and asks first. It installs Apptainer (one version, checked by its SHA-256),
 `wireguard-tools`, `nftables` and `iproute2`. It makes the account `krater-agent`, an AppArmor profile that lets the
-service make user namespaces, and the service. It opens no port, changes no firewall, gives nobody `sudo` rights and
+service make user namespaces, and the service. It changes no firewall and opens no port (the agent opens one on
+private addresses while an admin has model sharing on), gives nobody `sudo` rights and
 mounts nothing. A second run with the same files changes nothing.
 
 **The AppArmor profile is not only for the service.** Ubuntu 24.04 lets only programs with a profile for it make user

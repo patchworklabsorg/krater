@@ -105,6 +105,7 @@ class _Download:
         self.arrived = 0  # bytes that came from Hugging Face, also those of blocks that aren't whole yet
         self._arriving = threading.Lock()
         self.whole = hashlib.sha256()
+        self.blocks = model_layout.BlockSums()
         self.buffer = bytearray()
         self.chunks = self._chunks()
         self.pieces: list[dict[str, Any]] = []
@@ -187,6 +188,7 @@ class _Download:
                         raise Stopped
                     self.at += len(chunk)
                     self.whole.update(chunk)
+                    self.blocks.update(chunk)
                     self.came(self.arrived)
                     yield chunk
                     paced += len(chunk)
@@ -275,6 +277,7 @@ def _stored_bytes(model: StoredModel) -> int:
 def remove(session: Session, store: ObjectStore, model: StoredModel) -> None:
     """Delete its files. The row stays: jobs that ran with it name it. Commits first, so nobody starts with it."""
     model.state, model.done, model.fetched_bytes, model.finished_at = MODEL_REMOVED, {}, 0, None
+    model.block_sums = False
     session.commit()
     for item in store.list_prefix(model.prefix):
         store.delete(item.key)
@@ -324,6 +327,22 @@ def make_room(session: Session, store: ObjectStore, settings: Settings, model: S
     session.commit()
 
 
+def _next(session: Session, now: datetime) -> StoredModel | None:
+    needed = sa.exists().where(ComputeJob.model_id == StoredModel.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
+    asked = sa.exists().where(ModelRequest.model_id == StoredModel.id, is_asked(now))
+    return session.scalars(
+        sa.select(StoredModel)
+        .where(
+            StoredModel.state == MODEL_PENDING,
+            StoredModel.repo.is_not(None),
+            sa.or_(needed, asked),
+            sa.or_(StoredModel.next_try_at.is_(None), StoredModel.next_try_at <= now),
+        )
+        .order_by(needed.desc(), StoredModel.created_at)
+        .limit(1)
+    ).first()
+
+
 def run_next(
     session: Session,
     store: ObjectStore,
@@ -336,19 +355,7 @@ def run_next(
 ) -> StoredModel | None:
     """Go on with the oldest model that a job waits for, else with one that a team asked for. Commits.
     Runs one at a time (the task's lock)."""
-    needed = sa.exists().where(ComputeJob.model_id == StoredModel.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
-    asked = sa.exists().where(ModelRequest.model_id == StoredModel.id, is_asked(clock()))
-    model = session.scalars(
-        sa.select(StoredModel)
-        .where(
-            StoredModel.state == MODEL_PENDING,
-            StoredModel.repo.is_not(None),
-            sa.or_(needed, asked),
-            sa.or_(StoredModel.next_try_at.is_(None), StoredModel.next_try_at <= clock()),
-        )
-        .order_by(needed.desc(), StoredModel.created_at)
-        .limit(1)
-    ).first()
+    model = _next(session, clock())
     if model is None:
         return None
     try:
@@ -418,6 +425,97 @@ def _fail(session: Session, model: StoredModel, now: datetime, why: str) -> None
     session.commit()
 
 
+def _large(model: StoredModel) -> list[dict[str, Any]]:
+    return [file for file in model.files if file["size"] >= model_layout.SUMS_FROM]
+
+
+def _sums_key(model: StoredModel, name: str) -> str:
+    return f"{model.prefix}sums/{name}"
+
+
+def _keep_sums(store: ObjectStore, model: StoredModel, file: dict[str, Any], sums: list[str]) -> None:
+    """Beside the file, since the model may take several runs."""
+    if file["size"] >= model_layout.SUMS_FROM:
+        store.put_bytes(_sums_key(model, file["name"]), json.dumps(sums).encode(), content_type="application/json")
+
+
+def _sums(store: ObjectStore, model: StoredModel) -> dict[str, list[str]]:
+    """Of the files that have them: one that was stored by an older Krater has none."""
+    found = {}
+    for file in _large(model):
+        key = _sums_key(model, file["name"])
+        if store.head(key) is not None:
+            found[file["name"]] = json.loads(b"".join(store.iter_bytes(key)))
+    return found
+
+
+def add_sums(
+    session: Session,
+    store: ObjectStore,
+    settings: Settings,
+    *,
+    clock: Callable[[], datetime],
+    should_stop: Callable[[], bool] = lambda: False,
+    sleep: Callable[[float], None] = time.sleep,
+) -> StoredModel | None:
+    """A model from before Krater made sums of blocks gets them, so that a site's machines can share it: one that a job
+    waits for or runs with, one file in each run. It is read from the storage and checked against its own sum. It makes
+    way for a model that has to be fetched. Commits."""
+    needed = sa.exists().where(ComputeJob.model_id == StoredModel.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
+    model = session.scalars(
+        sa.select(StoredModel)
+        .where(StoredModel.state == MODEL_READY, StoredModel.repo.is_not(None), ~StoredModel.block_sums, needed)
+        .order_by(StoredModel.created_at)
+        .limit(1)
+    ).first()
+    if model is None:
+        return None
+    key, prefix = model.manifest_key, model.prefix
+    session.commit()  # nothing is held while it reads
+    missing = [file for file in _large(model) if store.head(_sums_key(model, file["name"])) is None]
+    session.commit()
+    if missing:
+        file, began = missing[0], time.monotonic()
+        sums, whole, read, looked = model_layout.BlockSums(), hashlib.sha256(), 0, began
+        for chunk in store.iter_bytes(f"{prefix}files/{file['name']}"):
+            if should_stop():
+                return None
+            sums.update(chunk)
+            whole.update(chunk)
+            read += len(chunk)
+            if time.monotonic() - looked >= PROGRESS_SECONDS:
+                looked = time.monotonic()
+                waits = _next(session, clock()) is not None
+                session.commit()
+                if waits:
+                    return model  # the next run fetches that one first
+            ahead = read / (settings.compute_model_fetch_mbytes_per_second * 1_000_000) - (time.monotonic() - began)
+            if ahead > 0:
+                sleep(min(ahead, 5.0))
+        if read != file["size"]:
+            raise Damaged("A stored file of a model came back with another size.")  # tried again: it may be the storage
+        if file.get("sha256") and whole.hexdigest() != file["sha256"]:
+            logger.error("krater.model_fetch: %s is damaged in the storage, fetching it again", model.id)
+            remove(session, store, model)
+            return model
+        _keep_sums(store, model, file, sums.finish())
+        session.commit()
+        if len(missing) > 1:
+            return model
+    said = json.loads(b"".join(store.iter_bytes(key)))
+    sums = _sums(store, model)
+    for each in said["files"]:
+        if each["name"] in sums:
+            each.update(block_bytes=model_layout.SUM_BLOCK, blocks=sums[each["name"]])
+    session.refresh(model, with_for_update=True)
+    if model.state == MODEL_READY:  # it may have made room for another
+        store.put_bytes(key, json.dumps(said).encode(), content_type="application/json")
+        model.block_sums = True
+    session.commit()
+    logger.info("krater.model_fetch: %s can be shared by a site's machines now", model.id)
+    return model
+
+
 def _fetch(
     session: Session,
     store: ObjectStore,
@@ -484,12 +582,15 @@ def _fetch(
             raise
         finally:
             download.close()
+        _keep_sums(store, model, file, download.blocks.finish())
         model.done[file["name"]] = download.pieces
         flag_modified(model, "done")
         model.fetched_bytes, model.error, model.attempts, fetched = before + file["size"], None, 0, True
         model.progress_at = clock()
         session.commit()
-    said, layers = model_layout.manifest(model.files, model.done, source=model.source)
+    sums = _sums(store, model)
+    said, layers = model_layout.manifest(model.files, model.done, source=model.source, sums=sums)
+    model.block_sums = all(file["name"] in sums for file in _large(model))
     store.put_bytes(model.manifest_key, json.dumps(said).encode(), content_type="application/json")
     model.layers, model.state, model.finished_at, model.error = layers, MODEL_READY, clock(), None
     model.next_try_at, model.attempts = None, 0

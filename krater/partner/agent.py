@@ -1,6 +1,7 @@
 """What a partner machine's agent may ask Krater, and nothing more (docs/compute/partner.md "The agent").
 
-The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. It
+The agent on each partner machine polls Krater over HTTPS; Krater never connects into the partner's network. (The
+site's machines do connect to each other, for models, when an admin turns that on: `krater.partner.model_sharing`.) It
 authenticates with its machine's own token, which it asks for with its site's token (`ask_for_token`,
 `krater.partner.machine_tokens`). A machine from before these tokens may poll with the site's until it asks. Each poll:
 
@@ -43,7 +44,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens, models_ahead
+from krater.partner import machine_tokens, model_sharing, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
@@ -112,6 +113,9 @@ class Poll:
     images: tuple[str, ...] | None = None
     #: Its agent can download a model before the job that needs it comes.
     fetches_models: bool = False
+    #: Its agent can pass models on to the site's other machines, and how they reach it, once it does.
+    shares_models: bool = False
+    share: dict[str, Any] | None = None
     #: How many servers of the relay its settings name.
     relays: int = 1
     #: The machine's own use. `None`: not said, or nothing usable.
@@ -204,6 +208,8 @@ def parse(body: dict[str, Any]) -> Poll:
         clusters=_ids(body.get("clusters"), MAX_CLUSTERS),
         images=_sums(body["images"]) if isinstance(body.get("images"), list) else None,
         fetches_models=body.get("fetches_models") is True,
+        shares_models=body.get("shares_models") is True,
+        share=model_sharing.parse(body.get("share")),
         relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
         use=machine_use.parse(body.get("use")),
     )
@@ -280,6 +286,8 @@ def poll(
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
     machine.images = list(report.images or ())
+    share_port = model_sharing.port(session) if takes_jobs and closes is not None and report.shares_models else None
+    model_sharing.record(session, machine, report.share if share_port is not None else None)
     machine_use.record(session, machine, report.use, hours=closes is not None, now=now)
     session.flush()
 
@@ -383,8 +391,23 @@ def poll(
         "prefetch": ahead,
         "prefetch_model": model,
         "relays": relays.order(shares, report.relays),
+        "share": {"port": share_port} if share_port is not None else None,
         "forget_clusters": sorted(str(each) for each in over),
     }
+
+
+def source(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    """Where the agent of the machine with this `token` gets a file of a model that it downloads for a job that waits
+    (`model_sharing.source`). Raises `NotAllowed`. Commits."""
+    signed = machine_tokens.machine_for(session, sites, token)
+    if signed is None:
+        raise NotAllowed("No live partner machine has this token.")
+    _, machine = signed
+    file_id = body.get("file")
+    model = model_sharing.model_ahead(session, machine, file_id) if isinstance(file_id, str) else None
+    answer = model_sharing.source(session, machine, model, body, now=now)
+    session.commit()
+    return answer
 
 
 def _partner_job_waits(session: Session) -> bool:
@@ -529,4 +552,4 @@ def _machine(session: Session, code: str, report: Poll, now: datetime) -> Partne
     return session.scalar(locked)
 
 
-__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "ask_for_token", "parse", "poll", "polling"]
+__all__ = ["MACHINE_KEY_RE", "POLL_SECONDS", "Poll", "Report", "ask_for_token", "parse", "poll", "polling", "source"]

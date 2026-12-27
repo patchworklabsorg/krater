@@ -51,6 +51,9 @@ class StoredModel(UUIDPrimaryKeyMixin, Base):
     # How many layers it has, once known. Null: it can't be split by layers.
     layers: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
 
+    # The manifest has the sums of its large files' blocks, so the machines of a site can pass it on to each other.
+    block_sums: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+
     state: Mapped[str] = mapped_column(sa.String(16), nullable=False, default=MODEL_PENDING)
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     next_try_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

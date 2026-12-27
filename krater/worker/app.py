@@ -47,6 +47,7 @@ from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY
 from krater.ospool.accounting import get_accounting_client
+from krater.partner.model_sharing import port as share_port
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
 from krater.registry import get_registry, registry_behind_proxy, scheduler_registry
@@ -739,6 +740,14 @@ def model_fetch(context: procrastinate.JobContext, timestamp: int) -> None:
             should_stop=context.should_abort,
         )
         if model is None:
+            if share_port(session) is not None and compute_model_fetch.add_sums(
+                session,
+                get_compute_store(),
+                settings,
+                clock=lambda: datetime.now(UTC),
+                should_stop=context.should_abort,
+            ):
+                kick_model_fetch()
             return
         if model.state == MODEL_READY:
             kick_compute()

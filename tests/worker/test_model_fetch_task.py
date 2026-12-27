@@ -74,3 +74,15 @@ def test_it_does_nothing_where_no_models_are_stored(monkeypatch) -> None:
     with patch("krater.worker.app.compute_model_fetch.run_next") as run_next:
         worker_app.model_fetch(CONTEXT, 0)
     run_next.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("port", "found", "asks", "again"), [(None, None, 0, []), (21099, "m", 1, ["model"]), (21099, None, 1, [])]
+)
+def test_with_nothing_to_fetch_older_models_get_sums_while_sharing_is_on(model_kicks, port, found, asks, again) -> None:
+    with (
+        patch("krater.worker.app.share_port", return_value=port),
+        patch("krater.worker.app.compute_model_fetch.add_sums", return_value=found) as add_sums,
+    ):
+        report = _run(None)
+    assert add_sums.call_count == asks and model_kicks == again and not report.called

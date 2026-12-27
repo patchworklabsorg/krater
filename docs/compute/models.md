@@ -61,6 +61,34 @@ cluster has its machines. The agent leaves the disk that running jobs may still 
 
 On rented machines nothing outlives the job. A job that goes on after a pause finds its files, and they are checked again.
 
+## Between the machines of a site
+
+The machines of a partner's site pass public models on to each other, whatever job or project they are for, and also
+machines without a job. So a model leaves Krater's storage about once for each site. It is off until an admin sets a port
+at the provider on `/admin/compute`, and it needs agents from 1.5.0 and a network that allows this TCP port between the
+machines.
+
+- **Who gets it where.** An agent's poll says which files its machine has and how to reach it. A machine that needs a file
+  asks Krater (`POST /runner/v1/model/source`, or `/partner/v1/source` for a download in advance), and
+  `krater/partner/model_sharing.py` names a machine that has it, or else one that began earlier and is still getting it.
+  The machines so form a line, and each passes on what it has so far: the last one is done soon after the first. Only the
+  first asks storage.
+- **When a machine goes away** or takes too long, the next in line asks Krater again and goes on from the byte where it was,
+  in the end from storage. After two machines without a connection a job stops asking: a cluster then uses its own links
+  (below), another job storage.
+- **Nothing unchecked is used.** When Krater fetches a model it notes the SHA-256 of each 8 MB of a file, and the manifest
+  has these sums. A machine writes a block only after its sum is right, and checks the whole file at the end as always. So
+  a file that a job changed on one machine never gets to another one.
+- **Projects still can't see each other's files.** The agents and runners do this, outside the jobs' sandbox, and each
+  project keeps a copy of its own. A project's own inputs and models are never offered.
+- **Who may ask.** The agent (`runner/share.go`) listens on private addresses only, over TLS with a certificate whose sum
+  Krater tells the asker. Each file needs a ticket that Krater makes with a key that the agent changes every 30 minutes. It
+  gives nothing while the partner uses the machine or outside the site's hours.
+
+A model from before this gets its sums when a job uses it (`model_fetch.add_sums`): the worker reads it once from storage,
+one file at a time, no faster than `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND`, and only while sharing is on. A split
+model's pieces still go the way below. A machine that keeps no files (no shared folders) can get them, but passes none on.
+
 ## The machines of one job
 
 They get their files after their links are up (`clusterTeam.meet`). Every file has one machine whose turn it is to get it

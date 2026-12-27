@@ -77,6 +77,7 @@ class ProviderSettings:
     cluster_stops_to_start: bool = False
     cluster_wait_is_free: bool = False
     relay_shares: list[int] | None = None
+    share_port: int | None = None
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -111,6 +112,7 @@ def get(session: Session, provider: str) -> ProviderSettings:
         cluster_stops_to_start=row.cluster_stops_to_start,
         cluster_wait_is_free=row.cluster_wait_is_free,
         relay_shares=row.relay_shares,
+        share_port=row.share_port,
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -225,11 +227,13 @@ def update(
     cluster_stops_to_start=UNCHANGED,
     cluster_wait_is_free=UNCHANGED,
     relay_shares=UNCHANGED,
+    share_port=UNCHANGED,
 ) -> None:
     """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
     project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
     machines of one job (`None`: no cluster jobs), what Krater may do for a cluster (docs/compute/clusters.md "The
-    queue") and each relay server's share of the jobs (`None`: all use the first). New rentals use them; machines
+    queue"), each relay server's share of the jobs (`None`: all use the first) and the port on which its machines pass
+    models on to each other (`None`: they don't). New rentals use them; machines
     already rented keep the price and the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
@@ -262,6 +266,11 @@ def update(
             errors["relay_shares"] = f"{info.title}'s jobs use no relay."
         elif not relays.fine(relay_shares):
             errors["relay_shares"] = RELAY_SHARES_HINT
+    if share_port is not UNCHANGED and share_port is not None:
+        if not info.relay:
+            errors["share_port"] = f"{info.title}'s machines can't pass models on to each other."
+        elif not 1024 <= share_port <= 65535:
+            errors["share_port"] = "Enter a port from 1024 to 65535, or leave it blank to turn this off."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
@@ -279,6 +288,7 @@ def update(
         "cluster_stops_to_start": cluster_stops_to_start,
         "cluster_wait_is_free": cluster_wait_is_free,
         "relay_shares": relay_shares,
+        "share_port": share_port,
     }
     for name, value in own.items():
         if value is not UNCHANGED:
