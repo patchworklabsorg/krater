@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from krater.compute import sif
@@ -348,7 +349,11 @@ def _would_start(sched: Scheduler, move: ComputeMove, only: str | None) -> tuple
     on the job as it would be, in a savepoint that is always undone."""
     session, job, row = sched.session, move.job, move.from_instance
     sched._check_stored(job)  # it commits
-    image = sif.source(job)
+    image, own = sif.source(job), sif.own(job)
+    if own is not None:
+        session.refresh(own)
+    if own is not None and not own.ready:
+        return None, "its image isn't in Krater's storage any more"
     if sched.image_store is not None and image is not None and image.ready and image.id not in sched._stored:
         return None, "its image isn't in Krater's storage now"
     sched.ask_weave(job.project)
@@ -356,6 +361,7 @@ def _would_start(sched: Scheduler, move: ComputeMove, only: str | None) -> tuple
         return None, "its machine stopped"
     attempt = Attempt(job.id, only=only, leaving=row.provider_machine_id, dry=True)
     undo = session.begin_nested()
+    event.listen(session, "before_commit", _never)
     try:
         job.state, job.made_room_at, job.held_since = ComputeJobState.QUEUED, sched.now, None
         row.state = ComputeInstanceState.DESTROYED
@@ -365,6 +371,7 @@ def _would_start(sched: Scheduler, move: ComputeMove, only: str | None) -> tuple
         why = job.state_reason or ""
     finally:
         sched.attempt = None
+        event.remove(session, "before_commit", _never)
         undo.rollback()
         session.refresh(job)
         session.refresh(row)
@@ -378,6 +385,10 @@ def _would_start(sched: Scheduler, move: ComputeMove, only: str | None) -> tuple
         )
     why = why.removeprefix("Waiting: ").rstrip(".") or "it couldn't start on another machine"
     return None, why[:1].lower() + why[1:]
+
+
+def _never(session: Session) -> None:
+    raise RuntimeError("a start that is only tried must not commit: the job would lose its machine")
 
 
 def _has_image(sched: Scheduler, move: ComputeMove) -> bool:

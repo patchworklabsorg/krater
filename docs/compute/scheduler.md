@@ -121,6 +121,9 @@ is held for it, and only after a confirmed save. The `compute_moves` row says ho
   though it can store nothing any more. A held machine costs nothing until the job starts on it.
 - **What counts as saved.** A confirmation that came after the runner was told of this move (`save_told_at`). A runner
   sends no heartbeat while it uploads, so its silence for up to 25 minutes doesn't fail the job then.
+- **Older runners.** A job keeps the runner that it started with, and every batch job's runner on partner compute knows the
+  request to save, so nothing has to be updated. It hears of it at its next heartbeat (within a minute), tries the upload
+  for a minute, and says nothing when that fails; Krater asks again at each heartbeat until the 20 minutes are over.
 - **What is lost.** What the command did after the save, and all that it wrote to `$KRATER_OUTPUT_DIR`: outputs are stored
   only when a command ends. If the job never stored a checkpoint, or the last one is overdue, the request is refused
   until it is confirmed (`ConfirmationRequired`, `confirm_loss`).

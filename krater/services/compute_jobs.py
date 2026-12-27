@@ -1234,10 +1234,18 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
+#: The jobs whose hold counts. A queued job has none, but for one that has left its machine for another that is held for
+#: it (`krater.compute.moves`): another job must not take its budget in between.
+HOLDS_BUDGET = sa.or_(
+    ComputeJob.state.in_(ACTIVE_JOB_STATES),
+    sa.and_(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.hold_cents > 0),
+)
+
+
 def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
     """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
     stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-        ComputeJob.project_id == project_id, ComputeJob.state.in_(ACTIVE_JOB_STATES)
+        ComputeJob.project_id == project_id, HOLDS_BUDGET
     )
     if besides is not None:
         stmt = stmt.where(ComputeJob.id != besides.id)

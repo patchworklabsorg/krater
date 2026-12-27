@@ -3179,6 +3179,7 @@ class Scheduler:
                 one_job != (job.cluster_id or job.id),
             )
         )
+        running += moves.places_kept(self.session, job)
         if running < cap:
             return None
         return (
@@ -3320,7 +3321,7 @@ class Scheduler:
         rows = self.session.execute(
             sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
                 ComputeJob.project_id == project.id,
-                ComputeJob.state.in_(ACTIVE_JOB_STATES),
+                compute_jobs.HOLDS_BUDGET,
                 ComputeJob.id != exclude.id,
             )
         )

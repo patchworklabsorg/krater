@@ -16,8 +16,11 @@ from krater.models import (
     ComputeEscalation,
     ComputeEvent,
     ComputeInstanceState,
+    ComputeJob,
     ComputeJobState,
     ComputeMove,
+    DefinitionBuild,
+    DefinitionFile,
     PartnerAssignment,
 )
 from krater.models.compute_move import (
@@ -701,3 +704,72 @@ def test_an_ended_assignment_is_stopped_only_when_its_machine_says_so(db_session
     site.step(2)
     assert site.client.stopped(row.provider_instance_id)
     assert db_session.scalars(sa.select(PartnerAssignment.released_at)).first() is not None
+
+
+def test_no_other_job_takes_the_budget_of_a_job_between_two_machines(db_session, member, project, partner) -> None:  # noqa: F811
+    site = Site(db_session, partner, names=("m-1", "m-2", "m-3"))
+    job = _start(site, member, project, max_runtime_minutes=26 * 24 * 60)
+    other = _job(db_session, member, project, name="next", max_runtime_minutes=26 * 24 * 60)
+    db_session.execute(
+        sa.update(ComputeJob).where(ComputeJob.id == job.id).values(hold_cents=10_000)
+    )  # all of it, so that the other one can't have its first hour
+    db_session.refresh(job)
+    move = _ask(site, member, job)
+    site.krater()
+    site.now += timedelta(seconds=10)
+    site.beat()
+    site.krater()
+    assert move.state == MOVE_SWITCHING and job.state is ComputeJobState.QUEUED
+    assert other.state is ComputeJobState.QUEUED and "Waiting for budget" in other.state_reason
+    assert compute_jobs.held_cents(db_session, project.id) >= 9_990
+    site.step(5)
+    assert move.state == MOVE_DONE and job.state is ComputeJobState.RUNNING
+
+
+@pytest.mark.parametrize("state", ["failed", "gone"])
+def test_a_job_whose_own_image_is_gone_keeps_running(db_session, member, admin, project, site, state) -> None:
+    job = _start(site, member, project)
+    old = _on(site, job)
+    definition = DefinitionFile(
+        project_id=project.id,
+        version=1,
+        content="x",
+        content_sha256="0" * 64,
+        state="approved",
+        submitted_by_id=member.user.id,
+        created_at=site.now,
+    )
+    db_session.add(definition)
+    db_session.flush()
+    build = DefinitionBuild(
+        definition_id=definition.id,
+        state="ready",
+        started_by_id=admin.user.id,
+        expires_at=site.now + timedelta(days=9),
+        created_at=site.now,
+        sif_key="images/x.sif",
+        sif_sha256="a" * 64,
+        sif_bytes=5,
+    )
+    db_session.add(build)
+    db_session.flush()
+    job.definition_build = build
+    db_session.commit()
+    if state == "gone":
+        build.sif_key = build.sif_sha256 = build.sif_bytes = None
+    build.state = "failed"
+    db_session.commit()
+    move = _ask(site, member, job)
+    site.step(2)
+    assert move.state == MOVE_CALLED_OFF and "isn't in Krater's storage" in move.outcome
+    assert job.state is ComputeJobState.RUNNING and _on(site, job) == old and _instance(db_session, job).is_live
+
+
+def test_a_try_can_never_commit(db_session, member, project, site, monkeypatch) -> None:
+    job = _start(site, member, project)
+    move = _ask(site, member, job)
+    monkeypatch.setattr(scheduler.Scheduler, "_scan_refused", lambda self, *_, **__: self.session.commit())
+    result = site.krater()
+    assert result.errors == 1 and "must not commit" in result.problems[0]
+    db_session.expire_all()
+    assert job.state is ComputeJobState.RUNNING and _instance(db_session, job).is_live and move.state == MOVE_WAITING
