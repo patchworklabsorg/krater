@@ -31,6 +31,7 @@ krater cancel <job>
 krater submit <project> --name prep --image python:3.12 --command "python prep.py" --cpu-only --cores 8 --memory 32 --limit 0.05
 krater submit <project> --name notebook --image ubuntu:24.04 --box --gpu "RTX 3060" --limit 0.08
 krater ssh <job> -- -L 8888:localhost:8888
+krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
@@ -275,6 +276,14 @@ any teammate who can launch on the project); `krater logs --raw` prints it as it
 `krater ssh` connects only to a box whose state is `running`; a box that's still starting (its machine can have an
 address already) or stopped gets a message pointing at `krater show`. On Windows it runs `ssh` as a child process
 and exits with its exit code (replacing the process would detach it from the console).
+
+On a job, `krater ssh` opens a shell in it ([shell.md](shell.md)), where its machine can have one. If not, it says why,
+for example that the machine's agent is too old. Only the member who queued the job can open one, or an admin with
+`--reason`, which the team sees. `--machine 2` opens it on another machine of a job on several; without it, it is
+machine 1. The CLI asks Krater for a session, then runs your own `ssh` with a ProxyCommand that carries its bytes over a
+WebSocket. `ssh` checks the job's host key, which Krater names, and uses the key that you added to your account. `krater
+ssh <job> -- nvidia-smi` runs one command. Port forwarding, `scp` and agent forwarding don't work there. The CLI says
+when the session ends and, after it, why.
 
 For a box, `krater show` also says when `/workspace` was last saved, and for a stopped one what it costs while
 stopped (only its disk: the API's `machine.usd_per_hour_now`) and when Krater destroys it (`box.destroy_at`). Against

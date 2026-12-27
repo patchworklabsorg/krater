@@ -50,6 +50,7 @@ neither. So a copied token never gives one site's machines and jobs to another.
       "windows": [{"days": ["mon", "tue", "wed", "thu", "fri"], "start": "22:00", "end": "07:00"}],
       "blackouts": [{"start": "2027-01-10T18:00:00-05:00", "end": "2027-01-10T23:00:00-05:00"}],
       "busy_source": "private_module:busy",
+      "shells": false,
       "ended": false
     }
   ]
@@ -71,6 +72,8 @@ neither. So a copied token never gives one site's machines and jobs to another.
   soon. A call that never returns stays open. After three such calls Krater stops asking, and logs an error every 10
   minutes: correct the source, then restart the portal and the worker.
   Keep the module itself out of this repository.
+- **`shells`** (optional, `false`): whether the partner agreed that members open a [shell](shell.md) in their own jobs on
+  its machines. It is never one with root or `sudo`.
 
 ## Several partners
 

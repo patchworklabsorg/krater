@@ -898,6 +898,12 @@ and a box picks up a change within a heartbeat. If Weave can't be reached for an
 Changes to the list write an `AuditEvent`. The new-box form and the job page tell the team, and the job page names
 the admins (`docs/compute/runner.md` "Admin access").
 
+**A shell in a running job.** Partner machines have no boxes, so a member can open a terminal in their own running job
+there, to debug it. Any job of any project can have one, once an admin turned shells on for the provider, the partner agreed
+and the machine passed its test for them. An admin can stop shells for a project. Only the member who queued the job and admins can open one. An admin gives a reason,
+which the team reads. There is no root and no `sudo`, and sessions are limited in time and data. Krater keeps who, when
+and how long, never what was typed (`docs/compute/shell.md`).
+
 ### Admin test runs
 
 On `/admin/compute/tests` an admin queues short tests of Krater's own compute, one kind or all at once, and sees how

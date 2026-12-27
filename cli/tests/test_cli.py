@@ -651,13 +651,13 @@ def test_ssh_only_connects_to_a_running_box(http, fake, state) -> None:
     assert said == [f"nb isn't running{yet} ({state}). Try `krater show {JOB}`."]
 
 
-def test_ssh_refuses_a_job_that_is_not_a_box(http, fake) -> None:
+def test_ssh_refuses_a_job_on_a_krater_from_before_shells(http, fake) -> None:
     _login(http, [])
     fake.details[JOB]["kind"] = "job"
     said: list[str] = []
 
     assert run(["ssh", JOB], http=http, say=said.append, exec_ssh=lambda c: None) == 1
-    assert "not a box" in said[0]
+    assert "no shells in jobs yet" in said[0]
 
 
 def test_ssh_on_windows_runs_ssh_and_returns_its_exit_code(http, fake, monkeypatch) -> None:

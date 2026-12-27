@@ -389,6 +389,24 @@ fail, except those that wait for a funding hold or for the team's verification: 
 Running jobs go on: cancel them on their pages if they must end. The files stay until the team deletes them, or go with
 the finished project's other files. The rules are in [sif-uploads.md](../compute/sif-uploads.md).
 
+## Shells in running jobs
+
+A member can open a terminal in [their own running job](compute-jobs.md#a-shell-in-a-running-job) on partner compute, to
+debug it. It has the job's own rights and stays in its sandbox: no root, no `sudo`, no network that the job doesn't have.
+
+Every project may use it, once it is turned on for the provider on `/admin/compute` and the machines are ready for it. To
+stop it for one project:
+
+1. Open **Compute settings for this project** on the project's Admin card, and go to **Shells in running jobs**.
+2. Give a reason and press **Stop shells**. It is audited. Open ones end within a minute, and the jobs go on.
+
+**Allow shells** turns it on again, for jobs that start from then on. An admin on the project's team can stop shells but
+not allow them.
+
+**You can open one in any team's job**, with a reason: `krater ssh --reason "It hangs after loading" <job>`. The team reads
+the reason on the job's page and in their channel, so don't name machines or partners. You can read the project's secrets
+there, as the job can.
+
 ## Watching compute
 
 - **Test runs** (`/admin/compute/tests`) rents a real machine of any kind Krater can and runs a short job or a box on it,

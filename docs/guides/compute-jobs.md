@@ -926,6 +926,27 @@ A withdrawn project is not archived. To have your project's copy removed, ask an
 **Mark your final run.** On the page of the job that made your final results, press **Mark as final run**. It tells
 admins which job matters; you can mark several. The other jobs' results are kept too.
 
+## A shell in a running job
+
+Partner compute has no boxes. To look inside a job there while it runs, open a terminal in it. This is new, and not every
+machine can do it yet: the job's page shows the command when it works, and else says why it doesn't. You don't have to ask
+for it when you queue the job.
+
+```bash
+krater ssh train              # once it runs; --machine 2 for another machine of a job on several
+krater ssh train -- nvidia-smi   # or only one command
+```
+
+- You need your public key under **SSH keys** first, as for a box.
+- Only you, who queued the job, can open one, one at a time. A Krater admin can too, with a reason that you'll see on the
+  job's page.
+- You have what your job has: its files, its secrets, its GPUs and its limits. There is no `sudo`. What you start counts
+  against the job's memory. It ends with your session unless you detach it (`nohup`), and at the latest with the job.
+- It opens within about a minute. A session lasts up to 60 minutes, and ends after 10 without typing, unless an admin set
+  other limits: `krater ssh` says yours. Your job goes on when it ends.
+- There is no port forwarding and no `scp`. Put files in `$KRATER_OUTPUT_DIR` to get them.
+- Your team sees who opened a shell, when and for how long, on the job's page. Nothing that you type is recorded.
+
 ## Boxes: working interactively
 
 A box is a GPU machine you SSH into. Use it to explore data, debug, run a notebook, or try a command before you turn

@@ -65,7 +65,7 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
 | `cancel`, `end`, `stop`, `resume`, `move`, `cancel --reason`, `end --reason`, `stop --reason`, `resume --reason`, `move --reason` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `move --wait`, `move --machine`, `move --yes`, `move --stop` | **Move to another machine** and **Stop the move** on a running job's page: `POST /projects/{project_id}/compute/{job_id}/{action}` |
-| `ssh` | Terminal only: a box is a computer to log in to, with the member's own SSH key. The box's page shows the command to copy, which needs no `krater` |
+| `ssh` | Terminal only: a box, or a running job that can have a shell, is a place to log in to with the member's own SSH key. The page of a box shows the command to copy, which needs no `krater`. The page of a job says whether one can open, and who has one open, and can end it |
 | `open` | Terminal only: it opens the website, where the member already is |
 | `secrets list` | `GET /projects/{project_id}/compute` |
 | `secrets set` | Several lines or a file too: `POST /projects/{project_id}/compute/secrets` |

@@ -40,6 +40,9 @@ Krater fetches once, keeps on the machines, and shares out between a job's machi
 inputs, and a job on one machine can start from another one's checkpoints. See [runner.md](runner.md) and
 [cli.md](cli.md).
 
+**A shell in a running job** (`krater/compute/job_shell.py`, `runner/shell*.go`, `gateway/`). A member can open a terminal
+in their own job on a partner machine, where an admin turned that on. See [shell.md](shell.md).
+
 **Settings** (`/admin/compute`). Every policy number is a global default with per-project overrides, changed with a
 reason and an audit event: reliability floor, bid margin, pause grace, move after, box idle, destroy after, data
 transfer price cap, data transfer warning, reconcile alert, runner start deadline, heartbeat timeout, storage quota,
