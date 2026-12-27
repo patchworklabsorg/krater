@@ -823,6 +823,10 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
   running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output. The
   time counts from your command's start, not while the job still gets its model and files. A job on several machines
   gets one warning, which says how many of them are idle, and one more if later all of them are.
+- **Notices about several jobs share a message.** What Krater says about the jobs of a sweep, or about several of your
+  jobs within an hour, is one message that it edits when there is more, and you're mentioned once. A new kind of warning
+  also mentions you in that message's thread. A job that fails is always a new message in the channel, except when
+  others failed for the same reason within the last hour: then it's added to theirs.
 - **Machines at once.** A project can have 4 machines running, starting or outbid at once by default (an admin can
   change it for your project). More jobs wait in the queue until one ends. A stopped box doesn't count, but resuming
   one needs a free place.
