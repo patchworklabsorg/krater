@@ -862,6 +862,21 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 
 Who can see them: everyone on the team, and admins. Reviewers see the job but not its files or output.
 
+### When files weren't saved
+
+When your command ends, its last files still have to reach Krater's storage. If storage can't be reached, the machine
+keeps trying for up to an hour, then gives up. The job keeps your command's own result, with a warning beside it:
+
+- **Files not saved**: for example "Succeeded, but 2 output files (1.5 GB) weren't saved". The machine said so. Those files
+  can't be fetched any more once the machine is gone.
+- **Files may be missing**: the machine went silent before it said whether everything was saved. Look at **Files** to see
+  what is there.
+
+The warning is on the job's page, in the job list, in `krater jobs` and `krater show`, and in the Slack message. What
+you can still do: download what is stored, or run the job again from its last stored checkpoint. A job that wrote no
+files gets no warning, and neither does one you cancelled. Jobs from before this warning existed don't have one,
+even if files are missing.
+
 ### Comparing jobs
 
 If your job writes a JSON object to `$KRATER_OUTPUT_DIR/metrics.json` (such as `{"loss": 0.41, "eval": {"acc": 0.88}}`),
@@ -1604,6 +1619,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
 | Failed, max runtime | It got to the end of **Stop after**. Krater stopped it a little early and saved its outputs and checkpoints ([how](#when-a-job-reaches-a-limit)). Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
+| "Files not saved" or "Files may be missing" | The last files didn't reach storage, or nobody knows. See [When files weren't saved](#when-files-werent-saved) |
 | Paused for a long time | Outbid. A limit order holds its machine until it wins again or another is free under the limit. Raise the limit or switch to target-and-max to move sooner |
 | Paused: "the account ran out of credit" | Patchwork's Vast account needs topping up; the admins are alerted. Nothing is lost: the machine and its disk are kept and start again once there's credit |
 | Restarted from the beginning after a move | Your program didn't load its checkpoint. Check `KRATER_RESUMED` and the path you load from |

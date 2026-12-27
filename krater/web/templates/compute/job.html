@@ -1,16 +1,19 @@
 {% extends "base.html" %}
 {% import "_image_scan.html" as scan_view %}
+{% import "compute/_unsaved.html" as unsaved %}
 
 {% block title %}{{ job.whole.name }} ({{ job.whole.state.value }}){% endblock %}
 
 {% block content %}
 {% set whole = job.whole %}
 {% set cluster = job.cluster %}
+{% set trouble = unsaved_files(job) %}
+{% set own_trouble = unsaved_files_of_machine(job) %}
 {% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_copy or can_end or can_mark_final %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
-    <h1>{{ whole.name }} <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span></h1>
+    <h1>{{ whole.name }} <span class="badge badge--compute-{{ whole.state.value }}">{{ whole.state.value | capitalize }}</span>{{ unsaved.badge(trouble) }}</h1>
     {% if whole.state_reason %}<p class="page-subtitle">{{ whole.state_reason }}</p>{% endif %}
   </div>
   {% if has_actions %}
@@ -22,6 +25,28 @@
 
 <div class="layout-split" {% if is_live %}data-live="20"{% else %}data-live-over{% endif %}>
 <div class="stack">
+{% if trouble %}
+<div class="notice notice--warn" id="unsaved" role="note">
+  <p><strong>{{ whole.state.value | capitalize }}, {{ "but" if whole.state.value == "succeeded" else "and" }} {{ trouble.clause }}</strong></p>
+  <p>
+    {% if trouble.certain %}The machine couldn't send everything to Krater's storage before it was given back, so Krater can't recover what is missing.{% else %}Look through the files that Krater has before you rely on them.{% endif %}
+    {% if can_read_files and not files_error %}
+      {% if "checkpoints" in download_kinds %}
+        Krater has checkpoints{% if cluster %} of machine {{ job.cluster_number }}{% endif %}{% if stored_checkpoint_at %}, the last from {{ stored_checkpoint_at | when }}{% endif %}.
+      {% elif job.checkpoint_sources %}
+        Krater has no checkpoint from this run, only the ones it started from.
+      {% else %}
+        Krater has no checkpoint of {{ "machine " ~ job.cluster_number if cluster else "it" }}.
+      {% endif %}
+      {% if can_go_on %}
+        To make the rest again, <a href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">start a new job from those checkpoints</a>.
+      {% else %}
+        To make the rest again, run the job again.
+      {% endif %}
+    {% endif %}
+  </p>
+</div>
+{% endif %}
 {% if without_disk %}
 <details class="card" id="without-disk">
   <summary>{{ "One machine has" if without_disk | length == 1 else without_disk | length ~ " machines have" }} too little free disk for it (admins only see this)</summary>
@@ -68,7 +93,7 @@
           {% set has = (row.instances | selectattr("is_live") | list | last) if row.instances else none %}
           <tr>
             <td class="nowrap">{% if row.id == job.id %}<strong aria-current="true">Machine {{ row.cluster_number }}</strong>{% else %}<a href="/projects/{{ project.id }}/compute/{{ row.id }}#output">Machine {{ row.cluster_number }}</a>{% endif %}</td>
-            <td><span class="badge badge--compute-{{ row.state.value }}">{{ row.state.value | capitalize }}</span>{% if row.state_reason and row.state_reason != cluster.state_reason %}<span class="cell-sub">{{ row.state_reason }}</span>{% endif %}</td>
+            <td><span class="badge badge--compute-{{ row.state.value }}">{{ row.state.value | capitalize }}</span>{{ unsaved.badge(unsaved_files_of_machine(row)) }}{% if row.state_reason and row.state_reason != cluster.state_reason %}<span class="cell-sub">{{ row.state_reason }}</span>{% endif %}{% if unsaved_files_of_machine(row) %}<span class="cell-sub">{{ unsaved_files_of_machine(row).text }}</span>{% endif %}</td>
             <td>{% if has %}{{ row.num_gpus }} &times; {{ has.gpu_name }}{% else %}<span class="muted">None now</span>{% endif %}</td>
             <td class="num">{{ row.spend_cents | dollars }}</td>
             {% if link_speeds %}
@@ -241,7 +266,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -359,6 +384,7 @@
     and its output logs. A link works for 15 minutes after you click it.
     From a terminal: <code>krater download {{ job.id }}</code>.
   </p>
+  {% if own_trouble %}<p><span class="badge badge--warn">{{ own_trouble.label }}</span> {{ own_trouble.text }}</p>{% endif %}
   {% if files %}
     {% include "compute/_download_all.html" %}
     <div class="table-scroll">
@@ -379,7 +405,7 @@
       <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
   {% elif not files_error %}
-    <p class="muted">{{ "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
+    <p class="muted">{{ "Krater has none of its files." if own_trouble else "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
 </section>
 {% endif %}

@@ -49,6 +49,7 @@ from krater.services import (
     project_secrets,
     project_updates,
     provider_settings,
+    saved_files,
     teams,
     workspaces,
 )
@@ -164,11 +165,21 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
 
+def _unsaved_json(trouble: saved_files.Trouble | None) -> dict | None:
+    """`certain` false: files may be missing, and nobody knows."""
+    if trouble is None:
+        return None
+    return {"message": trouble.text, "certain": trouble.certain, "areas": sorted(trouble.areas)}
+
+
 def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None = None) -> dict:
     # A cluster job is answered for by the row of any of its machines: machine 1's in lists.
     whole = job.whole
     # Not finished before its results are stored: who waits for the end downloads them next.
     saving = job.cluster is not None and job.cluster.saving
+    unsaved = saved_files.whole_warning(job)
+    # Also in the reason, which every `krater` that is already installed shows.
+    reason = " ".join(filter(None, [whole.state_reason, unsaved.text if unsaved is not None else None])) or None
     data: dict[str, Any] = {
         "id": str(job.id),
         "project_id": str(job.project_id),
@@ -177,7 +188,9 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "provider": job.provider,
         "machines": job.machines,
         "state": "running" if saving else whole.state.value,
-        "state_reason": "Its machines store their results." if saving else whole.state_reason,
+        "state_reason": "Its machines store their results." if saving else reason,
+        # What of its last files Krater doesn't have (`krater.services.saved_files`). Null: nothing known to be missing.
+        "unsaved": _unsaved_json(unsaved),
         "image": job.image,
         "checkpoints_from": job.checkpoints_from,
         "model": job.model_name,
@@ -220,6 +233,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                         "state": row.state.value,
                         "state_reason": row.state_reason,
                         "exit_code": row.exit_code,
+                        "unsaved": _unsaved_json(saved_files.warning(row)),
                     }
                     for row in job.cluster.members
                 ],
