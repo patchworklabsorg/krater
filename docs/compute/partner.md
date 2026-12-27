@@ -729,7 +729,9 @@ take it back there at any time (`krater.partner.loans`). Only a machine whose ag
   gone: within 15 minutes.
 - "Keep it there, even if a job waits for it here" makes it a forced loan (`lend_kind` is `forced`, not `admin`). Only
   its end, an admin, the site's window or the partner ends that one.
-- Members never read that a machine went to staging, only that it is needed elsewhere.
+- Members never read that a machine went to staging, only that it is needed elsewhere. A release never counts as a failed
+  start of their job. On staging the return of a machine does: a job there fails when four machines in a row go back
+  while it still downloads its image.
 - Without that box, production takes the machine back when a job waits for it, as described next. The audit log has it.
 - Both steps are in the audit log. Hours on staging are in staging's own records, not in production's.
 
