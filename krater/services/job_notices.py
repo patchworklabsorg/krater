@@ -85,7 +85,7 @@ class Message:
             return ours.get("job_id") == theirs.get("job_id") and age < SAME_JOBS
         if event.action == AUDIT_JOB_ENDED and theirs.get("state") != "succeeded":
             return _reason(first) == _reason(event) and age < TOGETHER
-        same = family(ours.get("job_name", "")) == family(theirs.get("job_name", ""))
+        same = family(theirs.get("job_name", "")) in {family(e.payload.get("job_name", "")) for e in self.events}
         return age < (SAME_JOBS if same else TOGETHER)
 
     def new_matters(self) -> list[AuditEvent]:

@@ -114,6 +114,13 @@ def test_other_jobs_share_a_message_only_for_an_hour(channel) -> None:
     assert len(channel.messages) == 3
 
 
+def test_a_sweep_that_joined_another_jobs_message_stays_in_it(channel) -> None:
+    channel.hears(AUDIT_JOB_IDLE, "alpha", **IDLE)
+    channel.hears(AUDIT_JOB_IDLE, "gen-0", after=timedelta(minutes=5), **IDLE)
+    channel.hears(AUDIT_JOB_IDLE, "gen-1", after=timedelta(hours=5), **IDLE)
+    assert len(channel.messages) == 1 and "*Check 3 jobs*" in channel.messages[0]
+
+
 def test_somebody_elses_jobs_get_a_message_of_their_own(channel, make_actor) -> None:
     channel.hears(AUDIT_JOB_IDLE, "gen-0", **IDLE)
     channel.owner = make_actor(slack_user_id="U_OTHER").user
