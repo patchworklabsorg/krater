@@ -7,7 +7,7 @@ import sqlalchemy as sa
 
 from krater.compute import model_fetch, model_layout
 from krater.config import get_settings
-from krater.models import ComputeJob, ComputeProviderSettings, PartnerMachine
+from krater.models import ComputeInstance, ComputeJob, ComputeProviderSettings, PartnerMachine
 from krater.partner import model_sharing
 from krater.services import compute_jobs, job_models, provider_settings
 from krater.services.compute_jobs import JobSpec
@@ -220,3 +220,15 @@ def test_a_job_goes_where_the_site_has_the_model_and_its_jobs_keep_it(db_session
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(model_layout, "SUMS_FROM", 1)
         assert job_models.machines_that_kept(db_session, again, now=site.now) == {rows[other].name}
+
+
+def test_a_machine_hears_which_files_its_new_job_uses(db_session, project, submit, site, monkeypatch) -> None:
+    monkeypatch.setattr(model_layout, "SUMS_FROM", 1)
+    _only(site, "m-01")
+    job = submit(project)
+    site.run(2)
+    label = db_session.scalars(sa.select(ComputeInstance.label).where(ComputeInstance.job_id == job.id)).one()
+    assert model_sharing.files_of_job(db_session, label) == sorted(model_sharing.file_ids(job.model))
+    job.model_split = True
+    assert model_sharing.files_of_job(db_session, label) == []
+    assert model_sharing.files_of_job(db_session, "another") == []

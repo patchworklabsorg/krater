@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -76,6 +75,10 @@ func TestAMachineKeepsAPublicModelOnceForAllJobs(t *testing.T) {
 		t.Errorf("idle while the second job has it: %v", idle)
 	}
 	second.Close()
+	if idle, _ := agent.Idle(); len(idle) != 0 || left() != 0 {
+		t.Errorf("idle while the jobs' folders are here: %v", idle)
+	}
+	must(t, errors.Join(os.RemoveAll(view1), os.RemoveAll(view2)))
 	if idle, _ := agent.Idle(); idle[s.file.ID] == 0 {
 		t.Errorf("not idle after the last job: %v", idle)
 	}
@@ -84,9 +87,6 @@ func TestAMachineKeepsAPublicModelOnceForAllJobs(t *testing.T) {
 	}
 	if left() != 1 {
 		t.Error("it can't be removed")
-	}
-	if data, err := os.ReadFile(filepath.Join(view2, s.file.ID)); err != nil || !bytes.Equal(data, s.content) {
-		t.Errorf("a job that still has it lost it: %v", err)
 	}
 }
 
@@ -233,5 +233,37 @@ func TestPartsThatNobodyBringsMakeWayToo(t *testing.T) {
 	a.relieveModels(func() bool { return false })
 	if there(left) || !there(comes) || there(whole) {
 		t.Errorf("when a job needs room: left over %v, coming %v, idle %v", there(left), there(comes), there(whole))
+	}
+}
+
+// Krater gave the job the room that its model takes up as part of its own disk. So the model stays, and its room isn't
+// asked for twice.
+func TestAJobsOwnModelDoesntMakeWayForIt(t *testing.T) {
+	k, a, id, path := storeAgent(t, &fakeHost{used: map[string]int64{"models": 4 << 30}})
+	h := a.Host.(*fakeHost)
+	other := filepath.Join(filepath.Dir(path), hexSum([]byte("other")))
+	must(t, os.WriteFile(other, []byte("other"), 0o444))
+	job := k.job(job1, 0)
+	job.Models = []string{id, hexSum(nil), "../../x"}
+	running(t, a, k, h, job)
+	view := filepath.Join(a.State, "jobs", job1, "models")
+	if names, err := os.ReadDir(view); err != nil || len(names) != 1 || names[0].Name() != id {
+		t.Errorf("the job has %v, %v", names, err)
+	}
+	a.relieveModels(func() bool { return false })
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	if !there(path) || there(other) {
+		t.Errorf("when room is needed its model stays: %v, another one: %v", there(path), there(other))
+	}
+	if got := a.keepFree() >> 30; got != 20+10-4+3 { // the reserve, its disk without the model, the shared folder
+		t.Errorf("%d GB must stay free", got)
+	}
+	before, err := a.spare()
+	must(t, err)
+	a.mu.Lock()
+	a.jobs[job1].lent = 4 << 30
+	a.mu.Unlock()
+	if after, _ := a.spare(); after-before < 4<<30-1<<20 || after-before > 4<<30 {
+		t.Errorf("the model in use gives %d MB back to the count", (after-before)>>20)
 	}
 }

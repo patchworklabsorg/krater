@@ -40,6 +40,7 @@ type fileKeep struct {
 	mine   *os.File
 	view   string   // of the store: the job's folder on the host with links to its files. Blank: a project's folder
 	used   []string // by this job
+	store  bool
 }
 
 const keepFolder = ".krater"
@@ -359,7 +360,7 @@ func (k *fileKeep) makeRoom(need, most int64, spare func() int64, except string)
 	for _, e := range entries {
 		id := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".part"), ".sum")
 		info, err := e.Info()
-		if err != nil || inUse[id] || id == except || strings.HasSuffix(e.Name(), ".sum") || !info.Mode().IsRegular() {
+		if err != nil || k.isLent(info) || inUse[id] || id == except || strings.HasSuffix(e.Name(), ".sum") || !info.Mode().IsRegular() {
 			continue
 		}
 		kept = append(kept, keptFile{e.Name(), info.Sys().(*syscall.Stat_t).Blocks * 512, info.ModTime()})
@@ -425,7 +426,7 @@ func openStore(folder, view string, most int64, spare func() int64) (modelStore,
 	if err != nil {
 		return nil, err
 	}
-	k.view = view
+	k.view, k.store = view, true
 	return k, nil
 }
 
@@ -445,12 +446,35 @@ func (k *fileKeep) idle(held bool) (files []keptFile) {
 	for _, e := range entries {
 		id, part := strings.CutSuffix(e.Name(), ".part")
 		info, err := e.Info()
-		if err == nil && sha256Hex.MatchString(id) && !inUse[id] && info.Mode().IsRegular() && !(part && k.isComing(e.Name())) {
+		if err == nil && sha256Hex.MatchString(id) && !inUse[id] && !k.isLent(info) && info.Mode().IsRegular() && !(part && k.isComing(e.Name())) {
 			files = append(files, keptFile{e.Name(), info.Sys().(*syscall.Stat_t).Blocks * 512, info.ModTime()})
 		}
 	}
 	slices.SortFunc(files, func(a, b keptFile) int { return a.used.Compare(b.used) })
 	return files
+}
+
+// isLent: a job has a name of its own for the file, so to remove this one would free nothing. A project's folder doesn't
+// go by that: jobs can write there, and give a file as many names as they like.
+func (k *fileKeep) isLent(info fs.FileInfo) bool {
+	return k.store && info.Sys().(*syscall.Stat_t).Nlink > 1
+}
+
+func (k *fileKeep) Lend(ids []string, view string) (total int64) {
+	_ = k.withRoom(func() error {
+		for _, id := range ids {
+			if !sha256Hex.MatchString(id) {
+				continue
+			}
+			info, err := k.root.Lstat("files/" + id)
+			if err != nil || !info.Mode().IsRegular() || os.Link(filepath.Join(k.shared, keepFolder, "files", id), filepath.Join(view, id)) != nil {
+				continue
+			}
+			total += info.Sys().(*syscall.Stat_t).Blocks * 512
+		}
+		return nil
+	})
+	return total
 }
 
 // isComing: a runner or the agent writes to the part.

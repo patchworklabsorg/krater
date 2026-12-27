@@ -278,10 +278,26 @@ def _wanted(session: Session, machine: PartnerMachine, now: datetime) -> set[str
     return ids
 
 
+def files_of_job(session: Session, label: str) -> list[str]:
+    """The large files of the public model of the job with this instance, which a machine may have. A machine of a split
+    model gets pieces, and which isn't known before the cluster has its machines."""
+    job = session.scalar(
+        sa.select(ComputeJob)
+        .join(ComputeInstance, ComputeInstance.job_id == ComputeJob.id)
+        .where(ComputeInstance.label == label)
+    )
+    if job is None or job.model is None or job.model_split:
+        return []
+    return sorted(file_ids(job.model, only=_large(job.model)))
+
+
+def _large(model: StoredModel) -> set[str]:
+    return {file["name"] for file in model.files if file["size"] >= model_layout.SUMS_FROM}
+
+
 def machines_with(session: Session, model: StoredModel) -> tuple[set[str], set[str]]:
     """The names of the machines that say they have all large files of `model`, and of all that say what they have."""
-    large = {file["name"] for file in model.files if file["size"] >= model_layout.SUMS_FROM}
-    needed = file_ids(model, only=large)
+    needed = file_ids(model, only=_large(model))
     have, say = set(), set()
     for machine in session.scalars(sa.select(PartnerMachine).where(PartnerMachine.share.is_not(None))):
         say.add(machine.name)
@@ -304,6 +320,7 @@ def _way(machine: PartnerMachine, other: PartnerMachine) -> str | None:
 
 __all__ = [
     "file_ids",
+    "files_of_job",
     "machine_of",
     "machines_with",
     "model_ahead",

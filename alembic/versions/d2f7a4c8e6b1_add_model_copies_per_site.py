@@ -1,7 +1,7 @@
 """how many machines of a partner's site keep a model that no job uses
 
 Revision ID: d2f7a4c8e6b1
-Revises: b9e4c1a7d3f2
+Revises: e3b7d5a1c9f4
 Create Date: 2026-12-27 06:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d2f7a4c8e6b1"
-down_revision: str | Sequence[str] | None = "b9e4c1a7d3f2"
+down_revision: str | Sequence[str] | None = "e3b7d5a1c9f4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

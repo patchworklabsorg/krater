@@ -119,6 +119,16 @@ def _manifest(store: ObjectStore, model: StoredModel) -> dict[str, Any] | None:
     return json.loads(text) if text else None
 
 
+def from_hub(session: Session, name: str, store: ObjectStore, *, now: datetime) -> StoredModel:
+    """The model `name` (`clean`ed) on Hugging Face, for a team that wants it before a job (`model_requests`)."""
+    if len(name) > 300:
+        raise _refuse("That's too long for a model's name.")
+    try:
+        return _on_hub(session, name, store, now)
+    except Unusable as exc:
+        raise _refuse(f"Krater can't use {name}: {exc}") from None
+
+
 # -- A folder of the project's inputs -----------------------------------------------------------------------
 
 

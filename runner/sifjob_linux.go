@@ -180,7 +180,7 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 		return refused(err)
 	}
 	defer box.Relay.Close()
-	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, box: box.Cgroup.child("box"), stop: stop,
+	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, models: box.Models != "", box: box.Cgroup.child("box"), stop: stop,
 		kill: func() { box.Kill(nil) }}
 	if keep, ok := cfg.Keep.(*fileKeep); ok {
 		disk.relieve = keep.relieve

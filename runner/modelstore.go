@@ -22,6 +22,9 @@ type modelStore interface {
 	Idle() (map[string]int64, error)
 	// Forget removes those of them that `which` chooses.
 	Forget(which func(id string, unused time.Duration) bool) (int, error)
+	// Lend gives a job its names for those of the files that are here, and returns their size. They stay as long as the
+	// job has them.
+	Lend(ids []string, view string) int64
 }
 
 // modelsShare: all models together may take this many times what one project's shared folder may.
@@ -107,6 +110,21 @@ func (a *Agent) forgetModels(ids []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.ahead.models = nil // a model that a job needs here again comes again
+}
+
+// lendModels keeps what is here of a new job's model from making way for the job itself.
+func (a *Agent) lendModels(j *agentJob, folder string, ids []string) {
+	if a.models == nil || len(ids) == 0 {
+		return
+	}
+	view := filepath.Join(folder, "models")
+	if err := os.MkdirAll(view, 0o700); err != nil {
+		return
+	}
+	lent := a.models.Lend(ids, view)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j.lent = min(lent, j.disk)
 }
 
 // relieveModels makes room for a job: `enough` says when to stop. Those that weren't used for longest go first.

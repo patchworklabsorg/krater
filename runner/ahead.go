@@ -25,6 +25,8 @@ type aheadItem struct {
 	sif   *SIF
 	model *aheadModel
 	token string // of the machine that Krater told
+	// Whose shared folder a model goes to; blank: the machine's store.
+	project string
 }
 
 // aheadModel is a model that a waiting job of the project needs. The addresses last an hour, and each answer has new ones.
@@ -66,7 +68,11 @@ func (a *Agent) fetchAhead(m *machine, images []SIF, model *aheadModel) {
 			}
 		}
 		if model != nil && uuidPattern.MatchString(model.ID) && uuidPattern.MatchString(model.Project) && a.Config.SharedGB > 0 {
-			items = append(items, aheadItem{key: model.Project + "/" + model.ID, what: "a model", model: model, token: m.token})
+			item := aheadItem{key: model.Project + "/" + model.ID, what: "a model", model: model, token: m.token, project: model.Project}
+			if model.Public && a.models != nil {
+				item.key, item.project = "store/"+model.ID, ""
+			}
+			items = append(items, item)
 		}
 		a.ahead.wanted[m.ID] = items
 	}
@@ -96,11 +102,14 @@ func (a *Agent) lookAhead() {
 	here := a.images.Names(1 << 20)
 	for _, item := range wanted {
 		if time.Now().Before(a.ahead.failed[item.key]) || (item.sif != nil && slices.Contains(here, item.key)) ||
-			(item.model != nil && (a.full[item.model.Project] || time.Since(a.ahead.models[item.key]) < aheadModelAgain)) {
+			(item.model != nil && (a.full[item.project] || time.Since(a.ahead.models[item.key]) < aheadModelAgain)) {
 			continue
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		a.ahead.coming, a.ahead.stop = item.key, stop
+		if item.project != "" {
+			a.sharedUse.change(item.project)
+		}
 		go a.getAhead(ctx, item)
 		return
 	}
@@ -141,6 +150,9 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	a.ahead.stop()
 	a.ahead.coming = ""
 	a.lookAhead()
+	if item.project != "" {
+		go a.countShared(item.project)
+	}
 }
 
 // askSource asks Krater where this machine gets a model's file from.
@@ -179,9 +191,9 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 		return 0, errors.New("the model's list of files can't be read")
 	}
 	folder, most := a.modelsAt, a.modelsBytes()
-	if !item.model.Public || a.models == nil {
+	if item.project != "" {
 		most = a.Config.SharedGB << 30 / 10 * 8
-		if folder, err = a.shared.Folder(item.model.Project); err != nil {
+		if folder, err = a.shared.Folder(item.project); err != nil {
 			return 0, err
 		}
 	}

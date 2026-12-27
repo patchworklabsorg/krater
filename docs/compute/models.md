@@ -14,13 +14,19 @@ site share it. And many jobs in a row use the same model.
 2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker
    may run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and
    each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One
-   that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20 and
-   60 minutes, from the start of that file. It ends when no job waits for the model any more; whole files stay. One
-   model comes at a time, and other work on the queue gets its turn between two files after 8 minutes. A worker that
-   serves the queue does one job more at a time than `--concurrency` says, so a model never holds up the scheduler.
+   that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20
+   and 60 minutes, from the start of that file. The page shows that error until the next try begins. It ends when no job
+   waits for the model any more; whole files stay. One model comes at a time, and other work on the queue gets its turn
+   between two files after 8 minutes. A worker that serves the queue does one job more at a time than `--concurrency`
+   says, so a model never holds up the scheduler.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
+
+**Before any job.** A team can ask for a model ahead of time, on its Compute page or with `krater models fetch`
+(`krater/services/model_requests.py`, `model_requests`). The worker then fetches it as if a job waited for it, but after
+those that jobs do wait for, and one that has begun isn't interrupted. A wish counts for 3 days, and a project can have 3
+on their way. It keeps no model in the storage: that goes by the last use, and asking counts as one.
 
 A folder of the project's inputs is a model too. Its files stay where they are. Krater doesn't know their sums, so the
 first machine that gets one notes the sum, and later uses are checked against that.
@@ -53,14 +59,15 @@ With agents from 1.5.0 a public model is stored once on a machine, and once at a
 - **On a machine** the store is `/var/lib/krater-agent/models` (`runner/modelstore.go`), for all projects. It is in no
   sandbox. The runner gives its job a folder with hard links to the files that the job uses, at `/.krater/models`,
   mounted read-only. So a job sees no other model, and can't change one that another project's job reads. The files take
-  nothing from the project's shared folder. All together may take 4 times `shared_gb`.
+  nothing from the project's shared folder, but count as part of the disk that the job asked for, as on a rented machine.
+  All together may take 4 times `shared_gb`.
 - **At a site**, while machines pass models on ("Between the machines of a site"), each agent says in its polls which files
   no job uses. Krater answers with those that enough other machines have (`forget_files`,
   `krater/partner/model_sharing.py`), and the agent deletes them. "Copies of an unused model per site" on
   `/admin/compute` says how many stay; blank is one. Only copies on machines that can pass them on now count.
 - **While jobs run**, each of their machines has a copy: a job reads its model from its own disk. A model also stays on
   its machines while a job that needs it waits, and for 10 minutes after one ended.
-- The last copy goes when a job needs the room, or after `shared_keep_days` without a job. Then, or when its machine is
+- The last copy goes when a job that doesn't use it needs the room, or after `shared_keep_days` without a job. Then, or when its machine is
   away, the next job gets the model from Krater's storage again.
 - A job prefers a machine that says it has the model, whatever project brought it there.
 - Pieces of a split model are kept in the store too. Other machines have other pieces, so those mostly stay until they are old.
@@ -80,7 +87,7 @@ On rented machines nothing outlives the job. A job that goes on after a pause fi
 
 The machines of a partner's site pass public models on to each other, whatever job or project they are for, and also
 machines without a job. So a model leaves Krater's storage about once for each site. It is off until an admin sets a port
-at the provider on `/admin/compute`, and it needs agents from 1.4.0 and a network that allows this TCP port between the
+at the provider on `/admin/compute`, and it needs agents from 1.5.0 and a network that allows this TCP port between the
 machines.
 
 - **Who gets it where.** An agent's poll says which files its machine has and how to reach it. A machine that needs a file
