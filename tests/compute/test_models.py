@@ -495,6 +495,25 @@ def test_a_download_that_stalls_fails_and_says_so(db_session, submit, fetch, hub
     assert fetch(model.next_try_at).ready and model.error is None
 
 
+def test_an_earlier_error_is_gone_while_the_next_try_runs(db_session, submit, fetch, hub, client, monkeypatch) -> None:
+    job, read = submit(), hub.read
+    monkeypatch.setattr(hub, "read", _trickle(hub))
+    model = fetch()
+    _pass(db_session, client)
+    assert model.error and job.state_reason.endswith("It tries again soon.")
+    monkeypatch.setattr(hub, "read", read)
+    said = []
+
+    def look() -> bool:
+        said.append(job_models.waiting(model))
+        return len(said) > 1  # the worker stops within the first large file
+
+    assert fetch(model.next_try_at, should_stop=look) is None
+    assert said and not any("tries again" in text or "broke off" in text for text in said)
+    assert model.state == "pending" and model.error is None and model.next_try_at is None
+    assert model.attempts == 1  # it still counts toward giving up
+
+
 def test_the_log_says_how_far_it_came_and_why_it_ended(submit, fetch, hub, monkeypatch) -> None:
     submit()
     lines = []
