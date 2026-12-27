@@ -377,6 +377,7 @@ class PartnerClient:
             public_ipaddr=None,
             started_at=assignment.running_at,
             ends_at=loans.ends_at(machine, closes),
+            leave=machine.lend_kind is not None,
             fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
             silent=silent,
         )
