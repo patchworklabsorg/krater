@@ -1,7 +1,7 @@
 """add partner machine disk
 
 Revision ID: e3b7d5a1c9f4
-Revises: c4a8e2d6f1b9
+Revises: b9e4c1a7d3f2
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "e3b7d5a1c9f4"
-down_revision = "c4a8e2d6f1b9"
+down_revision = "b9e4c1a7d3f2"
 branch_labels = None
 depends_on = None
 
