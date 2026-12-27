@@ -81,7 +81,7 @@ def test_it_does_nothing_where_no_models_are_stored(monkeypatch) -> None:
 )
 def test_with_nothing_to_fetch_older_models_get_sums_while_sharing_is_on(model_kicks, port, found, asks, again) -> None:
     with (
-        patch("krater.worker.app.model_sharing.port", return_value=port),
+        patch("krater.worker.app.share_port", return_value=port),
         patch("krater.worker.app.compute_model_fetch.add_sums", return_value=found) as add_sums,
     ):
         report = _run(None)
