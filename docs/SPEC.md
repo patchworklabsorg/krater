@@ -809,7 +809,8 @@ At any point an admin can:
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
-- cancel a team's job, change its limits or its place in the queue, and stop, resume, move or end its box;
+- cancel a team's job, change its limits or its place in the queue, move it to another machine while it runs, and stop, resume,
+  move or end its box;
 - start a changed copy of a team's queued, failed or cancelled job (see "Admin copies of a job");
 - withdraw a project.
 

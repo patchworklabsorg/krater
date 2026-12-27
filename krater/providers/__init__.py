@@ -176,8 +176,21 @@ class ClusterProvider(ComputeProvider, Protocol):
         the GPUs that earlier jobs of the pass get on each. Returns whether one comes for it."""
         ...
 
-    def balance_loans(self, *, most: int | None, keep: int | None, lend: bool) -> None:
-        """Once a pass: lend idle machines, or take some back. `lend`: no job waits for a machine."""
+    def balance_loans(self, *, most: int | None, keep: int | None, lend: bool, held: set[str]) -> None:
+        """Once a pass: lend idle machines, or take some back. `lend`: no job waits for a machine. `held`: the machines
+        that are kept for a job, which aren't free."""
+        ...
+
+
+class MovingProvider(ComputeProvider, Protocol):
+    """A provider between whose machines a running job can move (`ProviderInfo.moves_jobs`)."""
+
+    def stopped(self, instance_id: str) -> bool:
+        """Whether nothing of an instance that Krater destroyed runs any more."""
+        ...
+
+    def has_image(self, machine_id: str, sha256: str) -> bool:
+        """Whether the machine has this SIF already."""
         ...
 
 
@@ -262,6 +275,9 @@ class ProviderInfo:
     #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
     #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.
     own_offers: bool = False
+    #: A person may move a running job to another of its machines (`krater.compute.moves`): its client is a
+    #: `MovingProvider`, and an offer that Krater saw a moment ago is still there to be held.
+    moves_jobs: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -534,5 +550,6 @@ register(
         clusters=True,
         relay=True,
         own_offers=True,
+        moves_jobs=True,
     )
 )

@@ -111,12 +111,14 @@ def balance(
     most: int | None,
     keep: int | None,
     lend: bool,
+    held: set[str],
     fresh_since: datetime,
     open_until: Callable[[PartnerMachine], datetime | None],
     now: datetime,
 ) -> None:
     """Lend machines that have been idle, `most` at once with those that an admin lent, and keep `keep` free ones here:
-    with fewer, take some back. `lend`: no job waits for a machine. `most` is `None`: end what was lent by itself."""
+    with fewer, take some back. `lend`: no job waits for a machine. `held`: the names of those kept for a job to come.
+    `most` is `None`: end what was lent by itself."""
     keep = KEEP if keep is None else keep
     machines = list(session.scalars(sa.select(PartnerMachine).order_by(PartnerMachine.busy_at, PartnerMachine.id)))
     windows = {machine.id: open_until(machine) for machine in machines}
@@ -139,6 +141,7 @@ def balance(
         and machine.lend_kind is None
         and machine.last_seen_at >= fresh_since
         and machine.id not in used
+        and machine.name not in held
         and windows[machine.id] is not None
     ]
     coming = sum(comes_back(machine, now=now) for machine in machines)

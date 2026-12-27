@@ -1,7 +1,7 @@
 """which partner machines are lent to staging
 
 Revision ID: c8f3a6e1b4d7
-Revises: a7d4b9e2c6f1
+Revises: c4e8a2d6b9f3
 Create Date: 2026-12-27 08:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c8f3a6e1b4d7"
-down_revision: str | Sequence[str] | None = "a7d4b9e2c6f1"
+down_revision: str | Sequence[str] | None = "c4e8a2d6b9f3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
