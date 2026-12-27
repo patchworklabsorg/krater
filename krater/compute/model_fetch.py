@@ -520,7 +520,8 @@ def _fetch(
     )
     make_room(session, store, settings, model, clock())
     until, fetched = clock() + SLICE, False  # from here: else a slow look at the storage left time for one file a run
-    model.progress_at = clock()
+    # An earlier try's error is over: its jobs' page would say "It tries again soon" for as long as this one runs.
+    model.progress_at, model.error, model.next_try_at = clock(), None, None
     session.commit()
     for file in model.files:
         if file["name"] in model.done:
