@@ -113,6 +113,12 @@ type fakeKrater struct {
 	saves       []map[string]any
 	saveFails   []map[string]any
 	saveReports int
+	// A job that may have a shell: the session that each heartbeat names now, and what was said of those that ended. The
+	// runner's connections to the gateway come out of shellIn, by their tickets.
+	shell     bool
+	session   map[string]any
+	shellEnds []map[string]any
+	shellIn   chan shellVisit
 	// The metrics batches (records in each) and exit reports, in the order they came.
 	calls []string
 }
@@ -143,6 +149,10 @@ func (f *fakeKrater) writeJSON(w http.ResponseWriter, v any) {
 
 func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/storage/") && !f.slowPut(w, r) {
+		return
+	}
+	if r.URL.Path == shellPath {
+		f.gateway(w, r)
 		return
 	}
 	f.mu.Lock()
@@ -176,6 +186,9 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle}
 		if f.model != nil {
 			answer["model"] = f.model
+		}
+		if f.shell {
+			answer["shell"] = map[string]any{"offered": true}
 		}
 		f.writeJSON(w, answer)
 	case path == "/runner/v1/model/parts":
@@ -222,7 +235,16 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		if n <= len(f.beatKeys) && f.beatKeys[n-1] != nil {
 			reply["ssh_keys"] = f.beatKeys[n-1]
 		}
+		if f.shell {
+			reply["shell"] = map[string]any{"session": f.session}
+		}
 		f.writeJSON(w, reply)
+	case path == "/runner/v1/shell/ended":
+		f.shellEnds = append(f.shellEnds, body)
+		if f.session != nil && f.session["id"] == body["session"] {
+			f.session = nil
+		}
+		f.writeJSON(w, map[string]any{"ok": true})
 	case path == "/runner/v1/synced":
 		f.synced++
 		f.ckptAtSync = string(f.objects["checkpoints/ckpt.txt"])

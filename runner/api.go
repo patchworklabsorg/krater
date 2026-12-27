@@ -23,6 +23,7 @@ type API struct {
 	Contact *Contact
 	exited  atomic.Bool  // Krater knows that the job ended
 	Cluster *clusterTeam // of a cluster job: each heartbeat carries its state. Set before the first one
+	Shell   *shellHost   // of a job that may have a shell. Set before its command runs
 	Limit   *limitClock  // of a job that saves its files in time for its limits (limit.go). Set before its command runs
 }
 
@@ -55,6 +56,8 @@ type StartInfo struct {
 	Cluster *ClusterInfo `json:"cluster"`
 	// The model whose files the job gets first (weights.go); nil: it names none.
 	Model *ModelInfo `json:"model"`
+	// The job may have a shell (shell.go); nil: it can't.
+	Shell *ShellInfo `json:"shell"`
 }
 
 // Lifecycle is what the runner does once the job is done.
@@ -80,6 +83,8 @@ type Reply struct {
 	Cluster *ClusterReply `json:"cluster"`
 	// How long the job has until its max runtime or spend cap; nil for a box, a smoke test and from an older Krater.
 	Limit *LimitReply `json:"limit"`
+	// The shell session that should be open now, of a job that may have one.
+	Shell *ShellReply `json:"shell"`
 }
 
 // RemoteFile is one stored checkpoint or output.
@@ -207,12 +212,16 @@ func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, 
 	if a.Limit != nil {
 		beat["save_seconds"] = a.Limit.saveSeconds()
 	}
+	if a.Shell != nil {
+		beat["shell"] = a.Shell.beat()
+	}
 	var out Reply
 	if err := a.post(ctx, "/heartbeat", beat, &out); err != nil {
 		return nil, err
 	}
 	a.Cluster.heard(&out)
 	a.Limit.heard(&out)
+	a.Shell.heard(&out)
 	return &out, nil
 }
 

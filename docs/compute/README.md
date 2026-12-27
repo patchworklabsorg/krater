@@ -87,7 +87,7 @@ reconciliation with Vast's charges, which never lowers a live instance's estimat
 charge lowers the total, sent to Quilt as `spend.corrected`. Charges for a create Vast didn't confirm count against
 that create's job.
 
-**Runner** (`runner/`, Go, standard library). Fetched by a bootstrap that checks its sha256; reports start, heartbeats
+**Runner** (`runner/`, Go). Fetched by a bootstrap that checks its sha256; reports start, heartbeats
 with nvidia-smi GPU use, restores and uploads checkpoints and outputs through presigned URLs (signed sizes, multipart
 above 64 MB, a per-project quota), reports the exit code. One token per machine. See [runner.md](runner.md).
 

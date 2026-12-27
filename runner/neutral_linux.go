@@ -78,7 +78,7 @@ var (
 	addressInOptions  = regexp.MustCompile(`addr=|\b\d{1,3}(\.\d{1,3}){3}\b`)
 )
 
-type mountLine struct{ root, at, options, kind, source, super string }
+type mountLine struct{ device, root, at, options, kind, source, super string }
 
 func readMounts(mountinfo string) ([]mountLine, error) {
 	var out []mountLine
@@ -88,7 +88,7 @@ func readMounts(mountinfo string) ([]mountLine, error) {
 		if !ok || len(f) < 6 || len(d) < 3 {
 			return nil, errors.New("the mounts can't be read")
 		}
-		out = append(out, mountLine{root: unescapeMount(f[3]), at: unescapeMount(f[4]), options: f[5], kind: d[0], source: d[1], super: d[2]})
+		out = append(out, mountLine{device: f[2], root: unescapeMount(f[3]), at: unescapeMount(f[4]), options: f[5], kind: d[0], source: d[1], super: d[2]})
 	}
 	return out, nil
 }

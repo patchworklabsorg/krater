@@ -47,6 +47,7 @@ type guardOrder struct {
 	Shared         bool              `json:"shared"`
 	Models         bool              `json:"models,omitempty"`
 	Cluster        string            `json:"cluster,omitempty"` // the machine's address in a cluster job; blank: none
+	Shell          bool              `json:"shell,omitempty"`   // the job has terminals of its own, and standard input stays open
 	Escape         *escapeTargets    `json:"escape,omitempty"`  // try to get out, and run no command
 }
 
@@ -60,13 +61,7 @@ func namespaces(process string) map[string]string {
 	return out
 }
 
-// jobCommand is all of the order that is still there when the image's own programs run: they can read it.
-type jobCommand struct {
-	Command string   `json:"command"`
-	Env     []string `json:"env"`
-	Driver  bool     `json:"driver"` // the GPU driver's libraries are there
-}
-
+// command is all of the order that is still there when the image's own programs run: they can read it.
 func (o guardOrder) command() jobCommand {
 	return jobCommand{Command: o.Command, Env: o.Env, Driver: len(o.Devices) > 0}
 }
@@ -89,7 +84,7 @@ func guardMain() int {
 		wrong = append(wrong, "files of the host are open: "+strings.Join(extra, ", "))
 	}
 	for _, check := range []func(guardOrder) []string{
-		checkRights, checkCalls, checkNamespaces, checkCgroup, checkMounts, checkDevices, checkNetwork,
+		checkRights, checkCalls, checkNamespaces, checkCgroup, checkMounts, checkTerminals, checkDevices, checkNetwork,
 	} {
 		wrong = append(wrong, check(order)...)
 	}
@@ -104,7 +99,13 @@ func guardMain() int {
 	if order.Command == "" {
 		return 0
 	}
-	err := emptyInput()
+	var err error
+	if order.Shell {
+		if err = startShellHelper(); err != nil { // the job runs without one: Krater never hears that a shell is ready
+			fmt.Println("krater: this job has no shell:", err)
+		}
+	}
+	err = emptyInput()
 	if err == nil {
 		err = os.Chdir(jobFolder)
 	}
@@ -112,14 +113,15 @@ func guardMain() int {
 		err = leaveCommand(order.command())
 	}
 	if err == nil {
-		// The image's environment is made by its own scripts. They come first and in a shell of their own; then this program
-		// puts the job's variables over theirs.
-		const script = `for f in ` + imageEnv + `/*.sh; do [ -f "$f" ] && . "$f"; done; exec ` + guardPath + ` command`
-		err = syscall.Exec("/bin/sh", []string{"sh", "-c", script}, jobEnvironment(os.Environ(), nil))
+		err = syscall.Exec("/bin/sh", []string{"sh", "-c", imageScript}, jobEnvironment(os.Environ(), nil))
 	}
 	fmt.Println("krater: can't run the command:", err)
 	return 127
 }
+
+// imageScript: the image's environment is made by its own scripts. They come first and in a shell of their own; then this
+// program puts the job's variables over theirs.
+const imageScript = `for f in ` + imageEnv + `/*.sh; do [ -f "$f" ] && . "$f"; done; exec ` + guardPath + ` command`
 
 // emptyInput puts /dev/null in the place of the order. It closes the file that it opened, and at once: Go would do that
 // when it likes, by a number that can be the command's by then (leaveCommand).
@@ -135,10 +137,24 @@ func emptyInput() error {
 // leaveCommand keeps the command in memory, as open file 3, for `guard command`. Not in an argument or in the shell's
 // environment: the image's scripts would have to carry it whole, whatever is in it.
 func leaveCommand(job jobCommand) error {
+	fd, err := commandFile(job)
+	if err != nil {
+		return err
+	}
+	if fd == 3 {
+		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
+		return errnoOf(e)
+	}
+	defer syscall.Close(fd)
+	return syscall.Dup3(fd, 3, 0)
+}
+
+// commandFile is that file, open under any number and closed in other programs.
+func commandFile(job jobCommand) (int, error) {
 	name := []byte("krater\x00")
 	fd, _, e := syscall.RawSyscall(sysMemfdCreate[runtime.GOARCH], uintptr(unsafe.Pointer(&name[0])), 1, 0) // close-on-exec
 	if e != 0 {
-		return e
+		return -1, e
 	}
 	// No os.File: see emptyInput.
 	data, err := json.Marshal(job)
@@ -152,14 +168,9 @@ func leaveCommand(job jobCommand) error {
 	}
 	if err != nil {
 		syscall.Close(int(fd))
-		return err
+		return -1, err
 	}
-	if fd == 3 {
-		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, fd, syscall.F_SETFD, 0)
-		return errnoOf(e)
-	}
-	defer syscall.Close(int(fd))
-	return syscall.Dup3(int(fd), 3, 0)
+	return int(fd), nil
 }
 
 var sysMemfdCreate = map[string]uintptr{"amd64": 319, "arm64": 279}

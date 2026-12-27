@@ -942,7 +942,7 @@ Networking:
 - Slack must reach `portal` over public HTTPS.
 - Rented machines must reach the portal's runner API (`/runner/v1/`) and the storage host over public HTTPS.
 
-**Stack:** Python + FastAPI + Postgres; the runner on rented machines is a small Go binary (standard library only).
+**Stack:** Python + FastAPI + Postgres; the runner on rented machines is a small Go binary.
 
 ## Open questions
 

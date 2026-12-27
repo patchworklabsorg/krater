@@ -37,6 +37,12 @@ func hostCommand(name string, args []string) int {
 		return guardMain()
 	case "command":
 		return commandMain()
+	case "shell":
+		return shellMain(args)
+	case "escape-shell":
+		if len(args) == 1 {
+			return escapeInShell(args[0])
+		}
 	case "keeper":
 		return keeperMain()
 	case "sandbox-check":

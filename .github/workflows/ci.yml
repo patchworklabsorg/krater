@@ -150,7 +150,7 @@ jobs:
           [ "$RESULTS" = "success success" ]
 
   runner-tests:
-    # The Go runner Krater starts on rented machines (runner/, standard library only), split over three machines by
+    # The Go runner Krater starts on rented machines (runner/), split over three machines by
     # runner/shard.sh. Skipped only when `changes` says for sure that a pull request doesn't touch it; the merge queue
     # runs it in any case.
     needs: changes
