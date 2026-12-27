@@ -3,6 +3,7 @@ scheduler on a made-up site."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import timedelta
 
 import sqlalchemy as sa
@@ -242,6 +243,14 @@ def test_when_the_window_is_about_to_close_nothing_new_is_lent(db_session, on, f
 
 
 def _move(site, member, job):
+    """Ask for a move. The client has a session of its own, and here the scheduler's, whose savepoint must stay open."""
+
+    @contextmanager
+    def own_session():
+        yield site.session
+        site.session.flush() if site.session.in_nested_transaction() else site.session.commit()
+
+    site.client._sessions = own_session
     files = [JobFile("checkpoints", "last.pt", 10, site.now)]
     move = job_moves.move(site.session, member, job=job, files=files, now=site.now)
     site.session.commit()
