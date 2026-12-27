@@ -162,7 +162,7 @@
                           <input type="number" id="hours-{{ machine.id }}" name="hours" min="1" max="{{ lend_hours_max }}" value="4" required>
                         </div>
                         <label><input type="checkbox" name="keep" value="true"> Keep it there, even if a job waits for it here</label>
-                        {% if line.jobs %}<label><input type="checkbox" name="stop_jobs" value="true" required> Stop the {{ line.jobs }} job{{ "" if line.jobs == 1 else "s" }} on it. They save first and go on elsewhere</label>{% endif %}
+                        {% if line.jobs %}<label><input type="checkbox" name="stop_jobs" value="true" required> {% if line.jobs == 1 %}Stop the job on it. It saves first and goes on elsewhere{% else %}Stop the {{ line.jobs }} jobs on it. They save first and go on elsewhere{% endif %}</label>{% endif %}
                         <div class="field">
                           <label for="lend-{{ machine.id }}">Reason (required)</label>
                           <input type="text" id="lend-{{ machine.id }}" name="reason" required>
