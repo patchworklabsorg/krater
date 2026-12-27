@@ -21,7 +21,8 @@ from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
-from krater.partner import model_sharing
+from krater.partner.model_sharing import machine_of, shares
+from krater.partner.model_sharing import source as source_of
 from krater.services import compute_settings, job_models
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
@@ -243,8 +244,8 @@ def model_files(request: Request, db_session: Annotated[Session, Depends(get_ses
 
     def answer(instance: ComputeInstance) -> dict[str, Any]:
         links = job_models.for_runner(get_compute_store(), instance)
-        machine = model_sharing.machine_of(db_session, instance)
-        return {**links, "shares": model_sharing.shares(db_session, machine, instance.job.model)}
+        machine = machine_of(db_session, instance)
+        return {**links, "shares": shares(db_session, machine, instance.job.model)}
 
     return _files(request, db_session, answer, storage_only=True)
 
@@ -257,9 +258,9 @@ def model_source(request: Request, body: JsonBody, db_session: Annotated[Session
     except NotAllowed as exc:
         db_session.rollback()
         return _deny(exc)
-    machine = model_sharing.machine_of(db_session, instance)
+    machine = machine_of(db_session, instance)
     model = instance.job.model if instance.job is not None else None
-    answer = model_sharing.source(db_session, machine, model, body, now=_now())
+    answer = source_of(db_session, machine, model, body, now=_now())
     db_session.commit()
     return answer
 
