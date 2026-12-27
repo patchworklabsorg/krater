@@ -34,6 +34,9 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.models.compute_settings import GLOBAL_ID
+from krater.partner.loans import HOURS_MAX as LEND_HOURS_MAX
+from krater.partner.loans import release as release_to_staging
+from krater.partner.loans import take_back as take_back_from_staging
 from krater.partner.machine_tokens import approve as approve_machine
 from krater.partner.machine_tokens import cancel as cancel_machine_token
 from krater.partner.machine_tokens import remove as remove_machine
@@ -58,6 +61,7 @@ from krater.web.deps import require_admin
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.templates import templates
+from krater.worker.app import kick_compute
 
 router = APIRouter()
 
@@ -549,6 +553,7 @@ def partner_compute_page(
             "sites": sites,
             "names": partner_usage.names(db_session),
             "name_max": partner_usage.NAME_MAX,
+            "lend_hours_max": LEND_HOURS_MAX,
             "machines": machines,
             "on_site_token": sum(line.machine.site_token_ok for line in machines),
             "now": now,
@@ -696,6 +701,48 @@ def partner_machine_page(
         "admin/compute_partner_machine.html",
         {"use": use, "charts": _use_charts(use.rows, now=now), "hours": partner_usage.USE_HOURS},
     )
+
+
+@router.post("/admin/compute/partner/machines/{machine_id}/lend", dependencies=[Depends(verify_csrf_token)])
+def lend_partner_machine(
+    machine_id: uuid.UUID,
+    request: Request,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    action: Annotated[str, Form()],
+    hours: Annotated[str, Form()] = "",
+    keep: Annotated[bool, Form()] = False,
+    stop_jobs: Annotated[bool, Form()] = False,
+    reason: Annotated[str, Form()] = "",
+):
+    """Release a machine to staging, or take it back."""
+    try:
+        if action == "take_back":
+            machine = take_back_from_staging(db_session, actor, machine_id, reason=reason)
+            said = f"{machine.name} comes back from staging. That can take a few minutes: staging's jobs save first."
+        elif action == "release":
+            number = int(hours) if hours.strip().isascii() and hours.strip().isdigit() and len(hours) < 6 else None
+            machine = release_to_staging(
+                db_session,
+                actor,
+                machine_id,
+                hours=number,
+                keep=keep,
+                stop_jobs=stop_jobs,
+                reason=reason,
+                now=datetime.now(UTC),
+            )
+            said = f"{machine.name} goes to staging once no job is left on it."
+        else:
+            raise ValidationFailed({"action": "Choose what to do with the machine."})
+    except (ValidationFailed, InvalidState) as exc:
+        db_session.rollback()
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
+    else:
+        db_session.commit()
+        kick_compute()  # jobs on it save now, not at the next pass
+        flash(request, said, "success")
+    return RedirectResponse("/admin/compute/partner#partner-machines", status_code=303)
 
 
 @router.post("/admin/compute/partner/machines/{machine_id}/clear", dependencies=[Depends(verify_csrf_token)])

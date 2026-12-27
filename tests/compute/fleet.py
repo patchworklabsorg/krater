@@ -195,6 +195,8 @@ class Machine:
         self.away = False  # it and its runners work, but don't reach Krater
         self.available = True
         self.gpus = 2
+        self.loan: str | None = None  # where its agent says it is; None: it can't be lent to staging
+        self.lent_at: datetime | None = None  # when it had no job left and went
         self.polls_at = 0  # the second at which its agent polls, and half a minute later again
         self.jobs: dict[str, str] = {}  # assignment id -> phase
         self.runners: dict[str, Runner] = {}
@@ -248,8 +250,14 @@ class Fleet:
             clusters=list(machine.copies),
             images=machine.images,
             fetches_models=machine.fetches_models,
+            loan=machine.loan,
         )
         machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
+        if machine.loan is not None and answer["lend"] != (machine.loan == "lent"):
+            assert machine.jobs == {}
+            machine.loan = "lent" if answer["lend"] else "home"
+            machine.available = not answer["lend"]
+            machine.lent_at = self.now if answer["lend"] else None
         for cluster in answer["forget_clusters"]:
             del machine.copies[cluster]
         for key, phase in list(machine.jobs.items()):

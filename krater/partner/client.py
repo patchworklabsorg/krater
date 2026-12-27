@@ -38,7 +38,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.models import PartnerAssignment, PartnerMachine
-from krater.partner import notional
+from krater.partner import loans, notional
 from krater.partner.room import Need, Room, could_run, fits_shape, gpus_in_use, no_disk, short_of_disk
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import Launch, Phase
@@ -206,6 +206,7 @@ class PartnerClient:
             sa.select(PartnerMachine)
             .where(
                 PartnerMachine.available.is_(True),
+                PartnerMachine.lend_kind.is_(None),
                 PartnerMachine.trusted,
                 PartnerMachine.last_seen_at >= now - AGENT_FRESH,
             )
@@ -313,7 +314,7 @@ class PartnerClient:
         taken = gpus_in_use(session, [machine.id]).get(machine.id, set())
         free = [index for index in range(machine.num_gpus) if index not in taken]
         wanted = machine.num_gpus if launch.whole_machine else max(launch.num_gpus, 1)
-        if not machine.available or not machine.trusted or len(free) < wanted:
+        if not machine.available or not machine.trusted or machine.lend_kind is not None or len(free) < wanted:
             logger.info("krater.partner: %s: no %s free GPUs for %s", machine.site_code, wanted, launch.label)
             # Never the machine's name: members read this in the job's events.
             raise PartnerRequestFailedError(
@@ -352,7 +353,8 @@ class PartnerClient:
         if now - machine.last_seen_at >= AGENT_SILENT:
             phase, why, silent = Phase.GONE, "the machine stopped reporting", True
         elif not machine.available:
-            phase, why = Phase.GONE, "the partner needs the machine"
+            lent = machine.loan not in (None, loans.HOME)
+            phase, why = Phase.GONE, "the machine is needed elsewhere" if lent else "the partner needs the machine"
         elif not machine.trusted:
             phase, why = Phase.GONE, "the machine was taken out of use"
         elif assignment.agent_phase in ENDING_PHASES:
@@ -374,7 +376,7 @@ class PartnerClient:
             ssh_port=None,
             public_ipaddr=None,
             started_at=assignment.running_at,
-            ends_at=closes,
+            ends_at=loans.ends_at(machine, closes),
             fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
             silent=silent,
         )
