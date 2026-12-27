@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from krater.compute import clusters, runner_api, scheduler
 from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment
-from krater.partner.client import NO_DISK
+from krater.partner.room import NO_DISK
 from krater.services.errors import NotAllowed
 from tests.compute.conftest import current_weave
 from tests.compute.test_partner_provider import RUN_SETTINGS

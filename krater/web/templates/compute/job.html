@@ -22,6 +22,15 @@
 
 <div class="layout-split" {% if is_live %}data-live="20"{% else %}data-live-over{% endif %}>
 <div class="stack">
+{% if without_disk %}
+<details class="card" id="without-disk">
+  <summary>{{ "One machine has" if without_disk | length == 1 else without_disk | length ~ " machines have" }} too little free disk for it (admins only see this)</summary>
+  <p class="muted">It needs {{ job.disk_gb }} GB. A machine with 0 GB takes no new jobs right now, or its disk is full. <a href="/admin/compute/partner">All machines</a></p>
+  <ul>
+    {% for machine, disk_gb in without_disk %}<li><a class="break" href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.name }}</code></a>: {{ disk_gb }} GB</li>{% endfor %}
+  </ul>
+</details>
+{% endif %}
 {% if cluster %}
 <section class="card" id="machines" aria-labelledby="machines-head">
   <h2 id="machines-head">Its {{ cluster.machines }} machines</h2>
