@@ -247,7 +247,8 @@ another number of machines, disk, max runtime or command. Use it when a job wait
 where 10 fit. You don't join the team, so you can still review the project.
 
 - If the old job is still queued, it's cancelled at the same time and the copy takes its place in the queue. If Krater
-  refuses the copy, the old job stays.
+  refuses the copy, the old job stays. A job that is to be cancelled after its max wait starts at the end of the queue instead, so
+  that its wait starts anew.
 - The copy runs on the project's budget and gets its secrets. Everything that stops the team's own jobs stops it too: budget,
   spending caps, funding holds, verification, file approval and the providers the project may use.
 - The copy starts from the beginning, and the page says so if the old job ran before. Only a job on one machine that has ended can go on

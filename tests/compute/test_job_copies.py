@@ -9,6 +9,7 @@ import sqlalchemy as sa
 
 from krater.models import (
     AuditEvent,
+    ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
     ComputeJob,
@@ -180,3 +181,14 @@ def test_a_cluster_that_is_too_big_runs_on_fewer_machines(db_session, admin, mem
     assert copied.job.cluster.submitter_id == member.user.id
     site.run(3)
     assert copied.job.cluster.state is RUNNING
+
+
+def test_a_max_wait_that_cancels_starts_anew(db_session, admin, member, project, client, fake) -> None:  # noqa: F811
+    job = _submit(db_session, member, project, max_wait_minutes=31, on_max_wait=ComputeEscalation.CANCEL)
+    new = _copy(db_session, admin, job, disk_gb=50).job
+    db_session.commit()
+    assert new.queued_at == LATER
+    fake.offers.clear()
+    _pass(db_session, client, NOW + timedelta(minutes=40))
+    db_session.refresh(new)
+    assert new.state is ComputeJobState.QUEUED

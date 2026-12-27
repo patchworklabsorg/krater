@@ -1269,7 +1269,7 @@ def job_page(
             "can_stop": (is_team or actor.is_admin)
             and job.kind is ComputeJobKind.BOX
             and job.state is ComputeJobState.RUNNING,
-            "override": compute_jobs.is_override(actor, job),
+            "override": compute_jobs.is_override(actor, job.project),
             "can_resume": (is_team or actor.is_admin)
             and job.kind is ComputeJobKind.BOX
             and job.state is ComputeJobState.STOPPED,
@@ -1572,6 +1572,10 @@ def copy_job(
         flash(request, exc.message, "error")
         return RedirectResponse(f"/projects/{project_id}/compute/{job_id}", status_code=303)
     source = job.id
+    if posted.get("seen_state") != job.whole.state.value:
+        # Sent twice, or from an old page: the job that it would have replaced is over, and this would be one more copy.
+        flash(request, "The job changed since you opened that page, so nothing was queued. Look at it again.", "error")
+        return RedirectResponse(f"/projects/{project_id}/compute/{source}", status_code=303)
     errors, ask, code = {}, None, 422
     try:
         changes = job_copies.Changes(

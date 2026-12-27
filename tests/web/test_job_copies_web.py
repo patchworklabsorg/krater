@@ -34,6 +34,7 @@ def test_an_admin_starts_it_on_fewer_machines(client: TestClient, login_as, proj
     page = client.get(f"{url}/copy").text
     assert 'name="machines" value="3"' in page and "bash main.sh" in page
     data = {
+        "seen_state": "queued",
         "csrf_token": get_csrf_token(page),
         "machines": "2",
         "disk_gb": "64",
@@ -61,6 +62,11 @@ def test_an_admin_starts_it_on_fewer_machines(client: TestClient, login_as, proj
     assert (
         post["reason"] == "Only 2 fit" and "machines 3 → 2" in post["extra"] and str(new.members[0].id) in post["extra"]
     )
+
+    # Sent twice: still one copy.
+    before = db_session.scalar(sa.select(sa.func.count(ComputeJob.id)))
+    assert "nothing was queued" in client.post(f"{url}/copy", data=data).text
+    assert db_session.scalar(sa.select(sa.func.count(ComputeJob.id))) == before and len(told) == 1
 
     # The old one is over, and can be copied again; the copy's own page belongs to the team.
     login_as(MEMBER_SUB)

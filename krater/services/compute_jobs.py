@@ -957,14 +957,15 @@ AUDIT_OVERRIDES = {action: f"compute_job_{action}" for action in ("cancel", "end
 MAX_REASON = 1000
 
 
-def is_override(actor: Actor, job: ComputeJob) -> bool:
-    """Whether `actor` acts on `job` as an admin and not as its team: that takes a reason, which the team reads."""
-    return actor.is_admin and not _can_launch_for(actor, job.project)
+def is_override(actor: Actor, project: Project) -> bool:
+    """Whether `actor` acts on the project's jobs as an admin and not as its team: that takes a reason, which the team
+    reads."""
+    return actor.is_admin and not _can_launch_for(actor, project)
 
 
 def override_reason(actor: Actor, job: ComputeJob, reason: str | None) -> str:
     """The reason of an admin's action on a team's job, checked; "" for the team's own, which needs none."""
-    if not is_override(actor, job):
+    if not is_override(actor, job.project):
         return ""
     reason = (reason or "").strip()
     if not reason:

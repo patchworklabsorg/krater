@@ -1165,7 +1165,7 @@ _OVERRIDES = {
 def after_override(job: ComputeJob, actor: Actor, action: str, *, reason: str | None, changed: str = "") -> None:
     """Tell the team what an admin did to their job, once that is saved. Nothing for the team's own actions, which the
     channel doesn't hear of either."""
-    if not compute_jobs.is_override(actor, job) or (action == "cancel" and job.kind is not ComputeJobKind.BOX):
+    if not compute_jobs.is_override(actor, job.project) or (action == "cancel" and job.kind is not ComputeJobKind.BOX):
         return
     post_job_override(
         job.project,

@@ -26,7 +26,14 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeClusterState, ComputeEvent, ComputeJob, ComputeJobKind, ComputeJobState
+from krater.models import (
+    ComputeClusterState,
+    ComputeEscalation,
+    ComputeEvent,
+    ComputeJob,
+    ComputeJobKind,
+    ComputeJobState,
+)
 from krater.registry import Registry
 from krater.services import audit, compute_jobs, provider_settings, sweeps, teams
 from krater.services.actor import Actor
@@ -260,9 +267,11 @@ def copy(
     rows = copied.cluster.members if copied.cluster is not None else [copied]
     if was_queued:
         place = _cancel_queued(session, actor, job, reason=reason, now=now)
-        # The old job's place in the queue. Its max wait goes on too, which is counted from there.
-        for row in rows:
-            row.queued_at, row.made_room_at, row.held_since = place
+        # The old job's place in the queue. The max wait is counted from there too, so not where its end would cancel
+        # the copy: a stuck job has often waited for most of it.
+        if spec.on_max_wait is not ComputeEscalation.CANCEL:
+            for row in rows:
+                row.queued_at, row.made_room_at, row.held_since = place
     for row in rows:
         row.queue_priority = job.queue_priority
 
