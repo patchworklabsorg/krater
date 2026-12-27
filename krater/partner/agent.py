@@ -344,6 +344,7 @@ def poll(
         row.released_at = None if row.id in reported else now
         ended = ended or row.id not in reported
         if row.id in reported:
+            row.stop_told_at = row.stop_told_at or now  # it is in this answer's `stop`
             stopping.update(row.gpu_indexes)
     started = _started(session, live)
     stop = []

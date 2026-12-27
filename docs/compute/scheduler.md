@@ -109,17 +109,22 @@ is held for it, and only after a confirmed save. The `compute_moves` row says ho
 
 | State | What happens | If it fails |
 | --- | --- | --- |
-| `waiting` | Krater looks for a machine, after the queued jobs and the clusters had their turn. The scheduler's own start code answers, in a savepoint that is undone: a machine counts only if the job would start on it now, with its budget, its team's verification, its image and its limits | Called off, and the job runs on. With **wait**, Krater looks again each pass |
+| `waiting` | Krater looks for a machine: for a move that an admin asked for before the queued jobs and the clusters, for others after them (`by_admin`). The scheduler's own start code answers, in a savepoint that is undone: a machine counts only if the job would start on it now, with its budget, its team's verification, its image and its limits | Called off, and the job runs on. With **wait**, Krater looks again each pass |
 | `holding` | The machine is kept for this job: no other gets it, however short, nor a cluster. All of it is kept, also when the job needs only some of its GPUs. It gets the job's image in advance, for up to 10 minutes (`IMAGE_WITHIN`) | The machine is gone: another is held, or the move is called off |
 | `saving` | The runner is asked to upload its checkpoints, as before a halt (`stop_requested_at`). The command runs on | Not confirmed within 20 minutes (`SAVE_WITHIN`): called off |
 | `switching` | The old machine is ended. The job is queued, first in line, and keeps its budget hold and its place among the project's machines. It starts on the held machine once the old one says that the command is down | The new machine is gone: the job waits first in line and resumes from its checkpoints |
 
 - **Never two at once.** The new machine is rented only after `MovingProvider.stopped` says yes. On partner compute that is
   when the old agent no longer reports the job (at most a few minutes: a command gets 30 seconds, then its files are
-  saved). If that machine goes silent, the job waits for 30 minutes (`partner.client.GIVEN_UP`) and then starts: Krater
-  can't tell a dead machine from one that only lost its network, and in the second case the old command may still run,
-  though it can store nothing any more. A machine that answers, but where a process can't be killed (a crashed GPU driver
-  can leave one), is waited for no longer than an hour. A held machine costs nothing until the job starts on it.
+  saved). If that machine goes silent, the job waits for 15 minutes (`partner.client.GIVEN_UP`) and then starts: Krater
+  can't tell a dead machine from one that only lost its network, and in the second case the old command runs on until its
+  machine is back. Krater refuses that runner everything, but a file of up to 64 MB whose upload link it got before can
+  still land: a link is good for an hour, and both machines store under the same names. The same is so for any job whose
+  machine goes silent.
+- **A process that can't be killed** (a crashed GPU driver can leave one) is waited for no longer than 15 minutes after its
+  machine was told to stop the job (`KILLED_WITHIN`, `partner_assignments.stop_told_at`). The agent kills all of the job,
+  its runner too, about 4 minutes after that, so nothing is uploaded any more.
+- **A held machine** costs nothing until the job starts on it.
 - **A GPU that crashes** looks to Krater like a machine that the partner takes back: the agent says "not available" for
   both. During the save the job goes on to the held machine, from its last stored checkpoint. But a command that ends with
   an error because of the crash, before the agent notices it, ends the job as failed, as it does without a move.
@@ -133,7 +138,7 @@ is held for it, and only after a confirmed save. The `compute_moves` row says ho
   until it is confirmed (`ConfirmationRequired`, `confirm_loss`).
 - **What stays.** Its place, spend cap, inputs, model, history and tries. The max runtime counts for each machine, as
   after any other move, so it starts anew.
-- **Not back.** The job doesn't start on the machine that it left for 24 hours (`STAY_AWAY`), unless an admin names it.
+- **Not back.** The job doesn't start on the machine that it left for 6 hours (`STAY_AWAY`), unless an admin names it.
 - **Something else happens meanwhile.** A cancel, a budget stop or the job's own end ends the move. If the old machine is
   lost or stopped for another reason (the partner takes it back, a halt), the job goes on to the held one. A worker that
   stops anywhere in between goes on from the rows.

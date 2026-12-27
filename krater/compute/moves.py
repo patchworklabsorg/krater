@@ -65,7 +65,7 @@ IMAGE_WITHIN = timedelta(minutes=10)
 #: How long a job that left its machine keeps the new one while something else than a machine keeps it from starting.
 START_WITHIN = timedelta(minutes=30)
 #: How long the job isn't started again on the machine it left.
-STAY_AWAY = timedelta(hours=24)
+STAY_AWAY = timedelta(hours=6)
 #: What the runner says while it uploads the results of a command that has ended.
 _ENDING_PHASE = "saving"
 
@@ -202,12 +202,13 @@ def go_on(sched: Scheduler) -> None:
             _guarded(sched, move, _step)
 
 
-def find_machines(sched: Scheduler) -> None:
-    """After the queued jobs had their turn: look for a machine for each move that has none."""
-    if sched.only_clusters or _cannot_start(sched):
+def find_machines(sched: Scheduler, *, by_admin: bool) -> None:
+    """Look for a machine for each move that has none. The moves that an admin asked for get theirs before the queued
+    jobs and the clusters, also in a pass that starts only clusters; the others after them."""
+    if (sched.only_clusters and not by_admin) or _cannot_start(sched):
         return
     for move in _open(sched):
-        if move.state == MOVE_WAITING:
+        if move.state == MOVE_WAITING and move.by_admin is by_admin:
             _guarded(sched, move, _find)
 
 

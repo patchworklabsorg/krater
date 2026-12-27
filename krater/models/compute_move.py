@@ -46,6 +46,8 @@ class ComputeMove(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     requested_by_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
     requested_at: Mapped[datetime] = mapped_column(sa.DateTime(timezone=True), nullable=False)
+    #: An admin asked: it gets its machine before the queued jobs.
+    by_admin: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     #: Wait until a machine is free, instead of calling the move off when none is.
     waits: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     state: Mapped[str] = mapped_column(sa.String(16), nullable=False)

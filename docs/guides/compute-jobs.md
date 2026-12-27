@@ -835,7 +835,7 @@ your job has left its machine (`krater move <job> --stop`).
   only when a command ends. Krater warns you first if your job has no checkpoint, or only an old one.
 - **What you keep:** the job's place, budget, spend cap, inputs, model and history. **Stop after** counts from the start again
   on the new machine.
-- For 24 hours the job isn't started again on the machine that it left.
+- For 6 hours the job isn't started again on the machine that it left.
 
 ### What Krater does on its own
 

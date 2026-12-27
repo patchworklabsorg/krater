@@ -26,6 +26,7 @@ def upgrade() -> None:
         sa.Column("from_instance_id", uuid, sa.ForeignKey("compute_instances.id"), nullable=False),
         sa.Column("requested_by_id", uuid, sa.ForeignKey("users.id"), nullable=False),
         sa.Column("requested_at", when, nullable=False),
+        sa.Column("by_admin", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("waits", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("state", sa.String(16), nullable=False),
         sa.Column("chosen_machine", sa.String(128), nullable=True),
@@ -43,7 +44,9 @@ def upgrade() -> None:
         "uq_compute_moves_open", "compute_moves", ["job_id"], unique=True, postgresql_where=sa.text("ended_at IS NULL")
     )
     op.create_index("ix_compute_moves_job_id", "compute_moves", ["job_id"])
+    op.add_column("partner_assignments", sa.Column("stop_told_at", when, nullable=True))
 
 
 def downgrade() -> None:
+    op.drop_column("partner_assignments", "stop_told_at")
     op.drop_table("compute_moves")

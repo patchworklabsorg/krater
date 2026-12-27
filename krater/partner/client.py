@@ -62,8 +62,12 @@ AGENT_FRESH = timedelta(minutes=2)
 #: A running job whose machine's agent hasn't reported for this long is gone: the job moves.
 AGENT_SILENT = timedelta(minutes=5)
 #: A machine silent for this long is taken for dead when a moved job waits for it to stop (`PartnerClient.stopped`).
-#: Longer than a site stays without new connections (25 minutes so far).
-GIVEN_UP = timedelta(minutes=30)
+#: A site can stay without new connections for longer (25 minutes so far): then the old command may run on unseen while
+#: the job runs elsewhere.
+GIVEN_UP = timedelta(minutes=15)
+#: How long a moved job waits for a machine that was told to stop it and still reports it. The agent kills all of the
+#: job, its runner too, 4 minutes after it was told: what is left then can't be killed.
+KILLED_WITHIN = timedelta(minutes=15)
 #: A site's window must stay open at least this much longer for a new job to start there.
 MIN_WINDOW_LEFT = timedelta(minutes=60)
 
@@ -420,15 +424,14 @@ class PartnerClient:
     def stopped(self, instance_id: str) -> bool:
         """An ended job may run on for minutes, until its machine hears of it and its processes are down. A machine that
         has been silent for `GIVEN_UP` is taken for dead: a job must not wait for it for good. Nor for a process that
-        can't be killed, as a crashed GPU driver can leave: a machine heard of the end within `GIVEN_UP`, or it is dead,
-        and has killed what can be killed long before `STOPS_WITHIN` more."""
+        can't be killed, as a crashed GPU driver can leave (`KILLED_WITHIN`)."""
         key = _uuid(instance_id)
         with self._db() as session:
             assignment = session.get(PartnerAssignment, key) if key is not None else None
             if assignment is None or assignment.released_at is not None:
                 return True
             now = self._clock()
-            if assignment.ended_at is not None and now - assignment.ended_at >= GIVEN_UP + STOPS_WITHIN:
+            if assignment.stop_told_at is not None and now - assignment.stop_told_at >= KILLED_WITHIN:
                 return True
             return now - assignment.machine.last_seen_at >= GIVEN_UP
 

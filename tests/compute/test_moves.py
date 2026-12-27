@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 
 from krater.compute import moves, runner_api, scheduler, spend
+from krater.compute.moves import STAY_AWAY
 from krater.config import get_settings
 from krater.models import (
     AuditEvent,
@@ -31,7 +32,7 @@ from krater.models.compute_move import (
     MOVE_SWITCHING,
     MOVE_WAITING,
 )
-from krater.partner.client import GIVEN_UP, STOPS_WITHIN, PartnerClient
+from krater.partner.client import GIVEN_UP, KILLED_WITHIN, PartnerClient
 from krater.partner.sites import BusyTimes
 from krater.services import compute_halt, compute_jobs, compute_settings, job_moves
 from krater.services.compute_files import JobFile
@@ -323,6 +324,43 @@ def test_a_move_that_could_lose_work_is_confirmed_first(db_session, member, proj
     db_session.rollback()
     assert moves.of_job(db_session, job.id) is None
     assert _ask(site, member, job, files=stored, confirm_loss=True).state == MOVE_WAITING
+
+
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("only_clusters", [False, True])
+def test_an_admins_move_goes_before_queued_jobs(db_session, member, admin, project, site, wait, only_clusters) -> None:
+    job = _start(site, member, project)
+    new = _other(site, job)
+    if wait:  # it waits for its machine, and gets it before the queued job when it is free again
+        site.closed.add(new)
+        site.step()
+    waiting = _job(db_session, member, project, name="first", num_gpus=2)
+    move = _ask(site, admin, job, reason="Needed.", wait=wait)
+    if wait:
+        site.step(2)
+        assert move.state == MOVE_WAITING and waiting.state is ComputeJobState.QUEUED
+        site.closed.clear()
+        site.now += timedelta(seconds=10)
+        site.machines()
+    _run(db_session, site.client, site.now, only_clusters=only_clusters)
+    assert move.by_admin and move.target_machine == f"{CODE}/{new}" and waiting.state is ComputeJobState.QUEUED
+    site.step(6)
+    assert move.state == MOVE_DONE and job.state is ComputeJobState.RUNNING and _on(site, job) == new
+
+
+def test_the_old_machine_is_free_for_it_again_after_a_while(db_session, member, project, site) -> None:
+    job = _start(site, member, project)
+    old = _on(site, job)
+    move = _ask(site, member, job)
+    site.step(8)
+    assert move.state == MOVE_DONE
+    left = move.left_at
+    site.now = NOW
+    for ago, away in [(STAY_AWAY - timedelta(minutes=1), {f"{CODE}/{old}"}), (STAY_AWAY, set())]:
+        move.left_at = site.now - ago
+        db_session.flush()
+        assert moves._left(db_session, job, now=site.now) == away
+    assert timedelta(hours=6) == STAY_AWAY and left is not None
 
 
 def test_it_does_not_go_back_to_the_machine_it_left(db_session, member, project, site) -> None:
@@ -696,14 +734,13 @@ def test_what_can_not_move(db_session, member, project, site) -> None:
 
 def test_a_process_that_can_not_be_killed_does_not_keep_the_job_for_good(db_session, member, project, site) -> None:
     """A crashed GPU driver can leave one: the old machine then says "not available" and goes on reporting the job."""
-    site.now -= timedelta(hours=3)  # the site lends its machines until 14:00
     job = _start(site, member, project)
     old = _on(site, job)
     site.stuck.add(old)
     move = _ask(site, member, job)
     site.step(1)
     site.closed.add(old)
-    site.step(int((GIVEN_UP + STOPS_WITHIN) / timedelta(seconds=30)) - 4)
+    site.step(int(KILLED_WITHIN / timedelta(seconds=30)) - 2)
     assert move.state == MOVE_SWITCHING and job.state is ComputeJobState.QUEUED
     site.check = lambda: None  # the process is still there
     site.step(8)
@@ -727,6 +764,27 @@ def test_a_machine_that_loses_its_gpu_after_the_job_moved(db_session, member, pr
     site.closed.clear()
     site.step(6)
     assert job.state is ComputeJobState.RUNNING and _on(site, job) == new
+
+
+def test_a_machine_that_comes_back_gets_its_time_to_stop_the_command(db_session, member, project, site) -> None:
+    """Silent for a while after the job left it: the time for the kill counts from when it hears of the stop."""
+    job = _start(site, member, project)
+    old = _on(site, job)
+    move = _ask(site, member, job)
+    site.krater()
+    site.now += timedelta(seconds=10)
+    site.beat()
+    site.krater()
+    assert move.state == MOVE_SWITCHING
+    site.silent.add(old)
+    site.step(int(GIVEN_UP / timedelta(seconds=30)) - 3)
+    site.silent.clear()
+    site.stuck.add(old)  # it is back, and its command takes a few minutes to end
+    site.step(8)
+    assert move.state == MOVE_SWITCHING and job.state is ComputeJobState.QUEUED
+    site.stuck.clear()
+    site.step(5)
+    assert move.state == MOVE_DONE and job.state is ComputeJobState.RUNNING
 
 
 def test_an_ended_assignment_is_stopped_only_when_its_machine_says_so(db_session, member, project, site) -> None:

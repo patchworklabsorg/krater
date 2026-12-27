@@ -169,6 +169,7 @@ def move(
         from_instance_id=row.id,
         requested_by_id=actor.user.id,
         requested_at=now,
+        by_admin=actor.is_admin,
         waits=wait,
         state=MOVE_WAITING,
         chosen_machine=machine,

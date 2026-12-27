@@ -609,6 +609,7 @@ class Scheduler:
     def start_step(self) -> None:
         """Start this provider's queued jobs, unless it's halted or out of credit, and record its search quota."""
         moves.go_on(self)
+        moves.find_machines(self, by_admin=True)
         if self.halt is not None:
             self._hold_queue(f"Waiting: {self.halt}.")
         elif self.runner_sha256 is None:
@@ -624,7 +625,7 @@ class Scheduler:
             )
         else:
             self._start_queued()
-        moves.find_machines(self)
+        moves.find_machines(self, by_admin=False)
         if not self.only_clusters:
             self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
