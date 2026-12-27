@@ -735,8 +735,8 @@ take it back there at any time (`krater.partner.loans`). Only a machine whose ag
   while it still downloads its image.
 - Both steps are in the audit log. Hours on staging are in staging's own records, not in production's.
 
-**Krater lends by itself** when an admin sets "Idle machines to lend to staging" on `/admin/compute` (blank: off). Once a
-pass, the scheduler (`Scheduler._balance_loans`):
+**Krater lends by itself** when an admin sets "Idle machines to lend to staging" on `/admin/compute` (blank: off). The
+field is there once a machine's agent says `loan`. Once a pass, the scheduler (`Scheduler._balance_loans`):
 
 - lends machines that had no job for 30 minutes, up to that number, counting those that an admin released. It lends none
   while a job waits for a machine, or with less than two hours left of the site's window.

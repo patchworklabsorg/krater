@@ -94,10 +94,14 @@ def test_an_action_that_isnt_one(client, login_as, machine) -> None:
     assert "Choose what to do" in _post(client, machine, action="sell", hours="4").text
 
 
-def test_a_machine_that_cant_be_lent_has_no_button(client, db_session, login_as) -> None:
+def test_the_pages_say_nothing_of_loans_until_a_machine_can_be_lent(client, db_session, login_as) -> None:
     poll(db_session, always_open(), datetime.now(UTC))
     login_as(ADMIN_SUB)
-    assert "Release to staging" not in client.get(PAGE).text
+    assert "staging" not in client.get(PAGE).text
+    assert "lend_most" not in client.get("/admin/compute").text
+    poll(db_session, always_open(), datetime.now(UTC), loan="home")
+    assert "Release to staging" in client.get(PAGE).text
+    assert "lend_most" in client.get("/admin/compute").text
 
 
 @pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])

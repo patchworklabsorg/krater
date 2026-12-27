@@ -58,6 +58,12 @@ HOURS_MAX = 7 * 24
 SAVES_WITHIN = timedelta(minutes=15)
 
 
+def possible(session: Session) -> bool:
+    """Whether a machine here can be lent, or was. Until then the admin pages say nothing of loans."""
+    can = sa.or_(PartnerMachine.loan.is_not(None), PartnerMachine.lend_ended_at.is_not(None))
+    return session.scalar(sa.select(PartnerMachine.id).where(can).limit(1)) is not None
+
+
 def ends_at(machine: PartnerMachine, closes: datetime | None) -> datetime | None:
     """When a job on `machine` must be gone: at the end of the site's window, or sooner when it is to be lent."""
     if machine.lend_at is None or closes is None:
@@ -262,6 +268,7 @@ __all__ = [
     "clear",
     "comes_back",
     "ends_at",
+    "possible",
     "recall",
     "release",
     "take_back",
