@@ -5,11 +5,6 @@ debug tool, not a machine to work on: partner machines have no boxes.
 
 It is off until an admin turns it on ("Turning it on" below).
 
-**Not all of it is in this repository yet.** The runner's and the machine agent's part come with
-[#314](https://github.com/patchworklabsorg/krater/pull/314) and
-[#323](https://github.com/patchworklabsorg/krater/pull/323). Until machines have that agent, no job has a shell, and
-`krater ssh` and the job's page say that the machine's agent is too old.
-
 ## The rules
 
 **Who.** The member who queued the job, as long as they are on the project's team. An admin can in any team's job, with a

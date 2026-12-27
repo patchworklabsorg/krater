@@ -620,7 +620,7 @@ const (
 func (a *Agent) doubt() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.proven, a.proveAt, a.relays.passed = false, time.Now(), nil
+	a.proven, a.proveAt, a.relays.passed, a.shells = false, time.Now(), nil, shellProof{}
 	a.doubts++
 	logf("a job's sandbox failed its check: this machine takes no job until the escape test passes")
 }
@@ -703,11 +703,14 @@ func (a *Agent) prove(ctx context.Context) {
 	if a.proving || a.busy != "" {
 		return
 	}
-	server, more := 0, false
+	server, more, shell := 0, false, false
 	if a.proven && !a.relayAway && !a.relays.recheck {
 		if server, more = a.relays.untested(a.Config.Relay); !more {
-			a.relays.trying = false
-			return
+			if shell = a.shells.due(); !shell {
+				a.relays.trying = false
+				return
+			}
+			server = a.relays.next(a.Config.Relay)
 		}
 		if !a.quiet() {
 			return
@@ -724,7 +727,7 @@ func (a *Agent) prove(ctx context.Context) {
 		for _, g := range m.GPUs {
 			if !a.proving && !taken[g.UUID] && m.absent == 0 { // a GPU that doesn't answer fails the test for nothing
 				a.proving = true
-				go a.runProof(ctx, g.GPUDevice, a.doubts, server, more)
+				go a.runProof(ctx, g.GPUDevice, a.doubts, server, more, shell)
 			}
 		}
 	}
@@ -738,7 +741,8 @@ const (
 )
 
 // runProof runs the escape test over one server of the relay. more: the sandbox itself passed before, over another one.
-func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more bool) {
+// shell: it passed, and this is the one with a shell.
+func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more, shell bool) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
 	defer cancel()
 	go func() { // the partner's own use comes first
@@ -760,12 +764,19 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 		spec := a.spec([]GPUDevice{gpu}, 1<<30, []int{server}) // only over this one
 		spec.Limits.MemoryBytes, spec.Limits.CPUs, spec.Limits.Processes = min(spec.Limits.MemoryBytes, 2<<30), 1, 512
 		logf("running the escape test")
-		code = a.Host.Prove(ctx, folder, spec)
+		code = a.Host.Prove(ctx, folder, spec, shell)
 		removeFolder(folder)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proving = false
+	if shell {
+		if doubts == a.doubts {
+			a.shellTested(code, code == ExitInterrupted && ctx.Err() == context.Canceled)
+		}
+		go a.wake()
+		return
+	}
 	if more && doubts == a.doubts {
 		a.serverTested(server, code, code == ExitInterrupted && ctx.Err() == context.Canceled)
 		go a.wake()
@@ -790,11 +801,40 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int,
 		a.proveAt = time.Now().Add(testAgain)
 		logf("the escape test got to no answer. The next one is in %s", testAgain)
 	default:
-		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
+		a.proven, a.proveAt, a.shells = false, time.Now().Add(proveAgain), shellProof{}
 		a.relays.passed, a.relays.recheck = nil, false
 		logf(saysUnsafe + ", so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
 	}
 	go a.wake()
+}
+
+// shellProof is the result of the escape test with a shell.
+type shellProof struct {
+	passed, failed bool
+	at             time.Time // not before
+}
+
+func (p shellProof) due() bool { return !p.passed && !p.failed && !time.Now().Before(p.at) }
+
+// shellTested notes that result. After a hole, the machine's jobs have no shell until the agent starts again. The
+// hole may be one that only the shell makes, or one of every job's, which came after the test without a shell. So that
+// test runs again now, and until it passes no new job comes. a.mu is held.
+func (a *Agent) shellTested(code int, stopped bool) {
+	switch {
+	case stopped:
+		return // the partner's own use came first: again when that is over
+	case code == 0:
+		a.shells.passed = true
+		logf("the sandbox holds with a shell too: jobs here can have one")
+	case code == ExitNoRelay, code == ExitNoInternet, code == ExitNotReady, code == ExitInterrupted:
+		a.shells.at = time.Now().Add(testAgain)
+		logf("the escape test with a shell got to no answer: jobs here have no shell. The next one is in %s", testAgain)
+	default:
+		a.shells.failed = true
+		a.relays.recheck, a.proveAt = true, time.Now()
+		logf("THE ESCAPE TEST WITH A SHELL FAILED, so jobs here have no shell until the agent starts again. The lines above say why. The test without a shell runs again now")
+	}
+	a.relays.trying = false
 }
 
 // --- housekeeping ---

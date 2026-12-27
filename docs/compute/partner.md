@@ -406,6 +406,12 @@ the internet didn't answer the job; the test's files couldn't be prepared; the t
 found nothing so far. The agent then tries again, after 1 minute (relay, internet) or 10. Every other result counts as a
 hole.
 
+**For [shells](shell.md)** in its jobs a machine needs a second test, from agent 1.8.0 on: the same one, in the sandbox of
+a job that can have one, with a shell open. It runs once after the first one passed, on a free GPU, and no new job comes in that
+minute. Its result is `shell_proven` in each report. If it finds a hole, the machine's jobs have no shell until the
+agent starts again. Before it passed, jobs come all the same, without one. The first test then runs again at once, and no new job comes before it passed: the hole may be there
+without a shell too.
+
 **The account.** The agent refuses to start, and to start a job, as root or when its process has any group besides the
 account's own. The service also checks the account as root before each start ("Setting up a machine").
 

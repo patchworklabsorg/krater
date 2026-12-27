@@ -386,7 +386,7 @@ func (p *hostProcess) Tail() string {
 	return string(data)
 }
 
-func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int {
+func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec, shell bool) int {
 	// A copy, because a job sees the path of its runner, and this program's own can be anywhere (neutral_linux.go).
 	exe := filepath.Join(h.state, "runners", "agent")
 	program, err := os.ReadFile(h.exe)
@@ -398,7 +398,11 @@ func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int 
 		logf("the escape test can't be prepared: %v", err)
 		return ExitNotReady
 	}
-	p, err := h.start(proveCgroup, folder, spec, exec.Command(exe, "sandbox-check", "--echo", h.config.EchoURL, folder))
+	args := []string{"sandbox-check", "--echo", h.config.EchoURL}
+	if shell {
+		args = append(args, "--shell")
+	}
+	p, err := h.start(proveCgroup, folder, spec, exec.Command(exe, append(args, folder)...))
 	if err != nil {
 		logf("the escape test can't be started: %v", err)
 		if errors.Is(err, errNotReady) {
