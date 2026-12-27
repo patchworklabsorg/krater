@@ -34,7 +34,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, machine_use, model_parts, relays, sif
+from krater.compute import clusters, machine_use, model_parts, moves, relays, sif
 from krater.models import (
     ComputeCluster,
     ComputeInstance,
@@ -348,6 +348,7 @@ def poll(
         row.released_at = None if row.id in reported else now
         ended = ended or row.id not in reported
         if row.id in reported:
+            row.stop_told_at = row.stop_told_at or now  # it is in this answer's `stop`
             stopping.update(row.gpu_indexes)
     started = _started(session, live)
     stop = []
@@ -551,7 +552,8 @@ def _next_jobs(session: Session, machine: PartnerMachine) -> list[ComputeJob]:
 
 
 def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
-    """The images that the machine should have before it gets a job with them. First those of the running clusters that
+    """The images that the machine should have before it gets a job with them. First those of the jobs that move to it
+    (`krater.compute.moves`), then those of the running clusters that
     would turn to it if they lost a machine (`cluster_schedule.name_spares`), then those of the next queued jobs that it
     could run. Until it has one, each answer has a new link."""
     ahead = []
@@ -567,7 +569,7 @@ def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> 
             .order_by(ComputeCluster.created_at)
         )
     ]
-    for job in [*clusters_jobs, *_next_jobs(session, machine)]:
+    for job in [*moves.coming_to(session, machine.name), *clusters_jobs, *_next_jobs(session, machine)]:
         image = sif.for_job(job)
         if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in ahead):
             continue

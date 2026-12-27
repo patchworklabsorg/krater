@@ -257,3 +257,31 @@ def test_each_notice_goes_once_though_slack_fails(channel, db_session, monkeypat
 )
 def test_a_sweeps_jobs_are_known_by_their_names(name, same) -> None:
     assert job_notices.family(name) == same
+
+
+LOST = {"unsaved": "2 output files (1.5 GB) weren't saved.", "unsaved_certain": True}
+MAYBE = {"unsaved": "Krater has no log of its last run, so its files may be missing too.", "unsaved_certain": False}
+
+
+def test_a_finished_job_without_all_of_its_files_says_so(channel) -> None:
+    _ends(channel, "train", **LOST)
+    _ends(channel, "eval", after=timedelta(hours=2), **MAYBE)
+    lost, maybe = channel.messages
+    assert lost.startswith(":warning: *Job finished, but files weren't saved*: <@U_OWNER>, *train*. 2 output files")
+    assert "|See what was saved and how to go on>" in lost
+    assert maybe.startswith(":warning: *Job finished, but files may be missing*: <@U_OWNER>, *eval*. Krater has no")
+
+
+def test_a_failed_job_without_all_of_its_files_says_so(channel) -> None:
+    _ends(channel, "train", state="failed", reason="Exited with 1.", **LOST)
+    (said,) = channel.messages
+    assert "*Job failed*: <@U_OWNER>, *train*: Exited with 1. 2 output files (1.5 GB) weren't saved. It cost" in said
+
+
+@pytest.mark.parametrize("state, says", [("succeeded", "2 jobs finished, but files"), ("failed", "2 jobs failed*")])
+def test_lost_files_never_hide_in_a_message_about_jobs_that_ended_the_same_way(channel, state, says) -> None:
+    _ends(channel, "gen-0", "gen-1", state=state)
+    _ends(channel, "gen-2", "gen-3", state=state, after=timedelta(minutes=5), **LOST)
+    plain, lost = channel.messages  # a new message, which mentions its owner, and not an edit
+    assert "missing" not in plain and channel.edits == 0
+    assert says in lost and "missing" in lost and "gen-2" in lost and "<@U_OWNER>" in lost

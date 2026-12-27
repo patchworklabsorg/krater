@@ -42,6 +42,7 @@ from krater.services import (
     job_compare,
     job_copies,
     job_costs,
+    job_moves,
     model_requests,
     people,
     price_history,
@@ -49,6 +50,7 @@ from krater.services import (
     project_secrets,
     project_updates,
     provider_settings,
+    saved_files,
     teams,
     workspaces,
 )
@@ -164,11 +166,21 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
 
+def _unsaved_json(trouble: saved_files.Trouble | None) -> dict | None:
+    """`certain` false: files may be missing, and nobody knows."""
+    if trouble is None:
+        return None
+    return {"message": trouble.text, "certain": trouble.certain, "areas": sorted(trouble.areas)}
+
+
 def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None = None) -> dict:
     # A cluster job is answered for by the row of any of its machines: machine 1's in lists.
     whole = job.whole
     # Not finished before its results are stored: who waits for the end downloads them next.
     saving = job.cluster is not None and job.cluster.saving
+    unsaved = saved_files.whole_warning(job)
+    # Also in the reason, which every `krater` that is already installed shows.
+    reason = " ".join(filter(None, [whole.state_reason, unsaved.text if unsaved is not None else None])) or None
     data: dict[str, Any] = {
         "id": str(job.id),
         "project_id": str(job.project_id),
@@ -177,7 +189,9 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "provider": job.provider,
         "machines": job.machines,
         "state": "running" if saving else whole.state.value,
-        "state_reason": "Its machines store their results." if saving else whole.state_reason,
+        "state_reason": "Its machines store their results." if saving else reason,
+        # What of its last files Krater doesn't have (`krater.services.saved_files`). Null: nothing known to be missing.
+        "unsaved": _unsaved_json(unsaved),
         "image": job.image,
         "checkpoints_from": job.checkpoints_from,
         "model": job.model_name,
@@ -220,6 +234,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                         "state": row.state.value,
                         "state_reason": row.state_reason,
                         "exit_code": row.exit_code,
+                        "unsaved": _unsaved_json(saved_files.warning(row)),
                     }
                     for row in job.cluster.members
                 ],
@@ -1077,6 +1092,7 @@ _ACTIONS = {
     "stop": compute_jobs.stop_box,
     "resume": compute_jobs.resume_box,
     "move": compute_jobs.move_box,
+    "stay": job_moves.stop,
 }
 
 
@@ -1195,7 +1211,8 @@ def job_action(
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     body: ApiBody,
 ):
-    """The body is only for an admin who isn't on the team, who gives a `reason`."""
+    """The body is for an admin who isn't on the team, who gives a `reason`, and for the move of a running job
+    (`krater.services.job_moves`): `wait`, `confirm_loss` and, from an admin, `machine`. `stay` stops that move."""
     if action not in _ACTIONS:
         return _error(404, f"No action {action!r}.")
     job = _job(db_session, actor, job_id)
@@ -1203,7 +1220,21 @@ def job_action(
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
         reason = _reason(body)
-        _ACTIONS[action](db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+        service = _ACTIONS[action]
+        if action == "move" and job.kind is ComputeJobKind.JOB:
+            service, body = job_moves.move, body or {}
+            if not isinstance(body.get("machine"), str | None):
+                raise ValidationFailed({"machine": "Give the machine as a string."})
+            extra = {
+                "files": job_moves.stored_files(get_compute_store(), actor, job),
+                "wait": body.get("wait") is True,
+                "machine": body.get("machine"),
+                "confirm_loss": body.get("confirm_loss") is True,
+            }
+        service(db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_loss")
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, " ".join(exc.errors.values()), fields=exc.errors)
@@ -1215,6 +1246,8 @@ def job_action(
         return _error(409, exc.message)
     db_session.commit()
     after_override(job, actor, action, reason=reason)
+    if action in ("move", "stay") and job.provider == "partner":
+        kick_compute()
     return _job_json(job)
 
 

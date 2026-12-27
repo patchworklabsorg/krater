@@ -152,7 +152,9 @@ live site.
     its checkpoints must upload in that time;
   - the partner takes the machine back (the agent says `available: false`, or reports the job `interrupted`);
   - the agent stops polling for 5 minutes, or no longer reports the job;
-  - no site is live any more (every site ended, or the sites file can't be read when the worker starts).
+  - no site is live any more (every site ended, or the sites file can't be read when the worker starts);
+  - its team or an admin asks for it ([scheduler.md](scheduler.md#moving-a-job-by-hand)). No agent or runner has to be
+    updated for that. An agent that doesn't get images in advance has the job wait for its image on the new machine.
 - **GPUs and disk.** An ended job's GPUs stay held until the agent's next poll no longer reports it, so a new job never
   shares a GPU with one still stopping. A job the agent hasn't picked up yet counts against
   the machine's free disk.
@@ -743,6 +745,8 @@ field is there once a machine's agent says `loan`. Once a pass, the scheduler (`
 - keeps "Free machines to keep here" (blank: 2). When fewer are free, it takes some back.
 - takes a machine back when a job waits for nothing but a machine, one for as many jobs as fit on it. A job on several
   machines gets lent ones before Krater stops any smaller job for it, and only once the rest are free within 10 minutes.
+- lends no machine that is held for a job that a person moves ([scheduler.md](scheduler.md) "Moving a job by hand"). Such
+  a job takes no lent machine back: it still has its own.
 
 The job waits about as long as staging takes to leave: 5.5 minutes at most, and then the removal of its files. If a
 machine isn't back after 20 minutes, Krater counts on another one.

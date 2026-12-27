@@ -106,7 +106,9 @@ type fakeKrater struct {
 	limit      func(beat int) map[string]any
 	slowBeat   int // this heartbeat is answered only after a second and a half
 	limitStops []string
-	starts     int
+	// What each exit report said isn't stored, as JSON; "null" for a report without it.
+	unsaved []string
+	starts  int
 	// The bodies of the workspace save reports, and how many of them were answered 404.
 	saves       []map[string]any
 	saveFails   []map[string]any
@@ -256,6 +258,8 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
+		unsaved, _ := json.Marshal(body["unsaved"])
+		f.unsaved = append(f.unsaved, string(unsaved))
 		if body["limit_stopped"] == true {
 			f.limitStops = append(f.limitStops, fmt.Sprintf("saved %v", body["saved"]))
 		}
@@ -1010,6 +1014,9 @@ func TestTheFinalUploadRetriesATransientStorageError(t *testing.T) {
 	if strings.Contains(logged, "NOT fully saved") {
 		t.Errorf("warned although the upload worked:\n%s", logged)
 	}
+	if fmt.Sprint(f.unsaved) != "[[]]" {
+		t.Errorf("Krater was told %v; want an empty list, which says that all is stored", f.unsaved)
+	}
 }
 
 func TestAFinalUploadThatKeepsFailingStillReportsTheExitButSaysSo(t *testing.T) {
@@ -1023,6 +1030,28 @@ func TestAFinalUploadThatKeepsFailingStillReportsTheExitButSaysSo(t *testing.T) 
 	}
 	if !strings.Contains(logged, "outputs FAILED") || !strings.Contains(logged, "NOT fully saved") {
 		t.Errorf("the lost outputs weren't logged:\n%s", logged)
+	}
+	// The log is lost too here, so the exit report is all that Krater hears of it. The checkpoints had nothing to save.
+	if got := strings.Join(f.unsaved, ""); got != `[{"area":"outputs","bytes":5,"files":1},{"area":"logs"}]` {
+		t.Errorf("Krater was told %s", got)
+	}
+}
+
+// Storage breaks while the command runs: what went up before counts as stored, what changed since doesn't.
+func TestTheExitReportCountsOnlyWhatIsntStored(t *testing.T) {
+	quickRetries(t, 100*time.Millisecond)
+	f := newFakeKrater(t)
+	f.syncSeconds = 1
+	f.command = `cd "$KRATER_CHECKPOINT_DIR"; echo a > kept; echo b > changed; sleep 2.5; echo longer > changed; echo new > added; exit 3`
+	time.AfterFunc(2200*time.Millisecond, func() { f.mu.Lock(); f.storageFails = 100000; f.mu.Unlock() })
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 3 || fmt.Sprint(f.exitCodes) != "[3]" {
+		t.Fatalf("Run = %d, %v; exits %v", code, err, f.exitCodes)
+	}
+	if got := strings.Join(f.unsaved, ""); got != `[{"area":"checkpoints","bytes":11,"files":2},{"area":"logs"}]` {
+		t.Errorf("Krater was told %s; stored: %v", got, keys(f.objects))
 	}
 }
 

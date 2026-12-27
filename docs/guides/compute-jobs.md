@@ -807,7 +807,7 @@ Open the job from your project's **Compute** page. It shows:
 - **What happened**: every step, with times: queued, rented, started, outbid, bid raised, moved, finished;
 - **Machine**: the GPU and price it was rented at, and for a box, how to connect, when `/workspace` was last saved,
   and, once it's stopped, what it costs while stopped and when it will be destroyed;
-- **Actions**: **Run again** (the form, filled in from this job), **Cancel** (and for a box: **Stop**, **Resume**,
+- **Actions**: **Run again** (the form, filled in from this job), **Move to another machine**, **Cancel** (and for a box: **Stop**, **Resume**,
   **Start it elsewhere**, **End box**, **End now**).
 
 If your job is stuck, an admin can start a changed copy of it for you, for example on fewer machines. It runs on your
@@ -816,6 +816,26 @@ queued. You can cancel the copy like any other job.
 
 **Cancel** destroys the machine within a minute or so. Anything not yet uploaded is lost, so let a job finish if you
 want its last outputs. For a box, see [Ending a box](#ending-a-box).
+
+### Moving a job to another machine
+
+If a running job's machine is slow or misbehaves, you can move the job: **Move to another machine** under **Actions**, or
+`krater move <job>`. So far this works for jobs on one machine of partner compute.
+
+1. Krater finds another machine that fits and holds it for your job.
+2. It asks your job's machine to upload the checkpoints. Your command runs on meanwhile.
+3. Once they are stored, the old machine stops, and your command starts again on the new one with the checkpoints in
+   `$KRATER_CHECKPOINT_DIR`.
+
+If no machine is free, or the upload isn't confirmed within 20 minutes, **your job stays where it is** and **What happened**
+says why. Tick **If none is free now, move it when one is** (`--wait`) to have Krater keep looking. You can stop a move until
+your job has left its machine (`krater move <job> --stop`).
+
+- **What you lose:** what your command did after its last checkpoint, and everything in `$KRATER_OUTPUT_DIR`, which is stored
+  only when a command ends. Krater warns you first if your job has no checkpoint, or only an old one.
+- **What you keep:** the job's place, budget, spend cap, inputs, model and history. **Stop after** counts from the start again
+  on the new machine.
+- For 6 hours the job isn't started again on the machine that it left.
 
 ### What Krater does on its own
 
@@ -861,6 +881,21 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
   downloads its outputs into the current folder if it succeeds.
 
 Who can see them: everyone on the team, and admins. Reviewers see the job but not its files or output.
+
+### When files weren't saved
+
+When your command ends, its last files still have to reach Krater's storage. If storage can't be reached, the machine
+keeps trying for up to an hour, then gives up. The job keeps your command's own result, with a warning beside it:
+
+- **Files not saved**: for example "Succeeded, but 2 output files (1.5 GB) weren't saved". The machine said so. Those files
+  can't be fetched any more once the machine is gone.
+- **Files may be missing**: the machine went silent before it said whether everything was saved. Look at **Files** to see
+  what is there.
+
+The warning is on the job's page, in the job list, in `krater jobs` and `krater show`, and in the Slack message. What
+you can still do: download what is stored, or run the job again from its last stored checkpoint. A job that wrote no
+files gets no warning, and neither does one you cancelled. Jobs from before this warning existed don't have one,
+even if files are missing.
 
 ### Comparing jobs
 
@@ -1139,6 +1174,7 @@ queues nothing.
 | `krater wait <job>` | Blocks until the job is finished. Exits 0 if it succeeded, the command's own code if it failed with one, 124 on `--timeout` |
 | `krater cancel <job>` | Cancels it; the machine is destroyed (a box: at once, without a last save) |
 | `krater end <box>` | Saves a running box's `/workspace`, then destroys its machine; the workspace stays |
+| `krater move <job>` | [Moves a running job to another machine](#moving-a-job-to-another-machine) after a save. `--wait`, `--stop` |
 | `krater stop`, `resume`, `move <box>` | Stop a box, resume it on the same machine, or start it on another from its saved workspace |
 | `krater files <project>` | Everything the project stores (inputs, workspaces, jobs' files) and its quota |
 | `krater workspaces list`, `download`, `rm <project> ...` | A project's workspaces: list them, download one as it was, delete one |
@@ -1621,6 +1657,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
 | Failed, max runtime | It got to the end of **Stop after**. Krater stopped it a little early and saved its outputs and checkpoints ([how](#when-a-job-reaches-a-limit)). Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
+| "Files not saved" or "Files may be missing" | The last files didn't reach storage, or nobody knows. See [When files weren't saved](#when-files-werent-saved) |
 | Paused for a long time | Outbid. A limit order holds its machine until it wins again or another is free under the limit. Raise the limit or switch to target-and-max to move sooner |
 | Paused: "the account ran out of credit" | Patchwork's Vast account needs topping up; the admins are alerted. Nothing is lost: the machine and its disk are kept and start again once there's credit |
 | Restarted from the beginning after a move | Your program didn't load its checkpoint. Check `KRATER_RESUMED` and the path you load from |

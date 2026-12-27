@@ -9,6 +9,8 @@ import sqlalchemy as sa
 
 from krater.models import AuditEvent, ComputeEvent, ComputeJobState, PartnerMachine
 from krater.partner import loans
+from krater.services import job_moves
+from krater.services.compute_files import JobFile
 from tests.compute import test_clusters
 from tests.compute.test_clusters import _cluster, _job
 
@@ -237,3 +239,39 @@ def test_when_the_window_is_about_to_close_nothing_new_is_lent(db_session, on, f
     _auto(db_session, on, keep=0)
     site.run(40)
     assert _lent(site) == set()
+
+
+def _move(site, member, job):
+    files = [JobFile("checkpoints", "last.pt", 10, site.now)]
+    move = job_moves.move(site.session, member, job=job, files=files, now=site.now)
+    site.session.commit()
+    return move
+
+
+def test_a_machine_held_for_a_job_that_moves_isnt_lent(db_session, on, member, project, fleet) -> None:
+    site = _site(fleet, 3)
+    job = _job(db_session, member, project, now=site.now)
+    site.run(40)
+    was = site.where(job)
+    move = _move(site, member, job)
+    _auto(db_session, on, keep=0)
+    site.run(0.5)
+    held = move.target_machine
+    assert held is not None
+    lent = db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.lend_kind == loans.IDLE)).all()
+    assert len(lent) == 1 and lent[0].name != held
+    site.run(8)
+    assert site.where(job) not in (None, was) and move.outcome == "It moved to another machine."
+
+
+def test_a_job_that_cant_move_takes_no_machine_back(db_session, on, member, project, fleet) -> None:
+    site = _site(fleet, 2)
+    _auto(db_session, on, keep=0, most=1)
+    job = _job(db_session, member, project, now=site.now)
+    site.run(40)
+    assert len(_lent(site)) == 1
+    move = _move(site, member, job)
+    site.run(1)
+    assert move.outcome == "Not moved: no other machine that fits it is free."
+    assert job.state is ComputeJobState.RUNNING and len(_lent(site)) == 1
+    assert db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.lend_kind == loans.IDLE)).one()
