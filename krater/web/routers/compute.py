@@ -21,7 +21,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, image_scan, model_fetch, preparing, sif_upload
+from krater.compute import clusters, image_scan, model_fetch, moves, preparing, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -36,6 +36,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_job import FINISHED_JOB_STATES, one_row_each
+from krater.models.compute_move import MOVE_SWITCHING
 from krater.models.sif_upload import OPEN_SIF_STATES
 from krater.providers import gpus as gpu_catalog
 from krater.providers.money import microusd_to_usd, usd_to_microusd
@@ -54,6 +55,7 @@ from krater.services import (
     job_copies,
     job_costs,
     job_files,
+    job_moves,
     live_prices,
     model_requests,
     partner_usage,
@@ -170,6 +172,24 @@ def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *
         running_since=running_since or job.started_at,
         now=now,
     )
+
+
+def _move_context(
+    session: Session, actor: Actor, job: ComputeJob, files: list[compute_files.JobFile] | None, *, now: datetime
+) -> dict:
+    """The job page's "Move to another machine": whether it is there, and what to say before."""
+    may = job.is_active and job_moves.may_move(actor, job)
+    moving = moves.of_job(session, job.id) if may else None
+    can_move = may and moving is None and job_moves.why_not(job) is None
+    return {
+        "moving": moving,
+        "can_stay": moving is not None and moving.state != MOVE_SWITCHING,
+        "can_move": can_move,
+        "move_loss": job_moves.loss(job, files, now=now) if can_move else None,
+        "move_outputs_note": job_moves.OUTPUTS_NOTE,
+        # Admins only: a member never sees a partner's machines.
+        "move_machines": job_moves.machines(session, job) if can_move and actor.is_admin else [],
+    }
 
 
 def _can_go_on(job: ComputeJob, files: list[compute_files.JobFile]) -> bool:
@@ -1348,6 +1368,7 @@ def job_page(
             "can_resume": (is_team or actor.is_admin)
             and job.kind is ComputeJobKind.BOX
             and job.state is ComputeJobState.STOPPED,
+            **_move_context(db_session, actor, job, None if files_error else files, now=now),
             "escalations": ESCALATION_LABELS,
             "can_read_files": can_read_files,
             "files": files,
@@ -1358,6 +1379,10 @@ def job_page(
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
+            # Of an ended job whose last files aren't all stored: what there is to go on from.
+            "stored_checkpoint_at": max(
+                (f.modified for f in files if f.area == "checkpoints" and f.modified is not None), default=None
+            ),
             "box_admin_names": box_admin_names,
             "admin_on_box": actor.is_admin and any(user.id == actor.user.id for user in box_admins),
             "access_runner_ok": box_access.runner_takes_key_updates(live[-1] if live else None),
@@ -1707,6 +1732,7 @@ _ACTIONS = {
     "resume": (compute_jobs.resume_box, "Resuming on the same machine."),
     "move": (compute_jobs.move_box, "Starting it elsewhere from its last saved workspace."),
     "mark-final": (result_archive.mark_final, "Marked as a final run."),
+    "stay": (job_moves.stop, "The job stays where it is."),
     "unmark-final": (result_archive.unmark_final, "No longer marked as a final run."),
 }
 
@@ -1762,8 +1788,12 @@ def job_action(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
     reason: Annotated[str, Form()] = "",
+    wait: Annotated[str, Form()] = "",
+    machine: Annotated[str, Form()] = "",
+    confirm_loss: Annotated[str, Form()] = "",
 ):
-    """`reason`: an admin's, for the team's job."""
+    """`reason`: an admin's, for the team's job. The others are for the move of a running job
+    (`krater.services.job_moves`)."""
     _require_compute()
     if action not in _ACTIONS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -1775,7 +1805,18 @@ def job_action(
         extra = {"weave_client": weave_client} if action == "resume" else {}
         if action in compute_jobs.AUDIT_OVERRIDES:
             extra["reason"] = reason
+        if action == "move" and job.kind is ComputeJobKind.JOB:
+            service, message = job_moves.move, "Moving. Its history below says how it goes."
+            extra |= {
+                "files": job_moves.stored_files(get_compute_store(), actor, job),
+                "wait": bool(wait),
+                "machine": machine,
+                "confirm_loss": bool(confirm_loss),
+            }
         service(db_session, actor, job=job, now=datetime.now(UTC), **extra)
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        flash(request, f"{exc.message} To move it anyway, confirm that below.", "error")
     except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
         text = "; ".join(exc.errors.values()) if isinstance(exc, ValidationFailed) else exc.message
@@ -1784,6 +1825,8 @@ def job_action(
         db_session.commit()
         if action in compute_jobs.AUDIT_OVERRIDES:
             after_override(job, actor, action, reason=reason)
+        if action in ("move", "stay") and job.provider == "partner":
+            kick_compute()
         flash(request, message, "success")
     return RedirectResponse(f"/projects/{project.id}/compute/{job.id}", status_code=303)
 

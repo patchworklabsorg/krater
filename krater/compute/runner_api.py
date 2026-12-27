@@ -7,7 +7,8 @@ job's old machine is locked out. With it the runner can:
 - `start`: say it started, and learn its command, whether this is a restart, its timings and its project's secrets
   (`krater.services.project_secrets`: they reach the machine only this way, never in Vast's create request);
 - `heartbeat`: report GPU use and open sessions, and learn whether to stop;
-- `exit`: report the command's exit code (the scheduler destroys the machine on its next pass);
+- `exit`: report the command's exit code, and which of its last files aren't stored (the scheduler destroys the machine
+  on its next pass);
 - `checkpoints`: list, download and upload its own job's checkpoints and outputs, through presigned URLs;
 - `workspace/saved`, `workspace/save-failed` (a box): report how each save of /workspace went, for its page.
 
@@ -30,7 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, job_refs, limits, preparing, sif
+from krater.compute import clusters, job_refs, limits, moves, preparing, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed, list_sizes
 from krater.config import Settings
 from krater.models import (
@@ -43,7 +44,16 @@ from krater.models import (
     StorageReservation,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
-from krater.services import audit, box_access, compute_settings, job_models, project_secrets, smoke, workspaces
+from krater.services import (
+    audit,
+    box_access,
+    compute_settings,
+    job_models,
+    project_secrets,
+    saved_files,
+    smoke,
+    workspaces,
+)
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
 from krater.storage.types import ListedObject
@@ -374,6 +384,8 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     wants_sync = instance.stop_requested_at is not None and (
         instance.last_synced_at is None or instance.last_synced_at < instance.stop_requested_at
     )
+    if moves.asked(instance):
+        wants_sync = moves.wants_save(session, instance, now=now)
     job = instance.job
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else None
     together = clusters.beat(session, instance, payload.get("cluster"), now=now) if job.cluster_id else None
@@ -399,6 +411,8 @@ MAX_SAVE_SECONDS = 6 * 3600
 SAVE_FAILURES_TO_NOTIFY = 3
 #: How much of the runner's reason for a failed save Krater keeps.
 SAVE_ERROR_MAX = 500
+#: The exit code with which the runner says that the command never ran (`SetupFailed` in runner/main.go).
+SETUP_FAILED = 125
 #: How much of a runner's reason for not starting a job is kept.
 SETUP_ERROR_MAX = 500
 AUDIT_BOX_SAVE_FAILING = "compute_box_save_failing"
@@ -547,6 +561,19 @@ def _ended_for_shared(session: Session, instance: ComputeInstance) -> str | None
     return _shared_full_reason(event.payload["times"]) if event is not None and event.payload.get("ends") else None
 
 
+def exit_files(
+    store: Callable[[], ObjectStore], instance: ComputeInstance, said: dict[str, Any]
+) -> dict[str, Any] | None:
+    """What an exit report says of the job's last files or, for a runner from before it said so, what its log does. Ask
+    before `report_exit` and before anything is locked: reading the log can take seconds."""
+    if (files := saved_files.from_report(said.get("unsaved"))) is not None:
+        return files
+    ran = said.get("setup_error") is None and said.get("exit_code") != SETUP_FAILED
+    if not ran or instance.job.state not in ACTIVE_JOB_STATES:
+        return None
+    return saved_files.from_log(store(), instance)
+
+
 def report_exit(
     session: Session,
     instance: ComputeInstance,
@@ -557,18 +584,24 @@ def report_exit(
     setup_error: str | None = None,
     limit_stopped: bool = False,
     saved: bool = True,
+    files: dict[str, Any] | None = None,
 ) -> ComputeJob:
     """The member's command exited. Idempotent: only the first report counts. The scheduler destroys the machine.
     `smoke_stopped`: the runner stopped a smoke test's command at the test's end, so `exit_code` is its answer to
     being stopped (143 for SIGTERM), not a failure; the test passed. Only a smoke job's runner may say so.
     `setup_error`: the command never ran, because its inputs or checkpoints couldn't be brought to the machine.
     `limit_stopped`: the runner stopped the command for the job's max runtime or spend cap, and `saved` says whether all
-    of its files are stored (`krater.compute.limits`)."""
+    of its files are stored (`krater.compute.limits`).
+    `files`: what is known of its last files (`krater.services.saved_files`), None when nothing is."""
     job = instance.job
+    if setup_error is not None:
+        files = None  # nothing ran on this machine that could have written any
+    elif limit_stopped and not saved and (files is None or files["state"] == saved_files.UNKNOWN):
+        files = saved_files.lost([])  # an older runner, which doesn't say which
     full = _ended_for_shared(session, instance)
     if job.cluster_id is not None:
         why = full[0].lower() + full[1:].rstrip(".") if full else _never_started(setup_error)
-        clusters.machine_exited(session, instance, exit_code, now=now, why=why)
+        clusters.machine_exited(session, instance, exit_code, now=now, why=why, saved=files)
         return job
     if job.state in ACTIVE_JOB_STATES:
         stopped = smoke_stopped and bool(job.smoke_minutes) and not full
@@ -583,7 +616,8 @@ def report_exit(
             job.state_reason = smoke.passed_reason(job.smoke_minutes, stopped=True)
         elif limit is not None:
             job.exit_code = None  # as for the smoke test
-            job.state, job.state_reason = ComputeJobState.FAILED, limits.stopped_reason(limit.what, saved=saved)
+            said = saved if files is None or files["state"] == saved_files.SAVED else None
+            job.state, job.state_reason = ComputeJobState.FAILED, limits.stopped_reason(limit.what, saved=said)
         else:
             job.exit_code = exit_code
             job.state = ComputeJobState.SUCCEEDED if exit_code == 0 else ComputeJobState.FAILED
@@ -600,6 +634,7 @@ def report_exit(
                 job.state_reason = "Finished."
         job.ended_at = now
         job.hold_cents = 0
+        job.saved_files = files
         _event(
             session,
             instance,
@@ -610,6 +645,8 @@ def report_exit(
             smoke_stopped=stopped,
             limit_stopped=limit is not None,
         )
+        if (trouble := saved_files.warning(job)) is not None:
+            _event(session, instance, "files_not_saved", trouble.text, now=now, **files)
         session.flush()
     return job
 
