@@ -800,6 +800,10 @@ Open the job from your project's **Compute** page. It shows:
 - **Actions**: **Run again** (the form, filled in from this job), **Cancel** (and for a box: **Stop**, **Resume**,
   **Start it elsewhere**, **End box**, **End now**).
 
+If your job is stuck, an admin can start a changed copy of it for you, for example on fewer machines. It runs on your
+project's budget. **What happened** says what they changed and why, and Slack says so too. The old job is cancelled if it was still
+queued. You can cancel the copy like any other job.
+
 **Cancel** destroys the machine within a minute or so. Anything not yet uploaded is lost, so let a job finish if you
 want its last outputs. For a box, see [Ending a box](#ending-a-box).
 

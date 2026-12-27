@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block title %}A changed copy of {{ job.whole.name }}{% endblock %}
+
+{% block content %}
+{% set several = job.machines > 1 %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute/{{ job.id }}">&larr; {{ job.whole.name }}</a>
+    <h1>Start a changed copy</h1>
+    <p class="page-subtitle">For the team of {{ project.title or "this project" }}, on its budget. You don't join the team, and you can still review the project.</p>
+  </div>
+</div>
+
+<section class="card form-card">
+  <p>
+    {% if waits %}The old job is cancelled at the same time, and the copy takes its place in the queue. If Krater refuses the copy, the old job stays as it is.
+    {% else %}The old job stays as it is.{% endif %}
+    The copy gets the project's secrets, like every job of the project. The project's limits, holds and permissions still count.
+  </p>
+  {% if errors.form %}<p class="flash flash--error" role="alert">{{ errors.form }}</p>{% endif %}
+  {% set shown = ["form", "machines", "machine_commands", "command", "disk_gb", "max_runtime_minutes", "checkpoints_from", "confirm_restart", "reason"] %}
+  {% for field, message in errors.items() if field not in shown %}<p class="flash flash--error" role="alert">{{ message }}</p>{% endfor %}
+  <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/copy" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if several or errors.machines %}
+      <div class="field">
+        <label for="copy-machines">Machines</label>
+        <input type="text" inputmode="numeric" id="copy-machines" name="machines" value="{{ posted.machines }}">
+        <p class="field-hint">The old job asked for {{ job.machines }}. Check that the command doesn't have that number in it.</p>
+        {% if errors.machines %}<p class="field-error">{{ errors.machines }}</p>{% endif %}
+      </div>
+    {% endif %}
+    <div class="field">
+      <label for="copy-disk">Disk (GB){% if several %} of each machine{% endif %}</label>
+      <input type="text" inputmode="numeric" id="copy-disk" name="disk_gb" value="{{ posted.disk_gb }}">
+      {% if errors.disk_gb %}<p class="field-error">{{ errors.disk_gb }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="copy-runtime">Stop after (minutes of running)</label>
+      <input type="text" inputmode="numeric" id="copy-runtime" name="max_runtime_minutes" value="{{ posted.max_runtime_minutes }}">
+      {% if errors.max_runtime_minutes %}<p class="field-error">{{ errors.max_runtime_minutes }}</p>{% endif %}
+    </div>
+    <div class="field">
+      <label for="copy-command">Command</label>
+      <textarea id="copy-command" name="command" rows="4" spellcheck="false">{{ posted.command }}</textarea>
+      {% if errors.command %}<p class="field-error">{{ errors.command }}</p>{% endif %}
+    </div>
+    {% for row in posted.commands %}
+      <div class="field">
+        <label for="copy-command-{{ loop.index }}">Command of machine {{ row.machine }}</label>
+        <input type="hidden" name="command_machine" value="{{ row.machine }}">
+        <textarea id="copy-command-{{ loop.index }}" name="machine_command" rows="2" spellcheck="false">{{ row.command }}</textarea>
+        <p class="field-hint">Blank: it runs the same as the others.</p>
+      </div>
+    {% endfor %}
+    {% if errors.machine_commands %}<p class="field-error">{{ errors.machine_commands }}</p>{% endif %}
+    {% if ran_before %}
+      <div class="notice notice--warn" id="restart-warning">
+        <p><strong>The old job ran before.</strong> The copy starts from the beginning{% if not waits and not several %}, unless it goes on from the old job's checkpoints{% endif %}.</p>
+        {% if not waits and not several %}
+          <label class="choice"><input type="checkbox" name="from_checkpoints"{% if posted.from_checkpoints %} checked{% endif %}> Go on from the old job's checkpoints</label>
+          {% if errors.checkpoints_from %}<p class="field-error">{{ errors.checkpoints_from }}</p>{% endif %}
+        {% endif %}
+        <label class="choice"><input type="checkbox" name="confirm_restart"{% if posted.confirm_restart %} checked{% endif %}> Start from the beginning</label>
+        {% if errors.confirm_restart %}<p class="field-error">{{ errors.confirm_restart }}</p>{% endif %}
+      </div>
+    {% elif errors.checkpoints_from %}<p class="field-error">{{ errors.checkpoints_from }}</p>
+    {% endif %}
+    {% if transfer_warning %}
+      <div class="notice notice--warn" role="alert" id="transfer-warning">
+        <p><strong>Check the data transfer cost.</strong> {{ transfer_warning }}</p>
+        <label class="choice"><input type="checkbox" name="confirm_transfer_cost"> I've checked it: queue the copy anyway</label>
+      </div>
+    {% endif %}
+    <div class="field">
+      <label for="copy-reason">Reason (required)</label>
+      <textarea id="copy-reason" name="reason" rows="2" maxlength="1000">{{ posted.reason or "" }}</textarea>
+      <p class="field-hint">The team reads it in the job's history and in Slack. Don't name machines or partners.</p>
+      {% if errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button button--primary">{{ "Queue the copy and cancel the old job" if waits else "Queue the copy" }}</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

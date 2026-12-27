@@ -242,6 +242,20 @@ project's Slack channel so reviewers see it.
 Every change to the compute shows in the project page's **Compute changes** card, with its reason, to the team,
 reviewers and admins. To change the team's answers, use **Edit application** (see "Editing an application").
 
+**A team's stuck job.** On the page of a queued, failed or cancelled job, **Start a changed copy** queues it again with
+another number of machines, disk, max runtime or command. Use it when a job waits for more than there is, such as 12 machines
+where 10 fit. You don't join the team, so you can still review the project.
+
+- If the old job is still queued, it's cancelled at the same time and the copy takes its place in the queue. If Krater
+  refuses the copy, the old job stays.
+- The copy runs on the project's budget and gets its secrets. Everything that stops the team's own jobs stops it too: budget,
+  spending caps, funding holds, verification, file approval and the providers the project may use.
+- The copy starts from the beginning, and the page says so if the old job ran before. Only a job on one machine that has ended can go on
+  from its checkpoints.
+- Your reason is in both jobs' history and in the project's Slack channel. Don't name machines or partners in it.
+- It's for jobs, not boxes, and not for a project whose team you're on or invited to: run the job as a member then.
+- In a terminal: `krater copy <job> --machines 10 --reason "Only 10 machines fit"`.
+
 **Your own project** (you lead it, are on its team or are invited): you can't decide it, add to its budget, raise its
 hourly cap or clear its funding hold. Another admin, or the normal review, has to. You can still cut, reclaim or
 withdraw it.
