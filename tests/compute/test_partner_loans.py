@@ -273,14 +273,17 @@ def test_a_machine_held_for_a_job_that_moves_isnt_lent(db_session, on, member, p
     assert site.where(job) not in (None, was) and move.outcome == "It moved to another machine."
 
 
-def test_a_job_that_cant_move_takes_no_machine_back(db_session, on, member, project, fleet) -> None:
+def test_a_job_that_cant_move_takes_no_machine_back(db_session, on, member, project, fleet, monkeypatch) -> None:
     site = _site(fleet, 2)
     _auto(db_session, on, keep=0, most=1)
     job = _job(db_session, member, project, now=site.now)
     site.run(40)
     assert len(_lent(site)) == 1
     move = _move(site, member, job)
+    asked = []  # the trial start is undone, and here a recall with it: the client's own session would keep it
+    monkeypatch.setattr(site.client, "recall_for", lambda *_, **more: asked.append(more))
     site.run(1)
+    assert asked == []
     assert move.outcome == "Not moved: no other machine that fits it is free."
     assert job.state is ComputeJobState.RUNNING and len(_lent(site)) == 1
     assert db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.lend_kind == loans.IDLE)).one()
