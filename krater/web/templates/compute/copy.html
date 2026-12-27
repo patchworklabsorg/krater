@@ -14,7 +14,7 @@
 
 <section class="card form-card">
   <p>
-    {% if waits %}The old job is cancelled at the same time, and the copy takes its place in the queue. If Krater refuses the copy, the old job stays as it is.
+    {% if waits %}The old job is cancelled at the same time, and the copy {% if job.on_max_wait.value == 'cancel' %}goes to the end of the queue, so that its max wait starts anew{% else %}takes its place in the queue{% endif %}. If Krater refuses the copy, the old job stays as it is.
     {% else %}The old job stays as it is.{% endif %}
     The copy gets the project's secrets, like every job of the project. The project's limits, holds and permissions still count.
   </p>
@@ -23,6 +23,7 @@
   {% for field, message in errors.items() if field not in shown %}<p class="flash flash--error" role="alert">{{ message }}</p>{% endfor %}
   <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/copy" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="seen_state" value="{{ job.whole.state.value }}">
     {% if several or errors.machines %}
       <div class="field">
         <label for="copy-machines">Machines</label>

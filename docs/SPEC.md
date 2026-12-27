@@ -839,7 +839,8 @@ with its secrets. Decided 2026-12-26:
 - **Nothing else is skipped.** Budget, caps, holds, verification, file approval and provider permissions hold as for the
   team's own job.
 
-If the old job still waits, it is cancelled in the same transaction, and the copy gets its place in the queue. The copy
+If the old job still waits, it is cancelled in the same transaction, and the copy gets its place in the queue (not a
+job that its max wait would cancel: the wait is counted from there, so it starts anew). The copy
 belongs to whoever queued the old job, so notices about it reach the team.
 
 ### Admin changes to the compute asked for
