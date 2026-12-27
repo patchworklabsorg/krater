@@ -75,8 +75,8 @@ MAX_GPUS = 16
 MAX_JOBS = 16
 MAX_CLUSTERS = 64
 MAX_IMAGES = 64
-#: The projects whose shared folders a report may name. An agent names up to 256, and those of its jobs.
-MAX_PROJECTS = 512
+#: The projects whose shared folders a report may name.
+MAX_PROJECTS = 256
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 #: Machines one site may register; a new machine key past it is refused.
 MAX_MACHINES = 256
@@ -157,13 +157,20 @@ def _disk(value: object) -> dict[str, Any] | None:
     """The figures of the disk, only as a whole: without one of them Krater could count too little for a job."""
     if not isinstance(value, dict):
         return None
-    free, shared, left, images = (value.get(key) for key in ("free_gb", "shared_gb", "shared_left_gb", "images_in_use"))
+    free, shared, left = value.get("free_gb"), value.get("shared_gb"), value.get("shared_left_gb")
+    here, images = value.get("projects_here"), value.get("images_in_use")
     if not _whole(free, 0, MAX_DISK_GB) or not _whole(shared, 0, MAX_DISK_GB) or not isinstance(left, dict):
         return None
-    if len(left) > MAX_PROJECTS or not isinstance(images, list):
+    if len(left) > MAX_PROJECTS or not isinstance(images, list) or not isinstance(here, list):
         return None
     known = {key: gb for key, gb in left.items() if _ids([key], 1) and _whole(gb, 0, shared)}
-    return {"free_gb": free, "shared_gb": shared, "shared_left_gb": known, "images_in_use": list(_sums(images))}
+    return {
+        "free_gb": free,
+        "shared_gb": shared,
+        "shared_left_gb": known,
+        "projects_here": [str(each) for each in _ids(here, MAX_JOBS)],
+        "images_in_use": list(_sums(images)),
+    }
 
 
 def parse(body: dict[str, Any]) -> Poll:

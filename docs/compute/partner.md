@@ -205,7 +205,7 @@ The request:
   "gpus": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}, {"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576}],
   "cuda": "12.4",
   "disk_free_gb": 380,
-  "disk": {"free_gb": 540, "shared_gb": 50, "shared_left_gb": {"<project id>": 18}, "images_in_use": ["<sha256>"]},
+  "disk": {"free_gb": 540, "shared_gb": 50, "shared_left_gb": {"<project id>": 18}, "projects_here": ["<project id>"], "images_in_use": ["<sha256>"]},
   "available": true,
   "agent_version": "0.1.0",
   "jobs": [{"id": "<assignment id>", "phase": "running", "detail": null}],
@@ -437,20 +437,22 @@ on that machine (`Room` in `krater/partner/room.py`):
   still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
   folders may still grow by.
 - **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
-  that by project, and a project that isn't there needs all of `shared_gb`. It is 0 for a project with a job here,
-  because the folder is off `free_gb` already.
+  that by project, and a project that isn't there needs all of `shared_gb`. A project with a job here
+  (`projects_here`) needs nothing more: its folder is off `free_gb` already.
 - **The image** needs no room if a job here uses it (`images_in_use`). One that is only stored needs its room: it counts
   as free, and the job keeps it from being removed. An image of unknown size counts as 30 GB.
 - **Jobs that the agent hasn't reported yet** need their part of `free_gb` too. Two of one project count its folder once,
-  and two with one image count that once.
+  and two with one image count that once. What a folder holds already counts only for the job that is being placed:
+  every job before it takes all of `shared_gb`, since it may delete the files and write them again.
 
 The agent checks each job that comes by the same rule (`Agent.spare`), in the order in which Krater names them: the first
 gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent counts the folders again,
 and removes images that no job needs until everything is free that the jobs here may still write.
 
-The agent counts a shared folder when its last job or download has ended, which can take a minute. While something
-writes there, and until it is counted, the folder needs all of `shared_gb`: a job may delete files and write them again.
-So a second job of a project beside a running one is still counted with too much, never with too little.
+The agent counts a shared folder when its last job or download has ended, which can take a minute. While a job is here
+or a model comes, and until it is counted, the folder needs all of `shared_gb`. So a second job of a project beside
+another is still counted with too much, never with too little. If a download begins between a report and the job that
+comes for it, the agent can give the job back; that uses up none of its tries.
 
 A job's own disk still includes its [model](models.md), also when the model is kept in the shared folder. A machine that
 can't keep it (the folder holds other files that jobs use, or the disk filled up) puts it into the job's own folder, and

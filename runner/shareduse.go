@@ -45,11 +45,11 @@ func (u *sharedUse) set(project string, turn int, used int64) bool {
 	return true
 }
 
-// writes says if something may write to the project's shared folder now: a job that was started, or a model on its way. A
-// job that only gets ready doesn't. a.mu is held.
+// writes says if something may write to the project's shared folder: a job that is here, or a model on its way. A job that
+// only gets ready counts too, so that its start takes nothing from what was reported before it. a.mu is held.
 func (a *Agent) writes(project string) bool {
 	for _, j := range a.jobs {
-		if j.Project == project && !j.gone && j.phase != phaseStarting {
+		if j.Project == project && !j.gone {
 			return true
 		}
 	}
@@ -107,16 +107,17 @@ type diskReport struct {
 	// a job that uses one of them needs its room.
 	FreeGB   int64 `json:"free_gb"`
 	SharedGB int64 `json:"shared_gb"` // what a project's shared folder may hold
-	// By project, where it is less than shared_gb: what a job of it needs for the folder. 0 for one that has a job here:
-	// its folder is taken off the free disk already.
+	// By project, where it is less than shared_gb: what the next job of it needs for the folder.
 	SharedLeftGB map[string]int64 `json:"shared_left_gb"`
-	ImagesInUse  []string         `json:"images_in_use"` // by the jobs here: another job needs no room for these
+	// What the jobs here have, and another job needs no room for: it is off the free disk already.
+	ProjectsHere []string `json:"projects_here"`
+	ImagesInUse  []string `json:"images_in_use"`
 }
 
 // disk describes the disk of one machine, of which `spare` is free. a.mu is held.
 func (a *Agent) disk(spare int64) *diskReport {
 	r := &diskReport{FreeGB: max(spare, 0) / int64(len(a.machines)) >> 30, SharedGB: a.Config.SharedGB,
-		SharedLeftGB: map[string]int64{}, ImagesInUse: []string{}}
+		SharedLeftGB: map[string]int64{}, ProjectsHere: []string{}, ImagesInUse: []string{}}
 	for _, project := range a.shared.Names(maxProjects) {
 		if left := roundUpGB(a.sharedLeft(project)); left < r.SharedGB {
 			r.SharedLeftGB[project] = left
@@ -127,8 +128,9 @@ func (a *Agent) disk(spare int64) *diskReport {
 		if j.gone {
 			continue
 		}
-		if r.SharedGB > 0 && uuidPattern.MatchString(j.Project) {
-			r.SharedLeftGB[j.Project] = 0
+		if uuidPattern.MatchString(j.Project) && !seen[j.Project] {
+			seen[j.Project] = true
+			r.ProjectsHere = append(r.ProjectsHere, j.Project)
 		}
 		if sha := j.sif.SHA256; sha != "" && !seen[sha] {
 			seen[sha] = true

@@ -568,7 +568,7 @@ const biggestImage = 30 << 30
 
 // spare is the disk for new jobs, beside all that the jobs here may still need: accept and the promise to Krater both go
 // by it, and keepFree is never more than what is taken off here. Images that no job needs make room. `more` are jobs that
-// aren't here yet. a.mu is held.
+// aren't here yet: only for them does what their shared folder holds already count (sharedLeft). a.mu is held.
 func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	free, err := a.Host.Free(a.State)
 	if err != nil {

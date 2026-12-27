@@ -58,20 +58,21 @@ class Need:
 UNKNOWN = Need(0)
 
 
-def _needed_gb(disk: dict[str, Any], jobs: Sequence[Need]) -> int:
-    """What `jobs` need together of the machine's `free_gb`: their own disk, each image once unless a job there uses it,
-    and what each of their projects' shared folders may still grow by. The agent has the same rule when they come
+def _needed_gb(disk: dict[str, Any], coming: Sequence[Need], job: Need) -> int:
+    """What `job` and the ones that come before it need together of the machine's `free_gb`: their own disk, each image
+    and each project's shared folder once, unless a job there has it already. The agent has the same rule when they come
     (`Agent.spare` in runner/agent.go). `free_gb` counts images that no job uses as free, so using one of them takes its
-    room."""
-    total, projects, images = 0, set(), set(disk["images_in_use"])
-    for job in jobs:
-        total += job.disk_gb
-        if job.project is None or job.project not in projects:
-            projects.add(job.project)
-            total += disk["shared_left_gb"].get(job.project, disk["shared_gb"])
-        if job.sif_sha256 is None or job.sif_sha256 not in images:
-            images.add(job.sif_sha256)
-            total += IMAGE_ROOM_GB if job.sif_bytes is None else -(-job.sif_bytes // GIB)
+    room. What a shared folder holds already counts for `job` alone: once a job is there it may delete it."""
+    total, projects, images = 0, set(disk["projects_here"]), set(disk["images_in_use"])
+    for each in (*coming, job):
+        total += each.disk_gb
+        if each.project is None or each.project not in projects:
+            projects.add(each.project)
+            left = disk["shared_left_gb"].get(each.project) if each is job else None
+            total += disk["shared_gb"] if left is None else left
+        if each.sif_sha256 is None or each.sif_sha256 not in images:
+            images.add(each.sif_sha256)
+            total += IMAGE_ROOM_GB if each.sif_bytes is None else -(-each.sif_bytes // GIB)
     return total
 
 
@@ -89,7 +90,7 @@ class Room:
         """The most disk that `job` may ask for on `gpus` of its GPUs. `None`: the machine doesn't say."""
         coming = self._coming.get(machine.id, [])
         if machine.disk is not None:
-            usable = machine.disk["free_gb"] - _needed_gb(machine.disk, [*coming, replace(job, disk_gb=0)])
+            usable = machine.disk["free_gb"] - _needed_gb(machine.disk, coming, replace(job, disk_gb=0))
         else:
             usable = usable_disk_gb(machine, gpus)
             if usable is not None:

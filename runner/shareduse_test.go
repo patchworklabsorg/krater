@@ -5,20 +5,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
 
 const otherProject = "99999999-9999-9999-9999-999999999999"
 
-// fits is Krater's rule (`Room` in krater/partner/client.py) for jobs that come with one answer.
+// fits is Krater's rule (`Room` in krater/partner/room.py) for the last of jobs that come with one answer.
 func (r *diskReport) fits(jobs ...assignment) bool {
 	need := int64(0)
 	projects, images := map[string]bool{}, map[string]bool{}
+	for _, project := range r.ProjectsHere {
+		projects[project] = true
+	}
 	for _, sha := range r.ImagesInUse {
 		images[sha] = true
 	}
-	for _, j := range jobs {
+	for i, j := range jobs {
 		need += j.DiskGB
 		if !images[j.SIF.SHA256] {
 			images[j.SIF.SHA256] = true
@@ -27,7 +31,7 @@ func (r *diskReport) fits(jobs ...assignment) bool {
 		if !projects[j.Project] {
 			projects[j.Project] = true
 			left, known := r.SharedLeftGB[j.Project]
-			if !known {
+			if !known || i < len(jobs)-1 { // the ones before it are here when it comes
 				left = r.SharedGB
 			}
 			need += left
@@ -86,7 +90,8 @@ func TestTheAgentAcceptsWhatFitsByItsReport(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for free := int64(20); free < 300; free++ {
+		for n := int64(0); n < 560; n++ { // half of the time, the first runs before the second comes
+			free, phase := 20+n/2, []string{phaseStarting, phaseRunning}[n%2]
 			h.set(func() { h.free = free << 30 })
 			report, jobs := reported(a), []assignment{first, second}
 			for i, each := range jobs {
@@ -95,6 +100,16 @@ func TestTheAgentAcceptsWhatFitsByItsReport(t *testing.T) {
 				spare, err := a.spare(j)
 				a.jobs[j.ID] = j
 				a.mu.Unlock()
+				if i == 0 && phase == phaseRunning { // its image is on the disk now
+					a.mu.Lock()
+					j.phase = phase
+					a.mu.Unlock()
+					a.images.hold(j.sif.SHA256, 1)
+					if !c.cached {
+						_ = errors.Join(os.WriteFile(image, nil, 0o600), os.Truncate(image, c.imageA<<30))
+						h.set(func() { h.free -= c.imageA << 30 })
+					}
+				}
 				got := err == nil && spare >= 0
 				if want := report.fits(jobs[:i+1]...); got != want {
 					t.Errorf("%s, %d GB free: job %d accepted %v, by the report %v", c.name, free, i+1, got, want)
@@ -108,6 +123,12 @@ func TestTheAgentAcceptsWhatFitsByItsReport(t *testing.T) {
 			a.mu.Lock()
 			clear(a.jobs)
 			a.mu.Unlock()
+			if phase == phaseRunning {
+				a.images.hold(first.SIF.SHA256, -1)
+				if !c.cached {
+					_ = os.Remove(image)
+				}
+			}
 		}
 	}
 	if accepted < 500 || refused < 500 {
@@ -128,7 +149,7 @@ func TestADiskReportCountsWhatIsThereOnce(t *testing.T) {
 	running(t, a, k, h, job)
 	r = reported(a)
 	// While it runs, its folder counts in full: it may delete files and write them again.
-	if want := 219 - job.DiskGB - 50; r.FreeGB != want || r.SharedLeftGB[job.Project] != 0 || len(r.ImagesInUse) != 1 {
+	if want := 219 - job.DiskGB - 50; r.FreeGB != want || !slices.Equal(r.ProjectsHere, []string{job.Project}) || len(r.ImagesInUse) != 1 {
 		t.Errorf("%d GB, not %d: %+v", r.FreeGB, want, r)
 	}
 }

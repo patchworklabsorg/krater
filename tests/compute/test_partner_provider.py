@@ -608,10 +608,10 @@ IMAGE, GIB = "a" * 64, 1024**3
 THEIRS = "44444444-4444-4444-4444-444444444444"
 
 
-def _figures(free: int, *, left: dict | None = None, images: tuple = ()) -> dict:
+def _figures(free: int, *, left: dict | None = None, here: tuple = (), images: tuple = ()) -> dict:
     """What an agent from 1.4.0 says of its disk, with the figure for an older Krater, which must no longer count."""
-    disk = {"free_gb": free, "shared_gb": 50, "shared_left_gb": left or {}, "images_in_use": list(images)}
-    return {"disk": disk, "disk_free_gb": 1}
+    disk = {"free_gb": free, "shared_gb": 50, "shared_left_gb": left or {}}
+    return {"disk": {**disk, "projects_here": list(here), "images_in_use": list(images)}, "disk_free_gb": 1}
 
 
 def _most(client, **query) -> int:
@@ -636,6 +636,9 @@ def test_a_job_is_counted_by_what_it_needs_on_that_machine(db_session, partner) 
     assert _most(client, project_id=THEIRS, **image) == 200 - 18
     assert _most(client, project_id="55555555-5555-5555-5555-555555555555", **image) == 200 - 50
 
+    poll(db_session, sites, NOW, **_figures(200, here=(THEIRS,)))
+    assert _most(client, project_id=THEIRS, **image) == 200 - 2  # a job of the project is there
+
     poll(db_session, sites, NOW, disk_free_gb=0)  # it takes no new job, and says no figures
     assert _most(client, project_id=THEIRS, **image) == 0
     poll(db_session, sites, NOW, disk_free_gb=70)  # an older agent again
@@ -657,7 +660,7 @@ def test_a_shared_folder_that_filled_up_leaves_less_for_the_next_job(db_session,
 @pytest.mark.parametrize("bad", [None, [], {"free_gb": 200}, {"free_gb": "200", "shared_gb": 0}, {"free_gb": -1}])
 def test_figures_that_krater_cant_read_leave_the_old_one(db_session, partner, bad) -> None:
     sites, clock, client = partner
-    rest = {"shared_gb": 0, "shared_left_gb": {}, "images_in_use": []}
+    rest = {"shared_gb": 0, "shared_left_gb": {}, "projects_here": [], "images_in_use": []}
     if isinstance(bad, dict) and "shared_gb" not in bad and bad["free_gb"] != 200:
         bad = {**rest, **bad}
     poll(db_session, sites, NOW, disk=bad, disk_free_gb=70)
@@ -670,19 +673,19 @@ def test_two_jobs_at_once_count_with_all_that_they_need(db_session, member, proj
     sites, clock, client = partner
     poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
     _job(db_session, member, project, disk_gb=100)
-    _run(db_session, client, NOW)  # its image is of unknown size: 100, 30 and 20 are gone
+    _run(db_session, client, NOW)  # its image is of unknown size, and once it is there it may empty the folder
     left = {"sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
-    assert _most(client, project_id=str(project.id), **left) == 150 - 7  # they share the project's folder
-    assert _most(client, project_id=THEIRS, **left) == 150 - 7 - 50
+    assert _most(client, project_id=str(project.id), **left) == 120 - 7  # they share the project's folder
+    assert _most(client, project_id=THEIRS, **left) == 120 - 7 - 50
 
     assignment = db_session.scalars(sa.select(PartnerAssignment)).one()
     assignment.launch = {**assignment.launch, "sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
     db_session.flush()
-    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 20 - 7  # and here the image too
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 50 - 7  # and here the image too
     # Ended after the agent got it, and before it said so: it may still take all that.
     poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
     client.destroy_instance(str(assignment.id))
-    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 20 - 7
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 50 - 7
 
 
 def test_the_scheduler_counts_a_jobs_own_image_and_project(db_session, member, project, partner) -> None:  # noqa: F811
