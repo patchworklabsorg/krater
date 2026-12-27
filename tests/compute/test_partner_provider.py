@@ -24,7 +24,8 @@ from krater.models import (
     PartnerAssignment,
     PartnerMachine,
 )
-from krater.partner.client import MIN_WINDOW_LEFT, NO_DISK, NO_DISK_FOR, usable_disk_gb
+from krater.partner.client import MIN_WINDOW_LEFT
+from krater.partner.room import NO_DISK, NO_DISK_FOR, usable_disk_gb
 from krater.partner.sites import BusyTimes
 from krater.providers.types import OfferQuery, Phase
 from krater.services import admin_tests, budget, compute_jobs, compute_settings, partner_usage, provider_settings

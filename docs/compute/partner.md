@@ -435,7 +435,7 @@ in which Krater names them, and counts all jobs before it: the first gets the ro
 at once. Before a job starts, the agent removes images that no job needs until all of that is free.
 
 A job on several GPUs has one image. So Krater gives it back the 30 GB that the agent took off for each of its other
-GPUs (`usable_disk_gb` in `krater/partner/client.py`), and never counts more than the agent then accepts. A machine that
+GPUs (`usable_disk_gb` in `krater/partner/room.py`), and never counts more than the agent then accepts. A machine that
 reports 0 takes no new job, whatever its GPUs.
 
 A waiting job's page says how many machines lack only the disk ("2 more are online but have too little free disk (64 GB

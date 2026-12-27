@@ -34,8 +34,8 @@ from krater.models import (
     Project,
 )
 from krater.partner.agent import AGENT_FRESH, polling
-from krater.partner.client import Room, could_run, short_of_disk
 from krater.partner.machine_tokens import fingerprint
+from krater.partner.room import Room, could_run, short_of_disk
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
