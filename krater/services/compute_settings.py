@@ -202,8 +202,8 @@ POLICY_FIELDS: tuple[PolicyField, ...] = (
     PolicyField(
         "job_idle_warn_minutes",
         "Idle GPU warning",
-        "A batch job whose GPU stays under 5% use this long gets one warning in its project's channel (often the code "
-        "isn't using the GPU, or it's stuck). It keeps running. 0 turns the warning off.",
+        "A batch job whose GPU stays under 5% use this long while its command runs gets one warning in its project's "
+        "channel (often the code isn't using the GPU, or it's stuck). It keeps running. 0 turns the warning off.",
         "minutes",
         0,
         1440,

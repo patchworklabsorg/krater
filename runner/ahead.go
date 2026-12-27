@@ -149,6 +149,7 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	}
 	a.ahead.stop()
 	a.ahead.coming = ""
+	a.forgetWritten()
 	a.lookAhead()
 	if item.project != "" {
 		go a.countShared(item.project)

@@ -290,7 +290,7 @@ project's Admin card, **Compute settings for this project**). Each change needs 
 | Self-stop without Krater | 3 hours | A machine that can't reach Krater stops itself |
 | Storage quota | 50 GB | Checkpoints and outputs per project |
 | Machines at once | 4 | The most machines one project may have running, starting or outbid; a stopped box doesn't count |
-| Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long gets one warning in its channel (0 = off) |
+| Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long while its command runs gets one warning in its channel, however many machines it has (0 = off) |
 
 Under **Providers**, each provider also has its **longest max runtime** (30 days on partner compute, 7 days elsewhere),
 and partner compute its **price of a machine** ($0.15 an hour). A new price counts for queued jobs; running ones keep
