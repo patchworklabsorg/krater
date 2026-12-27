@@ -267,6 +267,12 @@ class OfferQuery:
     #: CPU-only machines, which only a provider with `ProviderInfo.cpu_only` has.
     min_cpu_cores: int | None = None
     min_memory_gb: int | None = None
+    #: The job's project and its image's file, for a provider whose machines keep files between jobs and share
+    #: their disk between them (`ProviderInfo.clusters`): what a job needs there depends on what is there. Set
+    #: for no other provider, whose searches jobs share. `None`: not known, so the most is counted.
+    project_id: str | None = None
+    sif_sha256: str | None = None
+    sif_bytes: int | None = None
 
     def cache_key(self) -> str:
         """A stable string for this exact search, for pacing and for sharing one search's answer within a pass.

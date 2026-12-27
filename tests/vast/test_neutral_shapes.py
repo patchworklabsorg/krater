@@ -213,6 +213,9 @@ _CHANGES = {
     "order_by_price": True,
     "min_cpu_cores": 8,
     "min_memory_gb": 32,
+    "project_id": "a-project",
+    "sif_sha256": "ab" * 32,
+    "sif_bytes": 2_000_000_000,
 }
 
 
