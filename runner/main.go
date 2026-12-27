@@ -208,7 +208,7 @@ func main() {
 	netSample = net.Sample
 	gpus := NewGPUs()
 	cfg.Metrics = NewMetrics(gpus.Read, net.Sample)
-	os.Exit(runAndFinish(context.Background(), cfg, apiClient(), storageClient(),
+	os.Exit(runAndFinish(context.Background(), cfg, apiClient(), jobStorageClient(),
 		nvidiaSMI, func() { select {} }))
 }
 
@@ -236,9 +236,9 @@ func runAndFinish(ctx context.Context, cfg Config, apiHTTP, storageHTTP *http.Cl
 	return code
 }
 
-// storageClient is the HTTP client for presigned storage URLs: newTransport, keeping as many idle
+// storageClient is the agent's HTTP client for presigned storage URLs: newTransport, keeping as many idle
 // connections to storage as files go up or down at once (the default keeps 2, so most transfers would open a new
-// TLS connection).
+// TLS connection). A job's is jobStorageClient.
 func storageClient() *http.Client {
 	transport := newTransport()
 	transport.MaxIdleConnsPerHost = transferWorkers
@@ -839,14 +839,14 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	// A transient storage error here would lose the job's outputs while it shows as succeeded, so retry for a while.
 	// Past the window the machine still reports the exit (it mustn't bill forever), but says loudly what is missing;
 	// the log goes last so that line reaches the job's log too. The /exit wire format has no field for it.
-	end := time.Now().Add(finalPushWindow)
+	ended := time.Now()
 	var lost []string
 	cut := false // the machine must be clear before everything is saved
 	for _, s := range []*Syncer{checkpoints, outputs} {
 		n := 0
 		var err error
 		whileSaving(ctx, api, beatEvery, func() {
-			err = retry(uploads, time.Until(end), func() error {
+			err = retryFinal(uploads, ended, func() error {
 				pushed, err := s.Push(uploads)
 				n += pushed
 				return err
@@ -873,7 +873,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	if logs != nil {
 		var err error
 		whileSaving(ctx, api, beatEvery, func() {
-			err = retry(uploads, time.Until(end), func() error { _, err := logs.Push(uploads); return err })
+			err = retryFinal(uploads, ended, func() error { _, err := logs.Push(uploads); return err })
 		})
 		if err != nil {
 			logf("final upload of the output log failed: %v", err)
@@ -1039,6 +1039,21 @@ const smokeStopWhy = "smoke test: the command ran its time without failing; stop
 // finalPushWindow bounds the retries of the final upload after the command exits.
 var finalPushWindow = 5 * time.Minute
 
+// finalPushPatience is finalPushWindow while storage or Krater can't be reached at all. A partner site's network lost new
+// connections for up to 17 minutes at a time (2026-12-27): a job that ended then would have shown as succeeded without
+// its last files.
+var finalPushPatience = 30 * time.Minute
+
+// retryFinal retries an upload after the command, which ended at `ended`.
+func retryFinal(ctx context.Context, ended time.Time, push func() error) error {
+	return retryUntil(ctx, func(err error) time.Time {
+		if passing(err) {
+			return ended.Add(max(finalPushPatience, finalPushWindow))
+		}
+		return ended.Add(finalPushWindow)
+	}, 32*time.Second, push)
+}
+
 // saveCheckpoints uploads the checkpoints now and confirms it: Krater asks before stopping all compute (a regular
 // stop), then destroys the machine. Confirm only a save that happened; on failure Krater keeps asking until its
 // deadline, and then stops the machine anyway.
@@ -1108,19 +1123,31 @@ func syncLoop(ctx context.Context, s *Syncer, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pushOnce(ctx, s)
+			for passing(pushOnce(ctx, s)) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(min(syncAgain, every)):
+				}
+			}
 		}
 	}
 }
 
-func pushOnce(ctx context.Context, s *Syncer) {
+// syncAgain is the pause after a push that failed for a reason that passes: a checkpoint mustn't wait for the whole next
+// interval then.
+var syncAgain = time.Minute
+
+func pushOnce(ctx context.Context, s *Syncer) error {
 	n, err := s.Push(ctx)
 	switch {
+	case s.Area == "logs" && errors.As(err, new(*noConnection)): // the line's own words are enough
 	case err != nil && ctx.Err() == nil:
 		logf("%s upload failed: %v", s.Area, err)
 	case n > 0 && s.Area != "logs": // a line about the log would change the log, and upload it again
 		logf("uploaded %d %s files", n, s.Area)
 	}
+	return err
 }
 
 func exitCode(err error) int {
