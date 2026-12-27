@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from krater.compute import clusters, runner_api, scheduler
 from krater.config import get_settings
 from krater.models import ComputeInstance, PartnerAssignment
+from krater.partner.room import NO_DISK
 from krater.services.errors import NotAllowed
 from tests.compute.conftest import current_weave
 from tests.compute.test_partner_provider import RUN_SETTINGS
@@ -201,6 +202,8 @@ class Machine:
         self.copies: dict[str, dict[int, dict[int, tuple[int, int]]]] = {}  # cluster -> what its folder holds
         self._clusters: dict[str, str] = {}
         self.images: list[str] | None = None  # whole ones on its disk; None: an agent from before it says so
+        self.no_room = False  # its agent gives each new job back: the disk is full
+        self.refusals = 0
         self.fetches_models = False
         self.model: dict | None = None  # the model that Krater's last answer wants it to download
         self.ahead: list[dict] = []  # what Krater's last answer wants it to download
@@ -230,7 +233,10 @@ class Fleet:
         return next(r for r in self.runners() if r.number == number)
 
     def _poll(self, machine: Machine) -> None:
-        reports = [{"id": key, "phase": phase, "detail": None} for key, phase in machine.jobs.items()]
+        reports = [
+            {"id": key, "phase": phase, "detail": NO_DISK[0] if phase == "interrupted" else None}
+            for key, phase in machine.jobs.items()
+        ]
         answer = poll(
             self.session,
             self.sites,
@@ -254,6 +260,10 @@ class Fleet:
                     runner.keep_own()  # the agent stops it
         for job in answer["jobs"]:
             if job["id"] in machine.jobs or "env" not in job:
+                continue
+            if machine.no_room:
+                machine.jobs[job["id"]] = "interrupted"
+                machine.refusals += 1
                 continue
             machine.jobs[job["id"]] = "running"
             machine._clusters[job["env"]["KRATER_JOB_TOKEN"]] = job["cluster"]
