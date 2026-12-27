@@ -42,6 +42,7 @@ from krater.services import (
     job_compare,
     job_copies,
     job_costs,
+    model_requests,
     people,
     price_history,
     project_files,
@@ -1354,6 +1355,70 @@ def delete_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: 
         return _sif_refused(db_session, exc)
     db_session.commit()
     return sifs.upload_json(upload) if unfinished else {"ok": True}
+
+
+def _wish_json(row: dict[str, Any]) -> dict[str, Any]:
+    return {**row, "requested_at": _iso(row["requested_at"])}
+
+
+@router.get("/projects/{project_id}/models")
+def list_models(project_id: uuid.UUID, actor: Me, db_session: Db):
+    """The models that the team asked Krater to fetch ahead of its jobs, newest first."""
+    project = _project(db_session, actor, project_id)
+    return {"models": [_wish_json(row) for row in model_requests.listed(db_session, project, now=datetime.now(UTC))]}
+
+
+@router.post("/projects/{project_id}/models", status_code=201)
+def fetch_model(
+    project_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    body: ApiBody,
+):
+    project = _project(db_session, actor, project_id)
+    name, now = body.get("model") if body is not None else None, datetime.now(UTC)
+    if not isinstance(name, str):
+        return _error(400, 'Send {"model": "owner/name"}.')
+    try:
+        wish = model_requests.request(
+            db_session,
+            actor,
+            project=project,
+            name=name,
+            store=get_compute_store(),
+            weave_client=weave_client,
+            now=now,
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the model's name.", fields=exc.errors)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except InvalidState as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    said = _wish_json(model_requests.shown(wish, now=now))
+    db_session.commit()
+    if said["state"] != "ready":
+        kick_model_fetch()
+    return said
+
+
+@router.delete("/projects/{project_id}/models/{request_id}")
+def cancel_model(project_id: uuid.UUID, request_id: uuid.UUID, actor: Me, db_session: Db):
+    project = _project(db_session, actor, project_id)
+    try:
+        wish = model_requests.cancel(db_session, actor, project=project, request_id=request_id, now=datetime.now(UTC))
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except NotFound as exc:
+        db_session.rollback()
+        return _error(404, exc.message)
+    db_session.commit()
+    return {"cancelled": wish.name}
 
 
 @router.get("/projects/{project_id}/secrets")

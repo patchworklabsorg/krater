@@ -69,6 +69,9 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `secrets list` | `GET /projects/{project_id}/compute` |
 | `secrets set` | Several lines or a file too: `POST /projects/{project_id}/compute/secrets` |
 | `secrets rm` | `POST /projects/{project_id}/compute/secrets/{name}/delete` |
+| `models list` | `GET /projects/{project_id}/compute` |
+| `models fetch` | `POST /projects/{project_id}/compute/models` |
+| `models cancel` | `POST /projects/{project_id}/compute/models/{request_id}/cancel` |
 | `definitions list` | `GET /projects/{project_id}/definitions` |
 | `definitions submit`, `definitions submit --note` | `POST /projects/{project_id}/definitions` |
 | `sifs list` | `GET /projects/{project_id}/sifs` |

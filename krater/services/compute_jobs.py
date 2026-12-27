@@ -387,7 +387,7 @@ def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> i
     return given + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
-def _can_launch_for(actor: Actor, project: Project) -> bool:
+def can_launch_for(actor: Actor, project: Project) -> bool:
     if project.admin_test and not actor.is_admin:
         return False  # they were an admin when it was made (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id)
@@ -712,7 +712,7 @@ def submit_jobs(
     """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
     in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
     smoke test queues only the first: one job that starts and runs shows that for all of them."""
-    if not _can_launch_for(actor, project):
+    if not can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
     return queue_jobs(
         session,
@@ -949,7 +949,7 @@ def _own_image(
 def _who(actor: Actor, job: ComputeJob) -> str:
     """How a job's history names who acted. Not their name: Krater stores none (docs/weave-integration.md).
     The event payload keeps the actor's user id."""
-    return "a team member" if _can_launch_for(actor, job.project) else "an admin"
+    return "a team member" if can_launch_for(actor, job.project) else "an admin"
 
 
 #: The audit actions for what an admin does to a job of a team they aren't on, each with a reason.
@@ -960,7 +960,7 @@ MAX_REASON = 1000
 def is_override(actor: Actor, project: Project) -> bool:
     """Whether `actor` acts on the project's jobs as an admin and not as its team: that takes a reason, which the team
     reads."""
-    return actor.is_admin and not _can_launch_for(actor, project)
+    return actor.is_admin and not can_launch_for(actor, project)
 
 
 def override_reason(actor: Actor, job: ComputeJob, reason: str | None) -> str:
@@ -993,7 +993,7 @@ def cancel_job(
 ) -> ComputeJob:
     """Cancel `job`, by its team or, with a `reason`, an admin. Its machine, if any, is destroyed on the scheduler's
     next pass."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can cancel this job.")
     reason = override_reason(actor, job, reason)
     if job.cluster_id is not None:
@@ -1061,7 +1061,7 @@ def _live_instance(job: ComputeJob):
 def _box_for(actor: Actor, job: ComputeJob) -> None:
     if job.kind is not ComputeJobKind.BOX:
         raise InvalidState("Only boxes can be stopped and resumed.")
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can do that to this box.")
 
 
@@ -1271,7 +1271,7 @@ def change_limits(
     """Change an unfinished job's max runtime and spend cap (None removes the cap), by its team or an admin. Raising
     the runtime of a job with a machine raises its budget hold as far as the project's free budget allows, as when
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
     reason = override_reason(actor, job, reason)
     if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
