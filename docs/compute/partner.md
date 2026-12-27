@@ -529,7 +529,9 @@ and polls and stops go on without it.
 For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's
 runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
-and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
+and no job of it runs here, or after 14 days without a job of it. The copies may take as much as the job's disk, but
+only what is free beside all that the jobs here may still need. The cluster's next job on the machine still fits then:
+it needs what this one gives back when it ends. It also downloads the images in `prefetch`
 ([clusters.md](clusters.md#the-image-in-advance)) and, from 1.3.0, the model in `prefetch_model`. None has a setting.
 
 ### The machine's own use

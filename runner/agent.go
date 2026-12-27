@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.5.0"
+const agentVersion = "1.5.1"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {

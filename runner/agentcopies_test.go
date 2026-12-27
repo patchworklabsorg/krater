@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,14 +71,14 @@ func TestCopiesOfAClusterThatNobodySpeaksOfGo(t *testing.T) {
 func TestCopiesLeaveRoomForTheClustersNextJobHere(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
 	a := newAgent(t, k, h)
-	keep := (a.Config.ReserveDiskGB + 2*a.Config.SharedGB) << 30 // for both GPUs' projects
+	keep := (a.Config.ReserveDiskGB + 1) << 30 // and 1 GB for rounding
 	for _, c := range []struct {
 		free, used, want int64 // GB beside what the machine and its projects keep
 	}{
-		{10 + 60 + 50, 0, 10}, // as much as the job's disk
-		{10 + 60 + 4, 0, 4},   // what is left
-		{10 + 60 + 4, 3, 7},   // and what they have already
-		{10 + 60, 0, 0},       // nothing: then there are none
+		{10 + 50, 0, 10}, // as much as the job's disk
+		{10 + 4, 0, 4},   // what is left
+		{10 + 4, 3, 7},   // and what they have already
+		{10, 0, 0},       // nothing: then there are none
 	} {
 		h.set(func() {
 			h.free = keep + c.free<<30 + a.Config.SharedGB<<30
@@ -106,5 +107,46 @@ func TestCopiesLeaveRoomForTheClustersNextJobHere(t *testing.T) {
 	a.pollAll()
 	if got := phaseOf(k.last(), job2); got != "interrupted: the cluster has no proper id" {
 		t.Errorf("Krater heard %q", got)
+	}
+}
+
+// The copies take all that they may, the job ends, and Krater looks for a machine for the cluster's next one.
+func TestTheClustersNextJobFitsBesideItsCopies(t *testing.T) {
+	for _, gpus := range [][]GPU{{gpu(1, "A"), gpu(2, "A")}, {gpu(1, "A"), gpu(2, "B")}} { // one machine for Krater, and two
+		k, h := newPollKrater(t), &fakeHost{gpus: gpus, used: map[string]int64{}}
+		a := newAgent(t, k, h)
+		a.Config.SharedGB = 50
+		next := k.job(job2, 0)
+		next.DiskGB, next.SIF.Bytes = 40, 7<<30+1
+		image := filepath.Join(a.images.Dir, next.SIF.SHA256+".sif")
+		if err := errors.Join(os.WriteFile(image, nil, 0o600), os.Truncate(image, next.SIF.Bytes)); err != nil {
+			t.Fatal(err)
+		}
+		copied := 0
+		for free := int64(20 << 30); free < 400<<30; free += 1<<30 + 7<<20 {
+			h.set(func() { h.free = free })
+			a.images.hold(next.SIF.SHA256, 1)
+			j := &agentJob{ID: job1, Project: next.Project, Cluster: cluster1, disk: next.DiskGB << 30, sif: *next.SIF, phase: phaseRunning, machine: a.machines[0]}
+			a.mu.Lock()
+			a.jobs[job1] = j
+			before, _ := a.spare()
+			a.mu.Unlock()
+			_, most := a.copiesFolder(j)
+			if most > max(before, 0) {
+				t.Fatalf("%d kinds of GPU, %d GB free: the copies may take %d GB of %d", len(a.machines), free>>30, most>>30, before>>30)
+			}
+			a.mu.Lock()
+			delete(a.jobs, job1)
+			a.mu.Unlock()
+			a.images.hold(next.SIF.SHA256, -1)
+			h.set(func() { h.free -= most })
+			if r := reported(a); most > 0 && !r.fits(next) {
+				t.Errorf("%d kinds of GPU, %d GB free: beside %d GB of copies the next job doesn't fit: %+v", len(a.machines), free>>30, most>>30, r)
+			}
+			copied += btoi(most > 0)
+		}
+		if copied == 0 {
+			t.Error("no copies at all")
+		}
 	}
 }
