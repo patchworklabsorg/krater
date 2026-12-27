@@ -8,8 +8,11 @@ posted is added to it. Slack tells nobody about an edit, so a person is mentione
   person that are warned about within `TOGETHER`. A matter that the message didn't have yet is also a reply in its
   thread, which mentions the person again.
 - **Finished jobs**: the same, without replies.
-- **Failed and cancelled jobs** share a message only when they ended for the same reason within `TOGETHER` of it. Any
-  other failure is a new message in the channel, never a reply or an edit: someone has to act on it.
+- **Failed and cancelled jobs** share a message only when they ended for the same reason within `TOGETHER` of it, and
+  once it is posted only those of the same sweep. Any other failure is a new message in the channel, never a reply or
+  an edit: someone has to act on it.
+- A job that was submitted after a message was posted, such as one that somebody fixed and ran again, never joins it:
+  what became of it is news.
 - **A lost machine** of a job on several: the message then says that the job runs again.
 
 The first notice's `AuditEvent` payload keeps where its message is (`KEPT`), and the others which one they joined.
@@ -28,7 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute.clusters import AUDIT_BACK, AUDIT_LOST
-from krater.models import AuditEvent
+from krater.models import AuditEvent, ComputeJob
 from krater.services.compute_jobs import (
     AUDIT_CHECKPOINT_OVERDUE,
     AUDIT_JOB_ENDED,
@@ -75,7 +78,8 @@ class Message:
         at = (self.events[0].payload.get(KEPT) or {}).get("at")
         return datetime.fromisoformat(at) if at else now
 
-    def takes(self, event: AuditEvent, *, now: datetime) -> bool:
+    def takes(self, event: AuditEvent, submitted: datetime | None, *, now: datetime) -> bool:
+        """Whether `event`, about a job submitted at `submitted`, belongs here."""
         first = self.events[0]
         ours, theirs = first.payload, event.payload
         if _kind(first) != _kind(event) or ours.get("owner_id") != theirs.get("owner_id"):
@@ -83,9 +87,11 @@ class Message:
         age = now - self.posted_at(now)
         if event.action in MACHINES:
             return ours.get("job_id") == theirs.get("job_id") and age < SAME_JOBS
-        if event.action == AUDIT_JOB_ENDED and theirs.get("state") != "succeeded":
-            return _reason(first) == _reason(event) and age < TOGETHER
+        if self.ts is not None and submitted is not None and submitted > self.posted_at(now):
+            return False
         same = family(theirs.get("job_name", "")) in {family(e.payload.get("job_name", "")) for e in self.events}
+        if event.action == AUDIT_JOB_ENDED and theirs.get("state") != "succeeded":
+            return _reason(first) == _reason(event) and age < TOGETHER and (same or self.ts is None)
         return age < (SAME_JOBS if same else TOGETHER)
 
     def new_matters(self) -> list[AuditEvent]:
@@ -140,10 +146,20 @@ def posted(session: Session, project_id: uuid.UUID, channel_id: str, *, now: dat
     return list(found.values())
 
 
-def put(event: AuditEvent, messages: list[Message], *, now: datetime) -> None:
+def submitted(session: Session, event: AuditEvent) -> datetime | None:
+    """When the job that a notice is about was submitted. None when nobody knows."""
+    try:
+        job = session.get(ComputeJob, uuid.UUID(event.payload.get("job_id") or ""))
+    except ValueError:
+        return None
+    return job.created_at if job is not None else None
+
+
+def put(session: Session, event: AuditEvent, messages: list[Message], *, now: datetime) -> None:
     """Add a new notice to the newest message that takes it, or begin one."""
+    at = submitted(session, event)
     for message in reversed(messages):
-        if message.takes(event, now=now):
+        if message.takes(event, at, now=now):
             break
     else:
         message = Message([])
@@ -218,9 +234,9 @@ def text(
         return None
     jobs = _latest(events)
     said = [
-        f":mag: *Check {len(jobs)} jobs*: {who}, they keep running and billing."
+        f":mag: *Check {len(jobs)} jobs*: {who}, a warning stops no job, so those that still run go on billing."
         if len(jobs) > 1
-        else f":mag: *Check your job*: {who}, {name(jobs[0])} keeps running and billing."
+        else f":mag: *Check your job*: {who}, a warning doesn't stop {name(jobs[0])}: while it runs, it bills."
     ]
     if idle := by_matter[AUDIT_JOB_IDLE]:
         said.append(

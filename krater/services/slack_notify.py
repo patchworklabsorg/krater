@@ -1253,7 +1253,7 @@ def sync_box_notifications(session: Session, slack_client: SlackClient, *, now: 
         if project.id not in messages:
             messages[project.id] = job_notices.posted(session, project.id, project.slack_channel_id, now=now)
         if event.action in job_notices.GROUPED:
-            job_notices.put(event, messages[project.id], now=now)
+            job_notices.put(session, event, messages[project.id], now=now)
         else:
             messages[project.id].append(job_notices.Message([event], [event]))
     for project_id, theirs in messages.items():

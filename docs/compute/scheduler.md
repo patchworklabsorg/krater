@@ -206,9 +206,10 @@ jobs don't give 13 messages of each kind. A notice joins a message by editing it
 |---|---|
 | Idle GPU, no checkpoint, data transfer cost | the same person's jobs, for an hour; the same job or sweep, for a day. A matter that the message didn't have is also a reply in its thread, with a mention |
 | Finished | the same, without replies |
-| Failed, or cancelled by Krater or an admin | the same person's jobs that ended for the same reason, for an hour. Any other is a new message |
+| Failed, or cancelled by Krater or an admin | the same sweep's jobs that ended for the same reason, for an hour, and any of the same person's that did so before the message was posted. Any other is a new message |
 | Machine lost, running again | the same job's lost machine, for a day |
 
+A job that was submitted after a message was posted never joins it, so a second try that fails again is a new message.
 A sweep's jobs are known by their names (`train-0`, `train-1`). Budget warnings and boxes' notices never join another.
 The first notice's audit event keeps where its message is (`slack` in its payload), and the others which one they
 joined. When Slack can't edit the message, they get a new one.

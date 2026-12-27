@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
@@ -63,6 +65,14 @@ class Channel:
     @property
     def replies(self) -> list[str]:
         return self._texts(self.slack.replies)
+
+
+@pytest.fixture
+def submitted(monkeypatch) -> dict[str, datetime]:
+    """When each job was submitted, by name. The others: nobody knows."""
+    times: dict[str, datetime] = {}
+    monkeypatch.setattr(job_notices, "submitted", lambda session, event: times.get(event.payload["job_name"]))
+    return times
 
 
 @pytest.fixture
@@ -152,6 +162,38 @@ def test_the_same_failure_is_one_message_and_another_one_is_new(channel) -> None
     assert len(channel.messages) == 2
     _ends(channel, "gen-7", state="failed", reason=capped, after=timedelta(hours=1))  # later: seen, not edited in
     assert len(channel.messages) == 3 and channel.replies == []
+
+
+@pytest.mark.parametrize("state", ["failed", "succeeded"])
+def test_what_became_of_a_second_try_is_a_new_message(channel, submitted, state) -> None:
+    _ends(channel, "train", state=state, reason="Exited with 1.")
+    submitted["train"] = START + timedelta(minutes=10)
+    _ends(channel, "train", state=state, reason="Exited with 1.", after=timedelta(minutes=20))
+    assert len(channel.messages) == 2
+
+
+def test_a_sweep_submitted_together_shares_its_messages(channel, submitted) -> None:
+    submitted.update({name: START - timedelta(minutes=n) for n, name in enumerate(SWEEP)})
+    _ends(channel, "gen-0", state="failed", reason="Exited with 1.")
+    _ends(channel, *SWEEP[1:], state="failed", reason="Exited with 1.", after=timedelta(minutes=5))
+    (said,) = channel.messages
+    assert "*13 jobs failed*" in said
+
+
+def test_unrelated_jobs_that_fail_alike_share_only_a_message_that_isnt_posted_yet(channel) -> None:
+    _ends(channel, "alpha", "beta", state="failed", reason="Exited with 1.")
+    assert len(channel.messages) == 1
+    _ends(channel, "gamma", state="failed", reason="Exited with 1.", after=timedelta(minutes=5))
+    assert len(channel.messages) == 2
+
+
+def test_when_a_job_was_submitted_comes_from_its_row(db_session) -> None:
+    row, asked = SimpleNamespace(created_at=START), []
+    session = SimpleNamespace(get=lambda model, key: asked.append(key) or row)
+    key = uuid.uuid4()
+    assert job_notices.submitted(session, AuditEvent(payload={"job_id": str(key)})) == START and asked == [key]
+    assert job_notices.submitted(session, AuditEvent(payload={"job_id": "j"})) is None
+    assert job_notices.submitted(db_session, AuditEvent(payload={"job_id": str(key)})) is None
 
 
 def test_a_lost_machine_is_one_message_until_the_job_fails(channel) -> None:
