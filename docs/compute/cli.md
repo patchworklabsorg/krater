@@ -141,6 +141,9 @@ submit.
   from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
   `krater logs` and `krater download` take `--machine N` (`krater logs --machine all` shows the end of each); `krater show` lists the machines. The API reports such a job as
   finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
+- A job whose last files weren't saved keeps its state, and `krater jobs`, `show`, `wait` and `download` warn beside it
+  (`unsaved` in the API: `message`, `certain`, `areas`; [runner.md](runner.md#when-files-werent-saved)). The exit codes stay
+  the same: they tell what the command did. Released versions show the sentence too, at the end of the job's reason.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.
@@ -236,7 +239,7 @@ send one, so an admin has to update it. A team's own actions need none.
 `POST /api/v1/jobs/{id}/move` with `wait` (`--wait`: once a machine is free), `machine` (`--machine`, admins only) and
 `confirm_loss`. When work could be lost, the API answers 409 with `confirm` set to `confirm_loss`; the CLI shows why and asks,
 and `--yes` says yes. The answer means that the move was asked for: `krater show` has its events. `krater move <job> --stop`
-posts to `/stay`, which stops the move while the job hasn't left its machine. A `krater` older than 0.11.0 can ask for a
+posts to `/stay`, which stops the move while the job hasn't left its machine. A `krater` older than 0.12.0 can ask for a
 move without these options, but can't confirm a loss.
 
 `krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a

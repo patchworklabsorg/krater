@@ -1,7 +1,7 @@
 """add job moves
 
 Revision ID: c4e8a2d6b9f3
-Revises: a7d4b9e2c6f1
+Revises: b8e5c1d7a3f2
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "c4e8a2d6b9f3"
-down_revision = "a7d4b9e2c6f1"
+down_revision = "b8e5c1d7a3f2"
 branch_labels = None
 depends_on = None
 

@@ -1379,6 +1379,10 @@ def job_page(
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
+            # Of an ended job whose last files aren't all stored: what there is to go on from.
+            "stored_checkpoint_at": max(
+                (f.modified for f in files if f.area == "checkpoints" and f.modified is not None), default=None
+            ),
             "box_admin_names": box_admin_names,
             "admin_on_box": actor.is_admin and any(user.id == actor.user.id for user in box_admins),
             "access_runner_ok": box_access.runner_takes_key_updates(live[-1] if live else None),

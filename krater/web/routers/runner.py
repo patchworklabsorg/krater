@@ -225,15 +225,18 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
     if not isinstance(code, int) or isinstance(code, bool):
         return JSONResponse({"error": "exit_code must be an integer"}, status_code=422)
     try:
+        instance = _instance(request, db_session)
+        files = runner_api.exit_files(get_compute_store, instance, body)
         job = runner_api.report_exit(
             db_session,
-            _instance(request, db_session),
+            instance,
             code,
             now=_now(),
             smoke_stopped=body.get("smoke_stopped") is True,
             setup_error=body["setup_error"] if isinstance(body.get("setup_error"), str) else None,
             limit_stopped=body.get("limit_stopped") is True,
             saved=body.get("saved") is not False,
+            files=files,
         )
     except NotAllowed as exc:
         db_session.rollback()

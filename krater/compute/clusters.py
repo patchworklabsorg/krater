@@ -47,7 +47,7 @@ from krater.models import (
     ComputeJobState,
 )
 from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
-from krater.services import audit, smoke
+from krater.services import audit, saved_files, smoke
 from krater.services.errors import InvalidState, ValidationFailed
 
 #: How often the runner of a cluster's machine reports. Faster than a single job's: the other machines wait.
@@ -995,10 +995,16 @@ def _finish_member(
 
 
 def machine_exited(
-    session: Session, instance: ComputeInstance, exit_code: int, *, now: datetime, why: str | None = None
+    session: Session,
+    instance: ComputeInstance,
+    exit_code: int,
+    *,
+    now: datetime,
+    why: str | None = None,
+    saved: dict[str, Any] | None = None,
 ) -> None:
-    """The runner saved everything and leaves. Before the cluster is over that means that its command never ran, or that
-    this machine ends the job for another reason: `why`."""
+    """The runner saved what it could (`saved`: `krater.services.saved_files`) and leaves. Before the cluster is over
+    that means that its command never ran, or that this machine ends the job for another reason: `why`."""
     job = instance.job
     cluster = lock(session, job.cluster_id)
     session.refresh(job)
@@ -1008,17 +1014,30 @@ def machine_exited(
         why = why or f"it ended with code {exit_code} before the others"
         end(session, cluster, ComputeClusterState.FAILED, f"Machine {job.cluster_number}: {why}.", now=now)
     _finish_member(cluster, job, now=now, exit_code=exit_code)
+    job.saved_files = saved
+    trouble = saved_files.warning(job)
     event(
         session,
         job,
         "exited",
-        f"Machine {job.cluster_number} saved its results and ended.",
+        f"Machine {job.cluster_number} ended. {trouble.text}"
+        if trouble is not None
+        else f"Machine {job.cluster_number} saved its results and ended.",
         now=now,
         instance=instance,
         exit_code=exit_code,
     )
     session.flush()
     _forget_addresses(session, cluster)
+
+
+def _left_without_a_word(cluster: ComputeCluster, job: ComputeJob) -> bool:
+    """Whether the machine ran the cluster's command to its end and never reported what it saved. One that the cluster
+    had given up before its end isn't meant: the others went on without it."""
+    last = max(job.instances, key=lambda row: row.attempt, default=None)
+    if last is None or last.runner_starts == 0:
+        return False
+    return last.destroy_requested_at is None or last.destroy_requested_at >= cluster.ended_at
 
 
 def _forget_addresses(session: Session, cluster: ComputeCluster) -> None:
@@ -1054,6 +1073,8 @@ def settle(session: Session, cluster_id: uuid.UUID, *, now: datetime) -> None:
                 continue
             if row is None or row.runner_starts == 0 or now - cluster.ended_at >= SAVE_LIMIT:
                 _finish_member(cluster, job, now=now)
+                if _left_without_a_word(cluster, job):
+                    job.saved_files = saved_files.unknown(saved_files.SILENT)
         session.flush()
         _forget_addresses(session, cluster)
         return
