@@ -65,7 +65,7 @@ On rented machines nothing outlives the job. A job that goes on after a pause fi
 
 The machines of a partner's site pass public models on to each other, whatever job or project they are for, and also
 machines without a job. So a model leaves Krater's storage about once for each site. It is off until an admin sets a port
-at the provider on `/admin/compute`, and it needs agents from 1.4.0 and a network that allows this TCP port between the
+at the provider on `/admin/compute`, and it needs agents from 1.5.0 and a network that allows this TCP port between the
 machines.
 
 - **Who gets it where.** An agent's poll says which files its machine has and how to reach it. A machine that needs a file
