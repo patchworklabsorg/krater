@@ -100,6 +100,14 @@ def test_one_warning_keeps_its_own_words(channel) -> None:
     assert said.startswith(":hourglass: *GPU idle*: <@U_OWNER>, *train*'s GPU has been under 5% use for 30 minutes")
 
 
+def test_a_job_on_several_machines_counts_once(channel) -> None:
+    machines = {"job_name": "train", "whole_id": "c", "machines": 3}
+    channel.hears(AUDIT_JOB_IDLE, "machine-2", **IDLE, **machines, idle_machines=[2])
+    channel.hears(AUDIT_JOB_IDLE, "machine-1", **IDLE, **machines, idle_machines=[1, 2, 3], after=timedelta(hours=2))
+    (said,) = channel.messages
+    assert "the GPUs of all 3 machines of *train*" in said and "Check 2 jobs" not in said
+
+
 def test_another_matter_mentions_the_person_in_the_thread_once(channel) -> None:
     channel.hears(AUDIT_JOB_IDLE, "gen-0", "gen-1", **IDLE)
     late = {"minutes_ago": None, "every_minutes": 10, "after": timedelta(minutes=20)}

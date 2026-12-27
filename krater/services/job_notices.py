@@ -174,7 +174,8 @@ def put(session: Session, event: AuditEvent, messages: list[Message], *, now: da
 
 def _latest(events: Iterable[AuditEvent]) -> list[AuditEvent]:
     """The last notice about each job."""
-    return list({event.payload.get("job_id"): event for event in events}.values())
+    # A job on several machines has a `job_id` for each of them.
+    return list({event.payload.get("whole_id") or event.payload.get("job_id"): event for event in events}.values())
 
 
 def _named(events: Sequence[AuditEvent], name: Callable[[AuditEvent], str]) -> str:

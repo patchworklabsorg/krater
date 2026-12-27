@@ -631,6 +631,7 @@ def test_some_idle_machines_are_named_and_all_of_them_are_news(db_session, membe
     site.run(8)
     (said,) = _idle_notices(db_session)
     assert said["idle_machines"] == [2, 4] and said["machines"] == 4
+    assert said["whole_id"] == str(cluster.id)
     assert said["job_id"] == str(cluster.members[1].id)  # the link opens an idle machine's log
 
     _use(site, 0, 1)

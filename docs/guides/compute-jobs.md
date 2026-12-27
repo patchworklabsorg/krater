@@ -836,7 +836,7 @@ want its last outputs. For a box, see [Ending a box](#ending-a-box).
 - **A GPU that sits idle** (under 5% use for 30 minutes by default) gets one warning in the channel. The job keeps
   running and billing: often the code isn't using the GPU, or it's stuck waiting for something. Check its output. The
   time counts from your command's start, not while the job still gets its model and files. A job on several machines
-  gets one warning, which says how many of them are idle, and one more if later all of them are.
+  gets one warning, which says how many of them are idle, and says so if later all of them are.
 - **Notices about several jobs share a message.** What Krater says about the jobs of a sweep, or about several of your
   jobs within an hour, is one message that it edits when there is more, and you're mentioned once. A new kind of warning
   also mentions you in that message's thread. A job that fails is always a new message in the channel, except when

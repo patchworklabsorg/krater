@@ -91,6 +91,7 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
             payload={
                 "job_id": str(job.id),
                 "job_name": job.whole.name,
+                "whole_id": str(job.whole.id),
                 "owner_id": str(job.submitter_id),
                 "minutes_ago": fresh["minutes_ago"],
                 "every_minutes": every,
