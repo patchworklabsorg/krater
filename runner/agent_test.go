@@ -206,7 +206,7 @@ type fakeHost struct {
 	hang     chan struct{}    // when set, the driver answers when it closes
 	asked    int              // questions to the driver that have no answer yet
 	images   string           // when set, the files there take of `free`
-	used     map[string]int64 // by the folder's name
+	used     map[string]int64 // by the folder's name, or with that of the folder above it
 	proof    int
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
@@ -275,7 +275,7 @@ func (h *fakeHost) Used(folders ...string) (int64, error) {
 		if _, err := os.Stat(folder); err != nil {
 			return 0, err
 		}
-		total += h.used[filepath.Base(folder)]
+		total += h.used[filepath.Base(folder)] + h.used[filepath.Base(filepath.Dir(folder))+"/"+filepath.Base(folder)]
 	}
 	return total, nil
 }

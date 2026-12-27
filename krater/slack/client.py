@@ -38,11 +38,11 @@ class SlackClient(Protocol):
         """Archive `channel_id`. Safe to call on a channel that's already archived."""
         ...
 
-    def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+    def post_message(self, channel_id: str, *, blocks: list[dict], text: str, thread_ts: str | None = None) -> str:
         """Post a message to `channel_id` and return its `ts` (used to update it later).
 
         `text` is the plain-text fallback Slack shows in notifications/unfurls; `blocks` is the actual
-        rendered content.
+        rendered content. With `thread_ts` it is a reply in the thread of that message.
 
         Sent again when the connection drops, so it can arrive twice: for a message people would miss.
         """

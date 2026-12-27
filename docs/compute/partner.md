@@ -444,7 +444,7 @@ after the next such job in a row for 20, then 40, then 60. So a job can't use up
 on that machine (`Room` in `krater/partner/room.py`):
 
 - **`free_gb`** is the free disk, the images that no job needs and, from 1.5.0, the public models that none uses, less `reserve_disk_gb` and all that the jobs here may
-  still need: their disk, the checkpoint copies of their clusters, images on their way, and what their projects' shared
+  still need: their disk (from 1.5.2 without what they have written already), the checkpoint copies of their clusters, images on their way, and what their projects' shared
   folders may still grow by.
 - **A job needs** its own disk, its image, and what its project's shared folder may still grow by. `shared_left_gb` has
   that by project, and a project that isn't there needs all of `shared_gb`. A project with a job here
@@ -458,6 +458,10 @@ on that machine (`Room` in `krater/partner/room.py`):
 The agent checks each job that comes by the same rule (`Agent.spare`), in the order in which Krater names them: the first
 gets the room, and one that doesn't fit goes back at once. Before a job starts, the agent counts the folders again,
 and removes images that no job needs until everything is free that the jobs here may still write.
+
+The agent counts what the running jobs have written once a minute. A job may delete files and write them again, so what
+gets free after the count is taken off it, and the count is dropped when a job or a download ends. Until the next one, all
+of each job's disk is off `free_gb`. So it can be too low for a minute, never too high.
 
 The agent counts a shared folder when its last job or download has ended, which can take a minute. While a job is here
 or a model comes, and until it is counted, the folder needs all of `shared_gb`. So a second job of a project beside
@@ -529,7 +533,9 @@ and polls and stops go on without it.
 For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's
 runner writes to and no sandbox has. It outlives the job, so that the cluster finds its files when it goes on
 ([clusters.md](clusters.md#copies-on-another-machine)). The agent removes it when Krater says that the cluster is over
-and no job of it runs here, or after 14 days without a job of it. It also downloads the images in `prefetch`
+and no job of it runs here, or after 14 days without a job of it. The copies may take as much as the job's disk, but
+only what is free beside all that the jobs here may still need. The cluster's next job on the machine still fits then:
+it needs what this one gives back when it ends. It also downloads the images in `prefetch`
 ([clusters.md](clusters.md#the-image-in-advance)) and, from 1.3.0, the model in `prefetch_model`. None has a setting.
 
 ### The machine's own use

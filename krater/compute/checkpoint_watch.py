@@ -16,6 +16,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.compute import preparing
 from krater.models import ComputeEvent, ComputeJob
 from krater.models.enums import ComputeJobKind, ComputeJobState
 from krater.services import audit, compute_files, compute_jobs
@@ -51,8 +52,7 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
     ).all()
     warned = 0
     for job in jobs:
-        live = [row for row in job.instances if row.is_live]
-        running_since = live[-1].entered_running_at if live else None
+        running_since = preparing.command_since(job)  # None: it can't have written one yet
         if running_since is None or _warned(session, job):
             continue
         every = job.checkpoint_upload_minutes or compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES
@@ -91,6 +91,7 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
             payload={
                 "job_id": str(job.id),
                 "job_name": job.whole.name,
+                "whole_id": str(job.whole.id),
                 "owner_id": str(job.submitter_id),
                 "minutes_ago": fresh["minutes_ago"],
                 "every_minutes": every,
