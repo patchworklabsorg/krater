@@ -57,6 +57,8 @@ type modelPiece struct {
 	// Of a whole file of a public model: the sums of its blocks. Then the site's machines pass it on (sitefetch.go).
 	BlockBytes int64    `json:"block_bytes"`
 	Blocks     []string `json:"blocks"`
+	// It is stored in parts of this size (parts.go), and the sums come with them.
+	PartBytes int64 `json:"part_bytes"`
 }
 
 // in is the file in the folder `dir`.
@@ -65,7 +67,10 @@ func (p modelPiece) in(dir string) (largeFile, error) {
 		return largeFile{}, fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
 	}
 	f := largeFile{ID: p.ID, Path: filepath.Join(dir, filepath.FromSlash(p.Name)), Stored: p.File, Start: p.Start, End: p.End,
-		SHA256: p.SHA256, BlockBytes: p.BlockBytes, Blocks: p.Blocks}
+		SHA256: p.SHA256, BlockBytes: p.BlockBytes, Blocks: p.Blocks, PartBytes: p.PartBytes, Whole: p.ID}
+	if p.PartBytes < 0 || (p.PartBytes > 0 && (p.BlockBytes <= 0 || p.PartBytes%p.BlockBytes != 0)) {
+		return largeFile{}, fmt.Errorf("%w: the model has a file %s that can't be right", errRejected, quoted(p.Name))
+	}
 	if f.Stored == "" {
 		f.Stored = p.Name
 	}
@@ -87,6 +92,8 @@ type largeFile struct {
 	Needs      []int  // the machines of the cluster that get it too
 	BlockBytes int64  // of modelPiece
 	Blocks     []string
+	PartBytes  int64
+	Whole      string // the id of the file that is stored in parts, when this is a piece of it
 }
 
 func (f largeFile) size() int64 { return int64(len(f.Prefix)) + f.End - f.Start }
@@ -149,6 +156,7 @@ type loader struct {
 	urls    *storedURLs
 	area    string // for the count of transfers
 	site    *site  // nil: only from storage and from the cluster's machines
+	parts   *storedParts
 
 	mu       sync.Mutex
 	here     map[string]func() (*os.File, error)
@@ -233,6 +241,9 @@ func (l *loader) missing(files []largeFile) []largeFile {
 type source func(ctx context.Context, at int64) (io.ReadCloser, error)
 
 func (l *loader) fromStorage(f largeFile) source {
+	if f.PartBytes > 0 {
+		return l.fromParts(f)
+	}
 	return func(ctx context.Context, at int64) (io.ReadCloser, error) {
 		address, err := l.urls.of(ctx, f.Stored)
 		if err != nil {
@@ -283,6 +294,11 @@ func (l *loader) fill(ctx context.Context, f largeFile, from source, window time
 			switch {
 			case ctx.Err() != nil:
 				return ctx.Err()
+			case errors.Is(err, errNotYet) && time.Since(last) < arrivePatience:
+				if !waitFor(ctx, arriveLook) {
+					return ctx.Err()
+				}
+				continue
 			case err == nil:
 				err = io.ErrUnexpectedEOF
 			case errors.As(err, &disk), errors.As(err, &denied), errors.Is(err, errRejected), errors.Is(err, fs.ErrNotExist),
@@ -337,6 +353,9 @@ func (w countWriter) Write(b []byte) (int, error) {
 // get brings one file to its place: from what is kept, or with `from`.
 func (l *loader) get(ctx context.Context, f largeFile, from source, window time.Duration, count *atomic.Int64) error {
 	fill := l.fill(ctx, f, from, window, count)
+	if f.PartBytes > 0 && !l.fromMachine(count) {
+		l.begun(ctx, f)
+	}
 	if l.keep != nil && f.size() >= keepFrom {
 		for try := 1; ; try++ {
 			found, err := l.keep.Get(ctx, f, fill)
@@ -895,12 +914,25 @@ func jobModel(ctx context.Context, api *API, info *StartInfo, dir string, files 
 			return from, err
 		}}
 	}
+	l.parts = newStoredParts(func(ctx context.Context, q partsAsk) (parts partsAnswer, err error) {
+		err = api.post(ctx, "/model/parts", q, &parts)
+		return parts, err
+	})
+	wholes := map[string]modelPiece{} // the files that are stored in parts
+	for _, p := range said.Files {
+		if p.PartBytes > 0 {
+			wholes[p.Name] = p
+		}
+	}
 	everyone := upTo(machines)
 	job := &jobFiles{loader: l, what: "the model " + info.Model.Name, began: time.Now()}
 	add := func(p modelPiece, needs []int) error {
 		f, err := p.in(dir)
 		if err != nil {
 			return err
+		}
+		if whole, ok := wholes[f.Stored]; ok {
+			f.PartBytes, f.BlockBytes, f.Whole = whole.PartBytes, whole.BlockBytes, whole.ID
 		}
 		f.Needs = needs
 		job.list = append(job.list, f)

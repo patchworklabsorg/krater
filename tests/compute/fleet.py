@@ -205,6 +205,7 @@ class Machine:
         self.no_room = False  # its agent gives each new job back: the disk is full
         self.refusals = 0
         self.fetches_models = False
+        self.model_parts = True
         self.model: dict | None = None  # the model that Krater's last answer wants it to download
         self.ahead: list[dict] = []  # what Krater's last answer wants it to download
         self.addresses = [{"address": f"10.9.0.{number}", "prefix": 24, "mbps": 1000}]
@@ -248,6 +249,7 @@ class Fleet:
             clusters=list(machine.copies),
             images=machine.images,
             fetches_models=machine.fetches_models,
+            model_parts=machine.model_parts,
         )
         machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
         for cluster in answer["forget_clusters"]:

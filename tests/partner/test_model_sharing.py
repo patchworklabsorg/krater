@@ -22,6 +22,7 @@ MODEL = SimpleNamespace(
     repo="acme/big",
     source="hf:acme/big@" + "c" * 40,
     block_sums=True,
+    in_parts=False,
     files=[
         {"name": "model.gguf", "size": SIZE, "sha256": "a" * 64},
         {"name": "config.json", "size": 2, "sha256": None},
@@ -130,6 +131,7 @@ def test_only_public_models_with_sums_are_shared(db_session, site) -> None:
     own = SimpleNamespace(**{**vars(MODEL), "repo": None})
     assert ask(db_session, two, model=own) is None and model_sharing.file_ids(own) == set()
     assert ask(db_session, two, model=SimpleNamespace(**{**vars(MODEL), "block_sums": False})) is None
+    assert ask(db_session, two, model=SimpleNamespace(**{**vars(MODEL), "block_sums": False, "in_parts": True})) == "m-1"
     assert ask(db_session, two, file="b" * 64) is None  # another file that machine 1 has
     assert ask(db_session, two, file=["x"]) is None and ask(db_session, two, model=None) is None
     assert ask(db_session, None) is None
@@ -206,6 +208,8 @@ def test_over_http_a_runner_and_an_agent_ask_with_their_own_tokens(client, db_se
     monkeypatch.setattr(model_sharing, "AGENT_FRESH", timedelta(days=36500))
     answer = client.post("/partner/v1/source", json=asked, headers=signed)
     assert answer.json()["from"]["machine"].endswith("/m-1") and answer.headers["cache-control"] == "no-store"
+    assert client.post("/partner/v1/parts", json=asked).status_code == 403
+    assert client.post("/partner/v1/parts", json=asked, headers=signed).status_code == 422  # not stored in parts
 
 
 def test_only_the_model_that_krater_told_the_machine_to_get_counts_in_advance(db_session, monkeypatch) -> None:

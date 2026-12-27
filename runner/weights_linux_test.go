@@ -62,6 +62,44 @@ func (f *fakeKrater) tinyModel(layers int) map[string]string {
 	return want
 }
 
+// inParts stores the model's files in parts of 40 bytes with blocks of 20. `arrived` says how many of a file's parts are
+// there; nil: all.
+func (f *fakeKrater) inParts(arrived func(name string) int64) {
+	files := f.manifest["files"].([]map[string]any)
+	f.parts = func(q partsAsk) (partsAnswer, bool) {
+		for _, file := range files {
+			if file["id"] != q.File {
+				continue
+			}
+			name := file["name"].(string)
+			content := f.objects["model/"+name]
+			total := int64(len(content)+39) / 40
+			there := total
+			if arrived != nil {
+				there = min(arrived(name), total)
+			}
+			answer := partsAnswer{Coming: there < total}
+			for n := q.First; n < there && len(answer.Parts) < 2; n++ {
+				key := fmt.Sprintf("model-parts/%s/%d", name, n)
+				part := content[n*40 : min(n*40+40, int64(len(content)))]
+				f.objects[key] = part
+				each := storedPart{URL: f.server.URL + "/storage/" + key}
+				for at := 0; at < len(part); at += 20 {
+					each.Blocks = append(each.Blocks, hexSum(part[at:min(at+20, len(part))]))
+				}
+				answer.Parts = append(answer.Parts, each)
+			}
+			return answer, true
+		}
+		return partsAnswer{}, false
+	}
+	for _, file := range files {
+		if file["name"] != "config.json" {
+			file["part_bytes"], file["block_bytes"] = 40, 20
+		}
+	}
+}
+
 func modelIn(t *testing.T, cfg Config) map[string]string {
 	t.Helper()
 	dir, got := filepath.Join(filepath.Dir(cfg.InputDir), "model"), map[string]string{}
