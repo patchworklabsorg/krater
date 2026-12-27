@@ -1321,16 +1321,16 @@ def test_the_channel_hears_of_a_clusters_lost_machine(
     project.slack_channel_id = slack_client.create_channel("t")
     base = {"job_id": "j", "job_name": "train", "owner_id": str(owner.user.id), "machines": 12}
     notices = (
-        ("compute_cluster_machine_lost", {"number": 3}, "*train* lost machine 3 of 12"),
-        ("compute_cluster_running_again", {"minutes": 4}, "runs again on all 12 machines, after 4 minutes"),
-        (AUDIT_JOB_ENDED, {"state": "succeeded", "spend_cents": 4000}, "*train* on 12 machines."),
+        ("compute_cluster_machine_lost", {"number": 3}),
+        ("compute_cluster_running_again", {"minutes": 4}),
+        (AUDIT_JOB_ENDED, {"state": "succeeded", "spend_cents": 4000}),
     )
-    for back, (action, details, _) in enumerate(notices):
+    for back, (action, details) in enumerate(notices):
         at = datetime.now(UTC) - timedelta(minutes=5 - back)
         db_session.add(AuditEvent(action=action, project_id=project.id, payload=base | details, created_at=at))
     db_session.commit()
     slack_notify.sync_box_notifications(db_session, slack_client)
     texts = [str(message) for message in slack_client.messages.values()]
-    assert len(texts) == 3
-    for text, (_, _, says) in zip(texts, notices, strict=True):
-        assert says in text and "<@U_owner>" in text
+    lost, ended = texts  # the message about the lost machine says by now that the job runs again
+    assert "runs again on all 12 machines" in lost and "<@U_owner>" in lost
+    assert "*train* on 12 machines." in ended and "<@U_owner>" in ended

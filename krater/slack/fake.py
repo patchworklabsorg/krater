@@ -29,6 +29,7 @@ class FakeSlackClient:
 
         # (channel_id, ts) -> {"blocks": list[dict], "text": str}
         self.messages: dict[tuple[str, str], dict] = {}
+        self.replies: dict[tuple[str, str], dict] = {}
         self._ts_seq = itertools.count(1)
         self.opened_views: list[dict] = []
         self.ephemeral_messages: list[tuple[str, str]] = []  # (response_url, text)
@@ -62,10 +63,11 @@ class FakeSlackClient:
     def archive_channel(self, channel_id: str) -> None:
         self._channel("conversations.archive", channel_id)["archived"] = True
 
-    def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+    def post_message(self, channel_id: str, *, blocks: list[dict], text: str, thread_ts: str | None = None) -> str:
         self._not_deleted("chat.postMessage", channel_id)
         ts = f"{next(self._ts_seq)}.000000"
-        self.messages[(channel_id, ts)] = {"blocks": blocks, "text": text}
+        # A reply is kept apart: `messages` is what the channel shows.
+        (self.messages if thread_ts is None else self.replies)[(channel_id, ts)] = {"blocks": blocks, "text": text}
         return ts
 
     def post_message_once(self, channel_id: str, *, blocks: list[dict], text: str) -> str:

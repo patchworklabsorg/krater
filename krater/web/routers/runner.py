@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, metrics, runner_api
+from krater.compute import clusters, metrics, model_parts, runner_api
 from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -249,6 +249,17 @@ def model_files(request: Request, db_session: Annotated[Session, Depends(get_ses
         return {**links, "shares": shares(db_session, machine, model), "public": model.repo is not None}
 
     return _files(request, db_session, answer, storage_only=True)
+
+
+@router.post("/model/parts")
+def model_parts_of(request: Request, body: JsonBody, db_session: Annotated[Session, Depends(get_session)]):
+    """The parts of one file of the job's model that are stored so far (`krater.compute.model_parts`)."""
+
+    def answer(instance: ComputeInstance) -> dict[str, Any]:
+        model = instance.job.model if instance.job is not None else None
+        return model_parts.answer(db_session, get_compute_store(), model, body)
+
+    return _files(request, db_session, answer)
 
 
 @router.post("/model/source")
