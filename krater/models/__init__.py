@@ -9,6 +9,7 @@ from krater.models.compute_cluster import ComputeCluster, ComputeClusterLink
 from krater.models.compute_job import ComputeEvent, ComputeInstance, ComputeJob, SpendReconciliation
 from krater.models.compute_market import ComputeWaitSample, GpuOfferObservation, ImageSize
 from krater.models.compute_metric import ComputeMetric
+from krater.models.compute_move import ComputeMove
 from krater.models.compute_settings import ComputeProviderSettings, ComputeSettings, ProjectComputeSettings
 from krater.models.compute_watch import ProviderAccount, StorageUsage
 from krater.models.compute_workspace import ComputeWorkspace
@@ -45,6 +46,7 @@ from krater.models.image_import import ImageImport
 from krater.models.image_inspection import ImageInspection
 from krater.models.image_scan import ImageScan
 from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
+from krater.models.model_request import ModelRequest
 from krater.models.monthly_report import (
     MonthlyReport,
     MonthlyReportKind,
@@ -57,7 +59,13 @@ from krater.models.monthly_report import (
 )
 from krater.models.ops_alert import EdgePing, OpsAlert, OpsAlertFailure, WorkerHeartbeat
 from krater.models.ospool_grant import OspoolGrant, OspoolUsageDay
-from krater.models.partner import PartnerAssignment, PartnerMachine, PartnerMachineMetric, PartnerName
+from krater.models.partner import (
+    PartnerAssignment,
+    PartnerFileFetch,
+    PartnerMachine,
+    PartnerMachineMetric,
+    PartnerName,
+)
 from krater.models.past_project import PastProject, PastProjectInvite
 from krater.models.project import Project
 from krater.models.project_member import ProjectMember
@@ -76,7 +84,7 @@ from krater.models.stash_archive import StashArchive, StashLastArchive
 from krater.models.stash_event import StashEvent
 from krater.models.stash_follow import StashFollow
 from krater.models.storage_reservation import StorageReservation
-from krater.models.stored_model import StoredModel
+from krater.models.stored_model import StoredModel, StoredModelPart
 from krater.models.user import User
 from krater.models.vast_search_quota import ProviderSearchQuota, VastSearchQuota
 
@@ -101,6 +109,7 @@ __all__ = [
     "ComputeJobKind",
     "ComputeJobState",
     "ComputeMetric",
+    "ComputeMove",
     "ComputeProviderSettings",
     "ComputeSettings",
     "DefinitionBuild",
@@ -121,9 +130,11 @@ __all__ = [
     "MonthlyReportState",
     "OpsAlert",
     "OpsAlertFailure",
+    "ModelRequest",
     "OspoolGrant",
     "OspoolUsageDay",
     "PartnerAssignment",
+    "PartnerFileFetch",
     "PartnerContact",
     "PartnerReport",
     "PartnerReportState",
@@ -174,6 +185,7 @@ __all__ = [
     "StashFollowAction",
     "StorageReservation",
     "StoredModel",
+    "StoredModelPart",
     "StorageUsage",
     "User",
     "ProviderSearchQuota",

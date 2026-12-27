@@ -13,10 +13,9 @@ from krater.models import PastProject, User
 from krater.services import past_projects
 from krater.storage import get_object_store
 from krater.weave import StubWeaveClient
-from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.web.conftest import PNG_SIGNATURE, actor_for
 
-ADMIN_SUB = "PWLADMINONE"
 FORM = {
     "title": "Ice drill",
     "summary": "A drill for Europa.",

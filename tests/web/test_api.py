@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,8 +22,10 @@ from krater.models import (
 )
 from krater.registry import FakeRegistry, get_registry
 from krater.services import project_secrets
-from krater.weave import StubWeaveClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
+from tests.web.conftest import _as
+
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 JOB = {
     "name": "train",
@@ -34,23 +37,6 @@ JOB = {
     "max_usd_per_hour": "0.10",
     "max_runtime_minutes": 60,
 }
-
-
-@pytest.fixture(autouse=True)
-def cli_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 def test_cli_config_says_how_to_sign_in(client: TestClient) -> None:
@@ -278,6 +264,46 @@ def test_outsiders_see_no_project_and_reviewers_cannot_launch(client: TestClient
     assert client.get(f"/api/v1/projects/{project.id}/jobs", headers=_as(REVIEWER_SUB)).status_code == 200
     response = client.post(f"/api/v1/projects/{project.id}/jobs", json=JOB, headers=_as(REVIEWER_SUB))
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "projects/{project}/inputs/upload", {"name": "data.tar", "size": 1}),
+        ("POST", "projects/{project}/inputs/complete", {"name": "data.tar", "upload_id": "u"}),
+        ("DELETE", "projects/{project}/inputs/data.tar", None),
+        ("GET", "projects/{project}/files", None),
+        ("GET", "projects/{project}/workspaces/{nothing}/files", None),
+        ("DELETE", "projects/{project}/workspaces/{nothing}", None),
+        ("POST", "projects/{project}/updates", {"body": "It works."}),
+        ("POST", "projects/{project}/definitions", {"content": "Bootstrap: docker"}),
+        ("PUT", "projects/{project}/secrets/HF_TOKEN", {"value": "hf_x"}),
+        ("DELETE", "projects/{project}/secrets/HF_TOKEN", None),
+        ("GET", "jobs/{job}/logs", None),
+        ("GET", "jobs/{job}/files", None),
+    ],
+)
+def test_someone_outside_the_team_is_refused_with_the_reason(
+    client: TestClient, project, login_as, monkeypatch, method, path, body
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_definition_files", True)
+    monkeypatch.setattr(get_settings(), "compute_store_capacity_gb", 100)
+    login_as(REVIEWER_SUB)
+    job = client.post(f"/api/v1/projects/{project.id}/jobs", json=JOB, headers=_as(MEMBER_SUB)).json()
+    url = "/api/v1/" + path.format(project=project.id, job=job["id"], nothing=uuid.uuid4())
+
+    refused = client.request(method, url, json=body, headers=_as(REVIEWER_SUB))
+
+    assert refused.status_code == 403
+    assert list(refused.json()) == ["error"] and "team" in refused.json()["error"]
+
+
+@pytest.mark.parametrize("path", ["workspaces/7b0c7a5e-3c1f-4c53-9d0b-3d5f7f0c1a11", "secrets/HF_TOKEN"])
+def test_deleting_what_isnt_there_is_a_json_404(client: TestClient, project, path) -> None:
+    missing = client.delete(f"/api/v1/projects/{project.id}/{path}", headers=_as(MEMBER_SUB))
+
+    assert missing.status_code == 404
+    assert list(missing.json()) == ["error"]
 
 
 def test_a_member_locked_in_weave_is_refused_at_once(client: TestClient, project, weave_stub) -> None:

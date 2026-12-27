@@ -59,15 +59,20 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `logs --raw`, `logs --interval` | Terminal only: they are about how a terminal shows text |
 | `wait`, `wait --timeout`, `wait --interval` | Terminal only: it makes a script wait. The job's page updates by itself, and Slack says when a job ends |
 | `compare`, `compare --sweep`, `compare --project` | `GET /projects/{project_id}/compute/compare` |
-| `limits`, `limits --max-runtime`, `limits --max-spend` | `POST /projects/{project_id}/compute/{job_id}/limits` |
+| `limits`, `limits --max-runtime`, `limits --max-spend`, `limits --reason` | `POST /projects/{project_id}/compute/{job_id}/limits` |
+| `copy`, `copy --reason`, `copy --machines`, `copy --disk`, `copy --max-runtime`, `copy --command`, `copy --command-for`, `copy --from-checkpoints`, `copy --yes` | For admins, **Start a changed copy** on a job's page: `GET /projects/{project_id}/compute/{job_id}/copy` |
 | `download`, `download --only`, `download --machine` | **Download as a ZIP file** on the job's page, or on the machine's own: `GET /projects/{project_id}/compute/{job_id}/downloads` |
 | `download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
-| `cancel`, `end`, `stop`, `resume`, `move` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
+| `cancel`, `end`, `stop`, `resume`, `move`, `cancel --reason`, `end --reason`, `stop --reason`, `resume --reason`, `move --reason` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
+| `move --wait`, `move --machine`, `move --yes`, `move --stop` | **Move to another machine** and **Stop the move** on a running job's page: `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `ssh` | Terminal only: a box is a computer to log in to, with the member's own SSH key. The box's page shows the command to copy, which needs no `krater` |
 | `open` | Terminal only: it opens the website, where the member already is |
 | `secrets list` | `GET /projects/{project_id}/compute` |
 | `secrets set` | Several lines or a file too: `POST /projects/{project_id}/compute/secrets` |
 | `secrets rm` | `POST /projects/{project_id}/compute/secrets/{name}/delete` |
+| `models list` | `GET /projects/{project_id}/compute` |
+| `models fetch` | `POST /projects/{project_id}/compute/models` |
+| `models cancel` | `POST /projects/{project_id}/compute/models/{request_id}/cancel` |
 | `definitions list` | `GET /projects/{project_id}/definitions` |
 | `definitions submit`, `definitions submit --note` | `POST /projects/{project_id}/definitions` |
 | `sifs list` | `GET /projects/{project_id}/sifs` |

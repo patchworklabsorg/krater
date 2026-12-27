@@ -121,7 +121,6 @@ def test_an_instance_fills_every_neutral_field() -> None:
     assert instance.id == "31000111"
     assert instance.label == "krater-job-1"
     assert instance.phase is Phase.RUNNING
-    assert instance.is_running
     assert instance.stopping is False
     assert instance.status == "running"
     assert instance.status_msg == "success, running ghcr.io/alice/train:v3"
@@ -213,6 +212,9 @@ _CHANGES = {
     "order_by_price": True,
     "min_cpu_cores": 8,
     "min_memory_gb": 32,
+    "project_id": "a-project",
+    "sif_sha256": "ab" * 32,
+    "sif_bytes": 2_000_000_000,
 }
 
 

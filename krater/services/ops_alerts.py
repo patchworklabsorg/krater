@@ -79,8 +79,9 @@ JOBS_WAITING_AGE = timedelta(minutes=15)
 #: The longest one `image_import` run can take: a copy and a build of up to 3 hours each
 #: (`krater.compute.image_import`), and their uploads. A longer one has hung, and holds up every project's images.
 IMAGE_IMPORT_LONGEST = timedelta(hours=7)
-#: The same for `model_fetch`: it ends between two files, and one file of a large model takes a while.
-MODEL_FETCH_LONGEST = timedelta(hours=3)
+#: The next `model_fetch` waits while one runs, for as long as that takes, but not when nothing came for this long. A
+#: download that stalls ends by itself before (`krater.compute.model_fetch.STALL_SECONDS`).
+MODEL_FETCH_SILENT = timedelta(minutes=15)
 #: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
 #: scans.
 IMAGE_SCANS_LONGEST = timedelta(hours=6)
@@ -316,12 +317,12 @@ def _jobs_waiting(session: Session, settings: Settings, now: datetime) -> str | 
             "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
             "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "
             "AND NOT (j.task_name = 'model_fetch' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
-            "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
-            "WHERE running.task_name = 'model_fetch' AND running.status = 'doing' AND begun.at >= :model_hung)) "
+            "WHERE running.task_name = 'model_fetch' AND running.status = 'doing') "
+            "AND EXISTS (SELECT 1 FROM stored_models WHERE state = 'pending' AND progress_at >= :model_silent)) "
             "GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
-        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest, "model_hung": now - MODEL_FETCH_LONGEST},
+        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest, "model_silent": now - MODEL_FETCH_SILENT},
     ).all()
     if not rows:
         return None

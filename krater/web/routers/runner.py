@@ -7,6 +7,7 @@ and the bootstrap script checks its sha256 before running it. See `krater.comput
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -15,13 +16,17 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, metrics, runner_api
+from krater.compute import clusters, metrics, model_parts, moves, runner_api
+from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
 from krater.models import ComputeInstance
+from krater.partner.model_sharing import machine_of, shares
+from krater.partner.model_sharing import source as source_of
 from krater.services import compute_settings, job_models
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store
+from krater.worker.app import kick_compute
 
 router = APIRouter(prefix="/runner/v1", include_in_schema=False)
 
@@ -48,7 +53,8 @@ async def _body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-# The JSON body, read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
+# The JSON body, for the routers `builds` and `partner_agent` too.
+# Read on the event loop. Handlers taking it are plain `def`, so FastAPI runs them in its threadpool:
 # their database and storage calls block, and one upload's quota check listed a 41,980-file project for 16.6 s
 # (production, 2026-12-14). Run on the event loop, that froze every request to the web process, /healthz included.
 JsonBody = Annotated[dict[str, Any], Depends(_body)]
@@ -64,6 +70,21 @@ def download_runner(settings: Annotated[Settings, Depends(get_settings)]):
     if not path.is_file():
         return JSONResponse({"error": "The runner isn't built on this server."}, status_code=404)
     return FileResponse(path, media_type="application/octet-stream", filename="krater-runner")
+
+
+@router.get("/agent")
+def agent_release(settings: Annotated[Settings, Depends(get_settings)]):
+    """Which agent the program above is, for partner machines that update themselves. As public as the program."""
+    path = Path(settings.compute_runner_binary_path)
+    sha256 = runner_sha256(str(path))
+    try:
+        release = json.loads((path.parent / "agent.json").read_text())
+        answer = {"version": release["version"], "sha256": sha256, "setup_sha256": release["setup_sha256"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        sha256 = None
+    if sha256 is None:
+        return JSONResponse({"error": "The agent isn't built on this server."}, status_code=404)
+    return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/start")
@@ -152,11 +173,15 @@ def report_metrics(request: Request, db_session: Annotated[Session, Depends(get_
 @router.post("/synced")
 def synced(request: Request, db_session: Annotated[Session, Depends(get_session)]):
     try:
-        runner_api.synced(db_session, _instance(request, db_session), now=_now())
+        instance = _instance(request, db_session)
+        runner_api.synced(db_session, instance, now=_now())
+        moving = moves.asked(instance)
     except NotAllowed as exc:
         db_session.rollback()
         return _deny(exc)
     db_session.commit()
+    if moving:
+        kick_compute()  # what the job writes from now on is lost when it leaves
     return {"ok": True}
 
 
@@ -201,15 +226,18 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
     if not isinstance(code, int) or isinstance(code, bool):
         return JSONResponse({"error": "exit_code must be an integer"}, status_code=422)
     try:
+        instance = _instance(request, db_session)
+        files = runner_api.exit_files(get_compute_store, instance, body)
         job = runner_api.report_exit(
             db_session,
-            _instance(request, db_session),
+            instance,
             code,
             now=_now(),
             smoke_stopped=body.get("smoke_stopped") is True,
             setup_error=body["setup_error"] if isinstance(body.get("setup_error"), str) else None,
             limit_stopped=body.get("limit_stopped") is True,
             saved=body.get("saved") is not False,
+            files=files,
         )
     except NotAllowed as exc:
         db_session.rollback()
@@ -220,13 +248,42 @@ def report_exit(request: Request, db_session: Annotated[Session, Depends(get_ses
 
 @router.post("/model")
 def model_files(request: Request, db_session: Annotated[Session, Depends(get_session)]):
-    """Where the files of the job's model are, for an hour (`krater.services.job_models`)."""
-    return _files(
-        request,
-        db_session,
-        lambda instance: job_models.for_runner(get_compute_store(), instance),
-        storage_only=True,
-    )
+    """Where the files of the job's model are, for an hour (`krater.services.job_models`), and whether the machines of
+    its site pass them on to each other."""
+
+    def answer(instance: ComputeInstance) -> dict[str, Any]:
+        links = job_models.for_runner(get_compute_store(), instance)
+        machine = machine_of(db_session, instance)
+        model = instance.job.model
+        return {**links, "shares": shares(db_session, machine, model), "public": model.repo is not None}
+
+    return _files(request, db_session, answer, storage_only=True)
+
+
+@router.post("/model/parts")
+def model_parts_of(request: Request, body: JsonBody, db_session: Annotated[Session, Depends(get_session)]):
+    """The parts of one file of the job's model that are stored so far (`krater.compute.model_parts`)."""
+
+    def answer(instance: ComputeInstance) -> dict[str, Any]:
+        model = instance.job.model if instance.job is not None else None
+        return model_parts.answer(db_session, get_compute_store(), model, body)
+
+    return _files(request, db_session, answer)
+
+
+@router.post("/model/source")
+def model_source(request: Request, body: JsonBody, db_session: Annotated[Session, Depends(get_session)]):
+    """Where the machine gets a file of its job's model from: another machine of the site, or storage."""
+    try:
+        instance = _instance(request, db_session)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _deny(exc)
+    machine = machine_of(db_session, instance)
+    model = instance.job.model if instance.job is not None else None
+    answer = source_of(db_session, machine, model, body, now=_now())
+    db_session.commit()
+    return answer
 
 
 @router.post("/files/{area}/list")
@@ -246,7 +303,7 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
         return JSONResponse({"error": "size must be an integer"}, status_code=422)
 
     def _begin(instance: ComputeInstance) -> dict:
-        upload = runner_api.begin_upload(
+        return runner_api.begin_upload(
             db_session,
             get_compute_store(),
             instance,
@@ -256,7 +313,6 @@ def begin_upload(area: str, request: Request, db_session: Annotated[Session, Dep
             quota_bytes=compute_settings.effective_policy(db_session, instance.job.project).storage_quota_gb * 1024**3,
             now=_now(),
         )
-        return upload
 
     return _files(request, db_session, _begin)
 

@@ -217,7 +217,6 @@ class Now:
 
     at: datetime
     cpu_cores: float | None
-    cpu_peak_cores: float | None
     cpu_limit: float | None
     cpu_percent: float | None
     cpu_peak_percent: float | None
@@ -290,7 +289,6 @@ def latest(rows: list[ComputeMetric]) -> Now | None:
     return Now(
         at=row.sampled_at,
         cpu_cores=row.cpu_cores,
-        cpu_peak_cores=row.cpu_peak_cores,
         cpu_limit=row.cpu_limit,
         cpu_percent=_percent(row.cpu_cores, row.cpu_limit),
         cpu_peak_percent=_percent(row.cpu_peak_cores, row.cpu_limit),

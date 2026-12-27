@@ -69,7 +69,6 @@ from krater.storage import ObjectStore
 from krater.weave import WeaveClient
 
 MICROUSD_PER_CENT = 10_000
-BYTES_PER_GB = 1_000_000_000
 #: How a stop the member asked for is described; a stop Krater decided on (idle, a silent runner) gets a Slack notice.
 MEMBER_STOP_PREFIX = "stopped by "
 #: `actor=None` audit events about a member's box, posted to the project channel by `krater.services.slack_notify`.
@@ -361,7 +360,7 @@ def transfer_estimate(
     if spec.data_in_gb is None and spec.data_out_gb is None and not inputs_bytes:
         return None
     policy = compute_settings.effective_policy(session, project)
-    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB))
+    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / image_checks.BYTES_PER_GB))
     out_gb = jobs * (spec.data_out_gb or 0)
     cost_microusd = (in_gb + out_gb) * policy.transfer_cap_microusd_per_gb
     return TransferEstimate(
@@ -387,7 +386,7 @@ def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> i
     return given + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
-def _can_launch_for(actor: Actor, project: Project) -> bool:
+def can_launch_for(actor: Actor, project: Project) -> bool:
     if project.admin_test and not actor.is_admin:
         return False  # they were an admin when it was made (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id)
@@ -712,8 +711,42 @@ def submit_jobs(
     """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
     in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
     smoke test queues only the first: one job that starts and runs shows that for all of them."""
-    if not _can_launch_for(actor, project):
+    if not can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
+    return queue_jobs(
+        session,
+        actor,
+        submitter_id=actor.user.id,
+        project=project,
+        spec=spec,
+        sweep=sweep,
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+
+
+def queue_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    submitter_id: uuid.UUID,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """`submit_jobs` without its question whether `actor` may: the caller must have settled that (`submit_jobs`, and
+    `krater.services.job_copies` for an admin). Every other rule holds here, for everyone. The jobs belong to
+    `submitter_id`, whom the notices about them name."""
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
     # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
@@ -742,7 +775,7 @@ def submit_jobs(
         image_scan.try_again(session, used)
     shape = dict(
         project_id=project.id,
-        submitter_id=actor.user.id,
+        submitter_id=submitter_id,
         kind=spec.kind,
         provider=spec.provider or "vast",
         image=spec.image,
@@ -881,8 +914,8 @@ def _image_report(
     if own is None:
         return check_image(registry, spec.image, spec=spec, session=session, now=now)
     uploaded = isinstance(own, SifUpload)
-    if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
-        needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
+    if own.sif_bytes > spec.disk_gb * image_checks.BYTES_PER_GB:
+        needed, what = math.ceil(own.sif_bytes / image_checks.BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
         raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
     warnings = []
     if uploaded:
@@ -915,20 +948,63 @@ def _own_image(
 def _who(actor: Actor, job: ComputeJob) -> str:
     """How a job's history names who acted. Not their name: Krater stores none (docs/weave-integration.md).
     The event payload keeps the actor's user id."""
-    return "a team member" if _can_launch_for(actor, job.project) else "an admin"
+    return "a team member" if can_launch_for(actor, job.project) else "an admin"
 
 
-def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> ComputeJob:
-    """Cancel `job`, by its team or an admin. Its machine, if any, is destroyed on the scheduler's next pass."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+#: The audit actions for what an admin does to a job of a team they aren't on, each with a reason.
+AUDIT_OVERRIDES = {
+    action: f"compute_job_{action}" for action in ("cancel", "end", "stop", "resume", "move", "stay", "limits")
+}
+MAX_REASON = 1000
+
+
+def is_override(actor: Actor, project: Project) -> bool:
+    """Whether `actor` acts on the project's jobs as an admin and not as its team: that takes a reason, which the team
+    reads."""
+    return actor.is_admin and not can_launch_for(actor, project)
+
+
+def override_reason(actor: Actor, job: ComputeJob, reason: str | None) -> str:
+    """The reason of an admin's action on a team's job, checked; "" for the team's own, which needs none."""
+    if not is_override(actor, job.project):
+        return ""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationFailed(
+            {"reason": "Give a reason: you aren't on this project's team, and they read it (krater: --reason)."}
+        )
+    if len(reason) > MAX_REASON:
+        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
+    return reason
+
+
+def _because(reason: str) -> str:
+    return f" Reason: {reason}" if reason else ""
+
+
+def _record_override(session: Session, actor: Actor, job: ComputeJob, action: str, reason: str, **payload) -> None:
+    """The audit event of an admin's action; nothing for the team's own."""
+    if reason:
+        payload = {"job_id": str(job.id), **payload}
+        audit.record(session, actor, AUDIT_OVERRIDES[action], project=job.project, payload=payload, reason=reason)
+
+
+def cancel_job(
+    session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None
+) -> ComputeJob:
+    """Cancel `job`, by its team or, with a `reason`, an admin. Its machine, if any, is destroyed on the scheduler's
+    next pass."""
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can cancel this job.")
+    reason = override_reason(actor, job, reason)
     if job.cluster_id is not None:
-        _cancel_cluster(session, actor, job=job, now=now)
+        _cancel_cluster(session, actor, job=job, now=now, reason=reason)
+        _record_override(session, actor, job, "cancel", reason)
         return job
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     job.state = ComputeJobState.CANCELLED
-    job.state_reason = f"Cancelled by {_who(actor, job)}."
+    job.state_reason = f"Cancelled by {_who(actor, job)}.{_because(reason)}"
     job.ended_at = now
     job.hold_cents = 0
     session.add(
@@ -936,19 +1012,21 @@ def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
             job_id=job.id, kind="cancelled", message=job.state_reason, payload={"by": str(actor.user.id)}, at=now
         )
     )
+    _record_override(session, actor, job, "cancel", reason)
     session.flush()
     return job
 
 
-def _cancel_cluster(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def _cancel_cluster(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str) -> None:
     """Cancel the whole cluster of `job`: one machine alone can't leave it."""
     from krater.compute import clusters
 
     cluster = clusters.lock(session, job.cluster_id)
     if cluster.is_final:
         raise InvalidState(f"The job is already {cluster.state.value}.")
-    clusters.event(session, job, "cancelled", f"Cancelled by {_who(actor, job)}.", now=now, by=str(actor.user.id))
-    clusters.end(session, cluster, ComputeClusterState.CANCELLED, f"Cancelled by {_who(actor, job)}.", now=now)
+    why = f"Cancelled by {_who(actor, job)}.{_because(reason)}"
+    clusters.event(session, job, "cancelled", why, now=now, by=str(actor.user.id))
+    clusters.end(session, cluster, ComputeClusterState.CANCELLED, why, now=now)
 
 
 # -- Boxes ---------------------------------------------------------------------------------------------------
@@ -984,13 +1062,14 @@ def _live_instance(job: ComputeJob):
 def _box_for(actor: Actor, job: ComputeJob) -> None:
     if job.kind is not ComputeJobKind.BOX:
         raise InvalidState("Only boxes can be stopped and resumed.")
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can do that to this box.")
 
 
-def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """Stop a running box: its runner saves /workspace, then the scheduler stops the machine (the disk is kept)."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.RUNNING or row is None:
         raise InvalidState("Only a running box can be stopped.")
@@ -1002,11 +1081,12 @@ def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
                 job_id=job.id,
                 instance_id=row.id,
                 kind="stop_requested",
-                message=f"Stopping the box: {row.stop_reason}.",
+                message=f"Stopping the box: {row.stop_reason}.{_because(reason)}",
                 payload={"by": str(actor.user.id)},
                 at=now,
             )
         )
+        _record_override(session, actor, job, "stop", reason)
     session.flush()
 
 
@@ -1019,10 +1099,19 @@ def _require_under_spend_cap(job: ComputeJob) -> None:
         )
 
 
-def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, weave_client: WeaveClient) -> None:
+def resume_box(
+    session: Session,
+    actor: Actor,
+    *,
+    job: ComputeJob,
+    now: datetime,
+    weave_client: WeaveClient,
+    reason: str | None = None,
+) -> None:
     """Ask the scheduler to start a stopped box on its machine again (only works while the machine's GPU is free).
     Starting it pays for its GPU again, so the team must be cleared in Weave, as for a new job."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be resumed.")
@@ -1047,7 +1136,7 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
     # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
-    free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+    free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:
         raise InvalidState(
@@ -1058,31 +1147,28 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     job.hold_cents = max(job.hold_cents, (job.spend_cents or 0) + min(wanted, free))
     row.start_requested_at = now
     job.state_reason = "Resuming on the same machine."
+    message = f"Resuming on the same machine: asked by an admin.{_because(reason)}" if reason else job.state_reason
     session.add(
-        ComputeEvent(
-            job_id=job.id, instance_id=row.id, kind="resume_requested", message=job.state_reason, payload={}, at=now
-        )
+        ComputeEvent(job_id=job.id, instance_id=row.id, kind="resume_requested", message=message, payload={}, at=now)
     )
+    _record_override(session, actor, job, "resume", reason)
     session.flush()
 
 
-#: How an End box the member asked for reads in the stop's reason.
-END_REASON = "ending"
-
-
-def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """End a box after saving /workspace ("End box"), by its team or an admin. A running box's runner saves first and
     the scheduler then cancels it and destroys its machine (`Scheduler._end_box`), as a regular stop of all compute
     saves first; a box that can't save now (queued, starting, paused, or stopped, whose stop saved already) ends at
     once. "End now" (`cancel_job`) skips the save, as an emergency stop does, and also cuts short an End box that is
     still saving. Either way the box's workspace stays (`krater.services.workspaces`)."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The box is already {job.state.value}.")
     row = _live_instance(job)
     if job.state is not ComputeJobState.RUNNING or row is None or row.runner_starts == 0:
-        cancel_job(session, actor, job=job, now=now)
-        job.state_reason = f"Ended by {_who(actor, job)}."
+        cancel_job(session, actor, job=job, now=now, reason=reason)
+        job.state_reason = f"Ended by {_who(actor, job)}.{_because(reason)}"
         return
     if job.end_requested_at is None:
         job.end_requested_at = now
@@ -1092,20 +1178,22 @@ def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -
                 job_id=job.id,
                 instance_id=row.id,
                 kind="end_requested",
-                message=f"Ending, after a save of /workspace: asked by {_who(actor, job)}.",
+                message=f"Ending, after a save of /workspace: asked by {_who(actor, job)}.{_because(reason)}",
                 payload={"by": str(actor.user.id)},
                 at=now,
             )
         )
+        _record_override(session, actor, job, "end", reason)
     session.flush()
 
 
-def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """Give up a stopped box's machine and start it elsewhere from its last saved workspace. The member's choice:
     Krater never destroys a stopped box's disk on its own before the destroy time, since it may hold newer work."""
     from krater.compute.scheduler import MOVED_BY_MEMBER
 
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be moved.")
@@ -1113,26 +1201,16 @@ def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
     row.destroy_requested_at = now
     row.destroy_reason = MOVED_BY_MEMBER
     job.state_reason = "Moving: starting elsewhere from the last saved workspace."
+    message = f"{job.state_reason} Asked by an admin.{_because(reason)}" if reason else job.state_reason
     session.add(
-        ComputeEvent(
-            job_id=job.id, instance_id=row.id, kind="move_requested", message=job.state_reason, payload={}, at=now
-        )
+        ComputeEvent(job_id=job.id, instance_id=row.id, kind="move_requested", message=message, payload={}, at=now)
     )
+    _record_override(session, actor, job, "move", reason)
     session.flush()
 
 
-#: The audit action for an admin changing a job's limits (a team member's change is in the job's history only).
-AUDIT_JOB_LIMITS = "compute_job_limits"
 #: `change_limits`'s `max_spend_cents` when the request leaves the cap as it is.
 UNCHANGED = object()
-
-
-def _rate_microusd(job: ComputeJob) -> int | None:
-    """What the job's current machine costs an hour, if it has one."""
-    live = [
-        i for i in job.instances if i.state not in (ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED)
-    ]
-    return live[-1].full_microusd if live else None
 
 
 def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hours: int) -> int:
@@ -1143,18 +1221,22 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
+#: The jobs whose hold counts. A queued job has none, but for one that has left its machine for another that is held for
+#: it (`krater.compute.moves`): another job must not take its budget in between.
+HOLDS_BUDGET = sa.or_(
+    ComputeJob.state.in_(ACTIVE_JOB_STATES),
+    sa.and_(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.hold_cents > 0),
+)
+
+
 def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
     """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
     stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-        ComputeJob.project_id == project_id, ComputeJob.state.in_(ACTIVE_JOB_STATES)
+        ComputeJob.project_id == project_id, HOLDS_BUDGET
     )
     if besides is not None:
         stmt = stmt.where(ComputeJob.id != besides.id)
     return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
-
-
-def _others_held(session: Session, job: ComputeJob) -> int:
-    return held_cents(session, job.project_id, besides=job)
 
 
 def _ran_minutes(jobs: list[ComputeJob]) -> int:
@@ -1177,12 +1259,14 @@ def change_limits(
     now: datetime,
     max_runtime_minutes: int | None = None,
     max_spend_cents=UNCHANGED,
+    reason: str | None = None,
 ) -> list[str]:
     """Change an unfinished job's max runtime and spend cap (None removes the cap), by its team or an admin. Raising
     the runtime of a job with a machine raises its budget hold as far as the project's free budget allows, as when
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
+    reason = override_reason(actor, job, reason)
     if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
         _lock_job(session, job)
     if job.state in FINISHED_JOB_STATES:
@@ -1223,7 +1307,8 @@ def change_limits(
     if max_spend_cents is not UNCHANGED:
         capped.max_spend_cents = max_spend_cents
     note = ""
-    rate = _rate_microusd(job)
+    live = _live_instance(job)
+    rate = live.full_microusd if live else None
     # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
     if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
         # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
@@ -1231,25 +1316,17 @@ def change_limits(
         session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         minutes_left = max_runtime_minutes - _ran_minutes([job])
         wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
-        free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+        free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:
             note = (
                 f" The project's free budget covers about ${job.hold_cents / 100:,.2f} of it; it stops when the "
                 "budget runs out."
             )
-    who = _who(actor, job)
-    message = f"Limits changed by {who}: {'; '.join(changed)}.{note}"
+    message = f"Limits changed by {_who(actor, job)}: {'; '.join(changed)}.{note}{_because(reason)}"
     session.add(
         ComputeEvent(job_id=job.id, kind="limits_changed", message=message, payload={"by": str(actor.user.id)}, at=now)
     )
-    if who == "an admin":
-        audit.record(
-            session,
-            actor,
-            AUDIT_JOB_LIMITS,
-            project=job.project,
-            payload={"job_id": str(job.id), "changed": changed},
-        )
+    _record_override(session, actor, job, "limits", reason, changed=changed)
     session.flush()
     return changed

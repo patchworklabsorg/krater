@@ -101,7 +101,7 @@ def test_an_idle_box_saves_its_workspace_then_stops(db_session, member, project,
     job, row = _running_box(db_session, member, project, client, fake)
 
     for minute in range(3, 34):
-        reply = _beat(db_session, row, minute)
+        _beat(db_session, row, minute)
         _pass(db_session, client, NOW + timedelta(minutes=minute))
     assert row.stop_requested_at is not None and job.state is ComputeJobState.RUNNING
     assert _beat(db_session, row, 34).sync is True
@@ -112,7 +112,6 @@ def test_an_idle_box_saves_its_workspace_then_stops(db_session, member, project,
     assert row.state is ComputeInstanceState.STOPPED and job.state is ComputeJobState.STOPPED
     assert fake.instances[row.provider_instance_id]["intended_status"] == "stopped"
     assert "saved" in job.state_reason and "not confirmed" not in job.state_reason
-    del reply
 
 
 def test_activity_keeps_a_box_running(db_session, member, project, client, fake) -> None:  # noqa: F811
@@ -539,8 +538,6 @@ def test_a_box_that_stopped_itself_without_krater_shows_as_stopped(db_session, m
 
 
 def test_only_boxes_stop_and_resume(db_session, member, project) -> None:  # noqa: F811
-    import pytest
-
     from krater.services.errors import InvalidState
 
     job = _submit(db_session, member, project)

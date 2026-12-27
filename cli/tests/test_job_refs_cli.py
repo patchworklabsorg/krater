@@ -30,11 +30,6 @@ def fake() -> RefFake:
     return RefFake()
 
 
-@pytest.fixture
-def http(fake: RefFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_both_are_sent(http, fake) -> None:
     _login(http, [])
     args = [*SUBMIT, "--limit", "0.1", "--checkpoints-from", FIRST, "--input", f"job:{FIRST}/outputs/"]

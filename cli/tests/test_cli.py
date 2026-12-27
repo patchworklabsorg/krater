@@ -318,11 +318,6 @@ def fake() -> Fake:
     return Fake()
 
 
-@pytest.fixture
-def http(fake: Fake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def _login(http: httpx.Client, said: list[str]) -> None:
     code = run(["login", "--url", KRATER, "--no-browser"], http=http, say=said.append, prompt=lambda _: " the-code \n")
     assert code == 0
@@ -985,6 +980,13 @@ def test_prices_all_and_gpu_filters(http, fake) -> None:
 # --- submit ----------------------------------------------------------------------------------------------------------
 
 SUBMIT = ["submit", PROJECT, "--name", "t", "--image", "img", "--gpu", "RTX 3060"]
+
+
+def _without_image(argv: list[str]) -> list[str]:
+    at = argv.index("--image")
+    return argv[:at] + argv[at + 2 :]
+
+
 GIVE_PRICES = (
     "Give a limit in USD per hour, e.g. --limit 0.07: it starts at or under it, never pays more, and keeps its "
     "machine when outbid. Or --target (start at or under) with --max (never above)."
@@ -1003,19 +1005,13 @@ def test_submit_with_a_limit_places_a_limit_order(http, fake) -> None:
     assert "on_outbid" not in body  # Krater's default for a limit order: hold
 
 
-@pytest.mark.parametrize(
-    ("extra", "complaint"),
-    [
-        (["--limit", "0.07", "--target", "0.05", "--max", "0.08"], "not both"),
-    ],
-)
-def test_a_limit_with_other_prices_is_refused_before_asking_krater(http, fake, extra, complaint) -> None:
+def test_a_limit_with_other_prices_is_refused_before_asking_krater(http, fake) -> None:
     _login(http, [])
     said: list[str] = []
 
-    assert run([*SUBMIT, *extra], http=http, say=said.append) == 2
+    assert run([*SUBMIT, "--limit", "0.07", "--target", "0.05", "--max", "0.08"], http=http, say=said.append) == 2
 
-    assert fake.jobs == [] and complaint in said[-1]
+    assert fake.jobs == [] and "not both" in said[-1]
 
 
 @pytest.mark.parametrize(("text", "minutes"), [("90m", 90), ("2d", 2880), ("45", 45), ("1.5h", 90)])

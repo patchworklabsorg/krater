@@ -20,3 +20,12 @@
 {% macro decision_badge(decision) %}
 <span class="badge badge--decision-{{ decision.value }}">{{ decision.value | capitalize }}</span>
 {%- endmacro %}
+
+{# An admin form's required reason, with what was posted and its error when `active` says that form came back. #}
+{% macro reason_field(id, active, posted, errors) %}
+<div class="field">
+  <label for="{{ id }}">Reason (required)</label>
+  <textarea id="{{ id }}" name="reason" rows="2">{{ posted.reason if active else "" }}</textarea>
+  {% if active and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
+</div>
+{%- endmacro %}

@@ -38,7 +38,7 @@ class AuditEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
-    actor: Mapped[User | None] = relationship(back_populates="audit_events")
+    actor: Mapped[User | None] = relationship()
     project: Mapped[Project | None] = relationship()
 
     def __repr__(self) -> str:

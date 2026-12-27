@@ -131,6 +131,19 @@ func newPollKrater(t *testing.T) *pollKrater {
 	return k
 }
 
+// An update finds these lines in the journal, or puts every new agent out again.
+func TestTheSetupScriptKnowsWhatTheAgentSays(t *testing.T) {
+	script, err := os.ReadFile("setup-machine.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{saysHolds, saysUnsafe, saysBusy} {
+		if !strings.Contains(string(script), line) {
+			t.Errorf("setup-machine.sh doesn't look for %q", line)
+		}
+	}
+}
+
 func (k *pollKrater) set(change func()) { k.mu.Lock(); defer k.mu.Unlock(); change() }
 
 func (k *pollKrater) seen() []pollRequest { k.mu.Lock(); defer k.mu.Unlock(); return k.polls }
@@ -193,10 +206,12 @@ type fakeHost struct {
 	hang     chan struct{}    // when set, the driver answers when it closes
 	asked    int              // questions to the driver that have no answer yet
 	images   string           // when set, the files there take of `free`
-	used     map[string]int64 // by the folder's name
+	used     map[string]int64 // by the folder's name, or with that of the folder above it
 	proof    int
 	proofs   []JobSpec
 	proofing chan struct{} // when set, a proof takes until it closes
+
+	addresses []localAddress
 
 	counters func() hostCounters
 	gpuUse   func() map[string]gpuReading
@@ -260,13 +275,19 @@ func (h *fakeHost) Used(folders ...string) (int64, error) {
 		if _, err := os.Stat(folder); err != nil {
 			return 0, err
 		}
-		total += h.used[filepath.Base(folder)]
+		total += h.used[filepath.Base(folder)] + h.used[filepath.Base(filepath.Dir(folder))+"/"+filepath.Base(folder)]
 	}
 	return total, nil
 }
 func (h *fakeHost) Limits(share float64) Limits {
 	return Limits{MemoryBytes: int64(share * (100 << 30)), CPUs: 10 * share}
 }
+func (h *fakeHost) Addresses() ([]localAddress, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addresses, nil
+}
+
 func (h *fakeHost) InUse() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.inUse }
 
 // Leftovers ends every job on the machine, as the real one does, also those of the agent that asks.
@@ -548,7 +569,7 @@ func TestTheMachineIsFreeAtTheStopTimeWithoutKrater(t *testing.T) {
 	if !p.stopped || p.killed > 0 {
 		t.Errorf("3 minutes before the end: stopped %v, killed %d", p.stopped, p.killed)
 	}
-	h.set(func() { h.process2(job2).stuck = true })
+	h.set(func() { h.started[job2].stuck = true })
 	a.enforce(now.Add(20*time.Minute + time.Second))
 	until(t, "both are killed", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return p.killed > 0 && h.started[job2].killed > 0 })
 }
@@ -567,8 +588,6 @@ func TestAStoppedJobGetsNoLongerThanItNeedsToSave(t *testing.T) {
 	a.enforce(time.Now().Add(stopLead + 31*time.Second)) // hours before the machine is needed
 	until(t, "it is killed", killed)
 }
-
-func (h *fakeHost) process2(id string) *fakeProcess { return h.started[id] } // under h.mu
 
 func TestAWindowThatClosesNowGivesTimeToSaveOnce(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
@@ -999,9 +1018,7 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		t.Error("not back")
 	}
 	// An assignment that names another one says the same, also one that waits for its image.
-	a.jobs["x"] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
-	a.jobs[job3] = a.jobs["x"]
-	delete(a.jobs, "x")
+	a.jobs[job3] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
 	a.dontFit(sha("NEW RUNNER"))
 	a.assign(a.machines[0], assignment{ID: job3, RunnerSHA256: sha("THIRD RUNNER")})
 	if a.misfit != "" {

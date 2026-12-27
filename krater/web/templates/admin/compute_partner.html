@@ -128,6 +128,7 @@
               <th scope="col">GPUs</th>
               <th scope="col" class="num">Jobs</th>
               <th scope="col">Free for Krater</th>
+              <th scope="col">Disk for a new job</th>
               <th scope="col">Token</th>
               <th scope="col">Last poll</th>
             </tr>
@@ -139,8 +140,9 @@
                 <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.machine_key }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
                 <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
                 <td class="num">{{ line.jobs }}</td>
-                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at %}
-                    <div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again. Other jobs still run on it.</span></div>
+                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at or line.kept_out_until %}
+                    {% if line.kept_out_until %}<div><span class="badge badge--bad">Left out</span> <span class="muted">until {{ line.kept_out_until | when }}: a job failed to start on it. No new job starts there before that.</span></div>{% endif %}
+                    {% if machine.cluster_benched_at %}<div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again.{% if not line.kept_out_until %} Other jobs still run on it.{% endif %}</span></div>{% endif %}
                     <details>
                       <summary>Use it again</summary>
                       <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/clear" class="form">
@@ -149,10 +151,11 @@
                           <label for="clear-{{ machine.id }}">Reason (required)</label>
                           <input type="text" id="clear-{{ machine.id }}" name="reason" required>
                         </div>
-                        <button type="submit" class="button">Use it for clusters again</button>
+                        <button type="submit" class="button">Use this machine again</button>
                       </form>
                     </details>
                   {% endif %}</td>
+                <td>{% if line.disk_gb is none %}&ndash;{% elif line.disk_gb == 0 %}0 GB<div class="muted">its disk is full, or it takes no new jobs right now</div>{% else %}{{ line.disk_gb }} GB{% if line.free_gpus > 1 %}<div class="muted">on its {{ line.free_gpus }} free GPUs; {{ line.disk_one_gb }} GB on one</div>{% endif %}{% endif %}{% if line.refused_gb is not none %}<div class="muted">gave back a job of {{ line.refused_gb }} GB in the last 10 minutes</div>{% endif %}</td>
                 <td>{% if machine.token_sha256 %}Its own<div class="muted">since {{ machine.token_at | when }}</div>{% if machine.refusal_to_check %}<div><span class="badge badge--warn">Site's token refused</span> <span class="muted">{{ machine.refusal_to_check | when }}</span></div>{% endif %}{% elif machine.site_token_ok %}<span class="badge badge--warn">The site's</span>{% elif machine.asked_sha256 %}Waiting{% else %}None{% endif %}</td>
                 <td>{{ machine.last_seen_at | when }}</td>
               </tr>

@@ -199,15 +199,6 @@ func (a *API) Start(ctx context.Context, before Preparing) (*StartInfo, error) {
 	return &info, nil
 }
 
-// Heartbeat reports the machine's state; it returns true when Krater wants the job stopped.
-func (a *API) Heartbeat(ctx context.Context, beat map[string]any) (bool, error) {
-	reply, err := a.HeartbeatReply(ctx, beat)
-	if err != nil {
-		return false, err
-	}
-	return reply.Stop, nil
-}
-
 // HeartbeatReply reports the machine's state and returns all of Krater's answer.
 func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, error) {
 	if links := a.Cluster.beat(); links != nil {
@@ -248,9 +239,27 @@ func (a *API) Metrics(ctx context.Context, boot string, records []metricRecord) 
 	return a.post(ctx, "/metrics", map[string]any{"boot": boot, "records": records}, nil)
 }
 
-// Exit reports the command's exit code.
-func (a *API) Exit(ctx context.Context, code int) error {
-	err := a.post(ctx, "/exit", map[string]any{"exit_code": code}, nil)
+// Unsaved is what one area of the job lacks in storage once the runner has given up on its last upload. It goes with the
+// exit report, since the log, which says it too, may be what was lost. Never with names: Krater shows it in lists.
+type Unsaved struct {
+	Area string `json:"area"` // "checkpoints", "outputs" or "logs"
+	// How many files and bytes; 0 when that isn't known, and for the log.
+	Files int   `json:"files,omitempty"`
+	Bytes int64 `json:"bytes,omitempty"`
+}
+
+// exitReport is the body of /exit. `unsaved` is always there, as [] when all is stored: without it Krater takes the runner
+// for one from before it, which doesn't say.
+func exitReport(code int, unsaved []Unsaved) map[string]any {
+	if unsaved == nil {
+		unsaved = []Unsaved{}
+	}
+	return map[string]any{"exit_code": code, "unsaved": unsaved}
+}
+
+// Exit reports the command's exit code, and which of its files aren't stored.
+func (a *API) Exit(ctx context.Context, code int, unsaved []Unsaved) error {
+	err := a.post(ctx, "/exit", exitReport(code, unsaved), nil)
 	if err == nil {
 		a.exited.Store(true)
 	}
@@ -259,14 +268,18 @@ func (a *API) Exit(ctx context.Context, code int) error {
 
 // ExitSmokeStopped reports the exit of a smoke test's command that the runner stopped when its time was up: `code` is
 // its answer to the stop, and Krater counts the test as passed.
-func (a *API) ExitSmokeStopped(ctx context.Context, code int) error {
-	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "smoke_stopped": true}, nil)
+func (a *API) ExitSmokeStopped(ctx context.Context, code int, unsaved []Unsaved) error {
+	body := exitReport(code, unsaved)
+	body["smoke_stopped"] = true
+	return a.post(ctx, "/exit", body, nil)
 }
 
-// ExitLimitStopped reports the exit of a command that the runner stopped for the job's max runtime or spend cap, and
-// whether all of its files are stored.
-func (a *API) ExitLimitStopped(ctx context.Context, code int, saved bool) error {
-	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "limit_stopped": true, "saved": saved}, nil)
+// ExitLimitStopped reports the exit of a command that the runner stopped for the job's max runtime or spend cap.
+// `saved`, whether its checkpoints and outputs are stored, is for a Krater from before `unsaved`.
+func (a *API) ExitLimitStopped(ctx context.Context, code int, saved bool, unsaved []Unsaved) error {
+	body := exitReport(code, unsaved)
+	body["limit_stopped"], body["saved"] = true, saved
+	return a.post(ctx, "/exit", body, nil)
 }
 
 // SharedFull tells Krater that this attempt ended because the project's shared folder was over its limit. It answers why
@@ -364,6 +377,11 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 // retryWithin is retry with pauses of at most `most`.
 func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() error) error {
 	end := time.Now().Add(deadline)
+	return retryUntil(ctx, func(error) time.Time { return end }, most, fn)
+}
+
+// retryUntil is retryWithin with an end for each error.
+func retryUntil(ctx context.Context, end func(err error) time.Time, most time.Duration, fn func() error) error {
 	wait := retryFirstWait
 	for {
 		err := fn()
@@ -371,7 +389,7 @@ func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() er
 			return nil
 		}
 		var denied *ErrDenied
-		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end) {
+		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end(err)) {
 			return err
 		}
 		logf("%v; retrying in %s", err, wait)

@@ -25,6 +25,7 @@ from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_
 from tests.factories import gpu_price
 from tests.web.conftest import actor_for
 from tests.web.test_application_form import ANSWERS
+from tests.web.test_submit_checklist import FakeAccess
 
 
 @pytest.fixture
@@ -159,7 +160,7 @@ def test_nothing_changed_posts_nothing(client, in_review, deferred) -> None:
 
 def test_a_new_repository_stash_cant_read_is_refused(client, in_review, db_session, deferred) -> None:
     project = in_review()
-    client.app.dependency_overrides[get_stash_access] = lambda: _NeedsAccess()
+    client.app.dependency_overrides[get_stash_access] = lambda: FakeAccess(Access(NEEDS_ACCESS, "pwlbot"))
 
     response = _post(client, project, repo_url="https://github.com/someone/private", note="Added the repo.")
 
@@ -167,14 +168,6 @@ def test_a_new_repository_stash_cant_read_is_refused(client, in_review, db_sessi
     assert "invite pwlbot" in response.text
     db_session.refresh(project)
     assert project.repo_url is None
-
-
-class _NeedsAccess:
-    def result(self, url: str) -> Access:
-        return Access(NEEDS_ACCESS, "pwlbot")
-
-    def close(self) -> None:
-        pass
 
 
 def test_only_the_team_and_only_in_review(client, in_review, login_as, create_project, db_session) -> None:

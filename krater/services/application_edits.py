@@ -139,17 +139,12 @@ def values_of(project: Project, revision: ProjectRevision) -> dict:
     return values
 
 
-def _normalized_text(text: str | None) -> str:
-    # A browser sends a textarea's line breaks as CRLF.
-    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-
-
 def _comparable(values: dict) -> dict:
     """`values` as `edit` compares them: free text normalized, so an answer stored with CRLF line breaks or trailing
     spaces (as a browser sent it) isn't "changed" by a form that sends it back the same."""
     result = dict(values)
     for field in _TEXT_FIELDS:
-        result[field] = _normalized_text(result[field])
+        result[field] = reviewer_notes.normalized_text(result[field])
     result["repo_url"] = (result["repo_url"] or "").strip()
     result["links"] = [link.strip() for link in result["links"] or [] if link and link.strip()]
     result["open_source_blocked"] = bool(result["open_source_blocked"])
@@ -212,7 +207,7 @@ def edit(session: Session, actor: Actor, project: Project, *, posted: dict, reas
     missing = [field for field in FIELDS if field not in posted]
     if missing:
         raise ValueError(f"missing fields {missing!r}")
-    reason = _normalized_text(reason)
+    reason = reviewer_notes.normalized_text(reason)
 
     _lock_project(session, project)
     revision = target_revision(session, project)

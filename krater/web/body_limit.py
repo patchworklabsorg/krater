@@ -21,16 +21,15 @@ class BodyLimitMiddleware:
     as that much has come. It raises where the route reads the body, so the app's own error handling answers. Added
     innermost: outside the app's exception handlers nothing would turn the exception into a response."""
 
-    def __init__(self, app: ASGIApp, *, limit: int = MAX_BODY_BYTES) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.limit = limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         declared = next((value for name, value in scope["headers"] if name == b"content-length"), b"")
-        too_large = declared.isdigit() and int(declared) > self.limit
+        too_large = declared.isdigit() and int(declared) > MAX_BODY_BYTES
         seen = 0
 
         async def limited() -> Message:
@@ -39,7 +38,7 @@ class BodyLimitMiddleware:
                 raise HTTPException(status_code=413, detail=TOO_LARGE)
             message = await receive()
             seen += len(message.get("body", b""))
-            if seen > self.limit:
+            if seen > MAX_BODY_BYTES:
                 raise HTTPException(status_code=413, detail=TOO_LARGE)
             return message
 

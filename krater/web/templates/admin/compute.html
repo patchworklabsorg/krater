@@ -236,6 +236,18 @@
               <p class="field-hint">For a relay with a second server. 70, 30 sends 70% of new jobs through the first and 30% through the second. With 0, 100 the first is only the backup. Blank: every job uses the first.</p>
               {% if row.errors.relay_shares %}<p class="field-error">{{ row.errors.relay_shares }}</p>{% endif %}
             </div>
+            <div class="field">
+              <label for="{{ row.name }}-share-port">Port for passing models between machines</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-share-port" name="share_port" value="{{ row.share_port }}" placeholder="Off">
+              <p class="field-hint">Machines of one site then get public models from each other, for any job or project, and Krater sends each about once. The site must allow this TCP port between its machines. Blank: off.</p>
+              {% if row.errors.share_port %}<p class="field-error">{{ row.errors.share_port }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="{{ row.name }}-share-copies">Copies of an unused model per site</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-share-copies" name="share_copies" value="{{ row.share_copies }}" placeholder="1">
+              <p class="field-hint">While models are passed on, other machines delete theirs once no job needs it. With 2, the site still has one when a machine is away. Blank: 1.</p>
+              {% if row.errors.share_copies %}<p class="field-error">{{ row.errors.share_copies }}</p>{% endif %}
+            </div>
           {% endif %}
           {% if row.free %}
             <div class="field">

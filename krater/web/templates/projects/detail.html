@@ -737,11 +737,7 @@
     <h3>Decide without waiting for reviewers</h3>
     <form method="post" action="/projects/{{ project.id }}/admin-decide" class="form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <div class="field">
-        <label for="admin-decide-reason">Reason (required)</label>
-        <textarea id="admin-decide-reason" name="reason" rows="2">{{ posted.reason if error_form == "admin_decide" else "" }}</textarea>
-        {% if error_form == "admin_decide" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-decide-reason", error_form == "admin_decide", posted, errors) }}
       {% if can_grant_less %}{{ grant_amount_field("admin-decide-budget", "admin_decide", false) }}{% endif %}
       {% if can_hold_funding %}{{ funding_hold_field("admin-decide-funding-hold", "admin_decide") }}{% endif %}
       <div class="action-row">
@@ -774,11 +770,7 @@
         </select>
         {% if error_form == "funding_hold" and errors.funding_hold %}<p class="field-error">{{ errors.funding_hold }}</p>{% endif %}
       </div>
-      <div class="field">
-        <label for="admin-hold-reason">Reason (required)</label>
-        <textarea id="admin-hold-reason" name="reason" rows="2">{{ posted.reason if error_form == "funding_hold" else "" }}</textarea>
-        {% if error_form == "funding_hold" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-hold-reason", error_form == "funding_hold", posted, errors) }}
       <button type="submit" class="button">Save hold</button>
     </form>
     </div>
@@ -803,11 +795,7 @@
         >
         {% if error_form == "admin_budget" and errors.amount_cents %}<p class="field-error">{{ errors.amount_cents }}</p>{% endif %}
       </div>
-      <div class="field">
-        <label for="admin-budget-reason">Reason (required)</label>
-        <textarea id="admin-budget-reason" name="reason" rows="2">{{ posted.reason if error_form == "admin_budget" else "" }}</textarea>
-        {% if error_form == "admin_budget" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-budget-reason", error_form == "admin_budget", posted, errors) }}
       <button type="submit" class="button">Adjust budget</button>
     </form>
     </div>
@@ -834,11 +822,7 @@
         >
         {% if error_form == "admin_reclaim" and errors.amount_cents %}<p class="field-error">{{ errors.amount_cents }}</p>{% endif %}
       </div>
-      <div class="field">
-        <label for="admin-reclaim-reason">Reason (required)</label>
-        <textarea id="admin-reclaim-reason" name="reason" rows="2">{{ posted.reason if error_form == "admin_reclaim" else "" }}</textarea>
-        {% if error_form == "admin_reclaim" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-reclaim-reason", error_form == "admin_reclaim", posted, errors) }}
       <button type="submit" class="button">Reclaim budget</button>
     </form>
     </div>
@@ -866,11 +850,7 @@
         >
         {% if error_form == "admin_hourly_cap" and errors.cap_cents %}<p class="field-error">{{ errors.cap_cents }}</p>{% endif %}
       </div>
-      <div class="field">
-        <label for="admin-hourly-cap-reason">Reason (required)</label>
-        <textarea id="admin-hourly-cap-reason" name="reason" rows="2">{{ posted.reason if error_form == "admin_hourly_cap" else "" }}</textarea>
-        {% if error_form == "admin_hourly_cap" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-hourly-cap-reason", error_form == "admin_hourly_cap", posted, errors) }}
       <button type="submit" class="button">Set hourly cap</button>
     </form>
     </div>
@@ -884,11 +864,7 @@
     <form method="post" action="/projects/{{ project.id }}/withdraw" class="form"
           data-confirm="Withdraw this team's project? It ends for good: running jobs stop, unspent budget goes back, and it can't be reopened.">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <div class="field">
-        <label for="admin-withdraw-reason">Reason (required)</label>
-        <textarea id="admin-withdraw-reason" name="reason" rows="2">{{ posted.reason if error_form == "withdraw" else "" }}</textarea>
-        {% if error_form == "withdraw" and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-      </div>
+      {{ macros.reason_field("admin-withdraw-reason", error_form == "withdraw", posted, errors) }}
       <button type="submit" class="button button--danger">Withdraw project (admin)</button>
     </form>
     </div>

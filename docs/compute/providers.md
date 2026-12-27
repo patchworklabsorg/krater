@@ -127,7 +127,7 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
     word, which `compute_instances.charged_items` stores.
   - `OfferQuery.cache_key()` is what pacing and a pass's shared searches key on.
 - **A provider subclasses them** to keep its own fields. `krater.vast.Offer` adds `dph_base`, `min_bid`,
-  `cuda_max_good` ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
+  ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
   `OfferQuery` into Vast's search body.
 - **`ProviderRequestFailedError.unavailable`** says the offer can't be rented now. Vast sets it for 410,
   `no_such_ask` and "GPU conflict"; the scheduler reads only the flag.
@@ -245,6 +245,8 @@ It added these to the seam:
 - `Instance.ends_at`: when the provider takes the machine back, if it says ahead. From the box sync deadline before
   then, the scheduler asks a running job's runner to save its checkpoints, then ends the machine (`ENDED_BY_PROVIDER`)
   and queues the job again.
+- `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
+  Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
 - `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
 - `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a

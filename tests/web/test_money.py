@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from krater.web.money import InvalidDollarAmount, format_cents, parse_dollars
+from krater.services.budget import format_cents
+from krater.web.money import InvalidDollarAmount, parse_dollars
 
 
 @pytest.mark.parametrize(

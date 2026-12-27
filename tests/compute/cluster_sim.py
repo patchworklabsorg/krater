@@ -590,7 +590,7 @@ class Sim(Fleet):
         with self.request() as session:
             session.get(ComputeProviderSettings, "partner").max_cluster_machines = 16  # else those in the queue wait
             for row in session.scalars(sa.select(PartnerMachine).where(PartnerMachine.cluster_benched_at.is_not(None))):
-                partner_usage.clear_for_clusters(session, self._as("admin"), row.id, reason="Fine.", now=self.now)
+                partner_usage.clear(session, self._as("admin"), row.id, reason="Fine.", now=self.now)
         self.left = {key: min(seconds, 120) for key, seconds in self.left.items()}
         self.log.append(f"{self.now:%d %H:%M:%S} all is well")
         until = self.now + timedelta(hours=6)
@@ -638,6 +638,3 @@ class Racy:
             return answer
 
         return call
-
-
-__all__ = ["Sim"]

@@ -1,0 +1,2 @@
+{# Beside the state of an ended job whose last files aren't all in storage (krater.services.saved_files). #}
+{% macro badge(trouble) %}{% if trouble %} <span class="badge badge--warn">{{ trouble.label }}</span>{% endif %}{% endmacro %}

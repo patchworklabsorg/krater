@@ -52,11 +52,6 @@ def fake() -> PolishFake:
     return PolishFake()
 
 
-@pytest.fixture
-def http(fake: PolishFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_max_spend_is_sent_in_cents(http, fake) -> None:
     _login(http, [])
     assert run([*SUBMIT, "--limit", "0.1", "--max-spend", "$12.5"], http=http, say=lambda _: None) == 0
@@ -190,7 +185,7 @@ def test_compare_takes_a_whole_sweep(http, fake) -> None:
 
     assert run(["compare", "--sweep", "lr", "--project", PROJECT], http=http, say=said.append) == 0
 
-    assert said[0].split()[0:2] == ["sing", "(9f9f9f9f)"] or "(9f9f9f9f)" in said[0]
+    assert "(9f9f9f9f)" in said[0]
     assert "lr-final" not in said[0]
 
 
@@ -243,3 +238,11 @@ def test_code_that_builds_cuda_is_warned_of_on_a_runtime_image(http, fake, tmp_p
     (warning,) = [line for line in said if "builds CUDA code" in line]
     assert "flash-attn in requirements.txt" in warning and "cpp_extension in train.py" in warning
     assert "-devel" in warning
+
+
+def test_an_admin_gives_a_reason(http, fake) -> None:
+    _login(http, [])
+    said: list[str] = []
+    argv = ["limits", JOB, "--max-runtime", "600", "--reason", "Too long"]
+    assert run(argv, http=http, say=said.append) == 0
+    assert fake.limits == [{"max_runtime_minutes": 600, "reason": "Too long"}]

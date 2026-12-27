@@ -22,7 +22,7 @@ from krater.lambda_cloud.errors import (
     LambdaUnavailableError,
 )
 from krater.lambda_cloud.fake import FakeLambda
-from krater.lambda_cloud.types import InstanceType, LambdaInstance, LaunchRequest
+from krater.lambda_cloud.types import InstanceType, LaunchRequest
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,6 @@ __all__ = [
     "InstanceType",
     "LambdaClient",
     "LambdaError",
-    "LambdaInstance",
     "LambdaRateLimitedError",
     "LambdaRequestFailedError",
     "LambdaUnavailableError",

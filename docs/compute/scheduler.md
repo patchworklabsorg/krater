@@ -70,10 +70,15 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    - job finished (cancelled, failed, succeeded) → machine destroyed;
    - a running batch job whose runner reports GPU use under 5% for `job_idle_warn_minutes` (per project, default 30;
      0 is off) → one `compute_job_idle` audit event, posted in the project's channel. Warn only: nothing stops. It
-     warns again only after the GPU has been busy in between. Never for a CPU-only job: it has no GPU, and its
+     warns again only after the GPU has been busy in between. The time counts from the command's start
+     (`preparing.command_since`, "When the command started" below), again after a restart. A job on several machines
+     gets one warning, which says how many of them are idle and which (`_check_clusters_idle`, after the clusters are
+     settled). It waits up to 5 minutes for machines that became idle a little later. After a warning about some of
+     them, one more comes if all of them are idle. Never for a CPU-only job: it has no GPU, and its
      runner sends no `gpu_util` (without `nvidia-smi` the runner reports no GPU use rather than 0%).
 5. **Notify endings.** Every batch job that finished since the last pass gets one `compute_job_ended` audit event
-   (state, reason, exit code, spend), posted in the project's channel by `sync_box_notifications`. Cancels by a team
+   (state, reason, exit code, spend, and any files that weren't saved: [runner.md](runner.md#when-files-werent-saved)),
+   posted in the project's channel by `sync_box_notifications`. Cancels by a team
    member aren't posted; a job that ended over an hour ago (a backlog after downtime) is marked and skipped.
    `compute_jobs.end_notified_at` keeps it to once.
 6. **Start** queued jobs: the highest priority first, then the oldest ("Priorities" below). A job whose team Weave hasn't cleared (ID verification, and a verified
@@ -95,6 +100,55 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
    every 15 minutes (an escalation is a new search, so it runs at once). Under a quarter of the quota left, every
    15 minutes; with none left, none until the reset at 00:00 UTC, and the job's reason says so. Partner compute isn't
    paced: its offers are in Krater's own database, so a waiting job is looked at on every pass.
+
+### Moving a job by hand
+
+Someone who may cancel a job may also move it to another machine while it runs: **Move to another machine** on its page,
+`krater move JOB`, or `POST /api/v1/jobs/{id}/move`. `krater.services.job_moves` takes the request, and
+`krater.compute.moves` does the rest from the scheduler's passes. The job gives up its machine only for another one that
+is held for it, and only after a confirmed save. The `compute_moves` row says how far it is:
+
+| State | What happens | If it fails |
+| --- | --- | --- |
+| `waiting` | Krater looks for a machine: for a move that an admin asked for before the queued jobs and the clusters, for others after them (`by_admin`). The scheduler's own start code answers, in a savepoint that is undone: a machine counts only if the job would start on it now, with its budget, its team's verification, its image and its limits | Called off, and the job runs on. With **wait**, Krater looks again each pass |
+| `holding` | The machine is kept for this job: no other gets it, however short, nor a cluster. All of it is kept, also when the job needs only some of its GPUs. It gets the job's image in advance, for up to 10 minutes (`IMAGE_WITHIN`) | The machine is gone: another is held, or the move is called off |
+| `saving` | The runner is asked to upload its checkpoints, as before a halt (`stop_requested_at`). The command runs on | Not confirmed within 20 minutes (`SAVE_WITHIN`): called off |
+| `switching` | The old machine is ended. The job is queued, first in line, and keeps its budget hold and its place among the project's machines. It starts on the held machine once the old one says that the command is down | The new machine is gone: the job waits first in line and resumes from its checkpoints |
+
+- **Never two at once.** The new machine is rented only after `MovingProvider.stopped` says yes. On partner compute that is
+  when the old agent no longer reports the job (at most a few minutes: a command gets 30 seconds, then its files are
+  saved). If that machine goes silent, the job waits for 15 minutes (`partner.client.GIVEN_UP`) and then starts: Krater
+  can't tell a dead machine from one that only lost its network, and in the second case the old command runs on until its
+  machine is back. Krater refuses that runner everything, but a file of up to 64 MB whose upload link it got before can
+  still land: a link is good for an hour, and both machines store under the same names. The same is so for any job whose
+  machine goes silent.
+- **A process that can't be killed** (a crashed GPU driver can leave one) is waited for no longer than 15 minutes after its
+  machine was told to stop the job (`KILLED_WITHIN`, `partner_assignments.stop_told_at`). The agent kills all of the job,
+  its runner too, about 4 minutes after that, so nothing is uploaded any more.
+- **A held machine** costs nothing until the job starts on it.
+- **A GPU that crashes** looks to Krater like a machine that the partner takes back: the agent says "not available" for
+  both. During the save the job goes on to the held machine, from its last stored checkpoint. But a command that ends with
+  an error because of the crash, before the agent notices it, ends the job as failed, as it does without a move.
+- **What counts as saved.** A confirmation that came after the runner was told of this move (`save_told_at`). A runner
+  sends no heartbeat while it uploads, so its silence for up to 25 minutes doesn't fail the job then.
+- **Older runners.** A job keeps the runner that it started with, and every batch job's runner on partner compute knows the
+  request to save, so nothing has to be updated. It hears of it at its next heartbeat (within a minute), tries the upload
+  for a minute, and says nothing when that fails; Krater asks again at each heartbeat until the 20 minutes are over.
+- **What is lost.** What the command did after the save, and all that it wrote to `$KRATER_OUTPUT_DIR`: outputs are stored
+  only when a command ends. If the job never stored a checkpoint, or the last one is overdue, the request is refused
+  until it is confirmed (`ConfirmationRequired`, `confirm_loss`).
+- **What stays.** Its place, spend cap, inputs, model, history and tries. The max runtime counts for each machine, as
+  after any other move, so it starts anew.
+- **Not back.** The job doesn't start on the machine that it left for 6 hours (`STAY_AWAY`), unless an admin names it.
+- **Something else happens meanwhile.** A cancel, a budget stop or the job's own end ends the move. If the old machine is
+  lost or stopped for another reason (the partner takes it back, a halt), the job goes on to the held one. A worker that
+  stops anywhere in between goes on from the rows.
+- **Stopping it.** Until the job has left: **Stop the move**, `krater move JOB --stop`, `POST /api/v1/jobs/{id}/stay`.
+- **Admins** give a reason for another team's job, which goes into the audit log, the history and the channel. Only they
+  can choose the machine. No event, reason or notice names one: the audit event does.
+- **What can't be moved by hand:** a job on several machines, one that still starts or gets its files, a smoke test, a
+  paused job, and any job on a provider whose machines Krater can't hold (`ProviderInfo.moves_jobs`, so far only partner
+  compute). A job of a sweep moves like any other.
 
 ### Limit orders
 
@@ -171,9 +225,45 @@ no CUDA filter. Live price checks and Krater's GPU price history skip CPU-only j
 
 Every 15 minutes the worker (`compute_checkpoint_watch`, `krater.compute.checkpoint_watch`) lists the checkpoints of
 each running interruptible job that isn't a smoke test. When none has been stored for two upload intervals since the
-newest one or since the machine started running, whichever is later (plus 5 minutes before the first), it writes a
+newest one or since the command started, whichever is later (plus 5 minutes before the first), it writes a
 `checkpoint_overdue` event once per attempt and an audit event that `slack_notify` posts to the project's channel,
 mentioning the submitter. The job page uses the same rule (`compute_files.checkpoint_freshness`).
+
+### When the command started
+
+The runner doesn't report it. `preparing.command_since` works it out from the heartbeats, to within one of them, and
+gives nothing while the command can't run yet:
+
+- A job on one machine says `restoring` until its files are there, and `running` with `gpu_util` only from the command's
+  start. Runners from before `restoring` sent no heartbeat until then.
+- A cluster's machines say `running` with `gpu_util` from before they join the round, also while its model and large
+  inputs arrive. Their commands count as started when the round has begun, no machine reports `files_bytes` and
+  `files_total` any more, and each has the checkpoint that the round goes on from. A machine that has its files stops
+  reporting them, but waits for the others, so one that still gets them holds the count for all. Runners from before
+  large files get everything before they join.
+
+With each heartbeat that says a machine is still preparing, `preparing.note` keeps the time in `last_heartbeat`
+(`preparing_at`), and later ones carry it on.
+
+Files that stop arriving give no warning of their own. A download that gets nothing for 30 minutes ends the job, and its
+team reads that in the channel. One that goes on very slowly shows only on the job's page.
+
+### Notices that share a message
+
+`slack_notify.sync_box_notifications` groups the notices about jobs (`krater.services.job_notices`), so that 13 similar
+jobs don't give 13 messages of each kind. A notice joins a message by editing it, which Slack tells nobody about:
+
+| Notice | Joins the message of |
+|---|---|
+| Idle GPU, no checkpoint, data transfer cost | the same person's jobs, for an hour; the same job or sweep, for a day. A matter that the message didn't have is also a reply in its thread, with a mention |
+| Finished | the same, without replies |
+| Failed, or cancelled by Krater or an admin | the same sweep's jobs that ended for the same reason, for an hour, and any of the same person's that did so before the message was posted. Any other is a new message |
+| Machine lost, running again | the same job's lost machine, for a day |
+
+A job that was submitted after a message was posted never joins it, so a second try that fails again is a new message.
+A sweep's jobs are known by their names (`train-0`, `train-1`). Budget warnings and boxes' notices never join another.
+The first notice's audit event keeps where its message is (`slack` in its payload), and the others which one they
+joined. When Slack can't edit the message, they get a new one.
 
 ### Credit reserve
 

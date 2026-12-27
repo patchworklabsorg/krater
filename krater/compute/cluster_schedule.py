@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from krater.compute import clusters, offers, sif, spend
 from krater.compute.cluster_plan import CLEARING, Machine, Need, Placement, Work, place
+from krater.compute.spend import MICROUSD_PER_CENT
 from krater.models import (
     ComputeCluster,
     ComputeClusterState,
@@ -27,8 +28,17 @@ from krater.models import (
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
 from krater.models.compute_job import FINISHED_JOB_STATES
-from krater.providers.types import SEARCH_RESULT_CAP, ClusterMachine
-from krater.services import audit, budget, compute_jobs, job_models, provider_settings, queue_priority, smoke
+from krater.providers.types import SEARCH_RESULT_CAP, ClusterMachine, OfferQuery
+from krater.services import (
+    audit,
+    budget,
+    compute_jobs,
+    job_models,
+    provider_settings,
+    queue_priority,
+    saved_files,
+    smoke,
+)
 from krater.services.launch_rules import hourly_cap_cents
 
 if TYPE_CHECKING:
@@ -36,7 +46,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MICROUSD_PER_CENT = 10_000
 #: To start a cluster, jobs are stopped only when they ran this long, and not this often within the window.
 STOP_AFTER = timedelta(hours=1)
 STOPS_MAX, STOPS_WINDOW = 2, timedelta(hours=24)
@@ -102,7 +111,8 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
     if often := clusters.often_lost(session, sched.provider.name, now=now):
         sched.client.bench(often)
-    found = _fitting(sched, missing, rental_type=rental_type, price_microusd=min(limit, cap), taken=taken)
+    query = _query(sched, missing, rental_type=rental_type, price_microusd=min(limit, cap))
+    found = _fitting(sched, query, taken=taken)
     work = _work(session, found.values(), now=now)
     settings = sched.provider_settings
     need = Need(
@@ -127,7 +137,10 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     if not placement.start:
         if _hold(sched, cluster, placement, replacing=replacing):
             cluster.held_machines, cluster.starts_by = len(placement.hold), placement.starts_by
-        return wait(_waiting(need, placement, replacing=replacing, now=now))
+        reason = _waiting(need, placement, replacing=replacing, now=now)
+        if len(placement.hold) < need.machines:
+            reason += sched.client.without_room(query, cluster=True).words(lead.disk_gb)
+        return wait(reason)
 
     choices = []
     last = clusters.last_machines(session, cluster)
@@ -187,10 +200,8 @@ def _short_of(
     )
 
 
-def _fitting(
-    sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_microusd: int, taken: set[str]
-) -> dict[str, ClusterMachine]:
-    """The machines that could each take the place of one of `jobs`, by id, but for those held for another cluster."""
+def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_microusd: int) -> OfferQuery:
+    """The search for machines that could each take the place of one of `jobs`."""
     lead = jobs[0]
     policy = sched._policy(lead.project)
     query = offers.shape_query(
@@ -211,11 +222,17 @@ def _fitting(
         min_cpu_cores=lead.cpu_cores,
         min_memory_gb=lead.memory_gb,
     )
+    return sif.on_disk(query, lead)
+
+
+def _fitting(sched: Scheduler, query: OfferQuery, *, taken: set[str]) -> dict[str, ClusterMachine]:
+    """The machines that `query` finds, by id, but for those held for another cluster or for a job that moves."""
     bad = sched._bad_machines()
     return {
         machine.offer.machine_id: machine
         for machine in sched.client.cluster_machines(query)
-        if machine.offer.machine_id not in bad | set(sched.held_machines) and machine.offer.id not in taken
+        if machine.offer.machine_id not in bad | set(sched.held_machines) | set(sched.moving_to)
+        and machine.offer.id not in taken
     }
 
 
@@ -235,7 +252,8 @@ def name_spares(sched: Scheduler) -> None:
             rows = [row for job in members if (row := clusters.current(job)) is not None]
             cap = hourly_cap_cents(cluster.project, sched.settings) * MICROUSD_PER_CENT
             price = min(lead.max_microusd, cap)
-            found = _fitting(sched, members, rental_type="bid", price_microusd=price, taken=set())
+            query = _query(sched, members, rental_type="bid", price_microusd=price)
+            found = _fitting(sched, query, taken=set())
 
             theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
             work = _work(session, found.values(), now=now)
@@ -426,5 +444,6 @@ def notify_endings(session: Session, *, now: datetime, window: timedelta) -> Non
                 "exit_code": members[0].exit_code,
                 "spend_cents": sum(job.spend_cents or 0 for job in members),
                 "machines": cluster.machines,
+                **saved_files.notice(members[0]),
             },
         )

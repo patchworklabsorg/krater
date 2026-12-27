@@ -169,7 +169,8 @@ what they changed and why.
 ## Review
 
 Reviewers discuss your proposal in the project's channel. Answer their questions there: that's what the channel is
-for. Decisions are made with the buttons in Slack or on the project page.
+for. Decisions are made with the buttons in Slack or on the project page. Krater posts each one in the project's
+channel, mentioning the project's lead.
 
 - **Approved.** The project becomes **Approved**, and its budget is granted: the amount you asked for, or **less**,
   if a reviewer chose to fund a smaller first step, or now and then **more**, if the work needs it. In that case the

@@ -340,19 +340,15 @@ class LiveWeaveClient:
     # -- client_credentials tokens ---------------------------------------------------------------
 
     def quilt_token(self) -> str:
-        """Krater's client_credentials access token for Quilt's patch API (scope `quilt`)."""
         return self._service_token(QUILT_SCOPE)
 
     def invalidate_quilt_token(self) -> None:
-        """Forget the cached Quilt token, so the next `quilt_token` call fetches a new one."""
         self._service_tokens.pop(QUILT_SCOPE, None)
 
     def stash_token(self) -> str:
-        """Krater's client_credentials access token for Stash's archive API (scope `stash`)."""
         return self._service_token(STASH_SCOPE)
 
     def invalidate_stash_token(self) -> None:
-        """Forget the cached Stash token, so the next `stash_token` call fetches a new one."""
         self._service_tokens.pop(STASH_SCOPE, None)
 
     def _service_token(self, scope: str) -> str:

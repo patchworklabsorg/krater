@@ -14,29 +14,10 @@ from krater.services import clearance, compute_jobs, grants, guardian, projects
 from krater.services.actor import GROUP_MEMBER, Actor
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import ClearanceCheckUnavailable, VerificationRequired
-from krater.weave import StubWeaveClient, WeaveUnavailableError
+from krater.weave import StubWeaveClient
 from tests.compute.test_scheduler import NOW, RUNNER_SHA, SETTINGS
 from tests.factories import new_project
-from tests.services.conftest import add_to_team
-
-
-class _DownWeave:
-    """A Weave that can't be reached."""
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        raise WeaveUnavailableError("down")
-
-
-class _SpyWeave:
-    """Records the `fresh` flag of every directory lookup, then asks the real stub."""
-
-    def __init__(self, inner: StubWeaveClient) -> None:
-        self.inner = inner
-        self.fresh_flags: list[bool] = []
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        self.fresh_flags.append(fresh)
-        return self.inner.get_user(sub, fresh=fresh)
+from tests.services.conftest import DownWeave, SpyWeave, add_to_team
 
 
 @pytest.fixture
@@ -198,7 +179,7 @@ def test_the_check_asks_weave_fresh(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
     project = _approved(db_session, member, reviewer, weave)
-    spy = _SpyWeave(weave)
+    spy = SpyWeave(weave)
 
     _submit_job(db_session, member, project, spy)
 
@@ -211,7 +192,7 @@ def test_the_check_fails_closed_when_weave_is_down(
     project = _approved(db_session, member, reviewer, weave)
 
     with pytest.raises(ClearanceCheckUnavailable):
-        _submit_job(db_session, member, project, _DownWeave())
+        _submit_job(db_session, member, project, DownWeave())
 
 
 # -- The scheduler and boxes -------------------------------------------------------------------------------
@@ -238,9 +219,7 @@ def test_the_scheduler_doesnt_rent_for_a_team_that_lost_its_verification(
     assert job.state_reason.startswith("Waiting until every team member is verified in Weave:")
     assert "didn't pass ID verification in Weave" in job.state_reason
 
-    scheduler.run_pass(
-        db_session, fake.client(), SETTINGS, now=NOW, runner_sha256=RUNNER_SHA, weave_client=_DownWeave()
-    )
+    scheduler.run_pass(db_session, fake.client(), SETTINGS, now=NOW, runner_sha256=RUNNER_SHA, weave_client=DownWeave())
     assert job.state_reason == "Waiting: Krater couldn't reach Weave to check the team is verified."
 
     weave.set_verification_status(member.user.weave_sub, "verified")
@@ -257,7 +236,7 @@ def test_pending_for_display_lists_the_members_and_uses_the_cache(
     db_session: Session, minor: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
     project = _approved(db_session, minor, reviewer, weave)
-    spy = _SpyWeave(weave)
+    spy = SpyWeave(weave)
 
     pending = clearance.pending_for_display(db_session, spy, project)
 
@@ -276,7 +255,7 @@ def test_team_for_display_shows_who_is_verified_too(
         (member.user.id, True, ""),
         (unverified.user.id, False, "hasn't done ID verification in Weave"),
     ]
-    assert clearance.team_for_display(db_session, _DownWeave(), project) is None
+    assert clearance.team_for_display(db_session, DownWeave(), project) is None
 
 
 def test_pending_for_display_is_none_when_weave_is_down(
@@ -284,4 +263,4 @@ def test_pending_for_display_is_none_when_weave_is_down(
 ) -> None:
     project = _approved(db_session, minor, reviewer, weave)
 
-    assert clearance.pending_for_display(db_session, _DownWeave(), project) is None
+    assert clearance.pending_for_display(db_session, DownWeave(), project) is None

@@ -21,13 +21,12 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from krater.models import Project, ProjectRevision
+from krater.stash.access import NEEDS_ACCESS, READABLE
 
 GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 
-#: Stash's answer that refuses a link (`krater.stash.access.NEEDS_ACCESS`).
-_NEEDS_ACCESS = "needs_access"
 #: The answers worth keeping: the others mean Krater couldn't ask, or Stash couldn't tell.
-_CLEAR_ANSWERS = frozenset({_NEEDS_ACCESS, "readable"})
+_CLEAR_ANSWERS = frozenset({NEEDS_ACCESS, READABLE})
 
 
 class AccessAnswer(Protocol):
@@ -80,7 +79,7 @@ def url_to_check(project: Project) -> str | None:
 
 def refusal(url: str, answer: AccessAnswer) -> Refusal | None:
     """The `Refusal` when Stash's `answer` for `url` is `needs_access`, else `None` (the link is taken)."""
-    if answer.result != _NEEDS_ACCESS:
+    if answer.result != NEEDS_ACCESS:
         return None
     return Refusal(url=url, errors={"repo_url": needs_access_message(answer.bot)})
 

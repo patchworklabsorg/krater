@@ -7,7 +7,8 @@ from datetime import timedelta
 import pytest
 
 from krater.compute import limits, runner_api, spend
-from krater.models import ComputeClusterState, ComputeInstanceState, ComputeJobKind, ComputeJobState
+from krater.models import ComputeInstanceState, ComputeJobKind, ComputeJobState
+from krater.services import saved_files
 from tests.compute.test_clusters import _running, fleet, on, partner  # noqa: F401
 from tests.compute.test_scheduler import NOW, _pass, _running_job
 
@@ -107,7 +108,8 @@ def test_it_ends_when_that_time_is_over_or_its_runner_is_too_old(
 def test_it_says_when_not_all_was_saved(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_job(db_session, member, project, client, fake, max_runtime_minutes=60)
     runner_api.report_exit(db_session, row, 143, now=NOW + timedelta(minutes=64), limit_stopped=True, saved=False)
-    assert job.state_reason == "Stopped at its max runtime of 60 minutes. Not all of its files could be saved."
+    assert job.state_reason == "Stopped at its max runtime of 60 minutes."
+    assert saved_files.warning(job).text == "Some files weren't saved."
 
 
 def test_a_smoke_test_cant_end_that_way(db_session, member, project, client, fake) -> None:  # noqa: F811
@@ -130,11 +132,8 @@ def test_a_clusters_machines_stop_early_enough_to_save(db_session, member, proje
 
 def test_a_clusters_machines_save_at_its_max_runtime(db_session, member, project, fleet) -> None:  # noqa: F811
     site, cluster = _running(db_session, member, project, fleet, 2, 0, max_runtime_minutes=10)
-    ended = None
     for _ in range(12):
         site.run(1)
-        if cluster.state is ComputeClusterState.FAILED:
-            ended = ended or [job.state for job in cluster.members]
     assert cluster.state_reason == "Stopped at its max runtime of 10 minutes."
     # None was destroyed under its files: each saved and reported its end.
     assert {row.destroy_reason for job in cluster.members for row in job.instances} <= {"job failed", None}

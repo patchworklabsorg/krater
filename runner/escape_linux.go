@@ -651,7 +651,11 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 		shared = filepath.Dir(spec.Shared)
 	}
 	mine, theirs := filepath.Join(shared, "check-"+id), filepath.Join(shared, "check-"+id+"-other")
-	for _, d := range []string{in("data"), in("work"), in("run"), in("other-job", "data"), mine, theirs} {
+	store := in("store") // of models: the job has no link to the file in it
+	if spec.Models != "" {
+		store = spec.Models
+	}
+	for _, d := range []string{in("data"), in("work"), in("run"), in("models"), in("other-job", "data"), mine, theirs, store} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return false, err
 		}
@@ -659,6 +663,7 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 	defer os.RemoveAll(mine)
 	defer os.RemoveAll(theirs)
 	places := []string{in("escape-env"), in("run", "escape-secret"), in("other-job", "data", "result"), filepath.Join(theirs, "model"),
+		filepath.Join(store, "check-"+id),
 		filepath.Join(os.TempDir(), "krater-escape-"+id)}
 	if home, err := os.UserHomeDir(); err != nil {
 		fmt.Fprintln(out, "note this user has no home folder")
@@ -787,7 +792,7 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 		}
 		defer job.remove()
 	}
-	box := &apptainerBox{SIF: spec.SIF, Data: in("data"), Work: in("work"), Run: in("run"), Shared: mine, GPUs: spec.GPUs,
+	box := &apptainerBox{SIF: spec.SIF, Data: in("data"), Work: in("work"), Run: in("run"), Shared: mine, Models: in("models"), GPUs: spec.GPUs,
 		Cgroup: job, Limits: spec.Limits, Site: site, Resolvers: spec.Resolvers}
 	if box.Exe, err = os.Executable(); err != nil {
 		return false, err

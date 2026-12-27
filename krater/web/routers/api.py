@@ -40,13 +40,17 @@ from krater.services import (
     compute_settings,
     definition_files,
     job_compare,
+    job_copies,
     job_costs,
+    job_moves,
+    model_requests,
     people,
     price_history,
     project_files,
     project_secrets,
     project_updates,
     provider_settings,
+    saved_files,
     teams,
     workspaces,
 )
@@ -68,7 +72,7 @@ from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
-from krater.worker.app import kick_compute, kick_model_fetch, slack_post_project_update
+from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch, slack_post_project_update
 
 logger = logging.getLogger(__name__)
 
@@ -162,11 +166,21 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
 
+def _unsaved_json(trouble: saved_files.Trouble | None) -> dict | None:
+    """`certain` false: files may be missing, and nobody knows."""
+    if trouble is None:
+        return None
+    return {"message": trouble.text, "certain": trouble.certain, "areas": sorted(trouble.areas)}
+
+
 def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None = None) -> dict:
     # A cluster job is answered for by the row of any of its machines: machine 1's in lists.
     whole = job.whole
     # Not finished before its results are stored: who waits for the end downloads them next.
     saving = job.cluster is not None and job.cluster.saving
+    unsaved = saved_files.whole_warning(job)
+    # Also in the reason, which every `krater` that is already installed shows.
+    reason = " ".join(filter(None, [whole.state_reason, unsaved.text if unsaved is not None else None])) or None
     data: dict[str, Any] = {
         "id": str(job.id),
         "project_id": str(job.project_id),
@@ -175,7 +189,9 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
         "provider": job.provider,
         "machines": job.machines,
         "state": "running" if saving else whole.state.value,
-        "state_reason": "Its machines store their results." if saving else whole.state_reason,
+        "state_reason": "Its machines store their results." if saving else reason,
+        # What of its last files Krater doesn't have (`krater.services.saved_files`). Null: nothing known to be missing.
+        "unsaved": _unsaved_json(unsaved),
         "image": job.image,
         "checkpoints_from": job.checkpoints_from,
         "model": job.model_name,
@@ -218,6 +234,7 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                         "state": row.state.value,
                         "state_reason": row.state_reason,
                         "exit_code": row.exit_code,
+                        "unsaved": _unsaved_json(saved_files.warning(row)),
                     }
                     for row in job.cluster.members
                 ],
@@ -414,25 +431,18 @@ def _spec(body: dict, *, session: Session, project: Project, weave_client: Weave
         checkpoint_upload_minutes=_int(body, "checkpoint_upload_minutes", None),
         max_spend_cents=_int(body, "max_spend_cents", None),
         provider=_provider(body),
-        checkpoints_from=_checkpoints_from(body),
-        model=_model(body),
+        checkpoints_from=_optional_str(body, "checkpoints_from", "Give the job's id as a string."),
+        model=_optional_str(body, "model", "Give the model's name as a string, such as Qwen/Qwen3-8B."),
         split_model=body.get("split_model") is True,
         **_workspace_spec(body, session, project),
     )
 
 
-def _checkpoints_from(body: dict) -> str | None:
-    job = body.get("checkpoints_from")
-    if job is not None and not isinstance(job, str):
-        raise ValidationFailed({"checkpoints_from": "Give the job's id as a string."})
-    return job or None
-
-
-def _model(body: dict) -> str | None:
-    model = body.get("model")
-    if model is not None and not isinstance(model, str):
-        raise ValidationFailed({"model": "Give the model's name as a string, such as Qwen/Qwen3-8B."})
-    return model or None
+def _optional_str(body: dict, field: str, message: str) -> str | None:
+    value = body.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValidationFailed({field: message})
+    return value or None
 
 
 def _machine_commands(body: dict) -> dict[int, str]:
@@ -457,14 +467,14 @@ def _bids(body: dict, session: Session, project: Project, weave_client: WeaveCli
     return chosen is None or chosen.capabilities.bids
 
 
-def _definition(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+def _definition(body: dict, session: Session, project: Project) -> uuid.UUID | None:
     """The definition file a submit names: a version number of `project`, or a file's id."""
     value = body.get("definition")
     if value is None:
         return None
     if body.get("image"):
         raise ValidationFailed({"definition": "Give an image or a definition file, not both."})
-    if isinstance(value, int) and not isinstance(value, bool) and session is not None and project is not None:
+    if isinstance(value, int) and not isinstance(value, bool):
         found = [each.id for each in definition_files.for_project(session, project) if each.version == value]
         if not found:
             raise ValidationFailed({"definition": f"The project has no definition file version {value}."})
@@ -475,14 +485,14 @@ def _definition(body: dict, session: Session | None, project: Project | None) ->
         raise ValidationFailed({"definition": "Give a definition file's version number or id."}) from None
 
 
-def _sif(body: dict, session: Session | None, project: Project | None) -> uuid.UUID | None:
+def _sif(body: dict, session: Session, project: Project) -> uuid.UUID | None:
     """The uploaded SIF a submit names: its id, or the name of a ready one of `project`."""
     ref = body.get("sif")
     if ref is None:
         return None
     if body.get("image") or body.get("definition") is not None:
         raise ValidationFailed({"sif": "Give one of an image, a definition file and an uploaded SIF."})
-    if not isinstance(ref, str) or session is None or project is None:
+    if not isinstance(ref, str):
         raise ValidationFailed({"sif": "Give an uploaded SIF's name or id."})
     return sif_upload.find(session, project, ref)
 
@@ -497,7 +507,7 @@ def _provider(body: dict) -> str | None:
     return value.strip().lower()
 
 
-def _workspace_spec(body: dict, session: Session | None, project: Project | None) -> dict:
+def _workspace_spec(body: dict, session: Session, project: Project) -> dict:
     ref, name = body.get("workspace"), body.get("workspace_name")
     if ref is None and name is None:
         return {}
@@ -507,7 +517,7 @@ def _workspace_spec(body: dict, session: Session | None, project: Project | None
         if not isinstance(name, str):
             raise ValidationFailed({"workspace_name": "Give the workspace's name as a string."})
         return {"workspace_name": name}
-    if not isinstance(ref, str) or session is None or project is None:
+    if not isinstance(ref, str):
         raise ValidationFailed({"workspace": "Give a workspace's id or name."})
     found = workspaces.find(session, project, ref)
     if found is None:
@@ -774,9 +784,6 @@ def begin_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_sessi
             size=size,
             now=datetime.now(UTC),
         )
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the upload.", fields=exc.errors)
@@ -801,8 +808,6 @@ def complete_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_se
             upload_id=str(body.get("upload_id", "")),
             etags=etags,
         )
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         return _error(422, "Check the upload.", fields=exc.errors)
     except StorageError:
@@ -815,8 +820,6 @@ def delete_input(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
         deleted = compute_inputs.delete_input(get_compute_store(), actor, project=project, name=name)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except ValidationFailed as exc:
         return _error(404, exc.errors.get("name", "No such input."))
     except StorageError:
@@ -837,8 +840,6 @@ def job_logs(job_id: uuid.UUID, actor: Me, db_session: Db, attempt: int | None =
         tail = compute_files.log_tail(
             get_compute_store(), actor, job=job, attempt=attempt, max_bytes=max(1, min(bytes, 1024 * 1024))
         )
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     # The newest attempt, so a client can say when it has no output yet and an earlier one's is shown.
@@ -874,8 +875,6 @@ def job_files(job_id: uuid.UUID, actor: Me, db_session: Db):
         return {
             "files": [{"area": f.area, "name": f.name, "size_bytes": f.size_bytes, "url": url} for f, url in downloads]
         }
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
 
@@ -893,8 +892,6 @@ def project_files_summary(project_id: uuid.UUID, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
         shown = project_files.summary(db_session, get_compute_store(), actor, project)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     return {
@@ -958,10 +955,6 @@ def workspace_files(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, d
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
         shown, urls = workspaces.downloads(get_compute_store(), workspace)
-    except NotAllowed as exc:
-        return _error(403, exc.message)
-    except NotFound as exc:
-        return _error(404, exc.message)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     return {
@@ -988,12 +981,6 @@ def delete_workspace(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, 
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
         count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
-    except NotFound as exc:
-        db_session.rollback()
-        return _error(404, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1050,9 +1037,6 @@ def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db)
         return _error(400, 'Send a JSON object with the update as "body".')
     try:
         update = project_updates.post(db_session, actor, project=project, body=body["body"])
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1075,21 +1059,29 @@ _ACTIONS = {
     "stop": compute_jobs.stop_box,
     "resume": compute_jobs.resume_box,
     "move": compute_jobs.move_box,
+    "stay": job_moves.stop,
 }
 
 
 @router.post("/jobs/{job_id}/limits")
 def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
     """Change an unfinished job's `max_runtime_minutes` and `max_spend_cents` (null removes the cap); a field left
-    out stays as it is."""
+    out stays as it is. An admin who isn't on the team gives a `reason`."""
     job = _job(db_session, actor, job_id)
     if body is None:
         return _error(400, "Send a JSON object.")
     try:
         runtime = _int(body, "max_runtime_minutes", None)
         spend = _int(body, "max_spend_cents", None) if "max_spend_cents" in body else compute_jobs.UNCHANGED
+        reason = _reason(body)
         changed = compute_jobs.change_limits(
-            db_session, actor, job=job, now=datetime.now(UTC), max_runtime_minutes=runtime, max_spend_cents=spend
+            db_session,
+            actor,
+            job=job,
+            now=datetime.now(UTC),
+            max_runtime_minutes=runtime,
+            max_spend_cents=spend,
+            reason=reason,
         )
     except ValidationFailed as exc:
         db_session.rollback()
@@ -1101,7 +1093,80 @@ def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
+    if changed:
+        after_override(job, actor, "limits", reason=reason, changed="; ".join(changed))
     return {**_job_json(job), "changed": changed}
+
+
+def _reason(body: dict | None) -> str:
+    reason = (body or {}).get("reason") or ""
+    if not isinstance(reason, str):
+        raise ValidationFailed({"reason": "Give the reason as a string."})
+    return reason
+
+
+@router.post("/jobs/{job_id}/copy", status_code=201)
+def copy_job(
+    job_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    registry: Annotated[Registry, Depends(get_registry)],
+    body: ApiBody,
+):
+    """An admin's changed copy of a team's job (`krater.services.job_copies`), with a `reason`. A field left out stays
+    as it is. Answers with the copy."""
+    job = _job(db_session, actor, job_id)
+    if body is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        command, reason = body.get("command"), _reason(body)
+        if not isinstance(command, str | None):
+            raise ValidationFailed({"command": "Give the command as one string."})
+        changes = job_copies.Changes(
+            machines=_int(body, "machines", None),
+            disk_gb=_int(body, "disk_gb", None),
+            max_runtime_minutes=_int(body, "max_runtime_minutes", None),
+            command=command,
+            machine_commands=_machine_commands(body) if body.get("machine_commands") is not None else None,
+            from_checkpoints=body.get("from_checkpoints") is True,
+        )
+        copied = job_copies.copy(
+            db_session,
+            actor,
+            job=job,
+            changes=changes,
+            reason=reason,
+            cap_cents=hourly_cap_cents(job.project, get_settings()),
+            now=datetime.now(UTC),
+            weave_client=weave_client,
+            confirm_restart=body.get("confirm_restart") is True,
+            confirm_transfer_cost=body.get("confirm_transfer_cost") is True,
+            store=get_compute_store() if job_copies.needs_store(job, changes) else None,
+            registry=registry,
+        )
+    except job_copies.RestartRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_restart")
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_transfer_cost")
+    except StorageError:
+        db_session.rollback()
+        return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the copy's fields.", fields=exc.errors)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except (InvalidState, DomainError) as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    summary = copied.summary
+    db_session.commit()
+    after_copy(copied.job, actor, reason=reason.strip(), what=summary)
+    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary}
 
 
 @router.post("/jobs/{job_id}/{action}")
@@ -1111,14 +1176,35 @@ def job_action(
     actor: Me,
     db_session: Db,
     weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    body: ApiBody,
 ):
+    """The body is for an admin who isn't on the team, who gives a `reason`, and for the move of a running job
+    (`krater.services.job_moves`): `wait`, `confirm_loss` and, from an admin, `machine`. `stay` stops that move."""
     if action not in _ACTIONS:
         return _error(404, f"No action {action!r}.")
     job = _job(db_session, actor, job_id)
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
-        _ACTIONS[action](db_session, actor, job=job, now=datetime.now(UTC), **extra)
+        reason = _reason(body)
+        service = _ACTIONS[action]
+        if action == "move" and job.kind is ComputeJobKind.JOB:
+            service, body = job_moves.move, body or {}
+            if not isinstance(body.get("machine"), str | None):
+                raise ValidationFailed({"machine": "Give the machine as a string."})
+            extra = {
+                "files": job_moves.stored_files(get_compute_store(), actor, job),
+                "wait": body.get("wait") is True,
+                "machine": body.get("machine"),
+                "confirm_loss": body.get("confirm_loss") is True,
+            }
+        service(db_session, actor, job=job, now=datetime.now(UTC), reason=reason, **extra)
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_loss")
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, " ".join(exc.errors.values()), fields=exc.errors)
     except NotAllowed as exc:
         db_session.rollback()
         return _error(403, exc.message)
@@ -1126,6 +1212,9 @@ def job_action(
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
+    after_override(job, actor, action, reason=reason)
+    if action in ("move", "stay") and job.provider == "partner":
+        kick_compute()
     return _job_json(job)
 
 
@@ -1169,9 +1258,6 @@ def submit_definition(project_id: uuid.UUID, body: ApiBody, actor: Me, db_sessio
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the definition file.", fields=exc.errors)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1268,6 +1354,70 @@ def delete_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: 
     return sifs.upload_json(upload) if unfinished else {"ok": True}
 
 
+def _wish_json(row: dict[str, Any]) -> dict[str, Any]:
+    return {**row, "requested_at": _iso(row["requested_at"])}
+
+
+@router.get("/projects/{project_id}/models")
+def list_models(project_id: uuid.UUID, actor: Me, db_session: Db):
+    """The models that the team asked Krater to fetch ahead of its jobs, newest first."""
+    project = _project(db_session, actor, project_id)
+    return {"models": [_wish_json(row) for row in model_requests.listed(db_session, project, now=datetime.now(UTC))]}
+
+
+@router.post("/projects/{project_id}/models", status_code=201)
+def fetch_model(
+    project_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    body: ApiBody,
+):
+    project = _project(db_session, actor, project_id)
+    name, now = body.get("model") if body is not None else None, datetime.now(UTC)
+    if not isinstance(name, str):
+        return _error(400, 'Send {"model": "owner/name"}.')
+    try:
+        wish = model_requests.request(
+            db_session,
+            actor,
+            project=project,
+            name=name,
+            store=get_compute_store(),
+            weave_client=weave_client,
+            now=now,
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the model's name.", fields=exc.errors)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except InvalidState as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    said = _wish_json(model_requests.shown(wish, now=now))
+    db_session.commit()
+    if said["state"] != "ready":
+        kick_model_fetch()
+    return said
+
+
+@router.delete("/projects/{project_id}/models/{request_id}")
+def cancel_model(project_id: uuid.UUID, request_id: uuid.UUID, actor: Me, db_session: Db):
+    project = _project(db_session, actor, project_id)
+    try:
+        wish = model_requests.cancel(db_session, actor, project=project, request_id=request_id, now=datetime.now(UTC))
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except NotFound as exc:
+        db_session.rollback()
+        return _error(404, exc.message)
+    db_session.commit()
+    return {"cancelled": wish.name}
+
+
 @router.get("/projects/{project_id}/secrets")
 def list_secrets(project_id: uuid.UUID, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
@@ -1293,9 +1443,6 @@ def set_secret(project_id: uuid.UUID, name: str, body: ApiBody, actor: Me, db_se
     except ValidationFailed as exc:
         db_session.rollback()
         return _error(422, "Check the secret.", fields=exc.errors)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1306,14 +1453,7 @@ def set_secret(project_id: uuid.UUID, name: str, body: ApiBody, actor: Me, db_se
 @router.delete("/projects/{project_id}/secrets/{name}")
 def delete_secret(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
-    try:
-        project_secrets.delete_secret(db_session, actor, project=project, name=name)
-    except NotAllowed as exc:
-        db_session.rollback()
-        return _error(403, exc.message)
-    except NotFound as exc:
-        db_session.rollback()
-        return _error(404, exc.message)
+    project_secrets.delete_secret(db_session, actor, project=project, name=name)
     db_session.commit()
     return {"deleted": name}
 
