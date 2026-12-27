@@ -1546,8 +1546,25 @@ krater submit vision --name big --definition 2 --gpu "RTX 3090" --machines 4 --m
 | `KRATER_MODEL_LAYERS` | This machine's first and last layer, from 0, such as `16-31` |
 | `KRATER_MODEL_PARTITION` | How many layers each machine has, such as `16,16,16,16` |
 
-The first and the last machine also get what isn't in a layer (the embeddings and the output). All machines get the
-configuration and the tokenizer. The weights are ordinary `.safetensors` files, with an index:
+How Krater shares out the layers:
+
+- **In order of rank.** Each machine gets one unbroken block of layers. The machine with `KRATER_NODE_RANK=0` has the
+  first block, rank 1 the next one, and so on.
+- **As evenly as they go.** Of *L* layers over *N* machines, rank *r* gets the layers from ⌊*L*·*r*/*N*⌋ up to just
+  before ⌊*L*·(*r*+1)/*N*⌋. So 52 layers over 12 machines give `4,4,5,4,4,5,4,4,5,4,4,5`. You can't choose another
+  split: read `KRATER_MODEL_LAYERS` and `KRATER_MODEL_PARTITION` instead of working it out yourself.
+- **Which layers.** A layer is a group of tensors whose name has a number, such as `model.layers.12.` or
+  `transformer.h.3.`. When a model has two stacks of layers, such as a language model with a vision tower, only the
+  larger one is split. The smaller one counts as outside the layers.
+- **Everything else.** The first and the last machine also get all that is outside the split layers: the embeddings,
+  the output, the last norm, and any smaller stack. All machines get the configuration and the tokenizer. Only
+  `.safetensors` weights are split; other files go to every machine.
+- **Disk.** The room that Krater [adds to the disk](#models) is the largest machine's share, usually the first or the
+  last one's, not the whole model.
+- **After a restart.** A job prefers free machines that had the same model in the last 14 days, and each of them gets
+  the layers that it had, so it often still has them.
+
+The weights are ordinary `.safetensors` files, with an index:
 
 ```python
 import glob, os

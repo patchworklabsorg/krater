@@ -936,9 +936,11 @@ func TestARestartCountsTheEarlierOutputTowardsTheCap(t *testing.T) {
 
 // quickRetries makes the runner's retry windows short enough for a test.
 func quickRetries(t *testing.T, window time.Duration) {
-	oldFirst, oldBox, oldFinal := retryFirstWait, boxSaveWindow, finalPushWindow
-	retryFirstWait, boxSaveWindow, finalPushWindow = 5*time.Millisecond, window, window
-	t.Cleanup(func() { retryFirstWait, boxSaveWindow, finalPushWindow = oldFirst, oldBox, oldFinal })
+	oldFirst, oldBox, oldFinal, oldPatience := retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience
+	retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience = 5*time.Millisecond, window, window, window
+	t.Cleanup(func() {
+		retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience = oldFirst, oldBox, oldFinal, oldPatience
+	})
 }
 
 // runSyncingBox runs a box that is asked to sync on its second heartbeat, with `fails` storage outages first.
