@@ -35,27 +35,15 @@ def _image_login(launch: Launch) -> str | None:
 
 def create_request(launch: Launch) -> CreateInstance:
     """Vast's create request for `launch`."""
-    if launch.box:
-        return CreateInstance(
-            image=launch.image,
-            disk_gb=launch.disk_gb,
-            label=launch.label,
-            bid_price=launch.bid_price,
-            env=launch.env,
-            runtype=BOX_RUNTYPE,
-            onstart=launch.bootstrap,
-            cancel_unavail=launch.bid_price is not None,
-            image_login=_image_login(launch),
-        )
     return CreateInstance(
         image=launch.image,
         disk_gb=launch.disk_gb,
         label=launch.label,
         bid_price=launch.bid_price,
         env=launch.env,
-        runtype="args",
-        onstart=ENTRYPOINT,
-        args=("-c", launch.bootstrap),
+        runtype=BOX_RUNTYPE if launch.box else "args",
+        onstart=launch.bootstrap if launch.box else ENTRYPOINT,
+        args=None if launch.box else ("-c", launch.bootstrap),
         cancel_unavail=launch.bid_price is not None,
         image_login=_image_login(launch),
     )

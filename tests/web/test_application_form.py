@@ -4,17 +4,16 @@ teammates invited as the proposal is saved."""
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeSettings, GpuPrice, Project, ProjectMember, ProjectRevision, ProjectStatus
+from krater.models import ComputeSettings, Project, ProjectMember, ProjectRevision, ProjectStatus
 from krater.services import budget, compute_settings
 from krater.services import projects as project_service
 from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.factories import estimate
+from tests.factories import estimate, gpu_price
 
 ANSWERS = {
     "title": "Cave Rover",
@@ -36,24 +35,6 @@ ANSWERS = {
     "full_basis": "on_demand",
     "full_margin_percent": "0",
 }
-
-
-def _seed_price(session: Session, *, name: str = "A100", median_cents: int = 100) -> None:
-    session.add(
-        GpuPrice(
-            accelerator_name=name,
-            accelerator_count=1,
-            vram_gib=40.0,
-            vcpus_typical=32.0,
-            memory_gib_typical=128.0,
-            on_demand_min_cents=median_cents,
-            on_demand_median_cents=median_cents,
-            spot_min_cents=None,
-            offer_count=2,
-            refreshed_at=datetime(2026, 9, 20, tzinfo=UTC),
-        )
-    )
-    session.flush()
 
 
 def _create(client: TestClient, **fields) -> object:
@@ -90,7 +71,7 @@ def test_the_form_asks_every_question_and_shows_who_is_applying(client: TestClie
 
 def test_saving_stores_every_answer_and_both_estimates(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session, median_cents=100)
+    gpu_price(db_session, median_cents=100)
 
     response = _create(client)
 
@@ -114,7 +95,7 @@ def test_the_team_can_request_a_different_amount_and_reviewers_see_both(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session, median_cents=100)
+    gpu_price(db_session, median_cents=100)
 
     response = _create(client, poc_budget="90.00")
 
@@ -254,7 +235,7 @@ def test_the_teams_price_overrides_krater_s_and_keeps_it_for_comparison(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session, median_cents=100)
+    gpu_price(db_session, median_cents=100)
 
     response = _create(client, poc_rate="0.50")
 
@@ -266,7 +247,7 @@ def test_the_no_javascript_estimate_button_fills_its_own_amount(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session, median_cents=100)
+    gpu_price(db_session, median_cents=100)
     csrf = get_csrf_token(client.get("/projects/new").text)
 
     response = client.post(
@@ -282,7 +263,7 @@ def test_the_no_javascript_estimate_button_fills_its_own_amount(
 
 def test_teammates_are_invited_as_the_proposal_is_saved(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, teammates=OTHER_MEMBER_SUB.lower())
 
@@ -294,7 +275,7 @@ def test_teammates_are_invited_as_the_proposal_is_saved(client: TestClient, logi
 
 def test_an_unknown_teammate_saves_nothing(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, teammates=f"{OTHER_MEMBER_SUB}, PWL0NOSUCHONE")
 
@@ -305,7 +286,7 @@ def test_an_unknown_teammate_saves_nothing(client: TestClient, login_as, db_sess
 
 def test_a_teammate_email_asks_for_the_patchwork_id(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, teammates="max@example.com")
 
@@ -316,7 +297,7 @@ def test_a_teammate_email_asks_for_the_patchwork_id(client: TestClient, login_as
 
 def test_other_links_are_saved_one_per_line_and_shown_again(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     slides, paper = "https://docs.google.com/presentation/d/abc", "https://arxiv.org/abs/2401.00001"
 
     response = _create(client, links=f"{slides}\n\n  {paper}  \n")
@@ -343,7 +324,7 @@ def test_a_saved_application_reloads_into_the_form_and_submits(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client, poc_rate="0.90")
     project_url = response.headers["location"]
 
@@ -359,8 +340,7 @@ def test_a_saved_application_reloads_into_the_form_and_submits(
         follow_redirects=False,
     )
     assert submitted.status_code == 303
-    project = project_service.get_project(db_session, project_id=_revision(db_session, response).project_id)
-    db_session.refresh(project)
+    project = _project(db_session, response)
     assert project.status is ProjectStatus.PENDING_REVIEW
 
 
@@ -375,7 +355,7 @@ def test_the_project_pages_submit_button_asks_for_the_criteria_box(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     project_url = _create(client).headers["location"]
 
     page = client.get(project_url).text
@@ -390,7 +370,7 @@ def test_the_project_pages_submit_form_submits_once_the_box_is_ticked(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client)
     project_url = response.headers["location"]
     page = client.get(project_url).text
@@ -406,8 +386,7 @@ def test_the_project_pages_submit_form_submits_once_the_box_is_ticked(
         action, data={"csrf_token": get_csrf_token(page), "criteria_read": "yes"}, follow_redirects=False
     )
     assert ticked.status_code == 303
-    project = project_service.get_project(db_session, project_id=_revision(db_session, response).project_id)
-    db_session.refresh(project)
+    project = _project(db_session, response)
     assert project.status is ProjectStatus.PENDING_REVIEW
 
 
@@ -443,7 +422,7 @@ def test_save_and_submit_from_the_new_form_sends_the_proposal_at_once(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, form_action="submit", criteria_read="yes")
 
@@ -458,7 +437,7 @@ def test_save_and_submit_on_the_edit_form_includes_the_unsaved_edits(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client)
     project_url = response.headers["location"]
     edit = client.get(f"{project_url}/edit").text
@@ -517,7 +496,7 @@ def test_save_and_submit_without_the_criteria_box_saves_but_does_not_submit(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client)
     project_url = response.headers["location"]
     edit = client.get(f"{project_url}/edit").text
@@ -539,7 +518,7 @@ def test_save_and_submit_without_the_criteria_box_saves_but_does_not_submit(
 
 def test_someone_off_the_team_cannot_save_and_submit(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client)
     project_url = response.headers["location"]
 
@@ -559,7 +538,7 @@ def test_the_form_says_saving_isnt_submitting_and_enter_saves(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     project_url = _create(client).headers["location"]
 
     for page in (client.get("/projects/new").text, client.get(f"{project_url}/edit").text):
@@ -577,7 +556,7 @@ def test_a_draft_says_it_isnt_submitted_on_its_page_and_in_my_projects(
     client: TestClient, login_as, db_session: Session
 ) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
     response = _create(client)
     project_url = response.headers["location"]
 
@@ -595,7 +574,7 @@ def test_a_draft_says_it_isnt_submitted_on_its_page_and_in_my_projects(
 
 def test_a_price_can_be_a_fraction_of_a_cent(client: TestClient, login_as, db_session: Session) -> None:
     login_as(MEMBER_SUB)
-    _seed_price(db_session)
+    gpu_price(db_session)
 
     response = _create(client, poc_rate="0.0587")
 
@@ -614,7 +593,7 @@ def test_an_amendment_adds_its_estimate_to_the_approved_budget(
 ) -> None:
     member = login_as(MEMBER_SUB)
     reviewer = login_as(REVIEWER_SUB)
-    _seed_price(db_session, median_cents=100)
+    gpu_price(db_session, median_cents=100)
     # Proof of concept approved at $40; the finished product estimated at $400.
     project = approved_project(
         member,

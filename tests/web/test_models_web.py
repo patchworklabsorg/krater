@@ -47,11 +47,6 @@ def store(monkeypatch) -> FakeObjectStore:
     return fake
 
 
-@pytest.fixture
-def project(login_as, approved_project):
-    return approved_project(login_as(MEMBER_SUB), login_as(REVIEWER_SUB))
-
-
 def _post(client, project, **fields):
     page = client.get(f"/projects/{project.id}/compute/new")
     data = {**FORM, **fields, "csrf_token": get_csrf_token(page.text)}
@@ -69,7 +64,7 @@ def test_the_form_takes_a_model(client: TestClient, login_as, project, db_sessio
     page = client.get(response.headers["location"]).text
     assert f'href="https://huggingface.co/acme/tiny/tree/{"c" * 40}"' in page and "licence mit" in page
     again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
-    assert 'value="acme/tiny"' in again or "acme/tiny" not in again
+    assert 'value="acme/tiny"' in again
 
     model_fetch.run_next(db_session, store, hub, get_settings(), clock=lambda: datetime.now(UTC))
     assert _post(client, project, **FIELDS).status_code == 303

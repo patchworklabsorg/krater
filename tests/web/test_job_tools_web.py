@@ -18,7 +18,9 @@ from tests.cli_modules import cli_module
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
 from tests.web.conftest import actor_for
 from tests.web.test_clusters_web import cluster, off, on  # noqa: F401
-from tests.web.test_workspaces_web import _box, _saved, compute_on, project  # noqa: F401
+from tests.web.test_workspaces_web import _box, _saved
+
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 CLI = cli_module("main")
 
@@ -32,7 +34,7 @@ def store(monkeypatch) -> FakeObjectStore:
 
 
 @pytest.fixture
-def queue(db_session, project, login_as):  # noqa: F811
+def queue(db_session, project, login_as):
     def _queue(name: str) -> ComputeJob:
         member = login_as(MEMBER_SUB)
         return _box(db_session, project, member, name=name, kind=ComputeJobKind.JOB, command="python train.py")
@@ -56,7 +58,7 @@ def _rows(page: str) -> dict[str, list[str]]:
     }
 
 
-def test_a_sweep_side_by_side(client: TestClient, project, queue, store) -> None:  # noqa: F811
+def test_a_sweep_side_by_side(client: TestClient, project, queue, store) -> None:
     jobs = {number: queue(f"lr-{number}") for number in (0, 10, 2)}
     queue("other")
     _put(store, jobs[0], "outputs/metrics.json", json.dumps({"loss": 0.123456789, "eval": {"acc": 1}, "tags": ["a"]}))
@@ -94,7 +96,7 @@ def test_the_table_says_what_the_cli_says(value) -> None:
         (b" " * (job_compare.MAX_BYTES + 1), "is over 256 KB"),
     ],
 )
-def test_metrics_that_cant_be_read_are_said(client, project, queue, store, content, says) -> None:  # noqa: F811
+def test_metrics_that_cant_be_read_are_said(client, project, queue, store, content, says) -> None:
     job = queue("train")
     _put(store, job, "outputs/metrics.json", content)
     page = client.get(f"/projects/{project.id}/compute/compare?job={job.id}")
@@ -120,14 +122,14 @@ def test_the_runtime_counts_from_when_the_runner_started() -> None:
     assert said(1, 2, whole=SimpleNamespace(started_at=None)) == "-"
 
 
-def test_text_that_no_page_can_hold(client, project, queue, store) -> None:  # noqa: F811
+def test_text_that_no_page_can_hold(client, project, queue, store) -> None:
     job = queue("train")
     _put(store, job, "outputs/metrics.json", r'{"note": "cut \ud83d", "\ud83d": 1, "list": ["\ud83d"]}')
     page = client.get(f"/projects/{project.id}/compute/compare?job={job.id}")
     assert page.status_code == 200 and _rows(page.text)["note"] == ["cut ?"] and _rows(page.text)["?"] == ["1"]
 
 
-def test_comparing_at_most_a_hundred_and_only_what_exists(client, project, queue, store, monkeypatch) -> None:  # noqa: F811
+def test_comparing_at_most_a_hundred_and_only_what_exists(client, project, queue, store, monkeypatch) -> None:
     monkeypatch.setattr(job_compare, "MAX_JOBS", 1)
     jobs = [queue("a"), queue("b")]
     base = f"/projects/{project.id}/compute/compare"
@@ -140,7 +142,7 @@ def test_comparing_at_most_a_hundred_and_only_what_exists(client, project, queue
         assert "You have no job" in client.get(base, params={"other": other}).text
 
 
-def test_another_projects_job_only_for_its_team(client, login_as, project, queue, store, approved_project) -> None:  # noqa: F811
+def test_another_projects_job_only_for_its_team(client, login_as, project, queue, store, approved_project) -> None:
     job = queue("secret-run")
     theirs = approved_project(login_as(OTHER_MEMBER_SUB), login_as(REVIEWER_SUB))
     login_as(OTHER_MEMBER_SUB)
@@ -150,7 +152,7 @@ def test_another_projects_job_only_for_its_team(client, login_as, project, queue
     assert page.status_code == 422 and "You have no job" in page.text and "secret-run" not in page.text
 
 
-def test_only_the_team_and_admins(client, login_as, project, queue, db_session, store) -> None:  # noqa: F811
+def test_only_the_team_and_admins(client, login_as, project, queue, db_session, store) -> None:
     job, box = queue("train"), _box(db_session, project, login_as(MEMBER_SUB))
     base = f"/projects/{project.id}"
     paths = [
@@ -164,7 +166,7 @@ def test_only_the_team_and_admins(client, login_as, project, queue, db_session, 
         assert [client.get(path).status_code for path in paths] == [status] * 4
 
 
-def test_the_addresses_of_everything_a_job_left(client, project, queue, store) -> None:  # noqa: F811
+def test_the_addresses_of_everything_a_job_left(client, project, queue, store) -> None:
     job = queue("Train: big/one")
     empty = client.get(f"/projects/{project.id}/compute/{job.id}").text
     # live.js brings the button once there are files, and it brings no scripts.
@@ -182,7 +184,7 @@ def test_the_addresses_of_everything_a_job_left(client, project, queue, store) -
     assert all(each["url"] and each["size"] == 2 and each["type"] == "file" for each in files)
 
 
-def test_the_addresses_of_a_whole_workspace(client, login_as, project, db_session, store) -> None:  # noqa: F811
+def test_the_addresses_of_a_whole_workspace(client, login_as, project, db_session, store) -> None:
     box = _box(db_session, project, login_as(MEMBER_SUB))
     _saved(store, box)
     base = f"/projects/{project.id}/files/workspaces/{box.workspace_id}"
@@ -195,7 +197,7 @@ def test_the_addresses_of_a_whole_workspace(client, login_as, project, db_sessio
     assert files["data/x.csv"]["mtime"] == 1_763_000_000
 
 
-def test_storage_that_doesnt_answer(client, login_as, project, queue, store, monkeypatch) -> None:  # noqa: F811
+def test_storage_that_doesnt_answer(client, login_as, project, queue, store, monkeypatch) -> None:
     job = queue("train")
 
     def fail(*args, **kwargs):
@@ -210,7 +212,7 @@ def test_storage_that_doesnt_answer(client, login_as, project, queue, store, mon
     assert "storage didn&#39;t answer" in client.get(f"{base}/compare?job={job.id}").text
 
 
-def test_the_output_of_an_earlier_attempt(client, project, queue, db_session, store) -> None:  # noqa: F811
+def test_the_output_of_an_earlier_attempt(client, project, queue, db_session, store) -> None:
     job = queue("train")
     job.attempts = 3
     db_session.flush()
@@ -236,7 +238,7 @@ def test_each_machines_output_on_one_page(client, login_as, project, cluster, st
     assert page.count("No output yet.") == 2 and "from the second" in page.split('id="machine-2"')[1]
 
 
-def test_only_the_active_jobs(client, project, queue, db_session) -> None:  # noqa: F811
+def test_only_the_active_jobs(client, project, queue, db_session) -> None:
     done, waiting = queue("done-job"), queue("waiting-job")
     done.state = ComputeJobState.SUCCEEDED
     db_session.flush()

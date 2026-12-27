@@ -21,8 +21,8 @@ from krater.models import (
 from krater.services import job_moves
 from krater.services.compute_files import JobFile
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.test_api import _as
-from tests.web.test_clusters_web import BODY, off, project  # noqa: F401
+from tests.web.conftest import _as
+from tests.web.test_clusters_web import BODY, off  # noqa: F401
 from tests.web.test_job_copies_web import told  # noqa: F401
 
 SITE = "PTN-4821"

@@ -92,7 +92,6 @@ def record(
     now: datetime,
     pause_seconds: float = 0.0,
     sleep: Callable[[float], None] = time.sleep,
-    provider: str = "vast",
     should_stop: Callable[[], bool] = lambda: False,
 ) -> RecordResult:
     """Search and write one sample per (GPU model, rental type), `pause_seconds` apart. One model failing is logged
@@ -106,7 +105,7 @@ def record(
         tuple(row)
         for row in session.execute(
             sa.select(GpuPriceSample.gpu_name, GpuPriceSample.rental_type).where(
-                GpuPriceSample.sampled_at == now, GpuPriceSample.provider == provider
+                GpuPriceSample.sampled_at == now, GpuPriceSample.provider == "vast"
             )
         )
     }
@@ -153,7 +152,7 @@ def record(
         session.add(
             GpuPriceSample(
                 sampled_at=now,
-                provider=provider,
+                provider="vast",
                 gpu_name=gpu_name,
                 rental_type=rental_type,
                 num_gpus=1,

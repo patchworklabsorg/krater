@@ -10,7 +10,7 @@ import hashlib
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -23,6 +23,7 @@ from krater.db import get_session
 from krater.services import definition_files
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import StorageError, get_compute_store, get_job_image_store
+from krater.web.routers.runner import JsonBody
 
 
 def _enabled() -> None:
@@ -32,17 +33,6 @@ def _enabled() -> None:
 
 router = APIRouter(prefix="/build/v1", include_in_schema=False, dependencies=[Depends(_enabled)])
 Db = Annotated[Session, Depends(get_session)]
-
-
-async def _body(request: Request) -> dict[str, Any]:
-    try:
-        data = await request.json()
-    except (ValueError, RecursionError):  # the second for one that is too deep
-        data = None
-    return data if isinstance(data, dict) else {}
-
-
-Body = Annotated[dict[str, Any], Depends(_body)]
 
 
 @lru_cache
@@ -90,7 +80,7 @@ def definition(request: Request, db_session: Db):
 
 
 @router.post("/progress")
-def progress(request: Request, db_session: Db, body: Body):
+def progress(request: Request, db_session: Db, body: JsonBody):
     """What a machine that Krater rented says it's doing (`auto_build.progress`)."""
 
     def act(build, now):
@@ -101,7 +91,7 @@ def progress(request: Request, db_session: Db, body: Body):
 
 
 @router.post("/upload")
-def upload(request: Request, db_session: Db, body: Body):
+def upload(request: Request, db_session: Db, body: JsonBody):
     return _answer(
         db_session,
         request,
@@ -121,7 +111,7 @@ def upload(request: Request, db_session: Db, body: Body):
 
 
 @router.post("/complete")
-def complete(request: Request, db_session: Db, body: Body):
+def complete(request: Request, db_session: Db, body: JsonBody):
     def act(build, now):
         definition_build.complete(db_session, get_job_image_store(), build, body.get("etags"))
         return {"ok": True}

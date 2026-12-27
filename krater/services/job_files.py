@@ -315,8 +315,7 @@ def dump(session: Session, project: Project, posted: dict[str, Any]) -> str:
             data[name] = True
     if posted.get("smoke"):
         data["smoke_minutes"] = _Number(posted["smoke_minutes"])
-    if inputs := posted.get("inputs", "").split("\n"):
-        data["input"] = [name for name in inputs if name]
+    data["input"] = [name for name in posted.get("inputs", "").split("\n") if name]
     if posted.get("definition"):
         found = definition_files.get(session, project, uuid.UUID(posted["definition"]))
         data["definition"] = _Number(found.version)

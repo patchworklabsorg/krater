@@ -5,28 +5,12 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from krater.config import get_settings
 from krater.models import ComputeEscalation, ComputeJobState, ComputeOutbid
-from krater.weave import StubWeaveClient
 from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB
+from tests.web.conftest import _as
 from tests.web.test_compute_pages import _job
 
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 def test_run_again_fills_in_the_form_from_the_job(client: TestClient, login_as, project, db_session) -> None:

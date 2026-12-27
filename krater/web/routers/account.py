@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from krater.db import get_session
 from krater.services import private_keys, ssh_keys
 from krater.services.actor import Actor
-from krater.services.errors import NotAllowed, NotFound, ValidationFailed
+from krater.services.errors import ValidationFailed
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
@@ -59,9 +59,6 @@ def add_ssh_key(
         # A private key pasted by mistake isn't sent back in the page.
         posted = {field: "" if private_keys.contains(text) else text for field, text in (("name", name), ("key", key))}
         return _page(request, db_session, actor, errors=exc.errors, posted=posted, status_code=422)
-    except NotAllowed:
-        db_session.rollback()
-        raise
     db_session.commit()
     flash(request, "SSH key added. It goes into your boxes the next time they start.", "success")
     return RedirectResponse("/account/ssh-keys", status_code=303)
@@ -74,11 +71,7 @@ def remove_ssh_key(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
 ):
-    try:
-        ssh_keys.remove_key(db_session, actor, key_id=key_id)
-    except NotFound:
-        db_session.rollback()
-        raise
+    ssh_keys.remove_key(db_session, actor, key_id=key_id)
     db_session.commit()
     flash(request, "SSH key removed. Boxes started from now on won't accept it.", "success")
     return RedirectResponse("/account/ssh-keys", status_code=303)

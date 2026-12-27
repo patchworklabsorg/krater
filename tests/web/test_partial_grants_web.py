@@ -11,12 +11,8 @@ from fastapi.testclient import TestClient
 from krater.models import AuditEvent, ProjectStatus
 from krater.services import budget, projects
 from krater.services.actor import GROUP_MEMBER, Actor
-from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-
-
-def _post(client: TestClient, url: str, page_url: str, **data):
-    csrf = get_csrf_token(client.get(page_url).text)
-    return client.post(url, data={"csrf_token": csrf, **data}, follow_redirects=False)
+from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
+from tests.web.conftest import _post
 
 
 def test_a_reviewer_grants_less_on_the_web(client: TestClient, login_as, submitted_project, db_session):

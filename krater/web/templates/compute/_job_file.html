@@ -1,11 +1,9 @@
 {# Fills in the form below from a job file (krater/services/job_files.py). A form of its own, before the job's. #}
-{% if job_file and job_file.notes %}
+{% if job_file and not job_file.error %}
   <div class="notice" role="status">
     <p>Filled in from the job file. Check it, then queue it.</p>
-    <ul>{% for note in job_file.notes %}<li>{{ note }}</li>{% endfor %}</ul>
+    {% if job_file.notes %}<ul>{% for note in job_file.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
   </div>
-{% elif job_file and not job_file.error %}
-  <div class="notice" role="status"><p>Filled in from the job file. Check it, then queue it.</p></div>
 {% endif %}
 <details class="estimator__more" id="job-file"{% if job_file and job_file.error %} open{% endif %}>
   <summary>Start from a job file (job.toml)</summary>

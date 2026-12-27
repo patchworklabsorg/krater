@@ -52,11 +52,6 @@ def fake() -> PolishFake:
     return PolishFake()
 
 
-@pytest.fixture
-def http(fake: PolishFake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
-
-
 def test_max_spend_is_sent_in_cents(http, fake) -> None:
     _login(http, [])
     assert run([*SUBMIT, "--limit", "0.1", "--max-spend", "$12.5"], http=http, say=lambda _: None) == 0
@@ -190,7 +185,7 @@ def test_compare_takes_a_whole_sweep(http, fake) -> None:
 
     assert run(["compare", "--sweep", "lr", "--project", PROJECT], http=http, say=said.append) == 0
 
-    assert said[0].split()[0:2] == ["sing", "(9f9f9f9f)"] or "(9f9f9f9f)" in said[0]
+    assert "(9f9f9f9f)" in said[0]
     assert "lr-final" not in said[0]
 
 

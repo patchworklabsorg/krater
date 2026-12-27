@@ -19,7 +19,7 @@ from krater.stash.client import StashClient
 from krater.weave import StubWeaveClient
 from krater.web.routers.projects import get_stash_access
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
+from tests.web.conftest import _post_submit, actor_for
 from tests.web.test_application_form import ANSWERS
 
 REPO = "https://github.com/someone/rover"
@@ -51,13 +51,6 @@ def stash_access(client: TestClient):
         return fake
 
     return _set
-
-
-def _post_submit(client: TestClient, project_id, route: str = "submit"):
-    csrf = get_csrf_token(client.get(f"/projects/{project_id}").text)
-    return client.post(
-        f"/projects/{project_id}/{route}", data={"csrf_token": csrf, "criteria_read": "yes"}, follow_redirects=False
-    )
 
 
 @pytest.fixture(autouse=True)

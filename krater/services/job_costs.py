@@ -228,16 +228,6 @@ class Breakdown:
             cents[name] += 1
         return cents
 
-    def part_cents(self) -> dict[str, int]:
-        """Each part in cents, Vast's figure where it has one: for the job-ended notice."""
-        return {
-            line.label: math.ceil(
-                (line.charged_microusd if line.charged_microusd is not None else line.estimate_microusd)
-                / MICROUSD_PER_CENT
-            )
-            for line in self.lines
-        }
-
 
 #: Krater's parts against Vast's item types. Vast's `bwd` covers the image pull too.
 _PARTS = (

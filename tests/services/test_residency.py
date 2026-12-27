@@ -9,16 +9,9 @@ from sqlalchemy.orm import Session
 from krater.services import residency
 from krater.services.actor import GROUP_MEMBER, Actor
 from krater.services.errors import UsResidencyCheckUnavailable, UsResidencyRequired
-from krater.weave import StubWeaveClient, WeaveUnavailableError
+from krater.weave import StubWeaveClient
 from tests.factories import new_project
-from tests.services.conftest import add_to_team
-
-
-class _DownWeave:
-    """A Weave that can't be reached."""
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        raise WeaveUnavailableError("down")
+from tests.services.conftest import DownWeave, SpyWeave, add_to_team
 
 
 @pytest.fixture
@@ -82,8 +75,8 @@ def test_weave_down_fails_closed_and_the_page_shows_nothing(db_session: Session,
     project = _project(db_session, lead)
 
     with pytest.raises(UsResidencyCheckUnavailable):
-        residency.require_us_residents(db_session, _DownWeave(), project)
-    assert residency.team_status_for_display(db_session, _DownWeave(), project) is None
+        residency.require_us_residents(db_session, DownWeave(), project)
+    assert residency.team_status_for_display(db_session, DownWeave(), project) is None
 
 
 def test_a_pending_invitee_does_not_count(db_session: Session, lead: Actor, builder: Actor, weave) -> None:
@@ -93,21 +86,9 @@ def test_a_pending_invitee_does_not_count(db_session: Session, lead: Actor, buil
     residency.require_us_residents(db_session, weave, project)
 
 
-class _SpyWeave:
-    """Records the `fresh` flag of every directory lookup, then asks the real stub."""
-
-    def __init__(self, inner: StubWeaveClient) -> None:
-        self.inner = inner
-        self.fresh_flags: list[bool] = []
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        self.fresh_flags.append(fresh)
-        return self.inner.get_user(sub, fresh=fresh)
-
-
 def test_the_gate_asks_weave_fresh_and_pages_use_the_cache(db_session: Session, lead: Actor, weave) -> None:
     project = _project(db_session, lead)
-    spy = _SpyWeave(weave)
+    spy = SpyWeave(weave)
 
     residency.require_us_residents(db_session, spy, project)
     assert spy.fresh_flags == [True]
@@ -124,11 +105,11 @@ def test_resident_teams_looks_each_member_up_once_and_stops_when_weave_is_down(
     weave.set_us_resident(builder.user.weave_sub, True)
     first = _project(db_session, lead, builder)
     second = _project(db_session, lead)
-    spy = _SpyWeave(weave)
+    spy = SpyWeave(weave)
 
     kept, unavailable = residency.resident_teams(db_session, spy, [first, second])
 
     assert kept == [first, second]
     assert unavailable is False
     assert len(spy.fresh_flags) == 2
-    assert residency.resident_teams(db_session, _DownWeave(), [first, second]) == ([], True)
+    assert residency.resident_teams(db_session, DownWeave(), [first, second]) == ([], True)
