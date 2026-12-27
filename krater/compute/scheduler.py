@@ -33,10 +33,8 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import uuid
 from collections.abc import Callable
-from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -57,6 +55,7 @@ from krater.compute import (
     limits,
     market,
     model_fetch,
+    moves,
     offers,
     preparing,
     pull_login,
@@ -68,6 +67,7 @@ from krater.compute import (
     ssh_reach,
 )
 from krater.compute.search_pacing import SearchPacer
+from krater.compute.storage_wait import within
 from krater.config import Settings
 from krater.models import (
     ComputeCluster,
@@ -116,6 +116,7 @@ from krater.services import (
     network_watch,
     provider_settings,
     queue_priority,
+    saved_files,
     smoke,
     workspaces,
 )
@@ -264,6 +265,7 @@ _REQUEUE_REASONS = (
     FETCH_TOO_SLOW,
     UNAVAILABLE,
     MADE_ROOM,
+    moves.MOVED,
     clusters.MACHINE_LOST,
     clusters.SITE_QUIET,
 )
@@ -444,21 +446,6 @@ def _requeue_in_place(session: Session, job: ComputeJob, reason: str, *, now: da
     job.queued_at, job.wait_started_at = queued_at, wait_started_at
 
 
-def _within[T](seconds: float, ask: Callable[[], T]) -> T:
-    """What `ask` answers, or `TimeoutError` after `seconds`. S3's own limits come to minutes, and the pass is every
-    project's; the thread ends by itself at those."""
-    answer: Future[T] = Future()
-
-    def work() -> None:
-        try:
-            answer.set_result(ask())
-        except BaseException as exc:  # noqa: BLE001 - it is raised in the caller
-            answer.set_exception(exc)
-
-    threading.Thread(target=work, name="storage", daemon=True).start()
-    return answer.result(timeout=seconds)
-
-
 def _quota_reason(reset_at: datetime, provider: str) -> str:
     return (
         f"Waiting: {provider}'s daily search quota is used up until {reset_at:%H:%M} UTC. Krater searches again then."
@@ -466,6 +453,8 @@ def _quota_reason(reset_at: datetime, provider: str) -> str:
 
 
 def _finish(job: ComputeJob, state: ComputeJobState, reason: str, *, now: datetime) -> None:
+    if state is ComputeJobState.FAILED:
+        job.saved_files = saved_files.of_unreported_end(job)
     job.state = state
     job.state_reason = reason
     job.ended_at = now
@@ -495,6 +484,11 @@ class Scheduler:
         self.only_clusters = only_clusters
         # The machines held for a cluster this pass, and when it can start at the latest (`cluster_schedule`).
         self.held_machines: dict[str, datetime | None] = {}
+        # The machines held for a job that moves, and which job (`moves`). No other job gets one, however short.
+        self.moving_to: dict[str, uuid.UUID] = {}
+        self.attempt: moves.Attempt | None = None
+        # The offers rented in this pass, which the searches it keeps still show.
+        self.taken: set[str] = set()
         # Asked whether a box's direct SSH port takes connections (`_record_ssh`). Without one (tests, one-off
         # passes), the direct port is trusted, as Vast lists it.
         self.ssh_check = ssh_check
@@ -601,6 +595,8 @@ class Scheduler:
 
     def start_step(self) -> None:
         """Start this provider's queued jobs, unless it's halted or out of credit, and record its search quota."""
+        moves.go_on(self)
+        moves.find_machines(self, by_admin=True)
         if self.halt is not None:
             self._hold_queue(f"Waiting: {self.halt}.")
         elif self.runner_sha256 is None:
@@ -616,6 +612,7 @@ class Scheduler:
             )
         else:
             self._start_queued()
+        moves.find_machines(self, by_admin=False)
         if not self.only_clusters:
             self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
@@ -1033,7 +1030,7 @@ class Scheduler:
         if row.make_room_at is not None:
             self._make_room(row, job, policy)
             return
-        if job.kind is ComputeJobKind.JOB and row.stop_requested_at is not None:
+        if job.kind is ComputeJobKind.JOB and row.stop_requested_at is not None and not moves.asked(row):
             row.stop_requested_at = None  # a halt ended while the job was saving: it carries on
         if row.state is ComputeInstanceState.STOPPED:
             self._watch_stopped(row, job, seen, policy, previously_seen=previously_seen)
@@ -1545,6 +1542,8 @@ class Scheduler:
     ) -> bool | None:
         """Ask the job's runner to upload its checkpoints before its machine stops (`why`, as members read it), as
         `_save_before_halt` says."""
+        if moves.asked(row):
+            row.stop_requested_at = None  # asked for a move, which would not have cost the machine: ask anew, in full
         if row.stop_requested_at is None:
             row.stop_requested_at = self.now
             row.stop_reason = f"{reason}: {why}"
@@ -1725,6 +1724,7 @@ class Scheduler:
                     "exit_code": job.exit_code,
                     "spend_cents": job.spend_cents,
                     "cost_parts": _cost_parts(job),
+                    **saved_files.notice(job),
                 },
             )
         cluster_schedule.notify_endings(self.session, now=self.now, window=END_NOTICE_WINDOW)
@@ -2056,6 +2056,8 @@ class Scheduler:
         if row.watch_resumed_at is not None:
             last = max(last, row.watch_resumed_at)
         if self.now - last >= timedelta(minutes=policy.heartbeat_timeout_minutes):
+            if moves.saving_too(row, now=self.now):
+                return
             if self._hold_for_network(row, job):
                 return
             if job.kind is ComputeJobKind.BOX:
@@ -2519,6 +2521,7 @@ class Scheduler:
             FETCH_TOO_SLOW: "The image download took too long",
             UNAVAILABLE: f"{title} had no machine to give",
             MADE_ROOM: "Its machine was needed for a cluster",
+            moves.MOVED: "Moving to another machine",
             clusters.MACHINE_LOST: "Its machine was lost",
             clusters.SITE_QUIET: "Krater couldn't reach its machines",
         }.get(last.destroy_reason if last is not None else None, "Moved: paused too long")
@@ -2528,7 +2531,9 @@ class Scheduler:
         if not self._still_active(job):
             return
         last = max(job.instances, key=lambda one: one.attempt, default=None)
-        made_room = last is not None and last.destroy_reason == MADE_ROOM
+        moving = last is not None and last.destroy_reason == moves.MOVED
+        made_room = moving or (last is not None and last.destroy_reason == MADE_ROOM)
+        hold_cents = job.hold_cents
         if made_room:
             job.made_room_at = self.now
         (_requeue_in_place if made_room else _requeue)(
@@ -2537,6 +2542,8 @@ class Scheduler:
             f"{self._why_moved(job)}. Waiting for another offer; it resumes from its last checkpoint.",
             now=self.now,
         )
+        if moving:
+            job.hold_cents = hold_cents  # between two machines it keeps its budget (`moves._start`)
 
     def _move_if_free_elsewhere(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
         """A held job (a limit order) stays on its paused machine, which keeps the job's state on its disk, until
@@ -2614,12 +2621,13 @@ class Scheduler:
         stmt = (
             sa.select(ComputeJob)
             .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.provider == self.provider.name)
+            .where(~moves.has_open())  # between two machines: `moves.go_on` starts it
             # Jobs that waited for one image import all got its end as `queued_at`; `created_at` then decides.
             .order_by(*queue_priority.order())
         )
         if self.only_clusters:
             stmt = stmt.where(ComputeJob.cluster_id.is_not(None))
-        taken: set[str] = set()
+        taken = self.taken
         tried: set[uuid.UUID] = set()  # a cluster has a row for each machine, and is tried at the first
         self.session.commit()  # so that a rollback below undoes one job's start and nothing before it
         try:
@@ -2724,7 +2732,7 @@ class Scheduler:
         key = row.sif_key if sif.own(job) is not None else image_copy.stored_key(row)
         self.session.commit()
         try:
-            found = _within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
+            found = within(STORED_CHECK_SECONDS, lambda: self.image_store.head(key))
         except (StorageError, TimeoutError) as exc:
             logger.warning("krater.compute: couldn't check that an image is stored (%s)", type(exc).__name__)
             self.image_store = None
@@ -2903,7 +2911,7 @@ class Scheduler:
             return False
         # An admin limits the machines of a cluster by its provider's setting, not here.
         limit_machines = self._policy(project).max_machines
-        in_use = compute_jobs.machines_in_use(self.session, project)
+        in_use = compute_jobs.machines_in_use(self.session, project) + moves.places_kept(self.session, job)
         if job.cluster_id is None and in_use >= limit_machines:
             # Before any search: a job that can't rent spends none of the provider's search quota.
             job.state_reason = (
@@ -2970,6 +2978,7 @@ class Scheduler:
         failed = self._failed_machines(job, *never_started, cleared=True) | self._bad_machines()
         if failed:
             found = [offer for offer in found if offer.machine_id not in failed]
+        found = moves.allowed(self, job, found)
         if self.held_machines:
             runtime = timedelta(minutes=smoke.runtime_cap_minutes(job))
             found = [
@@ -3159,6 +3168,7 @@ class Scheduler:
                 one_job != (job.cluster_id or job.id),
             )
         )
+        running += moves.places_kept(self.session, job)
         if running < cap:
             return None
         return (
@@ -3300,7 +3310,7 @@ class Scheduler:
         rows = self.session.execute(
             sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
                 ComputeJob.project_id == project.id,
-                ComputeJob.state.in_(ACTIVE_JOB_STATES),
+                compute_jobs.HOLDS_BUDGET,
                 ComputeJob.id != exclude.id,
             )
         )
@@ -3379,6 +3389,8 @@ class Scheduler:
         image_bytes: int | None = None,
         limit_microusd: int | None = None,
     ) -> bool:
+        if moves.only_tried(self, choice):
+            return False
         return self.rent_all(
             [(job, choice)], hold_cents=hold_cents, taken=taken, image_bytes=image_bytes, limit_microusd=limit_microusd
         )

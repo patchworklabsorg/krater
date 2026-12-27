@@ -162,6 +162,16 @@ func (s *Syncer) Unsaved() (files int, size int64) {
 	return files, size
 }
 
+// missing is what the last push, which failed, left out of storage. Without counts where they would be a guess: a cluster's
+// machine holds back some files of its steps on purpose.
+func (s *Syncer) missing() Unsaved {
+	if s.Steps {
+		return Unsaved{Area: s.Area}
+	}
+	files, size := s.Unsaved()
+	return Unsaved{Area: s.Area, Files: files, Bytes: size}
+}
+
 // uploadSpeed is how fast this machine's uploads went, the later ones counting more.
 type uploadSpeed struct {
 	mu    sync.Mutex

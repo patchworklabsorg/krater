@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "compute/_unsaved.html" as unsaved %}
 
 {% block title %}Compare jobs: {{ project.title or "Untitled proposal" }}{% endblock %}
 
@@ -28,7 +29,7 @@
         </tr>
       </thead>
       <tbody>
-        <tr><th scope="row">State</th>{% for column in columns %}<td><span class="badge badge--compute-{{ column.job.whole.state.value }}">{{ column.job.whole.state.value | capitalize }}</span></td>{% endfor %}</tr>
+        <tr><th scope="row">State</th>{% for column in columns %}<td><span class="badge badge--compute-{{ column.job.whole.state.value }}">{{ column.job.whole.state.value | capitalize }}</span>{{ unsaved.badge(unsaved_files(column.job)) }}</td>{% endfor %}</tr>
         <tr><th scope="row">Cost</th>{% for column in columns %}<td>{{ column.job.whole.spend_cents | dollars }}</td>{% endfor %}</tr>
         <tr><th scope="row">Runtime</th>{% for runtime, _ in facts %}<td class="nowrap">{{ runtime }}</td>{% endfor %}</tr>
         <tr><th scope="row">GPU</th>{% for _, gpu in facts %}<td class="nowrap">{{ gpu }}</td>{% endfor %}</tr>
@@ -60,7 +61,7 @@
             {% for job in jobs %}
               <tr>
                 <td class="cell-title"><label class="choice"><input type="checkbox" name="job" value="{{ job.id }}"{% if job.id in chosen %} checked{% endif %}> <span>{{ job.whole.name }}</span></label></td>
-                <td><span class="badge badge--compute-{{ job.whole.state.value }}">{{ job.whole.state.value | capitalize }}</span></td>
+                <td><span class="badge badge--compute-{{ job.whole.state.value }}">{{ job.whole.state.value | capitalize }}</span>{{ unsaved.badge(unsaved_files(job)) }}</td>
                 <td class="num">{{ job.whole.spend_cents | dollars }}</td>
               </tr>
             {% endfor %}
