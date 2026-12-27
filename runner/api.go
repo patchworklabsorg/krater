@@ -364,6 +364,11 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 // retryWithin is retry with pauses of at most `most`.
 func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() error) error {
 	end := time.Now().Add(deadline)
+	return retryUntil(ctx, func(error) time.Time { return end }, most, fn)
+}
+
+// retryUntil is retryWithin with an end for each error.
+func retryUntil(ctx context.Context, end func(err error) time.Time, most time.Duration, fn func() error) error {
 	wait := retryFirstWait
 	for {
 		err := fn()
@@ -371,7 +376,7 @@ func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() er
 			return nil
 		}
 		var denied *ErrDenied
-		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end) {
+		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end(err)) {
 			return err
 		}
 		logf("%v; retrying in %s", err, wait)
