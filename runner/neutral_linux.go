@@ -18,6 +18,10 @@ import (
 // neutralRoot holds all that a job can see the path of.
 const neutralRoot = "/var/lib/krater-agent"
 
+// stagingRoot is where the folder of staging's agent really is. Its service shows it at neutralRoot, but the kernel says
+// where a mount comes from (docs/compute/partner.md "Shared with staging"). It names only Krater, too.
+const stagingRoot = neutralRoot + "-staging"
+
 // privateNames are the machine's and its user's.
 func privateNames() []string {
 	var names []string
@@ -113,7 +117,8 @@ func tellingMounts(mountinfo string, from map[string]string, names []string) []s
 			wrong = append(wrong, why)
 		}
 		path, ours := from[m.at]
-		if ours && !strings.HasSuffix(path, strings.TrimPrefix(m.root, "/@")) { // Btrfs has its root in a folder @
+		root := strings.TrimPrefix(m.root, "/@") // Btrfs has its root in a folder @
+		if ours && !strings.HasSuffix(path, root) && !strings.HasSuffix(strings.Replace(path, neutralRoot+"/", stagingRoot+"/", 1), root) {
 			wrong = append(wrong, m.at+" shows another path on this machine than "+path)
 		}
 		if hasName(m.root+" "+m.source+" "+m.super, names) {
