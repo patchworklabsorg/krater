@@ -62,6 +62,44 @@ func (f *fakeKrater) tinyModel(layers int) map[string]string {
 	return want
 }
 
+// inParts stores the model's files in parts of 40 bytes with blocks of 20. `arrived` says how many of a file's parts are
+// there; nil: all.
+func (f *fakeKrater) inParts(arrived func(name string) int64) {
+	files := f.manifest["files"].([]map[string]any)
+	f.parts = func(q partsAsk) (partsAnswer, bool) {
+		for _, file := range files {
+			if file["id"] != q.File {
+				continue
+			}
+			name := file["name"].(string)
+			content := f.objects["model/"+name]
+			total := int64(len(content)+39) / 40
+			there := total
+			if arrived != nil {
+				there = min(arrived(name), total)
+			}
+			answer := partsAnswer{Coming: there < total}
+			for n := q.First; n < there && len(answer.Parts) < 2; n++ {
+				key := fmt.Sprintf("model-parts/%s/%d", name, n)
+				part := content[n*40 : min(n*40+40, int64(len(content)))]
+				f.objects[key] = part
+				each := storedPart{URL: f.server.URL + "/storage/" + key}
+				for at := 0; at < len(part); at += 20 {
+					each.Blocks = append(each.Blocks, hexSum(part[at:min(at+20, len(part))]))
+				}
+				answer.Parts = append(answer.Parts, each)
+			}
+			return answer, true
+		}
+		return partsAnswer{}, false
+	}
+	for _, file := range files {
+		if file["name"] != "config.json" {
+			file["part_bytes"], file["block_bytes"] = 40, 20
+		}
+	}
+}
+
 func modelIn(t *testing.T, cfg Config) map[string]string {
 	t.Helper()
 	dir, got := filepath.Join(filepath.Dir(cfg.InputDir), "model"), map[string]string{}
@@ -632,5 +670,42 @@ func TestAMachineGetsWhatNobodyBrings(t *testing.T) {
 	must(t, l.withOthers(ctx, port, 1, 2, files))
 	if len(l.missing(files)) != 0 {
 		t.Error("not all came")
+	}
+}
+
+func TestAFileOnItsWayElsewhereIsNotFetchedTwiceWhenThatMachineMissesALook(t *testing.T) {
+	quickFiles(t)
+	content := []byte(strings.Repeat("x", 100))
+	var stored, looks atomic.Int64
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stored.Add(1)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+	}))
+	defer storage.Close()
+	// Machine 2 gets the file for a long time, and doesn't answer one look meanwhile.
+	began := time.Now()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("id") != "":
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(content))
+		case time.Since(began) > 4*filePatience:
+			_, _ = w.Write([]byte(`{"here":["f"]}`))
+		case time.Since(began) > 2*filePatience && looks.Add(1) <= 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			_, _ = w.Write([]byte(`{"coming":["f"]}`))
+		}
+	}))
+	defer other.Close()
+	l := newLoader(http.DefaultClient, nil, nil, &storedURLs{ask: func(context.Context) (map[string]string, error) {
+		return map[string]string{"x": storage.URL}, nil
+	}}, "inputs")
+	files := []largeFile{{ID: "f", Path: filepath.Join(t.TempDir(), "f"), Stored: "x", End: 100, Needs: []int{2, 1}}}
+	c := &fakeCluster{ports: map[int]string{2: strings.TrimPrefix(other.URL, "http://")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	must(t, l.withOthers(ctx, newRunnersPort(nil, &loopback{number: 1, cluster: c}), 1, 2, files))
+	if stored.Load() != 0 || len(l.missing(files)) != 0 {
+		t.Errorf("it left storage %d times more", stored.Load())
 	}
 }

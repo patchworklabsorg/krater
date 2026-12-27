@@ -83,7 +83,7 @@ from krater.models.stash_archive import StashArchive, StashLastArchive
 from krater.models.stash_event import StashEvent
 from krater.models.stash_follow import StashFollow
 from krater.models.storage_reservation import StorageReservation
-from krater.models.stored_model import StoredModel
+from krater.models.stored_model import StoredModel, StoredModelPart
 from krater.models.user import User
 from krater.models.vast_search_quota import ProviderSearchQuota, VastSearchQuota
 
@@ -183,6 +183,7 @@ __all__ = [
     "StashFollowAction",
     "StorageReservation",
     "StoredModel",
+    "StoredModelPart",
     "StorageUsage",
     "User",
     "ProviderSearchQuota",

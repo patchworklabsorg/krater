@@ -81,6 +81,7 @@ type Agent struct {
 
 	shared    *sharedFolders
 	sharedUse sharedUse
+	written   writtenCount
 	clusters  *sharedFolders // by cluster: copies of checkpoints
 	images    *imageCache
 	keys      []relayKey
@@ -178,6 +179,7 @@ type pollRequest struct {
 	Relays   int      `json:"relays,omitempty"` // servers of the relay in this machine's settings, when there is more than one
 	// It can download a model before the job comes (pollAnswer.PrefetchModel).
 	FetchesModels bool `json:"fetches_models"`
+	ModelParts    bool `json:"model_parts"` // also one that is stored in parts
 	// It can pass models on to the site's other machines, and how, once Krater said so (pollAnswer.Share).
 	SharesModels bool         `json:"shares_models"`
 	Share        *shareReport `json:"share,omitempty"`
@@ -390,6 +392,7 @@ func (a *Agent) findMachines() error {
 func (a *Agent) Run(ctx context.Context) {
 	watching := make(chan struct{})
 	go func() { a.watch(ctx); close(watching) }()
+	go a.keepCounting(ctx)
 	defer func() { <-watching }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -608,7 +611,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	free -= a.Config.ReserveDiskGB << 30
+	free += a.writtenBytes(free) - a.Config.ReserveDiskGB<<30
 	projects, images := map[string]bool{}, map[string]int64{}
 	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
 		if !j.gone {
@@ -640,7 +643,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
-		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0}
+		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
 	if a.loan.here {
 		r.Loan = a.loan.state
 	}

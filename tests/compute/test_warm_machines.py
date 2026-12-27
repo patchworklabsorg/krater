@@ -197,6 +197,21 @@ def test_older_agents_and_split_models_get_nothing(project, submit, busy) -> Non
     assert _fetching(site) == {}
 
 
+def test_an_agent_that_cant_read_parts_gets_no_model_that_is_stored_so(db_session, project, submit, busy) -> None:
+    site, _, first = busy
+    model = submit(project).model
+    model.files = [{**each, "part_bytes": 200} for each in model.files]
+    db_session.commit()
+    for machine in site.machines.values():
+        machine.model_parts = False
+    site.run(1)
+    assert _fetching(site) == {}
+    for machine in site.machines.values():
+        machine.model_parts = True
+    site.run(1)
+    assert _fetching(site) == {first: str(model.id)}
+
+
 def test_a_job_goes_where_the_site_has_the_model_and_its_jobs_keep_it(db_session, project, submit, site) -> None:
     """Machines that say what they have are believed, over what this project's jobs had there."""
     _only(site, "m-01", "m-02")

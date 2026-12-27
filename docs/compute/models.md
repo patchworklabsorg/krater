@@ -34,6 +34,17 @@ first machine that gets one notes the sum, and later uses are checked against th
 No account and no token of Patchwork is used, and Krater never loads a model: it reads only the headers of `.safetensors`
 files, which are JSON.
 
+### In parts
+
+A file of 8 MB and more can be stored in parts of 32 MB (`krater/compute/model_parts.py`), each an object of its own under
+`models/<id>/parts/<file id>/`. The manifest gives such a file `part_bytes`, and `stored_model_parts` has a row for each
+part that is stored, with the SHA-256 of its 8 MB blocks. A machine asks `POST /runner/v1/model/parts` for the parts from a
+number on (`/partner/v1/parts` for a download in advance). The answer has up to 32 of them, and says if more are coming.
+Then the machine waits for the next one, up to an hour (`runner/parts.go`). It checks the sum of the whole file before the
+command starts, as always.
+
+Downloading such a model in advance needs an agent from 1.6.0. Older ones are told of other models only.
+
 ## What a machine keeps
 
 Files of a **public** model go into the machine's own store ("Stored once" below). For a project's own models and its
