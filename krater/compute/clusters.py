@@ -453,6 +453,17 @@ def _old_runners(session: Session, cluster: ComputeCluster, instance: ComputeIns
     )
 
 
+def gets_checkpoint(session: Session, instance: ComputeInstance) -> bool:
+    """Whether this machine still gets the step that its round goes on from. The commands of all wait for it."""
+    cluster = instance.job.cluster
+    steps = [each["step"] for each in cluster.fetch if each["machine"] == instance.job.cluster_number]
+    if not steps or not _running(cluster):
+        return False
+    link = session.get(ComputeClusterLink, instance.id)
+    # Or a later one: jobs delete their old steps.
+    return link is not None and link.round == cluster.round and max(link.steps, default=-1) < max(steps)
+
+
 def fetch_failed(
     session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime
 ) -> dict[str, Any]:

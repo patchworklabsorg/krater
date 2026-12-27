@@ -35,6 +35,8 @@ class Runner:
         self.running = False  # its command
         self.ended: int | None = None  # the command's exit code, until Krater says what it means
         self.exited = False
+        self.util: float = 90.0
+        self.files: tuple[int, int] | None = None  # how much of its large files is there, while they arrive
         self.last_code = 0
         self.ready: dict | None = None
         self.info = runner_api.start(fleet.session, self._instance(), now=fleet.now, settings=get_settings())
@@ -119,7 +121,9 @@ class Runner:
 
     def _step(self) -> None:
         session, now = self.fleet.session, self.fleet.now
-        beat: dict = {"gpu_util": 90.0}
+        beat: dict = {"phase": "running", "gpu_util": self.util}  # also before its command runs
+        if self.files is not None:
+            beat["files_bytes"], beat["files_total"] = self.files
         if self.running:
             silent = [peer["number"] for peer in self.ready["peers"] if not self.hears(peer["number"])]
             beat["cluster"] = {"round": self.round, "silent": sorted(silent)}

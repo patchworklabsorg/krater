@@ -156,11 +156,12 @@ def _starter_posted(folder: str) -> dict:
 def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *, now: datetime) -> dict | None:
     """For a running job's page: when a checkpoint last reached storage, and whether that's overdue (what a move
     would lose). Overdue: running longer than twice the upload interval (and 5 minutes for the first upload) with
-    nothing stored, or the newest stored more than twice the interval ago. None for a box or a job not running."""
+    nothing stored, or the newest stored more than twice the interval ago. Counted from the command's start, so never
+    overdue while the job still gets its files. None for a box or a job not running."""
     if job.kind is not ComputeJobKind.JOB or job.state is not ComputeJobState.RUNNING:
         return None
     live = [row for row in getattr(job, "instances", None) or () if getattr(row, "is_live", False)]
-    running_since = live[-1].entered_running_at if live else None
+    running_since = (preparing.command_since(job) or now) if live else None
     return compute_files.checkpoint_freshness(
         files,
         every_minutes=job.checkpoint_upload_minutes or compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
