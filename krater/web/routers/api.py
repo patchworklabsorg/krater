@@ -40,6 +40,7 @@ from krater.services import (
     compute_settings,
     definition_files,
     job_compare,
+    job_copies,
     job_costs,
     people,
     price_history,
@@ -68,7 +69,7 @@ from krater.storage import StorageError, get_compute_store, get_job_image_store
 from krater.weave import WeaveClient, WeaveUnavailableError, get_weave_client
 from krater.web import live_quote
 from krater.web.routers import sifs
-from krater.worker.app import kick_compute, kick_model_fetch, slack_post_project_update
+from krater.worker.app import after_copy, kick_compute, kick_model_fetch, slack_post_project_update
 
 logger = logging.getLogger(__name__)
 
@@ -1102,6 +1103,70 @@ def job_limits(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
         return _error(409, exc.message)
     db_session.commit()
     return {**_job_json(job), "changed": changed}
+
+
+@router.post("/jobs/{job_id}/copy", status_code=201)
+def copy_job(
+    job_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    weave_client: Annotated[WeaveClient, Depends(get_weave_client)],
+    registry: Annotated[Registry, Depends(get_registry)],
+    body: ApiBody,
+):
+    """An admin's changed copy of a team's job (`krater.services.job_copies`), with a `reason`. A field left out stays
+    as it is. Answers with the copy."""
+    job = _job(db_session, actor, job_id)
+    if body is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        command, reason = body.get("command"), body.get("reason") or ""
+        if not isinstance(command, str | None) or not isinstance(reason, str):
+            raise ValidationFailed({"command": "Give the command and the reason as strings."})
+        changes = job_copies.Changes(
+            machines=_int(body, "machines", None),
+            disk_gb=_int(body, "disk_gb", None),
+            max_runtime_minutes=_int(body, "max_runtime_minutes", None),
+            command=command,
+            machine_commands=_machine_commands(body) if body.get("machine_commands") is not None else None,
+            from_checkpoints=body.get("from_checkpoints") is True,
+        )
+        copied = job_copies.copy(
+            db_session,
+            actor,
+            job=job,
+            changes=changes,
+            reason=reason,
+            cap_cents=hourly_cap_cents(job.project, get_settings()),
+            now=datetime.now(UTC),
+            weave_client=weave_client,
+            confirm_restart=body.get("confirm_restart") is True,
+            confirm_transfer_cost=body.get("confirm_transfer_cost") is True,
+            store=get_compute_store() if job_copies.needs_store(job, changes) else None,
+            registry=registry,
+        )
+    except job_copies.RestartRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_restart")
+    except ConfirmationRequired as exc:
+        db_session.rollback()
+        return _error(409, exc.message, confirm="confirm_transfer_cost")
+    except StorageError:
+        db_session.rollback()
+        return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the copy's fields.", fields=exc.errors)
+    except NotAllowed as exc:
+        db_session.rollback()
+        return _error(403, exc.message)
+    except (InvalidState, DomainError) as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    summary = copied.summary
+    db_session.commit()
+    after_copy(copied.job, actor, reason=reason.strip(), what=summary)
+    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary}
 
 
 @router.post("/jobs/{job_id}/{action}")

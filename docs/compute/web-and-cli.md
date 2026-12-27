@@ -60,6 +60,7 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `wait`, `wait --timeout`, `wait --interval` | Terminal only: it makes a script wait. The job's page updates by itself, and Slack says when a job ends |
 | `compare`, `compare --sweep`, `compare --project` | `GET /projects/{project_id}/compute/compare` |
 | `limits`, `limits --max-runtime`, `limits --max-spend` | `POST /projects/{project_id}/compute/{job_id}/limits` |
+| `copy`, `copy --reason`, `copy --machines`, `copy --disk`, `copy --max-runtime`, `copy --command`, `copy --command-for`, `copy --from-checkpoints`, `copy --yes` | For admins, **Start a changed copy** on a job's page: `GET /projects/{project_id}/compute/{job_id}/copy` |
 | `download`, `download --only`, `download --machine` | **Download as a ZIP file** on the job's page, or on the machine's own: `GET /projects/{project_id}/compute/{job_id}/downloads` |
 | `download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
 | `cancel`, `end`, `stop`, `resume`, `move` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
