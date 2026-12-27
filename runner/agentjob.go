@@ -260,6 +260,7 @@ var killEvery = 5 * time.Second
 func (a *Agent) finished(j *agentJob) {
 	a.mu.Lock()
 	j.gone = true
+	a.forgetWritten()
 	a.mu.Unlock()
 	a.wake()
 }
