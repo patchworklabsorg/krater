@@ -60,7 +60,7 @@ MAX_ASKS = 3
 MAX_WAITING = 4
 
 #: What a site's entry may hold. Any other key is an error: a misspelt `blackouts` would run jobs during one.
-SITE_KEYS = frozenset({"code", "token_sha256", "timezone", "windows", "blackouts", "busy_source", "ended"})
+SITE_KEYS = frozenset({"code", "token_sha256", "timezone", "windows", "blackouts", "busy_source", "ended", "shells"})
 
 #: `(start, end)` in UTC.
 Span = tuple[datetime, datetime]
@@ -87,6 +87,8 @@ class Site:
     blackouts: tuple[Span, ...] = ()
     busy_source: str | None = None
     ended: bool = False
+    #: The partner agreed to shells in jobs there (docs/compute/shell.md).
+    shells: bool = False
 
     def windows_between(self, start: datetime, end: datetime) -> list[Span]:
         """The weekly windows that overlap `start` to `end`, in UTC, before blackouts and busy times."""
@@ -267,6 +269,8 @@ def _site(raw: object, index: int) -> Site:
     busy_source = raw.get("busy_source") or None
     if busy_source is not None and (not isinstance(busy_source, str) or ":" not in busy_source):
         raise SitesError(f"{code}: busy_source must be module:function")
+    if not isinstance(raw.get("shells", False), bool):
+        raise SitesError(f"{code}: shells must be true or false")
     return Site(
         code=code,
         token_sha256=token_sha256,
@@ -275,6 +279,7 @@ def _site(raw: object, index: int) -> Site:
         blackouts=tuple(blackouts),
         busy_source=busy_source,
         ended=bool(raw.get("ended", False)),
+        shells=raw.get("shells", False),
     )
 
 

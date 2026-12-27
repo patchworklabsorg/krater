@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import auto_build, preparing, runner_api, sif_upload
+from krater.compute import auto_build, job_shell, preparing, runner_api, sif_upload
 from krater.compute.image_room import room_for
 from krater.config import get_settings
 from krater.db import get_session
@@ -239,6 +239,9 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                     for row in job.cluster.members
                 ],
             }
+        why_not = job_shell.why_not_now(session, job, now=datetime.now(UTC))
+        # Whether a shell can open in it now (`POST /jobs/{id}/shell`), and else why not.
+        data["shell"] = {"ready": why_not is None, "why_not": why_not}
         live = [row for row in job.instances if row.is_live]
         row = live[-1] if live else None
         data["started_at"] = _iso(job_compare.started_at(job))
@@ -1060,6 +1063,7 @@ _ACTIONS = {
     "resume": compute_jobs.resume_box,
     "move": compute_jobs.move_box,
     "stay": job_moves.stop,
+    "end-shell": job_shell.end_shell,
 }
 
 
@@ -1103,6 +1107,47 @@ def _reason(body: dict | None) -> str:
     if not isinstance(reason, str):
         raise ValidationFailed({"reason": "Give the reason as a string."})
     return reason
+
+
+@router.post("/jobs/{job_id}/shell", status_code=201)
+def open_shell(job_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db):
+    """Open a shell in a running job (`krater.compute.job_shell`), on `machine` of a job on several, with a `reason`
+    when an admin does it in a team's job. The answer's `ticket` works once, for two minutes, at `/shell/v1/connect`."""
+    job = _job(db_session, actor, job_id)
+    if body is None:
+        return _error(400, "Send a JSON object.")
+    try:
+        opened = job_shell.open_shell(
+            db_session, actor, job, number=_int(body, "machine", None), reason=_reason(body), now=datetime.now(UTC)
+        )
+    except NotAllowed as exc:
+        db_session.rollback()
+        job_shell.refused(db_session, actor, db_session.get(ComputeJob, job_id))
+        db_session.commit()
+        return _error(403, exc.message)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "; ".join(exc.errors.values()), fields=exc.errors)
+    except (InvalidState, DomainError) as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    row = opened.row
+    answer = {
+        "session": str(row.id),
+        "ticket": opened.ticket,
+        "host_key": opened.host_key,
+        "machine": row.job.cluster_number,
+        "machines": row.job.machines,
+        "as_admin": row.as_admin,
+        "ends_at": _iso(row.ends_at),
+        "minutes": round((row.ends_at - row.created_at).total_seconds() / 60),
+        "idle_minutes": row.idle_seconds // 60,
+        "fingerprints": row.key_fingerprints,
+    }
+    db_session.commit()
+    if row.as_admin:
+        after_override(job, actor, "shell", reason=row.reason)
+    return JSONResponse(answer, status_code=201, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/jobs/{job_id}/copy", status_code=201)
@@ -1212,7 +1257,8 @@ def job_action(
         db_session.rollback()
         return _error(409, exc.message)
     db_session.commit()
-    after_override(job, actor, action, reason=reason)
+    if action != "end-shell" or reason:  # an admin's own shell needs no reason
+        after_override(job, actor, action, reason=reason)
     if action in ("move", "stay") and job.provider == "partner":
         kick_compute()
     return _job_json(job)

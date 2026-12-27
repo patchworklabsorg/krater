@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import relays, search_quota, sif_upload
+from krater.compute import job_shell, relays, search_quota, sif_upload
 from krater.compute.search_pacing import LOW_QUOTA_FRACTION
 from krater.config import get_settings
 from krater.db import get_session
@@ -169,6 +169,13 @@ CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_
 #: How many machines Krater lends to staging by itself, and how many free ones it keeps.
 LOAN_FIELDS = ("lend_most", "lend_keep")
 
+#: The limits of shells in jobs, by their field.
+SHELL_FIELDS = (
+    ("shell_minutes", "Longest session (minutes)", job_shell.MINUTES),
+    ("shell_idle_minutes", "Ends without typing after (minutes)", job_shell.IDLE_MINUTES),
+    ("shell_max_mb", "Most data of a session (MB)", job_shell.MAX_MB),
+)
+
 
 def _whole_or_none(raw: str, field: str) -> int | None:
     if not raw:
@@ -224,6 +231,18 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                     for name in LOAN_FIELDS
                 },
                 **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
+                "has_shells": info.shells,
+                "shells": mine.get("shells") == "on" if mine else own.shells,
+                "shell_limits": [
+                    {
+                        "name": limit,
+                        "label": label,
+                        "value": mine.get(limit, "") if mine else ("" if value is None else str(value)),
+                        "default": default,
+                    }
+                    for limit, label, default in SHELL_FIELDS
+                    for value in [getattr(own, limit)]
+                ],
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
             }
@@ -807,6 +826,7 @@ def _project_page(
     status_code=200,
     provider_errors=None,
     sif_errors=None,
+    shell_errors=None,
     priority_errors=None,
 ):
     overrides = compute_settings.project_overrides(db_session, project)
@@ -830,6 +850,9 @@ def _project_page(
             "sifs_possible": sif_upload.possible(get_settings()),
             "sifs_scanned": get_settings().compute_image_scans,
             "sif_errors": sif_errors or {},
+            "shells_allowed": job_shell.allowed(db_session, project.id),
+            "shells_on": any(job_shell.on_for(db_session, info.name) for info in providers.enabled(get_settings())),
+            "shell_errors": shell_errors or {},
             "priority": queue_priority.of_project(db_session, project),
             "priorities": queue_priority.LEVELS,
             "priority_errors": priority_errors or {},
@@ -916,6 +939,31 @@ def update_project_sifs(
         db_session.commit()
         flash(request, "Saved: uploaded SIFs are " + ("allowed." if allow == "yes" else "not allowed."), "success")
     return RedirectResponse(f"/admin/compute/projects/{project.id}#sifs", status_code=303)
+
+
+@router.post("/admin/compute/projects/{project_id}/shells", dependencies=[Depends(verify_csrf_token)])
+def update_project_shells(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(require_admin)],
+    allow: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",
+):
+    """Stop shells in the project's jobs, or allow them again (`job_shell.allow`)."""
+    project = _get_project(db_session, project_id)
+    try:
+        job_shell.allow(db_session, actor, project, allow == "yes", reason=reason)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _project_page(request, db_session, project, shell_errors=exc.errors, status_code=422)
+    except NotAllowed as exc:
+        db_session.rollback()
+        flash(request, exc.message, "error")
+    else:
+        db_session.commit()
+        flash(request, "Saved: shells are " + ("allowed." if allow == "yes" else "not allowed."), "success")
+    return RedirectResponse(f"/admin/compute/projects/{project.id}#shells", status_code=303)
 
 
 __all__ = ["router"]
@@ -1034,6 +1082,9 @@ def update_provider_settings(
     if "cluster_rules" in form:  # a tick that is off isn't sent
         posted.update({rule: str(form.get(rule, "")) for rule in CLUSTER_RULES})
         clusters = {rule: posted[rule] == "on" for rule in CLUSTER_RULES}
+    if "shell_rules" in form:
+        posted["shells"] = str(form.get("shells", ""))
+        posted.update({name: str(form.get(name, "")).strip() for name, _, _ in SHELL_FIELDS})
     try:
         multiplier = provider_settings.parse_multiplier(posted["price_multiplier"])
         try:
@@ -1051,6 +1102,9 @@ def update_provider_settings(
         for field in LOAN_FIELDS:
             if field in posted:
                 clusters[field] = _whole_or_none(posted[field], field)
+        if "shells" in posted:
+            clusters["shells"] = posted["shells"] == "on"
+            clusters["shell_limits"] = {name: _whole_or_none(posted[name], name) for name, _, _ in SHELL_FIELDS}
         if "relay_shares" in posted:
             try:
                 clusters["relay_shares"] = relays.parse(posted["relay_shares"])

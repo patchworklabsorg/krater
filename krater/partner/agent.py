@@ -128,6 +128,9 @@ class Poll:
     use: machine_use.Reading | None = None
     #: The plain figures of its disk (`PartnerMachine.disk`). `None`: not said, or not usable.
     disk: dict[str, Any] | None = None
+    #: Whether the escape test with a shell held there (docs/compute/shell.md). `None`: an older
+    #: agent, which doesn't say.
+    shell_proven: bool | None = None
 
 
 def polling(machine: PartnerMachine, now: datetime) -> bool:
@@ -243,6 +246,7 @@ def parse(body: dict[str, Any]) -> Poll:
         loan=body["loan"] if body.get("loan") in loans.STATES else None,
         use=machine_use.parse(body.get("use")),
         disk=_disk(body.get("disk")),
+        shell_proven=body["shell_proven"] is True if "shell_proven" in body else None,
     )
 
 
@@ -320,6 +324,7 @@ def poll(
     machine.images = list(report.images or ())
     share_port = model_sharing.port(session) if takes_jobs and closes is not None and report.shares_models else None
     model_sharing.record(session, machine, report.share if share_port is not None else None)
+    machine.shell_proven = report.shell_proven
     machine_use.record(session, machine, report.use, hours=closes is not None, now=now)
     session.flush()
 

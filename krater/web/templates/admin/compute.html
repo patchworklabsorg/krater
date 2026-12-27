@@ -285,6 +285,24 @@
             <p class="field-hint">Krater never stops a job with a higher priority. A stopped job saves its checkpoint first, then is next in line for a machine.</p>
           </div>
         {% endif %}
+        {% if row.has_shells %}
+          <div class="field">
+            <span class="field-label">Shells in running jobs</span>
+            <input type="hidden" name="shell_rules" value="1">
+            <label class="choice"><input type="checkbox" name="shells" {% if row.shells %}checked{% endif %}> <span>Members may open a terminal in their own running jobs</span></label>
+            <p class="field-hint">Without root or <code>sudo</code>, always. Turn it on only once the gateway for shells runs (docs/compute/shell.md). It holds for jobs that start from then on, on machines that passed the test for it. If you turn it off, open sessions end within a minute. New limits hold from the next session on. You can stop shells for one project in its compute settings.</p>
+            {% if row.errors.shells %}<p class="field-error">{{ row.errors.shells }}</p>{% endif %}
+          </div>
+          <div class="form-grid">
+            {% for limit in row.shell_limits %}
+              <div class="field">
+                <label for="{{ row.name }}-{{ limit.name }}">{{ limit.label }}</label>
+                <input type="text" inputmode="numeric" id="{{ row.name }}-{{ limit.name }}" name="{{ limit.name }}" value="{{ limit.value }}" placeholder="{{ limit.default }}">
+                {% if row.errors[limit.name] %}<p class="field-error">{{ row.errors[limit.name] }}</p>{% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
         <div class="field">
           <label for="{{ row.name }}-reason">Reason (required)</label>
           <textarea id="{{ row.name }}-reason" name="reason" rows="2">{{ row.reason }}</textarea>

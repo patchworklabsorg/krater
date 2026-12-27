@@ -136,6 +136,8 @@ class ProjectComputeSettings(Base):
     sif_uploads: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # Whether the project's jobs may have a shell (`krater.compute.job_shell`): yes, until an admin stops it.
+    shells: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=True, server_default=sa.text("true"))
 
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
@@ -210,6 +212,12 @@ class ComputeProviderSettings(Base):
     share_port: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # On how many machines of a site a model stays that no job uses. Null: one.
     share_copies: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Shells in running jobs (`krater.compute.job_shell`): on at all, and the limits of a session. Null: the
+    # defaults there.
+    shells: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    shell_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    shell_idle_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    shell_max_mb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

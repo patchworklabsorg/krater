@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
-from krater.compute import clusters, metrics, model_parts, moves, runner_api
+from krater.compute import clusters, job_shell, metrics, model_parts, moves, runner_api
 from krater.compute.launch import runner_sha256
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -118,6 +118,8 @@ def heartbeat(request: Request, db_session: Annotated[Session, Depends(get_sessi
         answer["cluster"] = reply.cluster
     if reply.limit is not None:
         answer["limit"] = reply.limit
+    if reply.shell is not None:
+        answer["shell"] = reply.shell
     return answer
 
 
@@ -136,6 +138,17 @@ def cluster_fetch_failed(request: Request, db_session: Annotated[Session, Depend
 @router.post("/cluster/ended")
 def cluster_command_ended(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
     return _together(request, db_session, body, clusters.command_ended)
+
+
+@router.post("/shell/ended")
+def shell_ended(request: Request, db_session: Annotated[Session, Depends(get_session)], body: JsonBody):
+    """A shell session on this machine ended (`krater.compute.job_shell`)."""
+
+    def _ended(session: Session, instance: ComputeInstance, body: dict[str, Any], *, now: datetime) -> dict:
+        job_shell.ended(session, instance, body, now=now)
+        return {"ok": True}
+
+    return _together(request, db_session, body, _ended)
 
 
 def _together(request: Request, db_session: Session, body: dict[str, Any], call):
