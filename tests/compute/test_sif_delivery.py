@@ -20,6 +20,7 @@ from krater.models import (
     ComputeJobState,
     ImageImport,
     PartnerAssignment,
+    PartnerMachine,
 )
 from krater.models.image_import import IMPORT_PENDING, IMPORT_READY
 from krater.partner import agent
@@ -404,6 +405,26 @@ def test_a_job_whose_machines_keep_giving_it_back_fails(db_session, member, proj
 
     assert job.state is ComputeJobState.FAILED and len(job.instances) == scheduler.MAX_UNSTARTED_ENDS == 4
     assert "4 machines in a row" in job.state_reason and "gave the job back" in job.state_reason
+
+
+def test_a_release_to_staging_during_the_download_never_fails_the_job(db_session, member, project, always) -> None:
+    sites, _, client = always
+    job = _sif_job(db_session, member, project)
+    for attempt in range(scheduler.MAX_UNSTARTED_ENDS - 1):
+        _end(db_session, sites, client, job, NOW + 5 * attempt * MINUTE, "interrupted")
+    start = NOW + 20 * MINUTE
+    poll(db_session, sites, start, gpus=1, loan="home")
+    _run(db_session, client, start)
+    running = report(poll(db_session, sites, start + MINUTE, gpus=1, loan="home"), "starting")
+    poll(db_session, sites, start + MINUTE, gpus=1, jobs=running, loan="home")
+    machine = db_session.scalars(sa.select(PartnerMachine)).one()
+    machine.lend_kind, machine.lend_at = "forced", start + MINUTE
+    db_session.flush()
+
+    _run(db_session, client, start + MINUTE)
+
+    assert job.state is ComputeJobState.QUEUED, job.state_reason
+    assert job.instances[-1].destroy_reason == scheduler.NEEDED_ELSEWHERE
 
 
 @pytest.mark.parametrize(
