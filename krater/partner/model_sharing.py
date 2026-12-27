@@ -167,12 +167,16 @@ def source(
         """How good a source it is, the least first: serves the fewest, then has it whole, then is last in line."""
         if other.name in failed:
             return None
+        if other.id == machine.id and asked.get("keeps") is True:
+            return None  # it looked here first: what it said in its last poll is gone, such as a damaged file
         load = served.get(other.id, 0)
         if file_id in other.share["files"]:
             return load, False, 0
         row = fetches.get(other.id)
         if row is None or not _coming(row, other, now) or (own is not None and row.number > own.number):
             return None
+        if row.source_id == machine.id:
+            return None  # it waits for this one, which had the file and lost it
         return load, True, -row.number
 
     found = [(rank, other.name, other) for other in others.values() if (rank := fits(other)) is not None]

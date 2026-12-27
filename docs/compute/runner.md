@@ -30,7 +30,8 @@ The runner then:
    words how the last one failed (`waited_seconds`, `tries`, `failed`; never an address). Krater keeps them in the
    "runner started" event, whose text names a slow start's reason. A try takes 15 seconds at most, with at most 5 between
    two. Every connection of the runner's, also those to storage, is tried anew each 5 seconds until one gets through
-   (`runner/dial.go`): a network can lose new connections for minutes;
+   (`runner/dial.go`): a network can lose new connections for minutes (see
+   [When storage can't be reached](#when-storage-cant-be-reached));
 2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
    `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
    `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is
@@ -61,7 +62,7 @@ The runner then:
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   5 minutes, or an hour while nothing answers at all (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
    The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
    for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
@@ -364,6 +365,27 @@ with quotas.
 A runner that gets no `lifecycle` (an older Krater) or an `on_exit` it doesn't know waits, as before. A runner from
 before this field ignores it, and only ever runs under a waiting bootstrap. Until `/start` answers, the runner doesn't
 know which: one whose `/start` never gets through waits.
+
+## When storage can't be reached
+
+On 2026-12-27 the network of a partner site lost new connections for 4 to 25 minutes at a time, while open ones went on.
+Heartbeats use one connection that never rests, so Krater saw healthy machines. Uploads didn't: Go closes a connection
+after 90 idle seconds, the log goes up only if it changed and checkpoints every 10 minutes, so after one quiet minute the
+next upload needed a new connection. What the runner does about it, for a job's transfers (`jobStorageClient`):
+
+- **The connection stays open** for 12 idle minutes, with an HTTP/2 ping every 30 seconds, so that most uploads need no
+  new one. The pings are needed: Cloudflare, in front of storage, closes a silent connection after 6 to 7 minutes.
+- **While nobody answers, one attempt at a time** asks for all files that wait, each from another port, with a random
+  pause of up to 2 seconds. The log says once that there is no connection, for how long and after how many attempts,
+  again every 10 minutes, and once that storage can be reached again. It names storage, never an address.
+- **A push that failed for a reason that passes** (no connection, no answer, a 429 or 5xx) is tried again after a
+  minute, not after the whole interval.
+- **After the command** the last uploads are tried for an hour in that case, not 5 minutes. Before, a job that ended then
+  showed as succeeded without its last files. An answer that won't change (a refusal, a full quota) still gets 5, so that
+  a rented machine doesn't bill for it. A machine that must be clear at a set time still stops uploading in time, and
+  Krater still ends a job 10 minutes past its limit, and a cluster's machine 15 minutes after its cluster ended.
+
+The agent's own transfers (images and models ahead of a job) use the older client.
 
 ## Restarts on the same machine
 
