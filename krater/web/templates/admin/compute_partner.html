@@ -30,7 +30,9 @@
   <div class="section-head">
     <h2 id="partner-use">Use by month</h2>
     <p>GPU-hours and notional value per calendar month (UTC). A rental that ran past a month's end counts in each
-      month for the time it ran in it. The grant report has the totals only, with no site codes.</p>
+      month for the time it ran in it. The grant report has the totals only, with no site codes.
+      {% if testing %}These hours are Patchwork's own testing, on machines that production lent. The report says so.{% else %}Hours
+      on machines that were lent to staging aren't in it: staging has a report of its own, which says <code>testing</code>.{% endif %}</p>
   </div>
   {% if periods %}
     <div class="table-scroll">

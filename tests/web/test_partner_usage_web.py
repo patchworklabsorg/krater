@@ -270,11 +270,21 @@ def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClien
 
     assert report.status_code == 200 and report.headers["content-type"].startswith("text/csv")
     assert report.text.splitlines() == [
-        "month,gpu_hours,notional_value_usd",
-        "2026-12,4.0,0.60",
-        "2026-11,3.0,0.45",
+        "month,gpu_hours,notional_value_usd,use",
+        "2026-12,4.0,0.60,projects",
+        "2026-11,3.0,0.45,projects",
     ]
     assert "PTN-" not in report.text
+
+
+def test_stagings_report_says_that_its_hours_are_testing(client: TestClient, login_as, used, monkeypatch) -> None:
+    login_as(ADMIN_SUB)
+    assert "staging has a report of its own" in client.get("/admin/compute/partner").text
+    monkeypatch.setattr(get_settings(), "compute_partner_use", "testing")
+    report = client.get("/admin/compute/partner?format=csv")
+    assert report.text.splitlines()[1] == "2026-12,4.0,0.60,testing"
+    assert "partner-compute-testing.csv" in report.headers["content-disposition"]
+    assert "own testing" in client.get("/admin/compute/partner").text
 
 
 def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_as, db_session, project, used) -> None:
@@ -285,10 +295,10 @@ def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_
     report = client.get("/admin/compute/partner?format=csv&by=site")
 
     assert report.text.splitlines() == [
-        "month,site,gpu_hours,notional_value_usd",
-        "2026-12,PTN-4821,4.0,0.60",
-        "2026-12,PTN-7007,5.0,0.07",
-        "2026-11,PTN-0093,3.0,0.45",
+        "month,site,gpu_hours,notional_value_usd,use",
+        "2026-12,PTN-4821,4.0,0.60,projects",
+        "2026-12,PTN-7007,5.0,0.07,projects",
+        "2026-11,PTN-0093,3.0,0.45,projects",
     ]
 
 

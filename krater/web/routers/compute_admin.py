@@ -534,7 +534,8 @@ def partner_compute_page(
         out = io.StringIO()
         writer = csv.writer(out)
         split = by == "site"
-        writer.writerow(["month", *(["site"] if split else []), "gpu_hours", "notional_value_usd"])
+        use = get_settings().compute_partner_use
+        writer.writerow(["month", *(["site"] if split else []), "gpu_hours", "notional_value_usd", "use"])
         for period in periods:
             for code, usage in period.by_site.items() if split else [(None, period.total)]:
                 dollars, cents = divmod(usage.notional_cents, 100)
@@ -544,12 +545,14 @@ def partner_compute_page(
                         *([code] if split else []),
                         usage.gpu_hours,
                         f"{dollars}.{cents:02d}",
+                        use,
                     ]
                 )
+        name = f"partner-compute{'-testing' if use == 'testing' else ''}{'-by-site' if split else ''}"
         return Response(
             out.getvalue(),
             media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="partner-compute{"-by-site" if split else ""}.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="{name}.csv"'},
         )
     now = datetime.now(UTC)
     sites = partner_usage.sites(db_session, now=now)
@@ -563,6 +566,7 @@ def partner_compute_page(
             "names": partner_usage.names(db_session),
             "name_max": partner_usage.NAME_MAX,
             "lend_hours_max": LEND_HOURS_MAX,
+            "testing": get_settings().compute_partner_use == "testing",
             "machines": machines,
             "on_site_token": sum(line.machine.site_token_ok for line in machines),
             "now": now,
