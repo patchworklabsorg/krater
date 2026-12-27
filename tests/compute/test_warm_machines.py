@@ -229,6 +229,8 @@ def test_a_machine_hears_which_files_its_new_job_uses(db_session, project, submi
     site.run(2)
     label = db_session.scalars(sa.select(ComputeInstance.label).where(ComputeInstance.job_id == job.id)).one()
     assert model_sharing.files_of_job(db_session, label) == sorted(model_sharing.file_ids(job.model))
-    job.model_split = True
+    repo, job.model.repo = job.model.repo, None  # a project's own
+    assert model_sharing.files_of_job(db_session, label) == []
+    job.model.repo, job.model_split = repo, True
     assert model_sharing.files_of_job(db_session, label) == []
     assert model_sharing.files_of_job(db_session, "another") == []

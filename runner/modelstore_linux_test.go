@@ -90,6 +90,37 @@ func TestAMachineKeepsAPublicModelOnceForAllJobs(t *testing.T) {
 	}
 }
 
+func TestARunnerTakesTheFilesThatItsJobWasLent(t *testing.T) {
+	s, folder := newSite(t, 1, 1<<20, 64<<10, 0), t.TempDir()
+	s.jobOf(t, folder)
+	agent, view := newStore(t, folder)
+	defer agent.Close()
+	if size := agent.Lend([]string{s.file.ID}, view); size < 1<<20 {
+		t.Fatalf("lent %d bytes", size)
+	}
+	before := s.stored.Load()
+	runner, err := openStore(folder, view, 1<<40, func() int64 { return 0 }) // no room for a second one
+	must(t, err)
+	defer runner.Close()
+	l := s.loader(s.machine[0], projectID(2), nobody)
+	l.keep = runner
+	data := filepath.Join(t.TempDir(), "data")
+	must(t, os.MkdirAll(filepath.Join(data, "model"), 0o755))
+	files, err := newJailTree(data)
+	must(t, err)
+	defer files.Close()
+	l.files = files
+	f := s.file
+	f.Path = filepath.Join(data, "model", "model.bin")
+	must(t, l.allFromStorage(context.Background(), []largeFile{f}))
+	if to, _ := os.Readlink(f.Path); to != "/.krater/models/"+f.ID || s.stored.Load() != before {
+		t.Errorf("a link to %q, and %d bytes came again", to, s.stored.Load()-before)
+	}
+	if names, _ := os.ReadDir(view); len(names) != 1 {
+		t.Errorf("the job sees %v", names)
+	}
+}
+
 func TestOnlyPublicModelsGoToTheStore(t *testing.T) {
 	quickFiles(t)
 	for _, public := range []bool{true, false} {

@@ -286,7 +286,7 @@ def files_of_job(session: Session, label: str) -> list[str]:
         .join(ComputeInstance, ComputeInstance.job_id == ComputeJob.id)
         .where(ComputeInstance.label == label)
     )
-    if job is None or job.model is None or job.model_split:
+    if job is None or job.model is None or job.model.repo is None or job.model_split:
         return []
     return sorted(file_ids(job.model, only=_large(job.model)))
 
