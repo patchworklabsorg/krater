@@ -231,6 +231,14 @@ An admin who isn't on the project's team gives `--reason` with `limits`, `cancel
 API's body takes it as `reason`: without it the answer is a 422 (`compute_jobs.override_reason`). A `krater` older than 0.10.0 can't
 send one, so an admin has to update it. A team's own actions need none.
 
+`krater move <job>` moves a running job to another machine once its checkpoints are saved
+([scheduler.md](scheduler.md#moving-a-job-by-hand)); for a stopped box it does what it always did. It posts to
+`POST /api/v1/jobs/{id}/move` with `wait` (`--wait`: once a machine is free), `machine` (`--machine`, admins only) and
+`confirm_loss`. When work could be lost, the API answers 409 with `confirm` set to `confirm_loss`; the CLI shows why and asks,
+and `--yes` says yes. The answer means that the move was asked for: `krater show` has its events. `krater move <job> --stop`
+posts to `/stay`, which stops the move while the job hasn't left its machine. A `krater` older than 0.11.0 can ask for a
+move without these options, but can't confirm a loss.
+
 `krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
 team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old
 job if it still waits (`krater.services.job_copies`). `--command-for NUMBER COMMAND` replaces all of the old job's own
@@ -312,7 +320,7 @@ can't be made (Windows without developer mode) it writes `NAME.symlink` saying w
 Slack and demographics checks as a submission.
 
 The CLI waits up to 60 seconds for an answer: a change checks you with Weave first, up to four calls of 10 s each
-when Weave is slow. If `cancel`, `stop`, `resume` or `move` still times out, the CLI doesn't send it again (it may
+when Weave is slow. If `cancel`, `stop`, `resume` or the `move` of a box still times out, the CLI doesn't send it again (it may
 have been done). It reads the job, says the action went through if the job shows it (the state it leads to, or its
 event as the newest), and otherwise says to try again.
 
