@@ -45,6 +45,7 @@ from krater.models.image_import import ImageImport
 from krater.models.image_inspection import ImageInspection
 from krater.models.image_scan import ImageScan
 from krater.models.live_price import LivePrice, LivePriceUsage, LiveQuote
+from krater.models.model_request import ModelRequest
 from krater.models.monthly_report import (
     MonthlyReport,
     MonthlyReportKind,
@@ -127,6 +128,7 @@ __all__ = [
     "MonthlyReportState",
     "OpsAlert",
     "OpsAlertFailure",
+    "ModelRequest",
     "OspoolGrant",
     "OspoolUsageDay",
     "PartnerAssignment",

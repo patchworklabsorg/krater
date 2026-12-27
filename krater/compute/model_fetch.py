@@ -5,7 +5,8 @@ way each file is checked against the sum that Hugging Face publishes, and each p
 of its own, which the machines check. Krater never loads a model.
 
 One model at a time. A run ends after `SLICE`, between two files, so that other work on the queue gets its turn. It
-also ends when Hugging Face sends next to nothing (`STALL_SECONDS`), and when no job waits for the model any more.
+also ends when Hugging Face sends next to nothing (`STALL_SECONDS`), and when nobody waits for the model any more:
+neither a job that names it, nor a team that asked for it ahead of time (`krater.services.model_requests`).
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from krater.compute import image_room, model_layout
 from krater.compute.image_room import GB, NoRoom
 from krater.config import Settings
 from krater.hub import Hub, HubError, NeedsLicense, NoSuchModel
-from krater.models import ComputeJob, ComputeJobState, StoredModel
+from krater.models import ComputeJob, ComputeJobState, ModelRequest, StoredModel
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
 from krater.storage import ObjectStore, StorageError
@@ -56,6 +57,8 @@ BLOCK = 32 * 1024 * 1024
 CHUNK = 1024 * 1024
 #: How often the job's page learns how far it is, and the download whether a job still waits for it.
 PROGRESS_SECONDS = 3.0
+#: How long a team's wish for a model counts, when no job names it.
+ASKED_FOR = timedelta(days=3)
 #: How often the worker's log does.
 LOG_SECONDS = 60.0
 
@@ -70,7 +73,7 @@ class Stopped(Exception):
 
 
 class Unneeded(Exception):
-    """No job waits for the model any more."""
+    """Nobody waits for the model any more."""
 
 
 class Damaged(Exception):
@@ -243,7 +246,18 @@ class _Download:
             raise Damaged(f"{self.file['name']} isn't what Hugging Face says it is.")
 
 
+def is_asked(now: datetime) -> sa.ColumnElement[bool]:
+    """Of a `ModelRequest`: it still counts."""
+    return sa.and_(ModelRequest.cancelled_at.is_(None), ModelRequest.requested_at >= now - ASKED_FOR)
+
+
+def _asked(session: Session, model_id, now: datetime) -> bool:
+    wishes = sa.select(ModelRequest.id).where(ModelRequest.model_id == model_id, is_asked(now))
+    return session.scalar(wishes.limit(1)) is not None
+
+
 def _needed(session: Session, model_id) -> bool:
+    """By a job. A wish alone keeps no stored model from making room for another."""
     jobs = sa.select(ComputeJob.id).where(ComputeJob.model_id == model_id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
     return session.scalar(jobs.limit(1)) is not None
 
@@ -315,15 +329,16 @@ def make_room(session: Session, store: ObjectStore, settings: Settings, model: S
 
 def _next(session: Session, now: datetime) -> StoredModel | None:
     needed = sa.exists().where(ComputeJob.model_id == StoredModel.id, ComputeJob.state.not_in(FINISHED_JOB_STATES))
+    asked = sa.exists().where(ModelRequest.model_id == StoredModel.id, is_asked(now))
     return session.scalars(
         sa.select(StoredModel)
         .where(
             StoredModel.state == MODEL_PENDING,
             StoredModel.repo.is_not(None),
-            needed,
+            sa.or_(needed, asked),
             sa.or_(StoredModel.next_try_at.is_(None), StoredModel.next_try_at <= now),
         )
-        .order_by(StoredModel.created_at)
+        .order_by(needed.desc(), StoredModel.created_at)
         .limit(1)
     ).first()
 
@@ -338,7 +353,8 @@ def run_next(
     should_stop: Callable[[], bool] = lambda: False,
     sleep: Callable[[float], None] = time.sleep,
 ) -> StoredModel | None:
-    """Go on with the oldest model that a job waits for, if any. Commits. Runs one at a time (the task's lock)."""
+    """Go on with the oldest model that a job waits for, else with one that a team asked for. Commits.
+    Runs one at a time (the task's lock)."""
     model = _next(session, clock())
     if model is None:
         return None
@@ -356,8 +372,8 @@ def run_next(
         session.rollback()
         model.fetched_bytes = _stored_bytes(model)
         session.commit()
-        logger.info("krater.model_fetch: %s stopped, no job waits for it any more", model.id)
-        return model  # it stays pending: a new job that names it goes on with the files that are stored
+        logger.info("krater.model_fetch: %s stopped, nobody waits for it any more", model.id)
+        return model  # it stays pending: the next one who names it goes on with the files that are stored
     except NoRoom as exc:
         session.rollback()
         model.error, model.next_try_at = f"Krater's storage for models is full: {exc}.", clock() + NO_ROOM_RETRY
@@ -543,7 +559,7 @@ def _fetch(
                 logged[0] = time.monotonic()
                 done, total = (before + arrived) / 1e9, model.total_bytes / 1e9
                 logger.info("krater.model_fetch: %s, %.1f of %.1f GB came", model.id, done, total)
-            needed = _needed(session, model.id)
+            needed = _needed(session, model.id) or _asked(session, model.id, clock())
             session.commit()
             if not needed:
                 raise Unneeded
