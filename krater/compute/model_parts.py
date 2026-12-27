@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from krater.compute import model_layout
 from krater.models import StoredModel, StoredModelPart
+from krater.models.stored_model import MODEL_FAILED
 from krater.services.errors import ValidationFailed
 from krater.storage import ObjectStore
 
@@ -31,6 +32,17 @@ def stored(session: Session, model: StoredModel, file_id: str) -> int:
     """How many parts of the file are there."""
     there = sa.select(sa.func.count()).select_from(StoredModelPart)
     return session.scalar(there.where(StoredModelPart.model_id == model.id, StoredModelPart.file_id == file_id))
+
+
+def drop(session: Session, store: ObjectStore, model: StoredModel, file_id: str) -> None:
+    """Forget the file's parts: they aren't what Hugging Face says. Commits, first: nobody gets one that is gone."""
+    count = stored(session, model, file_id)
+    session.execute(
+        sa.delete(StoredModelPart).where(StoredModelPart.model_id == model.id, StoredModelPart.file_id == file_id)
+    )
+    session.commit()
+    for number in range(count):
+        store.delete(key(model, file_id, number))
 
 
 def answer(session: Session, store: ObjectStore, model: StoredModel | None, asked: dict[str, Any]) -> dict[str, Any]:
@@ -52,6 +64,8 @@ def answer(session: Session, store: ObjectStore, model: StoredModel | None, aske
         .limit(MOST)
     ).all()
     total = -(-file["size"] // file["part_bytes"])
+    if model.state == MODEL_FAILED:
+        raise ValidationFailed({"model": f"Krater couldn't fetch the model. {model.error or ''}".strip()})
     if not rows and not (model.arriving and first < total):
         raise ValidationFailed({"model": "The job's model isn't stored any more."})
     return {
@@ -66,4 +80,4 @@ def answer(session: Session, store: ObjectStore, model: StoredModel | None, aske
     }
 
 
-__all__ = ["MOST", "PART", "answer", "key", "stored"]
+__all__ = ["MOST", "PART", "answer", "drop", "key", "stored"]

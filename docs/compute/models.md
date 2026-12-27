@@ -12,14 +12,15 @@ site share it. And many jobs in a row use the same model.
    a model behind a licence, or one that is too large, at once. The `stored_models` row is for that commit, so all jobs
    with the same version share it. With files named (`owner/name:a.gguf,b.gguf`) it is for those files, in any order.
 2. **The worker fetches it** (`krater/compute/model_fetch.py`, the task `model_fetch` on the `images` queue; any worker
-   may run it, because nothing of a model is run). Files go straight into the storage, under `models/<id>/files/`, and
-   each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One
+   may run it, because nothing of a model is run). Files go straight into the storage, the small ones first, under
+   `models/<id>/files/`, and the large ones in parts (below). Each is checked against the SHA-256 that Hugging Face publishes. A download that breaks off goes on where it was. One
    that brings less than 16 MB in 5 minutes has failed: the job's page says so, and Krater tries again after 1, 5, 20
-   and 60 minutes, from the start of that file. The page shows that error until the next try begins. It ends when no job
+   and 60 minutes, after the last part that is stored. The page shows that error until the next try begins. It ends when no job
    waits for the model any more; whole files stay. One model comes at a time, and other work on the queue gets its turn
-   between two files after 8 minutes. A worker that serves the queue does one job more at a time than `--concurrency`
+   between two files after 8 minutes, unless machines wait for the rest. A worker that serves the queue does one job more at a time than `--concurrency`
    says, so a model never holds up the scheduler.
 3. **The job waits** as `queued`, with a reason that says how far it is. Its max wait begins once the model is there.
+   Its machines start a little before that (below).
 4. **The machine gets it** (`runner/weights.go`). The runner asks `POST /runner/v1/model` for the manifest and for
    addresses that last an hour, and checks every file's sum.
 
@@ -36,12 +37,40 @@ files, which are JSON.
 
 ### In parts
 
-A file of 8 MB and more can be stored in parts of 32 MB (`krater/compute/model_parts.py`), each an object of its own under
+A file of 8 MB and more is stored in parts of 32 MB (`krater/compute/model_parts.py`), each an object of its own under
 `models/<id>/parts/<file id>/`. The manifest gives such a file `part_bytes`, and `stored_model_parts` has a row for each
 part that is stored, with the SHA-256 of its 8 MB blocks. A machine asks `POST /runner/v1/model/parts` for the parts from a
 number on (`/partner/v1/parts` for a download in advance). The answer has up to 32 of them, and says if more are coming.
 Then the machine waits for the next one, up to an hour (`runner/parts.go`). It checks the sum of the whole file before the
 command starts, as always.
+
+So a fetch that ends, because Hugging Face breaks off or the worker restarts, loses at most the part that was on its way.
+A sum of the whole file can't go on in another run. Such a file is read once more from the storage when all of it is there,
+to check it and to make the sums of its pieces. A file that turns out wrong is deleted, and comes again.
+
+The parts are never put together, which would write the whole model a second time. Files that an older Krater stored whole
+stay as they are.
+
+### Machines start before all of it came
+
+A job's machines start when the rest of its model should take at most 15 minutes (`model_fetch.START_AHEAD`). They begin
+with the parts that are stored, share them as always, and wait for the others. **They cost budget meanwhile.** Krater
+measures the speed over the last 5 minutes (`stored_models.expected_at`) and says nothing in the first minute. No machine
+starts for a download that has an error or hasn't moved for 2 minutes. A job that splits its model by layers waits for all
+of it, since only the last header tells which layers there are.
+
+A machine that hasn't got all of the model 30 minutes after its runner started, because the rest still isn't stored, is
+given back (`Scheduler._model_never_came`), and a cluster gives back all of its machines. That counts as no failed try. The
+job keeps its place in line, and starts again only once the whole model is stored. If Krater gives up on the model, the job
+fails and its machines stop.
+
+**Going back to a Krater from before this:** it takes such a model for whole files, and its jobs' machines find nothing.
+Run this first, and the models are fetched again when a job names them:
+
+```sql
+UPDATE stored_models SET state = 'removed', done = '{}', fetched_bytes = 0, finished_at = NULL
+WHERE jsonb_path_exists(files, '$[*].part_bytes');
+```
 
 Downloading such a model in advance needs an agent from 1.6.0. Older ones are told of other models only.
 
@@ -109,8 +138,8 @@ machines.
 - **When a machine goes away** or takes too long, the next in line asks Krater again and goes on from the byte where it was,
   in the end from storage. After two machines without a connection a job stops asking: a cluster then uses its own links
   (below), another job storage.
-- **Nothing unchecked is used.** When Krater fetches a model it notes the SHA-256 of each 8 MB of a file, and the manifest
-  has these sums. A machine writes a block only after its sum is right, and checks the whole file at the end as always. So
+- **Nothing unchecked is used.** When Krater fetches a model it notes the SHA-256 of each 8 MB of a file, and tells the
+  machines. A machine writes a block only after its sum is right, and checks the whole file at the end as always. So
   a file that a job changed on one machine never gets to another one.
 - **Projects still can't see each other's files.** The agents and runners do this, outside the jobs' sandbox, and each
   project keeps a copy of its own. A project's own inputs and models are never offered.
