@@ -81,6 +81,7 @@ type Agent struct {
 
 	shared    *sharedFolders
 	sharedUse sharedUse
+	written   writtenCount
 	clusters  *sharedFolders // by cluster: copies of checkpoints
 	images    *imageCache
 	keys      []relayKey
@@ -384,6 +385,7 @@ func (a *Agent) findMachines() error {
 func (a *Agent) Run(ctx context.Context) {
 	watching := make(chan struct{})
 	go func() { a.watch(ctx); close(watching) }()
+	go a.keepCounting(ctx)
 	defer func() { <-watching }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -599,7 +601,7 @@ func (a *Agent) spare(more ...*agentJob) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	free -= a.Config.ReserveDiskGB << 30
+	free += a.writtenBytes(free) - a.Config.ReserveDiskGB<<30
 	projects, images := map[string]bool{}, map[string]int64{}
 	for _, j := range slices.AppendSeq(more, maps.Values(a.jobs)) {
 		if !j.gone {
