@@ -561,7 +561,7 @@ def test_a_cluster_whose_checkpoints_are_overdue_gives_one_warning(db_session, m
 
 
 def _idle_notices(db_session) -> list[dict]:
-    stmt = sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_JOB_IDLE).order_by(AuditEvent.created_at)
+    stmt = sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_JOB_IDLE)  # in no order: one transaction
     return [event.payload for event in db_session.scalars(stmt)]
 
 
@@ -638,7 +638,7 @@ def test_some_idle_machines_are_named_and_all_of_them_are_news(db_session, membe
     assert len(_idle_notices(db_session)) == 1
     _use(site, 0, 3)
     site.run(12)
-    assert [each["idle_machines"] for each in _idle_notices(db_session)] == [[2, 4], [1, 2, 3, 4]]
+    assert sorted(each["idle_machines"] for each in _idle_notices(db_session)) == [[1, 2, 3, 4], [2, 4]]
 
 
 def test_idle_time_counts_anew_when_a_lost_machine_is_replaced(db_session, member, project, fleet, warns_soon) -> None:

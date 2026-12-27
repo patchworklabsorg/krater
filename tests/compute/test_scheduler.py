@@ -2198,6 +2198,7 @@ def test_overdue_checkpoints_are_warned_of_once_per_attempt(db_session, member, 
     job, row = _running_job(db_session, member, project, client, fake)
     store = FakeObjectStore()
     started = row.entered_running_at
+    runner_api.heartbeat(db_session, row, {"phase": "running"}, now=started + timedelta(minutes=1))
 
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=20)) == 0
     assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=26)) == 1
