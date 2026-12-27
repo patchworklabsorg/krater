@@ -436,6 +436,25 @@ def _parser() -> argparse.ArgumentParser:
     limits.add_argument(
         "--max-spend", metavar="DOLLARS", help="stop it once it has cost this much; `none` removes the cap"
     )
+    copy = commands.add_parser(
+        "copy", help="for admins: start a changed copy of a team's queued, failed or cancelled job"
+    )
+    copy.add_argument("job", help=job_help)
+    copy.add_argument("--reason", required=True, help="why; the team reads it")
+    copy.add_argument("--machines", type=int, metavar="N", help="on this many machines")
+    copy.add_argument("--disk", type=int, metavar="GB", help="of each machine")
+    copy.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
+    copy.add_argument("--command", dest="job_command", help="another command")
+    copy.add_argument(
+        "--command-for",
+        nargs=2,
+        action="append",
+        metavar=("NUMBER", "COMMAND"),
+        help="what one of the machines runs instead (repeatable). These replace all of the old job's: with '' as the "
+        "command, that machine runs what the others do",
+    )
+    copy.add_argument("--from-checkpoints", action="store_true", help="go on from the ended job's checkpoints")
+    copy.add_argument("--yes", action="store_true", help="don't ask before a new start or a costly transfer")
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
@@ -853,6 +872,56 @@ def _may_have_arrived(exc: Exception) -> bool:
     if isinstance(exc, KraterError):
         return exc.status in (502, 504)
     return not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+
+
+def _copy(krater: Krater, args: argparse.Namespace, *, say, prompt, out) -> int:
+    """`krater copy`: an admin's changed copy of a team's job. Asks before each thing that Krater wants confirmed."""
+    body: dict = {"reason": args.reason}
+    for field, value in (
+        ("machines", args.machines),
+        ("disk_gb", args.disk),
+        ("max_runtime_minutes", args.max_runtime),
+        ("command", args.job_command),
+    ):
+        if value is not None:
+            body[field] = value
+    if args.command_for:
+        body["machine_commands"] = {number.strip(): text for number, text in args.command_for if text.strip()}
+    if args.from_checkpoints:
+        body["from_checkpoints"] = True
+    if args.yes:
+        body["confirm_restart"] = body["confirm_transfer_cost"] = True
+    job_id = resolve.resolve_job(krater, args.job)
+    while True:
+        try:
+            copied = krater.post(f"/jobs/{job_id}/copy", body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so the copy may or may not be queued. Look before you try again: "
+                    f"krater show {short(job_id)}",
+                    status=1,
+                ) from exc
+            confirm = getattr(exc, "confirm", None)
+            if confirm not in ("confirm_restart", "confirm_transfer_cost") or body.get(confirm):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Queue the copy anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes queues it without asking.")
+                return 1
+            body[confirm] = True
+
+    def render() -> None:
+        say(f"{copied['summary']} The team is told.")
+        say(f"  krater show {short(copied['id'])}")
+
+    out(copied, render)
+    return 0
 
 
 def _queue(
@@ -1749,6 +1818,8 @@ def run(
                 ("Changed: " + "; ".join(changed["changed"]) + ".") if changed.get("changed") else "Nothing to change."
             ),
         )
+    elif args.command == "copy":
+        return _copy(krater, args, say=say, prompt=prompt, out=out)
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
         try:

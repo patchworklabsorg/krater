@@ -365,8 +365,8 @@ its budget. A machine that stops polling is still lost after 5 minutes, and the 
 - **Other endings before the start.** Krater fails a job after 4 attempts in a row (`MAX_UNSTARTED_ENDS`) that ended
   after the agent had reported the job but before the runner started: the window closed, the partner took the machine
   back, the machine gave the job back or lost it, the download was too slow or the runner didn't start. The job's
-  reason names the last one. An attempt that the agent never reported doesn't count, and an attempt that ran starts the
-  count again.
+  reason names the last one. An attempt that the agent never reported doesn't count, nor one that ended because the
+  machine's disk was full, and an attempt that ran starts the count again.
 
 ## The machine agent
 
@@ -440,6 +440,24 @@ that Krater gave it, if no image is larger than that and nothing else fills the 
 images is at most half of what is left, and then an image may not fit. The agent decides about each new job in the order
 in which Krater names them, and counts all jobs before it: the first gets the room, and one that doesn't fit goes back
 at once. Before a job starts, the agent removes images that no job needs until all of that is free.
+
+A job on several GPUs has one image. So Krater gives it back the 30 GB that the agent took off for each of its other
+GPUs (`usable_disk_gb` in `krater/partner/client.py`), and never counts more than the agent then accepts. A machine that
+reports 0 takes no new job, whatever its GPUs.
+
+When a machine gives a job back because its disk is full, it gets no job that needs as much disk for 10 minutes. That
+isn't one of the job's 4 attempts before the start (`MAX_UNSTARTED_ENDS`).
+
+Free disk that a machine with 2 GPUs needs for a job on both, in GB as the agent counts them (GiB), with a
+`reserve_disk_gb` of 20 and a `shared_gb` of 50:
+
+| Disk that the job asks for | Before | Now |
+| --- | --- | --- |
+| 16 | 152 | 152 |
+| 32 | 184 | 182 |
+| 64 | 244 | 214 |
+| 100 | 280 | 250 |
+| 200 | 380 | 350 |
 
 **Configuration** (`/etc/krater-agent/config.json`). The agent refuses to start with a field that it doesn't know.
 
@@ -639,6 +657,12 @@ each machine. The notional value is what the rental accrued at its stored rate.
   total and by site code. A rental that ran past a month's end counts in each month for the time it ran in it, and its
   notional value is shared out in the same way. A partner's GPU totals leave out machines that aren't approved, which
   get no jobs. The price of a machine is at the top.
+- **A machine that Krater leaves out** says so there, and until when: for 6 hours after a job failed to start on it
+  (`BAD_HOST_WINDOW`), or for an hour after it couldn't be had. **Use this machine again**, with a reason, ends that at once,
+  also for the job that failed there, and lets clusters use it again if they lost it too often
+  (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
+  start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
+  taken back by the partner.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not

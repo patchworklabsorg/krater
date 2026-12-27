@@ -227,6 +227,13 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
 job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
 
+`krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
+team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old
+job if it still waits (`krater.services.job_copies`). `--command-for NUMBER COMMAND` replaces all of the old job's own
+commands of single machines. The API answers 409 with `confirm` set to `confirm_restart` when the old job ran before and
+the copy would start over, or to `confirm_transfer_cost` as for a submit; the CLI asks, and `--yes` says yes to both.
+Reviewers and members get a 403.
+
 `submit` and `--estimate` print the image warnings Krater returns (`warnings`, `docs/compute/images.md`).
 `--code` adds its own when the folder builds CUDA code (`code.builds_cuda`: `load_inline`, `cpp_extension`, `.cu`
 files, or flash-attn, deepspeed and friends in requirements.txt) and the image isn't a `-devel` one. Its command

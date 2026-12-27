@@ -6,7 +6,7 @@
 {% block content %}
 {% set whole = job.whole %}
 {% set cluster = job.cluster %}
-{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_end or can_mark_final %}
+{% set has_actions = can_stop or can_resume or can_cancel or can_rerun or can_copy or can_end or can_mark_final %}
 <div class="page-head">
   <div>
     <a class="back-link" href="/projects/{{ project.id }}/compute">&larr; Compute for {{ project.title or "this project" }}</a>
@@ -516,6 +516,9 @@
         {% if can_rerun %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}">Run again</a>
           <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/job.toml">Save as a job file</a>
+        {% endif %}
+        {% if can_copy %}
+          <a class="button" href="/projects/{{ project.id }}/compute/{{ job.id }}/copy">Start a changed copy (admin)</a>
         {% endif %}
         {% if can_go_on %}
           <a class="button" href="/projects/{{ project.id }}/compute/new?from={{ job.id }}&amp;checkpoints=1">Go on from its checkpoints</a>

@@ -714,6 +714,40 @@ def submit_jobs(
     smoke test queues only the first: one job that starts and runs shows that for all of them."""
     if not can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
+    return queue_jobs(
+        session,
+        actor,
+        submitter_id=actor.user.id,
+        project=project,
+        spec=spec,
+        sweep=sweep,
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+
+
+def queue_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    submitter_id: uuid.UUID,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """`submit_jobs` without its question whether `actor` may: the caller must have settled that (`submit_jobs`, and
+    `krater.services.job_copies` for an admin). Every other rule holds here, for everyone. The jobs belong to
+    `submitter_id`, whom the notices about them name."""
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
     # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
@@ -742,7 +776,7 @@ def submit_jobs(
         image_scan.try_again(session, used)
     shape = dict(
         project_id=project.id,
-        submitter_id=actor.user.id,
+        submitter_id=submitter_id,
         kind=spec.kind,
         provider=spec.provider or "vast",
         image=spec.image,
