@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.6.0"
+const agentVersion = "1.7.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -111,6 +111,7 @@ type Agent struct {
 	full map[string]bool
 
 	ahead aheadFiles
+	loan  loan
 	share *fileShare
 	// Public models, once for all projects (modelstore.go); nil: the projects' folders have them.
 	models   modelStore
@@ -127,6 +128,8 @@ type machine struct {
 	stopBy time.Time
 	// Its last report, and the last that Krater answered, said that there is no room: a server of the relay is to be tested.
 	saying, told bool
+
+	lendTill time.Time // Krater lends it to staging until then, if nothing else is heard; zero: it doesn't
 
 	over time.Time // when its jobs must be gone: stopBy, but never sooner than stopLead after it was learned
 
@@ -180,6 +183,8 @@ type pollRequest struct {
 	// It can pass models on to the site's other machines, and how, once Krater said so (pollAnswer.Share).
 	SharesModels bool         `json:"shares_models"`
 	Share        *shareReport `json:"share,omitempty"`
+	// Where a machine is that Krater can lend to staging (lend.go); blank: it can't.
+	Loan string `json:"loan,omitempty"`
 	// The machine's own use. Not there without a figure from now, and never while the partner uses the machine
 	// or outside the site's hours.
 	Use *useReport `json:"use,omitempty"`
@@ -216,6 +221,8 @@ type pollAnswer struct {
 	PrefetchModel *aheadModel `json:"prefetch_model"`
 	// Pass models on to the site's other machines. nil: don't.
 	Share *shareOrder `json:"share"`
+	// Lend the machine to staging, until an answer without it.
+	Lend bool `json:"lend"`
 	// Files of models that another machine of the site has too, and that no job needs here.
 	ForgetFiles []string `json:"forget_files"`
 }
@@ -462,6 +469,9 @@ func (a *Agent) lookAround() {
 	} else if a.Config.PauseWhenInUse && a.Host.InUse() {
 		why = "someone uses the machine"
 	}
+	if lent := a.lending(why, time.Now()); why == "" {
+		why = lent
+	}
 	a.setBusy(why)
 }
 
@@ -634,6 +644,9 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	defer a.mu.Unlock()
 	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
 		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
+	if a.loan.here {
+		r.Loan = a.loan.state
+	}
 	m.saying = a.relays.trying
 	if more := len(a.Config.Relay.More); more > 0 {
 		r.Relays = 1 + more
@@ -778,6 +791,9 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 		}
 	}
 	a.mu.Lock()
+	if m.lendTill = (time.Time{}); answer.Lend {
+		m.lendTill = time.Now().Add(lendFor)
+	}
 	a.relays.order = answer.Relays
 	m.told = m.told || m.saying // and the jobs of this answer have their GPUs
 	a.mu.Unlock()
