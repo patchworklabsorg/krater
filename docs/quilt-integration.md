@@ -43,7 +43,7 @@ Code map:
 | `krater.quilt.client` | `POST {KRATER_QUILT_URL}/api/v1/events`. The only code that knows Quilt's URLs |
 | `krater.quilt.sender` | Order, locks, retries and backoff |
 | `krater.weave` (`WeaveClient.quilt_token`) | The client_credentials token with the `quilt` scope |
-| `krater.worker.app` | `quilt_deliver` (every minute) and `quilt_deliver_now` (the kick after a commit) |
+| `krater.worker.app` | `quilt_deliver` (every minute), `quilt_deliver_now` (the kick after a commit) and `quilt_sync_limited` (every 5 minutes) |
 
 ## What Krater sends
 
@@ -58,7 +58,7 @@ amendments and the completion review. The `status` is Krater's project status, f
 | `BudgetEntry` with a positive amount: `initial_approval`, an amendment that adds budget, an admin adjustment up | `record_review`, `admin_decide`, `admin_adjust_budget` when Weave clears the team; otherwise the `grant_release` worker task once it does (`grants.release_ready`) | `budget.committed` | `amount_cents` (the entry's amount), `actor_sub` (the Weave sub of the entry's actor: the approver or admin, also on a release) |
 | `BudgetEntry` with a negative amount: an amendment that cuts budget, an admin adjustment down, a `reclaim` (admin, withdrawal, completion) | `record_review`, `admin_decide`, `admin_adjust_budget`, `reclaim_budget`, `withdraw` | `budget.released` | `amount_cents` (the entry's amount, capped, see below), `actor_sub` |
 | `BudgetEntry` with amount 0 (an amendment that keeps the budget) | | nothing | The row is stored as `skipped` |
-| The project may now run only on providers that take no cash, or has budget committed while it is so | `provider_settings.set_allowed`, or the next sync | `budget.released` | `amount_cents` (all that Quilt has left committed), `actor_sub` (the admin who last changed the project's providers) |
+| The project may now run only on providers that take no cash, or has budget committed while it is so | `provider_settings.set_allowed`, or the `quilt_sync_limited` task | `budget.released` | `amount_cents` (all that Quilt has left committed), `actor_sub` (the admin who last changed the project's providers) |
 | The project may use a cash provider again | `provider_settings.set_allowed` | `budget.committed` | `amount_cents` (what is left of the project's budget, at most what was released this way), `actor_sub` (as above) |
 | A new `SpendSnapshot` with a higher cash total | Krater Compute's spend loop and hourly reconciliation (`krater.compute.spend`, `krater.compute.reconcile`) | `spend.recorded` | `spent_cents_total` (the cumulative cash total) |
 | A new `SpendSnapshot` with a lower cash total | Hourly reconciliation, when finished machines' final charges came in under the estimate | `spend.corrected` | `spent_cents_total` and a fixed `reason` |
@@ -75,8 +75,9 @@ Rules of the mapping:
   committed cent. So when an admin limits a project to providers whose `funding` isn't `cash` (partner compute, a
   cloud's credits), Krater releases the whole commitment in Quilt (`quilt_events.needs_no_cash`). The project keeps its
   budget in Krater, and its jobs still count against it. A new grant for such a project is committed and released in
-  the same sync. If a cash machine still runs at that time, its last spend shows as overspend in Quilt. A project that
-  may use both kinds keeps its whole commitment, less its cash spend.
+  the same sync. Jobs queued before the change keep their provider, so Krater waits until none of them, and no machine
+  of theirs, is left on a cash provider. The worker task `quilt_sync_limited` checks every 5 minutes. A project that may
+  use both kinds keeps its whole commitment, less its cash spend.
 - A grant held for the team's verification (`HeldGrant`, docs/SPEC.md "Verification before funding") sends
   nothing: it isn't in the ledger. Its `budget.committed` goes when it's released; a cancelled one never sends.
 - A project that was never submitted sends nothing. A draft that is withdrawn sends nothing.
@@ -161,6 +162,9 @@ retry, and the rows that Quilt refused. For a refused row, an admin can:
   project's later events could apply (they'd retry `409 unknown_submission` for ever). The page shows no Dismiss
   for it, and Krater refuses one. Fix what Quilt refused, then retry it. Dismissing is fine when Quilt answered
   `409 submission_exists`: it has the submission already.
+
+A change-of-providers event (`cash_commitment` above) that waits as refused stops new ones of its kind. After a Dismiss,
+the next sync sends a new one, with the amount that is right by then.
 
 Both need a reason and write an `AuditEvent` (`quilt_event_retry`, `quilt_event_dismiss`).
 

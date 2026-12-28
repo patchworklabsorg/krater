@@ -20,6 +20,9 @@ from krater.models import (
     AuditEvent,
     BudgetEntry,
     BudgetEntryKind,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJobState,
     Project,
     ProjectComputeSettings,
     ProjectStatus,
@@ -42,7 +45,7 @@ from krater.services.quilt_events import (
     SUBMISSION_UPDATED,
     event_id,
 )
-from tests.factories import approve, new_project
+from tests.factories import approve, compute_job, new_project
 
 
 def _rows(session: Session, project: Project) -> list[QuiltOutbox]:
@@ -551,6 +554,70 @@ def test_a_project_that_may_spend_cash_keeps_its_commitment(
     db_session.get(ProjectComputeSettings, project.id).allowed_providers = names
     quilt_events.sync_project(db_session, project)
     assert _budget_events(db_session, project) == [(BUDGET_COMMITTED, 100_000)]
+
+
+def test_a_cash_job_left_from_before_keeps_the_commitment_until_it_ends(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=70_000)
+    now = datetime.now(UTC)
+    job = compute_job(db_session, project, member, provider="vast", state=ComputeJobState.QUEUED, queued_at=now)
+    machine = ComputeInstance(
+        job_id=job.id,
+        attempt=1,
+        provider="vast",
+        label="krater-test",
+        interruptible=True,
+        state=ComputeInstanceState.RUNNING,
+        provider_offer_id="1",
+        gpu_name="RTX 3060",
+        gpu_microusd=50_000,
+        disk_microusd=0,
+    )
+    db_session.add(machine)
+    _allow(db_session, admin, project, ["partner"])
+    assert _budget_events(db_session, project) == [(BUDGET_COMMITTED, 70_000)]
+
+    job.state = ComputeJobState.CANCELLED
+    db_session.flush()
+    quilt_events.sync_limited_projects(db_session)
+    assert _budget_events(db_session, project) == [(BUDGET_COMMITTED, 70_000)]
+
+    machine.state = ComputeInstanceState.DESTROYED
+    db_session.flush()
+    quilt_events.sync_limited_projects(db_session)
+    assert _budget_events(db_session, project) == [(BUDGET_COMMITTED, 70_000), (BUDGET_RELEASED, 70_000)]
+
+
+def test_a_refused_release_or_commitment_is_not_sent_twice(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=70_000)
+    for names, sent in ((["partner"], (BUDGET_RELEASED, 70_000)), (["vast"], (BUDGET_COMMITTED, 70_000))):
+        _allow(db_session, admin, project, names)
+        row = _rows(db_session, project)[-1]
+        row.state = QuiltOutboxState.FAILED
+        before = _budget_events(db_session, project)
+        assert before[-1] == sent
+        quilt_events.sync_project(db_session, project)
+        assert _budget_events(db_session, project) == before
+
+        quilt_events.admin_retry(db_session, admin, row_id=row.id, reason="Quilt is fixed.")
+        quilt_events.sync_project(db_session, project)
+        assert _budget_events(db_session, project) == before
+
+
+def test_a_dismissed_release_is_replaced_with_the_amount_right_by_then(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=70_000)
+    _allow(db_session, admin, project, ["partner"])
+    row = _rows(db_session, project)[-1]
+    row.state = QuiltOutboxState.FAILED
+    db_session.flush()
+    quilt_events.admin_dismiss(db_session, admin, row_id=row.id, reason="Wrong.")
+    _partner_spend(db_session, project, 1_000, cash=1_000)
+    assert _budget_events(db_session, project)[-1] == (BUDGET_RELEASED, 69_000)
 
 
 def test_the_outbox_row_is_part_of_the_callers_transaction(db_session: Session, member: Actor) -> None:

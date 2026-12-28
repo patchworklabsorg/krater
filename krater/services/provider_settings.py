@@ -422,10 +422,12 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         if unknown:
             raise ValidationFailed({"allowed_providers": f"No provider is called {', '.join(map(repr, unknown))}."})
         names = sorted(set(names))
+    # The lock that `quilt_events.sync_project` takes, before any write here: the spend loop could deadlock with it.
+    session.refresh(project, with_for_update=True)
+    row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
     before = allowed_for(session, project)
     if before == names:
         return
-    row = session.get(ProjectComputeSettings, project.id)
     if row is None:
         row = ProjectComputeSettings(project_id=project.id)
         session.add(row)

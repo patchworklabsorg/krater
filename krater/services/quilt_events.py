@@ -42,9 +42,14 @@ from krater.config import get_settings
 from krater.models import (
     AuditEvent,
     BudgetEntry,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobState,
     Project,
     ProjectComputeSettings,
     ProjectRevision,
+    ProjectStatus,
     QuiltOutbox,
     QuiltOutboxState,
     RevisionKind,
@@ -324,12 +329,46 @@ def sync_project(session: Session, project: Project) -> None:
 
 
 def needs_no_cash(session: Session, project: Project) -> bool:
-    """Whether an admin limits `project`'s jobs to providers that Patchwork pays no cash for
-    (`ProjectComputeSettings.allowed_providers`, `providers.not_cash`), so its budget can never become cash spend."""
-    row = session.get(ProjectComputeSettings, project.id)
-    if row is None or row.allowed_providers is None:
+    """Whether `project`'s budget can't become cash spend: an admin limits its jobs to providers that Patchwork pays no
+    cash for (`ProjectComputeSettings.allowed_providers`, `providers.not_cash`), and none of its earlier jobs or
+    machines is left on a cash provider. Jobs queued before the change keep their provider."""
+    allowed = session.scalar(
+        sa.select(ProjectComputeSettings.allowed_providers).where(ProjectComputeSettings.project_id == project.id)
+    )
+    not_cash = providers.not_cash()
+    if allowed is None or not set(allowed) <= set(not_cash):
         return False
-    return set(row.allowed_providers) <= set(providers.not_cash())
+    cash_job = sa.exists().where(
+        ComputeJob.project_id == project.id,
+        ComputeJob.provider.not_in(not_cash),
+        ComputeJob.state.not_in((ComputeJobState.SUCCEEDED, ComputeJobState.FAILED, ComputeJobState.CANCELLED)),
+    )
+    cash_machine = sa.exists().where(
+        ComputeInstance.job_id == ComputeJob.id,
+        ComputeJob.project_id == project.id,
+        ComputeInstance.provider.not_in(not_cash),
+        ComputeInstance.state.not_in((ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED)),
+    )
+    return not session.scalar(sa.select(sa.or_(cash_job, cash_machine)))
+
+
+def sync_limited_projects(session: Session) -> None:
+    """`sync_project` for each open project whose providers an admin limited: nothing else syncs one when its last cash
+    job ends without new spend, or when it runs nothing. Commits after each, so no lock is held for long."""
+    ids = session.scalars(
+        sa.select(Project.id)
+        .join(ProjectComputeSettings, ProjectComputeSettings.project_id == Project.id)
+        .where(
+            ProjectComputeSettings.allowed_providers.is_not(None),
+            Project.status.not_in((ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)),
+        )
+        .order_by(Project.created_at, Project.id)
+    ).all()
+    for project_id in ids:
+        # Read under the lock: a status read before it could be older than the one Quilt has.
+        project = session.get(Project, project_id, with_for_update=True, populate_existing=True)
+        sync_project(session, project)
+        session.commit()
 
 
 def _sync_cash_commitment(session: Session, project: Project, *, external_id: str, now: datetime) -> None:
@@ -337,7 +376,8 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
     left of its budget again once it may use a cash provider. Never commits more than was released this way.
 
     Runs last, on what Quilt knows after this sync's own events: a correction of old cash spend can give Quilt a
-    commitment back."""
+    commitment back. While Quilt refuses one of these events, no other is added: an admin's Retry would then apply
+    both. A dismissed one is replaced by an event with the amount that is right by then."""
     no_cash = needs_no_cash(session, project)
     count = 0
     session.flush()
@@ -347,7 +387,9 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
     withheld = 0
     while (row := rows.get(event_id("cash_commitment", project.id, count))) is not None:
         count += 1
-        if row.state in (QuiltOutboxState.FAILED, QuiltOutboxState.SKIPPED):
+        if row.state is QuiltOutboxState.FAILED:
+            return
+        if row.state is QuiltOutboxState.SKIPPED:
             continue
         amount = row.payload["amount_cents"]
         withheld += amount if row.type == BUDGET_RELEASED else -amount

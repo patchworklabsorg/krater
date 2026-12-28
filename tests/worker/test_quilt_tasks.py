@@ -12,7 +12,7 @@ import pytest
 from krater.config import Settings
 from krater.quilt.sender import DeliveryResult
 from krater.worker import app as worker_module
-from krater.worker.app import app, kick_quilt_delivery, quilt_deliver, quilt_deliver_now
+from krater.worker.app import app, kick_quilt_delivery, quilt_deliver, quilt_deliver_now, quilt_sync_limited
 
 
 def test_quilt_deliver_runs_every_minute() -> None:
@@ -39,6 +39,16 @@ def test_both_tasks_call_through_to_the_sender() -> None:
         assert mock_run.call_count == 2
         assert mock_run.call_args.args[:2] == (session, mock_weave.return_value)
         assert session.close.call_count == 2
+
+
+def test_limited_projects_are_synced_every_five_minutes() -> None:
+    assert app.periodic_registry.periodic_tasks[("quilt_sync_limited", "")].cron == "*/5 * * * *"
+    with (
+        patch("krater.worker.app.quilt_events.sync_limited_projects") as mock_sync,
+        patch("krater.worker.app.get_sessionmaker") as mock_sessionmaker,
+    ):
+        quilt_sync_limited.func(timestamp=1)
+    mock_sync.assert_called_once_with(mock_sessionmaker.return_value.return_value)
 
 
 def test_a_sender_crash_is_logged_and_rolled_back() -> None:
