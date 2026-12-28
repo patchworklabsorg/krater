@@ -61,6 +61,10 @@ RATE_LIMITED, TOKEN, CONFIG, UNAVAILABLE, DOWN = "rate_limited", "token", "confi
 
 #: The error of a lookup that ran out of the run's budget: the next run carries on, no attempt counted.
 _OUT_OF_BUDGET = "out of the run's request budget"
+#: The error of a lookup that found no follow of the project left to stop: the stop is done.
+_NOTHING_TO_STOP = "no follow of this project to stop"
+#: The error of a 200 without a follow in it (a proxy's page, say): it says nothing about the follow.
+_NO_FOLLOW = "no follow in Stash's answer"
 
 
 @dataclass
@@ -171,6 +175,11 @@ def apply_follow(row: StashFollow, follow: dict) -> None:
             row.ends_at = datetime.fromisoformat(ends_at.replace("Z", "+00:00"))
 
 
+def _follow_in(response: StashResponse) -> dict | None:
+    """The follow in an answer, or `None` for one without."""
+    return response.follow if response.follow is not None and response.follow.get("id") else None
+
+
 def _gone(response: StashResponse) -> bool:
     """A `stop` that has nothing left to stop: Stash says the follow isn't Krater's, or isn't there."""
     return (response.status, response.error) in ((403, "not_owner"), (404, "not_found"))
@@ -211,13 +220,16 @@ def _stop_by_url(
 ) -> StashResponse:
     """Stop the follow Krater asked for but never heard back about: list the URL's follows and delete the active
     ones whose `reference.project` is this project. A 403 `not_owner` is another caller's follow: skip it. Answers
-    a 200 (with the last follow stopped, if any) when done, else the answer that failed."""
+    a 200 with the last follow stopped, or `_NOTHING_TO_STOP`, when done, else the answer that failed."""
     listed = client.list_follows(url, token=token)
     run.requests += 1
-    if listed.status != 200 or listed.follow is None:
+    if listed.status != 200:
         return listed
+    follows = listed.follow.get("follows") if listed.follow is not None else None
+    if not isinstance(follows, list):
+        # Not Stash's answer (a proxy's page): an active follow may still run, so the stop is tried again.
+        return StashResponse(status=None, error="no list of follows in Stash's answer")
     stopped: dict | None = None
-    follows = listed.follow.get("follows", [])
     matched = False
     for follow in follows:
         if not isinstance(follow, dict) or not isinstance(follow.get("id"), str):
@@ -232,8 +244,10 @@ def _stop_by_url(
             return StashResponse(status=None, error=_OUT_OF_BUDGET)
         response = client.stop_follow(follow["id"], token=token)
         run.requests += 1
-        if response.status == 200 and response.follow is not None:
-            stopped = response.follow
+        if response.status == 200:
+            stopped = _follow_in(response)
+            if stopped is None:
+                return response
         elif not _gone(response):
             return response
     if not matched and len(follows) >= LIST_LIMIT:
@@ -243,7 +257,7 @@ def _stop_by_url(
             LIST_LIMIT,
             project_id,
         )
-    return StashResponse(status=200, follow=stopped)
+    return StashResponse(status=200, follow=stopped, error=None if stopped is not None else _NOTHING_TO_STOP)
 
 
 def send(
@@ -370,7 +384,7 @@ def _settle(
         session.commit()
         return "retry", None
     row.updated_at = current
-    body = response.follow if response.follow is not None and "id" in response.follow else None
+    body = _follow_in(response)
     empty = response.status in (200, 201) and body is None and action is StashFollowAction.RENEW
     if empty:
         row.empty_answers += 1
@@ -380,7 +394,7 @@ def _settle(
     if action is StashFollowAction.RENEW:
         ok = response.status in (200, 201) and body is not None
     else:
-        ok = response.status == 200 or _gone(response)
+        ok = (response.status == 200 and body is not None) or response.error == _NOTHING_TO_STOP or _gone(response)
     kind = None if ok or response.status in (413, 422) else _kind(response)
 
     if (row.action, row.wanted) != (action, wanted):
@@ -414,6 +428,8 @@ def _settle(
         return "done", None
 
     row.last_error = response.error or (response.body[:500] if response.body else None)
+    if action is StashFollowAction.STOP and response.status == 200:
+        row.last_error = _NO_FOLLOW
     if action is StashFollowAction.RENEW and response.status in (413, 422):
         # Stash won't follow this URL. Nothing to retry; the page says "Not followable".
         row.action, row.attempts, row.next_attempt_at = None, 0, None
@@ -423,7 +439,7 @@ def _settle(
     if empty and row.empty_answers >= MAX_EMPTY_ANSWERS:
         # Stash keeps answering without a follow. Stop asking; the page says "Not followed".
         row.action, row.attempts, row.empty_answers, row.next_attempt_at = None, 0, 0, None
-        row.last_error = "no follow in Stash's answer"
+        row.last_error = _NO_FOLLOW
         session.commit()
         logger.warning("stash answered %s without a follow for %s; Krater stops asking", response.status, row.url)
         return "retry", None

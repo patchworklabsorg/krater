@@ -305,6 +305,10 @@ def _markdown_blocks(
                     first = parts[0]
                     style = ParagraphStyle(f"{first.style.name}_item", parent=first.style, bulletIndent=indent)
                     parts[0] = Paragraph(first.text, style, bulletText=marker)
+                else:
+                    # Nothing to hang the marker on (a code block, or an empty item): it gets a line of its own.
+                    style = styles.indented(styles.body, indent, spaceAfter=0, keepWithNext=1)
+                    parts.insert(0, Paragraph(marker, style))
                 out.extend(parts)
         elif kind == "blockquote":
             out.extend(_markdown_blocks(node.children, styles, indent + _INDENT, quote=True))

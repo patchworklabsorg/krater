@@ -1312,6 +1312,16 @@ def test_open_a_project_by_title_opens_its_page(http, fake) -> None:
     assert opened == [f"{KRATER}/projects/{PROJECT_B}"]
 
 
+def test_open_prefers_the_project_with_exactly_that_title(http, fake) -> None:
+    _login(http, [])
+    fake.projects[1]["title"] = fake.projects[0]["title"] + " 2"
+    opened: list[str] = []
+
+    run(["open", fake.projects[0]["title"].lower()], http=http, say=lambda _: None, open_url=opened.append)
+
+    assert opened == [f"{KRATER}/projects/{fake.projects[0]['id']}"]
+
+
 def test_open_with_a_full_id_tries_a_job_and_then_a_project(http, fake) -> None:
     _login(http, [])
     opened: list[str] = []
@@ -2684,6 +2694,53 @@ def test_run_with_code_mounts_the_folder_where_krater_puts_it(http, fake, tmp_pa
         spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
     )
     assert f"{os.path.abspath(folder)}:/krater/inputs/code/{digest}:ro" in spec.docker_args("c")
+
+
+def test_a_local_run_makes_the_mount_point_for_the_code_in_the_input_folder(tmp_path) -> None:
+    # Docker can't make it: the input folder is mounted read-only.
+    inputs, code = tmp_path / "inputs", tmp_path / "src"
+    inputs.mkdir()
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(code), "/krater/inputs/code/abc123")],
+    )
+    there: list[bool] = []
+
+    def popen(args):
+        there.append((inputs / "code" / "abc123").is_dir())
+        return FakeProcess(0)
+
+    assert main.local.execute(spec, popen=popen).code == 0
+    assert there == [True]
+
+
+@pytest.mark.parametrize("trouble", ["a file", "read-only"])
+def test_a_local_run_says_when_it_cannot_make_the_folder_for_the_code(tmp_path, trouble) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    if trouble == "a file":
+        (inputs / "code").write_text("mine", encoding="utf-8")
+    else:
+        inputs.chmod(0o500)
+        if os.access(inputs, os.W_OK):
+            pytest.skip("this user may write anywhere")
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(tmp_path), "/krater/inputs/code/abc123")],
+    )
+    try:
+        with pytest.raises(main.ResolveError, match="can't make that folder"):
+            main.local.execute(spec, popen=lambda args: pytest.fail("the container started"))
+    finally:
+        inputs.chmod(0o700)
 
 
 def test_init_writes_the_starter_with_the_project(http, fake, tmp_path) -> None:

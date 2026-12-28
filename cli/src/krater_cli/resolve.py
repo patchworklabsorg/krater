@@ -142,7 +142,9 @@ def resolve_job_or_project(krater: Krater, text: str) -> tuple[str, dict]:
         found = [("job", j) for j in _by_name(jobs, text)]
     if not found:
         needle = text.strip().lower()
-        found = [("project", p) for p in projects if needle and needle in _title(p).lower()]
+        titled = [p for p in projects if needle and needle in _title(p).lower()]
+        exact = [p for p in titled if _title(p).lower() == needle]
+        found = [("project", p) for p in (exact if len(exact) == 1 else titled)]  # as resolve_project does
     if not found:
         raise ResolveError(f"No job or project matching '{text}'.")
     if len(found) > 1:

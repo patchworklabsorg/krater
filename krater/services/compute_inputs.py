@@ -240,8 +240,7 @@ def ensure_starter(store: ObjectStore, actor: Actor, *, project: Project) -> str
     _team_only(actor, project)
     content = STARTER_SCRIPT.read_bytes()
     key = runner_api.inputs_prefix(project.id) + STARTER_INPUT + "train.py"
-    stored = store.head(key)
-    if stored is None or stored.size_bytes != len(content):
+    if store.read_prefix(key, len(content) + 1) != content:
         store.put_bytes(key, content, content_type="text/x-python")
     return STARTER_INPUT
 
