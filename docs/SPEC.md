@@ -583,7 +583,7 @@ proposal, budget or compute here, so they are `PastProject` rows, not projects (
   setting for members under 18. People without one are credited by a typed name, the one place Krater stores a name
   (`docs/weave-integration.md` "Member data"); whoever writes it confirms they agreed to it, and it may not hold an
   email address.
-- Every invitation, submission, decision, edit of a public entry and deletion is in the audit log. Slack tells the
+- Every invitation, submission, submission taken back, decision, edit of a public entry and deletion is in the audit log. Slack tells the
   admins' alerts channel about a submission, and the member about an invitation or a decision.
 
 **Image storage:** S3-compatible object storage, as a placeholder until a provider is chosen (see Open questions).

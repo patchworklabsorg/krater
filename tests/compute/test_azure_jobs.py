@@ -10,6 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+import sqlalchemy as sa
 
 from krater.azure.client import AzureClient
 from krater.azure.fake import FakeAzure
@@ -17,6 +18,7 @@ from krater.azure.prices import SizePrice
 from krater.compute import interruptions, offers, runner_api, scheduler
 from krater.config import get_settings
 from krater.models import (
+    ComputeEvent,
     ComputeInstance,
     ComputeInstanceState,
     ComputeJob,
@@ -24,7 +26,7 @@ from krater.models import (
     ComputeOutbid,
 )
 from krater.providers import gpus
-from krater.services import provider_settings
+from krater.services import compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, RUNNER_SHA, SETTINGS, _events, _instance, _submit
@@ -388,3 +390,40 @@ def test_a_much_cheaper_machine_still_wins(cloud, azure) -> None:
     )
 
     assert chosen.offer.id == D4 and chosen.bid == Decimal("0.02")
+
+
+def test_a_spot_vm_that_stops_is_not_called_outbid(db_session, member, project, azure, cloud) -> None:
+    job = _cpu(db_session, member, project)
+    row = _running(db_session, azure, cloud, job)
+    runner_api.heartbeat(db_session, row, {}, now=NOW + 2 * MINUTE)
+    azure.set_power(row.provider_instance_id, "stopped")
+
+    _run(db_session, cloud, NOW + 3 * MINUTE)
+
+    assert job.state is ComputeJobState.PAUSED and row.interruptible
+    assert job.state_reason.startswith("Azure stopped the machine.") and "outbid" not in job.state_reason
+    assert row.outbid_count == 0
+    paused = db_session.scalars(
+        sa.select(ComputeEvent).where(ComputeEvent.job_id == job.id, ComputeEvent.kind == "paused")
+    ).one()
+    assert paused.payload["cause"] == "provider_stopped"
+
+
+def test_a_paused_spot_vm_gets_no_bid(db_session, member, project, azure, cloud, monkeypatch) -> None:
+    job = _cpu(db_session, member, project)
+    row = _running(db_session, azure, cloud, job)
+    runner_api.heartbeat(db_session, row, {}, now=NOW + 2 * MINUTE)
+    azure.set_power(row.provider_instance_id, "stopped")
+    _run(db_session, cloud, NOW + 3 * MINUTE)
+    bids: list[str] = []
+    monkeypatch.setattr(cloud, "change_bid", lambda instance_id, price: bids.append(instance_id))
+    policy = compute_settings.effective_policy(db_session, project)
+    assert policy.pause_grace_minutes < policy.move_after_minutes
+
+    _run(db_session, cloud, NOW + (3 + policy.pause_grace_minutes) * MINUTE)
+
+    assert job.state is ComputeJobState.PAUSED and bids == []
+
+    _run(db_session, cloud, NOW + (3 + policy.move_after_minutes) * MINUTE)
+
+    assert row.state is ComputeInstanceState.DESTROYED  # moved on as before

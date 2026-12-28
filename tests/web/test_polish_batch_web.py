@@ -70,12 +70,13 @@ def test_the_form_queues_a_job_with_a_spend_cap(client: TestClient, login_as, pr
     assert db_session.query(ComputeJob).filter_by(project_id=project.id).one().max_spend_cents == 1250
 
 
-def test_the_form_says_what_is_wrong_with_a_spend_cap(client: TestClient, login_as, project) -> None:
+@pytest.mark.parametrize("typed", ["lots", "12,50", "5.", "12.345"])
+def test_the_form_says_what_is_wrong_with_a_spend_cap(client: TestClient, login_as, project, typed: str) -> None:
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new")
     response = client.post(
         f"/projects/{project.id}/compute",
-        data={**FORM, "max_spend": "lots", "csrf_token": get_csrf_token(page.text)},
+        data={**FORM, "max_spend": typed, "csrf_token": get_csrf_token(page.text)},
         follow_redirects=False,
     )
     assert response.status_code == 422
@@ -100,6 +101,12 @@ def test_the_starter_puts_its_script_in_the_inputs_and_fills_in_the_form(
     # Opening it again leaves the stored script alone.
     client.get(f"/projects/{project.id}/compute/new?starter=1")
     assert len(store.list_prefix(f"projects/{project.id}/inputs/")) == 1
+
+    # A script from an older release goes, also when it has the same length.
+    script = compute_inputs.STARTER_SCRIPT.read_bytes()
+    store.put_bytes(key, b"x" * len(script))
+    client.get(f"/projects/{project.id}/compute/new?starter=1")
+    assert store.read_prefix(key, 1 << 20) == script
 
 
 def test_only_the_team_gets_the_starter(client: TestClient, login_as, project, store) -> None:

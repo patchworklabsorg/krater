@@ -103,6 +103,7 @@ from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, OfferQuery, Re
 from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
 from krater.services import (
     audit,
+    boxes,
     budget,
     budget_alerts,
     clearance,
@@ -223,8 +224,6 @@ IDLE_CPU_PERCENT = 10
 IDLE_BEAT_STALE = timedelta(minutes=5)
 #: How long the warning about a cluster's idle GPUs waits for its other machines that became idle a little later.
 IDLE_TOGETHER = timedelta(minutes=5)
-#: The warning before a stopped box is destroyed.
-DESTROY_WARNING = timedelta(hours=1)
 #: A live instance Krater hasn't looked at for this long (Krater itself was down) restarts its runner deadlines.
 WATCH_GAP = timedelta(minutes=5)
 #: While a network hold lasts, its event is written again this often (`Scheduler._hold_for_network`).
@@ -572,6 +571,31 @@ class Scheduler:
         """Why this provider is halted this pass: the global stop switch and caps, or its own stop switch."""
         self.halt = compute_halt.halt_reason(self.session, self.now, provider=self.provider)
         self.save_first = compute_halt.saves_first(self.session, provider=self.provider.name)
+        if self.halt is not None:
+            self._take_back_destroy_warnings()
+
+    def _take_back_destroy_warnings(self) -> None:
+        """No box can be resumed during a halt, so a stopped box that was warned gets a new warning, and its full hour,
+        after it. Here and not in the watch: a halt can come from the provider not answering."""
+        stmt = sa.select(ComputeInstance).where(
+            ComputeInstance.state == ComputeInstanceState.STOPPED,
+            ComputeInstance.destroy_requested_at.is_(None),
+            self._ours(),
+        )
+        for row in self.session.scalars(stmt).all():
+            if row.stopped_at is not None and boxes.destroy_warned_at(self.session, row) is not None:
+                self._take_back_destroy_warning(row, "compute is stopped")
+
+    def _take_back_destroy_warning(self, row: ComputeInstance, why: str) -> None:
+        _event(
+            self.session,
+            row.job,
+            boxes.DESTROY_NOT_SOON,
+            f"Not destroyed yet: {why}. Krater warns again an hour before it destroys this box.",
+            now=self.now,
+            instance=row,
+        )
+        self.session.flush()
 
     def watch_step(self) -> None:
         """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest. Without the
@@ -1197,14 +1221,15 @@ class Scheduler:
             return
         if row.state is ComputeInstanceState.RUNNING:
             # It was running and isn't now, without Krater stopping it. An interruptible machine was most likely
-            # outbid; an on-demand one can't be, so its host went away or the provider stopped it. The provider also
-            # stops every machine when the account runs out of credit, so ask before saying why.
+            # outbid where the provider takes bids; any other can't be, so its host went away or the provider stopped
+            # it. The provider also stops every machine when the account runs out of credit, so ask before saying why.
+            outbid = row.interruptible and self.provider.capabilities.bids
             out_of_credit = self._credit_out(live=True)
             if self._ended_meanwhile(row, job):
                 return
             row.state = ComputeInstanceState.PAUSED
             row.paused_since = self.now
-            if row.interruptible and not out_of_credit:
+            if outbid and not out_of_credit:
                 row.outbid_count += 1
             # A pause kills the container's processes and Vast restarts it on resume: the runner must start again.
             row.runner_starts_needed = row.runner_starts + 1
@@ -1212,7 +1237,7 @@ class Scheduler:
             if out_of_credit:
                 self._hold_for_credit(row, job)
                 why, cause = "the account ran out of credit", "credit_out"
-            elif row.interruptible:
+            elif outbid:
                 job.state_reason = "Paused: Vast stopped the machine, almost always because it was outbid." + (
                     f" Krater raises the bid up to {_dollars(job.max_microusd)} and keeps the machine, with the job's "
                     "state on its disk, until it runs again."
@@ -1221,9 +1246,10 @@ class Scheduler:
                 )
                 why, cause = "outbid", "outbid"
             else:
+                on_demand = "It's on demand, so it wasn't outbid: its host may have gone down. "
                 job.state_reason = (
-                    f"{self.provider.title} stopped the machine. It's on demand, so it wasn't outbid: its host may "
-                    "have gone down. Krater moves it elsewhere if it doesn't come back."
+                    f"{self.provider.title} stopped the machine. {'' if row.interruptible else on_demand}"
+                    "Krater moves it elsewhere if it doesn't come back."
                 )
                 why, cause = "stopped by the provider, not outbid", "provider_stopped"
             detail = _pause_detail(seen, row)
@@ -2433,41 +2459,42 @@ class Scheduler:
                 instance=row,
             )
             return
-        stopped_for = self.now - (row.stopped_at or self.now)
-        destroy_after = timedelta(hours=policy.box_destroy_hours)
-        if stopped_for >= destroy_after:
-            if self._ended_meanwhile(row, job):
-                return
-            _finish(
-                job,
-                ComputeJobState.CANCELLED,
-                f"Destroyed after {policy.box_destroy_hours} hours stopped: its machine and disk are gone; its "
-                "saved /workspace stays in its workspace.",
-                now=self.now,
-            )
-            self._destroy(row, "stopped too long")
-            self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job)
-        elif stopped_for >= destroy_after - DESTROY_WARNING and not self._has_event(job, "destroy_soon"):
+        hours = policy.box_destroy_hours
+        destroy_at = boxes.destroy_at(self.session, row, hours, now=self.now)
+        if destroy_at is None:
+            return
+        warned = boxes.destroy_warned_at(self.session, row) is not None
+        if self.now < row.stopped_at + timedelta(hours=hours) - boxes.DESTROY_WARNING:
+            if warned:
+                self._take_back_destroy_warning(row, "the time that a stopped box is kept is longer now")
+            return
+        if not warned:
             _event(
                 self.session,
                 job,
-                "destroy_soon",
-                "This stopped box will be destroyed within the hour unless it's resumed.",
+                boxes.DESTROY_SOON,
+                "This stopped box will be destroyed in about an hour unless it's resumed.",
                 now=self.now,
                 instance=row,
             )
-            destroy_at = (row.stopped_at or self.now) + destroy_after
             self._box_notice(compute_jobs.AUDIT_BOX_DESTROY_SOON, job, destroy_at=destroy_at.isoformat())
-
-    def _has_event(self, job: ComputeJob, kind: str) -> bool:
-        return (
-            self.session.scalar(
-                sa.select(sa.func.count())
-                .select_from(ComputeEvent)
-                .where(ComputeEvent.job_id == job.id, ComputeEvent.kind == kind)
+        elif self.now >= destroy_at:
+            if self._ended_meanwhile(row, job):
+                return
+            # A resume or a move that landed since this pass read the machine leaves the job's state as it was.
+            self.session.refresh(row, ["start_requested_at", "destroy_requested_at"])
+            if row.start_requested_at is not None or row.destroy_requested_at is not None:
+                return
+            stopped_hours = (self.now - row.stopped_at) // timedelta(hours=1)
+            _finish(
+                job,
+                ComputeJobState.CANCELLED,
+                f"Destroyed after {stopped_hours} hour{'' if stopped_hours == 1 else 's'} stopped: its machine and "
+                "disk are gone; its saved /workspace stays in its workspace.",
+                now=self.now,
             )
-            > 0
-        )
+            self._destroy(row, "stopped too long")
+            self._box_notice(compute_jobs.AUDIT_BOX_DESTROYED, job, stopped_hours=stopped_hours)
 
     def _account_has_ssh_keys(self) -> bool:
         """Checked once per pass: any SSH key on the Vast account may be installed in every instance, which would let
@@ -2598,6 +2625,8 @@ class Scheduler:
             self._requeue_moved(job)
 
     def _raise_bid(self, row: ComputeInstance, job: ComputeJob, policy: ComputePolicy) -> None:
+        if not self.provider.capabilities.bids:
+            return
         max_gpu = job.max_microusd - row.disk_microusd
         if row.gpu_microusd >= max_gpu:
             return

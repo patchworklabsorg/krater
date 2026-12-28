@@ -2,8 +2,9 @@
 
 While compute is halted the scheduler starts nothing, searches for nothing, and stops what is running: a batch job's
 machine is destroyed and the job goes back in the queue (it resumes from its last checkpoint in storage when compute
-is back), and a running box saves /workspace and stops, as for an idle box. Stopped boxes stay stopped, and their
-usual destroy time still runs. Members can still queue jobs; they wait, with the reason on the job page.
+is back), and a running box saves /workspace and stops, as for an idle box. Stopped boxes stay stopped. Their
+destroy time still runs, but none is destroyed before compute is back and its members had a new warning. Members can
+still queue jobs; they wait, with the reason on the job page.
 
 Two things halt it:
 

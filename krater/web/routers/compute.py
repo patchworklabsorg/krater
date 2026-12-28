@@ -87,6 +87,7 @@ from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor, session_actor
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
+from krater.web.money import InvalidDollarAmount, parse_dollars
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
@@ -199,14 +200,11 @@ def _can_go_on(job: ComputeJob, files: list[compute_files.JobFile]) -> bool:
 
 
 def _spend_cap(raw: str) -> int:
-    """The form's "Stop once it has cost ($)": dollars, to cents (rounded down, so the cap never grows)."""
+    """The form's "Stop once it has cost ($)": dollars, to cents."""
     try:
-        value = Decimal(raw.strip().lstrip("$").replace(",", ""))
-    except InvalidOperation:
+        return parse_dollars(raw)
+    except InvalidDollarAmount:
         raise ValidationFailed({"max_spend": "Give the spend cap in dollars, such as 5 or 12.50."}) from None
-    if not value.is_finite():
-        raise ValidationFailed({"max_spend": "Give the spend cap in dollars, such as 5 or 12.50."})
-    return int(value * 100)
 
 
 def _rate(raw: str, field: str) -> int:
@@ -1264,7 +1262,7 @@ def job_page(
         box = {
             "rate_microusd": rate,
             "day_cents": boxes.per_day_cents(rate),
-            "destroy_at": boxes.destroy_at(instance, policy.box_destroy_hours),
+            "destroy_at": boxes.destroy_at(db_session, instance, policy.box_destroy_hours, now=now),
             "saved_at": boxes.last_saved(job),
             "save_minutes": boxes.WORKSPACE_SAVE_MINUTES,
             "trouble": boxes.save_trouble(instance),
