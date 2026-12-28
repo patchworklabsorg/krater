@@ -163,8 +163,8 @@ retry, and the rows that Quilt refused. For a refused row, an admin can:
   for it, and Krater refuses one. Fix what Quilt refused, then retry it. Dismissing is fine when Quilt answered
   `409 submission_exists`: it has the submission already.
 
-A change-of-providers event (`cash_commitment` above) that waits as refused stops new ones of its kind. After a Dismiss,
-the next sync sends a new one, with the amount that is right by then.
+While a project has a refused event, Krater adds no change-of-providers event (`cash_commitment` above) for it. After a
+Dismiss of one, the next sync sends a new one, with the amount that is right by then.
 
 Both need a reason and write an `AuditEvent` (`quilt_event_retry`, `quilt_event_dismiss`).
 

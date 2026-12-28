@@ -620,6 +620,53 @@ def test_a_dismissed_release_is_replaced_with_the_amount_right_by_then(
     assert _budget_events(db_session, project)[-1] == (BUDGET_RELEASED, 69_000)
 
 
+def test_a_commitment_after_a_dismissed_release_is_released_again(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=70_000)
+    _allow(db_session, admin, project, ["partner"])
+    release = _rows(db_session, project)[-1]
+    _partner_spend(db_session, project, 5_000)
+    _allow(db_session, admin, project, ["partner", "vast"])
+    assert _budget_events(db_session, project)[-1] == (BUDGET_COMMITTED, 65_000)
+
+    release.state = QuiltOutboxState.FAILED
+    db_session.flush()
+    quilt_events.admin_dismiss(db_session, admin, row_id=release.id, reason="Wrong.")
+    quilt_events.sync_project(db_session, project)
+    assert _budget_events(db_session, project)[-1] == (BUDGET_RELEASED, 65_000)
+    count = len(_budget_events(db_session, project))
+    quilt_events.sync_project(db_session, project)
+    assert len(_budget_events(db_session, project)) == count
+
+
+@pytest.mark.parametrize("dismiss", [False, True])
+def test_budget_spent_without_cash_is_not_committed_when_a_later_grant_is_refused(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave, dismiss: bool
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=70_000)
+    _allow(db_session, admin, project, ["partner"])
+    _partner_spend(db_session, project, 5_000)
+    _allow(db_session, admin, project, ["partner", "vast"])
+    budget.add_entry(
+        db_session,
+        project=project,
+        kind=BudgetEntryKind.ADMIN_ADJUSTMENT,
+        amount_cents=30_000,
+        actor=admin,
+        reason="More.",
+    )
+    quilt_events.sync_project(db_session, project)
+    grant = _rows(db_session, project)[-1]
+    grant.state = QuiltOutboxState.FAILED
+    db_session.flush()
+    before = _budget_events(db_session, project)
+    if dismiss:
+        quilt_events.admin_dismiss(db_session, admin, row_id=grant.id, reason="No.")
+    quilt_events.sync_limited_projects(db_session)
+    assert _budget_events(db_session, project) == before
+
+
 def test_the_outbox_row_is_part_of_the_callers_transaction(db_session: Session, member: Actor) -> None:
     project = new_project(db_session, member, title="Rover", write_up="x", budget_requested_cents=5)
     nested = db_session.begin_nested()

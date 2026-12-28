@@ -376,33 +376,44 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
     left of its budget again once it may use a cash provider. Never commits more than was released this way.
 
     Runs last, on what Quilt knows after this sync's own events: a correction of old cash spend can give Quilt a
-    commitment back. While Quilt refuses one of these events, no other is added: an admin's Retry would then apply
-    both. A dismissed one is replaced by an event with the amount that is right by then."""
+    commitment back. While any event of the project waits as refused, none is added: an admin's Retry would then apply
+    both. A dismissed one is replaced by an event with the amount that is right by then, and a commitment sent after a
+    release that was dismissed is released again."""
     no_cash = needs_no_cash(session, project)
     count = 0
     session.flush()
     rows = {
         row.id: row for row in session.scalars(sa.select(QuiltOutbox).where(QuiltOutbox.external_id == external_id))
     }
-    withheld = 0
+    if any(row.state is QuiltOutboxState.FAILED for row in rows.values()):
+        return
+    withheld = 0  # released this way, and not committed again
+    excess = 0  # committed this way, though Quilt never had the release before it
     while (row := rows.get(event_id("cash_commitment", project.id, count))) is not None:
         count += 1
-        if row.state is QuiltOutboxState.FAILED:
-            return
         if row.state is QuiltOutboxState.SKIPPED:
             continue
         amount = row.payload["amount_cents"]
-        withheld += amount if row.type == BUDGET_RELEASED else -amount
-    if not no_cash and withheld <= 0:
+        if row.type == BUDGET_RELEASED:
+            undone = min(excess, amount)
+            excess -= undone
+            withheld += amount - undone
+        elif withheld:
+            withheld = 0  # it committed all that was left; the rest was spent without cash
+        else:
+            excess += amount
+    if not no_cash and not withheld and not excess:
         return
 
     replay = _replay(session, external_id)
+    # What Krater has left, less what Quilt has: it covers its overspend with a commitment first.
+    missing = max(0, budget.remaining_cents(session, project)) - replay.remaining_cents + replay.overspend_cents
     if no_cash:
         type, amount = BUDGET_RELEASED, replay.remaining_cents
+    elif withheld:
+        type, amount = BUDGET_COMMITTED, min(withheld, missing)
     else:
-        left = max(0, budget.remaining_cents(session, project))
-        # Quilt covers its overspend with a commitment first, and only the rest adds to what remains.
-        type, amount = BUDGET_COMMITTED, min(withheld, left - replay.remaining_cents + replay.overspend_cents)
+        type, amount = BUDGET_RELEASED, min(excess, -missing, replay.remaining_cents)
     if amount <= 0:
         return
     _enqueue(
