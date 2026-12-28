@@ -34,7 +34,7 @@ def client(fake: FakeLambda) -> LambdaClient:
     return fake.client()
 
 
-def _request(label: str = "krater-test-00001-", **changes) -> LaunchRequest:
+def _request(label: str = "krater-test-000000000001-1", **changes) -> LaunchRequest:
     values = {"label": label, "user_data": f"#cloud-config\n# KRATER_JOB_TOKEN={SECRET_ENV}\n"}
     values.update(changes)
     return LaunchRequest(**values)
@@ -44,7 +44,7 @@ def _calls(fake: FakeLambda, method: str, path: str) -> list:
     return [r for r in fake.requests if r[0] == method and r[1] == path]
 
 
-def _active(fake: FakeLambda, client: LambdaClient, label: str = "krater-test-00001-") -> str:
+def _active(fake: FakeLambda, client: LambdaClient, label: str = "krater-test-000000000001-1") -> str:
     instance_id = client.create_instance(A10, _request(label))
     fake.settle()
     return instance_id
@@ -63,11 +63,11 @@ def test_launch_sends_type_region_one_key_the_label_and_the_user_data(fake: Fake
         "region_name": "us-east-1",
         "instance_type_name": "gpu_1x_a10",
         "ssh_key_names": [FAKE_SSH_KEY],
-        "name": "krater-test-00001-",
+        "name": "krater-test-000000000001-1",
         "user_data": request.user_data,
-        "tags": [{"key": "krater-label", "value": "krater-test-00001-"}],
+        "tags": [{"key": "krater-label", "value": "krater-test-000000000001-1"}],
     }
-    assert fake.instances[instance_id].name == "krater-test-00001-"
+    assert fake.instances[instance_id].name == "krater-test-000000000001-1"
 
 
 def test_a_label_lambda_cant_name_or_too_much_user_data_is_refused_before_lambda(
@@ -233,7 +233,7 @@ def test_a_machine_boots_then_runs(fake: FakeLambda, client: LambdaClient) -> No
     assert (shown.phase, shown.status, shown.label) == (
         Phase.PROVISIONING,
         "booting",
-        "krater-test-00001-",
+        "krater-test-000000000001-1",
     )
     fake.settle()
     shown = client.show_instance(instance_id)
@@ -279,14 +279,14 @@ def test_a_terminating_machine_is_gone_at_once_and_destroying_it_again_is_false(
 
 
 def test_list_keeps_only_the_prefix_and_reads_the_label_tag(fake: FakeLambda, client: LambdaClient) -> None:
-    _active(fake, client, "krater-test-00001-")
-    _active(fake, client, "krater-other-00002-")
-    renamed = _active(fake, client, "krater-test-00003-")
+    _active(fake, client, "krater-test-000000000001-1")
+    _active(fake, client, "krater-other-000000000002-1")
+    renamed = _active(fake, client, "krater-test-000000000003-1")
     fake.instances[renamed].name = "someone renamed it"
 
     listed = {i.label for i in client.list_instances(label_prefix="krater-test-")}
 
-    assert listed == {"krater-test-00001-", "krater-test-00003-"}
+    assert listed == {"krater-test-000000000001-1", "krater-test-000000000003-1"}
 
 
 # -- Errors ------------------------------------------------------------------------------------------------------
@@ -319,14 +319,14 @@ def test_launches_wait_out_lambdas_twelve_second_gap(fake: FakeLambda) -> None:
     fake.launch_limit = True
     client = fake.client()
     start = fake.now
-    client.create_instance(A10, _request("krater-test-00001-"))
+    client.create_instance(A10, _request("krater-test-000000000001-1"))
     fake.advance_clock(5)
 
-    client.create_instance(A10, _request("krater-test-00002-"))
+    client.create_instance(A10, _request("krater-test-000000000002-1"))
 
     assert fake.now == start + 12 and len(fake.instances) == 2
     fake.advance_clock(30)
-    client.create_instance(A10, _request("krater-test-00003-"))
+    client.create_instance(A10, _request("krater-test-000000000003-1"))
     assert fake.now == start + 42  # no wait once the gap has passed
 
 
@@ -374,7 +374,7 @@ def test_a_lost_launch_answer_is_unavailable(fake: FakeLambda, monkeypatch) -> N
 
     with pytest.raises(LambdaUnavailableError):
         client.create_instance(A10, _request())
-    assert [i.label for i in client.list_instances()] == ["krater-test-00001-"]
+    assert [i.label for i in client.list_instances()] == ["krater-test-000000000001-1"]
 
 
 # -- Settings ----------------------------------------------------------------------------------------------------

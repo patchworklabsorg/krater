@@ -272,10 +272,14 @@ class Settings(BaseSettings):
     azure_credentials_file: str = ""
     azure_regions: Annotated[list[str], NoDecode] = Field(default=["eastus2"], min_length=1)
     azure_timeout_seconds: float = 30.0
-    # The same for the machines that build definition files, in a subscription of their own: Krater refuses to use the
-    # jobs' one. `azure_build_regions` is `azure_regions` when blank.
+    # The same for the machines that build definition files. `azure_build_regions` is `azure_regions` when blank.
+    # Builds are in a subscription of their own unless `azure_builds_share_jobs_subscription` is on: then Krater lets
+    # them run in the jobs' one, and with `azure_build_credentials_file` blank it uses the jobs' credentials file
+    # (docs/compute/azure.md "One subscription"). Off by default, so a build file that names the jobs' subscription by
+    # mistake is still refused.
     azure_build_credentials_file: str = ""
     azure_build_regions: Annotated[list[str], NoDecode] = []
+    azure_builds_share_jobs_subscription: bool = False
     # Partner compute (docs/compute/partner.md): the private file of partner sites, their agent tokens' hashes and the
     # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the
     # worker (windows) read it. It never goes in this repository. Blank: no sites.
@@ -553,6 +557,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "KRATER_COMPUTE_LABEL_PREFIX must be specific to this deployment and end with '-' (e.g. 'krater-prod-')"
             )
+        if value.startswith("build-"):
+            # Build machines are labelled `build-<prefix>...`: such a prefix could be another Krater's builds'.
+            raise ValueError("KRATER_COMPUTE_LABEL_PREFIX can't start with 'build-', which build machines' labels do")
         return value
 
     @model_validator(mode="after")

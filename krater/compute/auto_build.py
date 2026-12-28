@@ -35,6 +35,7 @@ from krater.config import Settings, get_settings
 from krater.models import DefinitionBuild, DefinitionFile, ProjectStatus, User
 from krater.models.definition_file import BUILD_WAITING, DEFINITION_APPROVED
 from krater.providers import BuildMachines, BuildOffer, Phase, ProviderError, ProviderRequestFailedError
+from krater.providers.labels import owns
 from krater.providers.types import Instance
 from krater.services import audit, ops_alerts, users
 from krater.services.actor import Actor
@@ -449,7 +450,7 @@ class _Pass:
         )
         self.session.commit()
         for ref in sorted(set(listed) - kept - set(self.result.destroyed)):
-            if ref.startswith(self.machines.prefix):
+            if owns(ref, self.machines.prefix):
                 self._destroy(ref)
 
     def _destroy(self, ref: str) -> bool:

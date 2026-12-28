@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 
 from krater.net_retry import LookupRetry, lookup_failed
+from krater.providers.labels import owns
 from krater.providers.launch import hide_logins
 from krater.vast.errors import (
     VastRateLimitedError,
@@ -184,14 +185,15 @@ class VastClient:
             raise VastUnavailableError(f"Vast's answer to GET {path} couldn't be read ({type(exc).__name__})") from exc
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[Instance]:
-        """Every instance on the account (all pages). `label_prefix` filters client-side. One of those that can't be
+        """Every instance on the account (all pages). `label_prefix` filters client-side, to the machines that the
+        Krater with that prefix made (`krater.providers.labels.owns`). One of those that can't be
         read makes the whole list unusable: without it a lost create would look like one that made nothing, and be
         rented again. The scheduler then asks for each machine by its id, and rents nothing."""
         rows = self._pages("/api/v1/instances/", "instances", {"limit": INSTANCE_PAGE_SIZE})
         found = []
         for raw in rows:
             label = raw.get("label") if isinstance(raw, dict) else None
-            if label_prefix is not None and isinstance(raw, dict) and not str(label or "").startswith(label_prefix):
+            if label_prefix is not None and isinstance(raw, dict) and not owns(str(label or ""), label_prefix):
                 continue
             try:
                 found.append(Instance.from_json(raw))

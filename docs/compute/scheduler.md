@@ -17,7 +17,8 @@ workspace sync, and step 5 starts and searches for nothing: queued jobs say why.
 `queued_at` moves forward by the time it lasted (never past now), so the halt doesn't count against `max_wait_minutes`.
 
 1. **List** the account's instances that carry Krater's label prefix (`KRATER_COMPUTE_LABEL_PREFIX`, default
-   `krater-job-`).
+   `krater-job-`), followed by exactly the shape of the labels Krater makes (`krater/providers/labels.py`): another
+   deployment's longer prefix (`krater-` and `krater-prod-`) never makes its machines look like this one's.
 2. **Settle lost creates.** Each rental's `compute_instances` row is committed, with a unique label
    (`<prefix><job id>-<attempt>`), *before* Vast is called. If the create times out, the next pass finds the
    machine by its label. Not found within 5 minutes, the row is marked `create_failed` and the job requeued.

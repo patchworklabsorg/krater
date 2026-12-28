@@ -29,7 +29,8 @@ Anything not checked against a provider's own system is marked **unverified**.
 - **`krater.providers.ComputeProvider`** is the protocol for the calls the scheduler, the reconciler and the price
   history make:
   - search offers;
-  - create, show, list (by label prefix), stop, start, change bid and destroy an instance;
+  - create, show, list (by label prefix, with `krater.providers.labels.owns`), stop, start, change bid and destroy an
+    instance;
   - charges;
   - account SSH keys.
 

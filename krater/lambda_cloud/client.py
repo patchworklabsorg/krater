@@ -41,6 +41,7 @@ from krater.lambda_cloud.types import (
 )
 from krater.net_retry import LookupRetry
 from krater.providers import gpus
+from krater.providers.labels import owns_any
 from krater.providers.launch import hide_logins
 from krater.providers.money import usd_to_microusd
 from krater.providers.types import SEARCH_RESULT_CAP, Charge, Instance, Offer, OfferQuery, SearchQuota
@@ -185,7 +186,8 @@ class LambdaClient:
         return instance_from_json(data)
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[Instance]:
-        """Every machine on the account that hasn't ended, whose label starts with `label_prefix` if given. Without
+        """Every machine on the account that hasn't ended, and with `label_prefix` only those that
+        the Krater with that prefix made (`krater.providers.labels.owns`). Without
         paging parameters Lambda answers with every instance at once."""
         data = self._request("GET", "/api/v1/instances")
         if not isinstance(data, list):
@@ -195,7 +197,7 @@ class LambdaClient:
             if not isinstance(item, dict) or str(item.get("status", "")).lower() in ENDED:
                 continue
             instance = instance_from_json(item)
-            if label_prefix is None or (instance.label or "").startswith(label_prefix):
+            if owns_any(instance.label, label_prefix):
                 found.append(instance)
         return found
 

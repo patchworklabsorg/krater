@@ -136,13 +136,17 @@ it can only upload another SIF for the same build, and it already decides what i
 nothing to take: no cloud role, no private network, no other key, no other use.
 
 Krater makes the machine itself ("Automatic builds"), or an admin does ("Building by hand"). Either way it is a disposable
-cloud VM in an account that holds nothing else. A VM on Krater's own host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
+cloud VM that can reach nothing else of Krater's: by hand, in an account that holds nothing else; on Azure, in a
+subscription of its own or in the jobs' one, in a resource group and network of its own with no identity
+([azure.md](azure.md#one-subscription)). A VM on Krater's own host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
 repository. Partner compute is never a build machine: the file's author must not run code there outside the job sandbox.
 
 ## Automatic builds
 
 `KRATER_COMPUTE_DEFINITION_BUILDER=azure`, on the portal and the worker ([azure.md](azure.md#definition-builds) has the
-setup). It is `by_hand` by default. The code is `krater/compute/auto_build.py`.
+setup). It is `by_hand` by default. Builds can run in the jobs' subscription with
+`KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION=true`, and staging's and production's in the same one: each Krater deletes
+only the machines labelled with its own prefix ([azure.md](azure.md#one-subscription)). The code is `krater/compute/auto_build.py`.
 
 **What starts one.** The approval of an admin who may start a build of that version. After any other reviewer's approval,
 an admin presses **Start a build**. Either only writes down that a build is wanted, and by whom: the portal holds no key.

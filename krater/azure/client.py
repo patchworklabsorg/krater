@@ -66,6 +66,7 @@ from krater.azure.types import (
 )
 from krater.net_retry import LookupRetry
 from krater.providers import Phase, gpus
+from krater.providers.labels import owns_any
 from krater.providers.launch import hide_logins
 from krater.providers.money import usd_to_microusd
 from krater.providers.types import SEARCH_RESULT_CAP, Charge, Offer, OfferQuery, SearchQuota
@@ -276,8 +277,9 @@ class AzureClient:
         return self._instance(group, vm, deployment)
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[AzureInstance]:
-        """Every Krater machine in the subscription (groups tagged `krater-label`), whose label starts with
-        `label_prefix` if given. Two listings (groups, and every VM with its power state), plus one deployment read
+        """Every Krater machine in the subscription (groups tagged `krater-label`), or with `label_prefix` only those
+        that the Krater with that prefix made (`krater.providers.labels.owns`: another Krater's longer prefix can start
+        with this one). Two listings (groups, and every VM with its power state), plus one deployment read
         for each group that has no VM yet."""
         groups = [
             g
@@ -286,7 +288,7 @@ class AzureClient:
                 api_version=RESOURCES_API,
                 params={"$filter": f"tagName eq '{LABEL_TAG}'"},
             )
-            if not _deleting(g) and (label_prefix is None or _tags(g).get(LABEL_TAG, "").startswith(label_prefix))
+            if not _deleting(g) and owns_any(_tags(g).get(LABEL_TAG), label_prefix)
         ]
         if not groups:
             return []

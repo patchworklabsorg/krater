@@ -74,6 +74,9 @@ BLOCKED_V4 = (
 #: 64:ff9b::/96 and 2002::/16 lead to IPv4 addresses.
 BLOCKED_V6 = ("64:ff9b::/96", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8")
 METADATA = ("169.254.169.254", 80)
+#: Azure's platform address (its agent's and DNS's), which serves the VM's own settings. Elsewhere a public address,
+#: also refused by the firewall above.
+PLATFORM = ("168.63.129.16", 80)
 TABLE = "krater_build"
 #: One whole part of an upload (`runner_api.PART_BYTES`).
 TEST_BYTES = 64 << 20
@@ -185,14 +188,15 @@ def check_network(expected: str) -> None:
             "approval, and report it to the other admins.",
             code="firewall",
         )
-    try:
-        socket.create_connection(METADATA, timeout=5).close()
-    except OSError:
-        return
-    raise Stop(
-        "This machine still reaches its cloud's metadata address. Nothing was uploaded. Delete the machine.",
-        code="metadata",
-    )
+    for address in (METADATA, PLATFORM):
+        try:
+            socket.create_connection(address, timeout=5).close()
+        except OSError:
+            continue
+        raise Stop(
+            "This machine still reaches its cloud's metadata address. Nothing was uploaded. Delete the machine.",
+            code="metadata",
+        )
 
 
 # -- The build ------------------------------------------------------------------------------------------------------
