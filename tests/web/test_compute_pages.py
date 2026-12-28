@@ -419,6 +419,10 @@ def test_a_stopped_box_page_says_what_it_costs_now_and_when_it_is_destroyed(
 ) -> None:
     member = login_as(MEMBER_SUB)
     job = _box(db_session, project, member, ComputeInstanceState.STOPPED)
+    db_session.add(  # it was warned on time, so it is destroyed on time
+        ComputeEvent(job_id=job.id, kind="destroy_soon", message="", at=datetime(2026, 11, 14, 8, 30, tzinfo=UTC))
+    )
+    db_session.flush()
 
     page = _text_with_times(client.get(f"/projects/{project.id}/compute/{job.id}").text)
 
