@@ -16,7 +16,8 @@ and adds only the difference:
   Compute's reconciliation with Vast's charges lowers a total) -> `spend.corrected`, with a reason;
 - a project that may run only on providers Patchwork pays no cash for (partner compute, a cloud's credits) ->
   `budget.released` of all that Quilt has committed, as Quilt puts cash aside for a commitment. If an admin lets it
-  use a cash provider later -> `budget.committed` of what is left of its budget.
+  use a cash provider later -> `budget.committed` of what is left of its budget;
+- spend without cash of a project that may use both kinds -> `budget.released`, from $1 on.
 
 Because it is a diff, calling it again changes nothing, and the backfill (`backfill_all`) is the same
 function run over every project. Event ids are uuid5 values from the source rows, so the backfill and the
@@ -72,6 +73,12 @@ SPEND_CORRECTED = "spend.corrected"
 
 #: Why a total went down. Only reconciliation with Vast's final charges lowers one (`krater.compute.reconcile`).
 SPEND_CORRECTION_REASON = "Reconciled with the compute provider's charges for machines that have finished."
+
+#: The least that is released for spend without cash while a project is open: spend moves each minute, and an event for
+#: each cent would fill Quilt's ledger. A closed project's rest is released whatever it is.
+SPENT_RELEASE_MIN_CENTS = 100
+
+_CLOSED = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
 
 #: The audit event of `provider_settings.set_allowed`, which imports this module.
 AUDIT_PROVIDERS_CHANGED = "compute_project_providers_changed"
@@ -360,7 +367,7 @@ def sync_limited_projects(session: Session) -> None:
         .join(ProjectComputeSettings, ProjectComputeSettings.project_id == Project.id)
         .where(
             ProjectComputeSettings.allowed_providers.is_not(None),
-            Project.status.not_in((ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)),
+            Project.status.not_in(_CLOSED),
         )
         .order_by(Project.created_at, Project.id)
     ).all()
@@ -371,14 +378,31 @@ def sync_limited_projects(session: Session) -> None:
         session.commit()
 
 
+def _answers_for_commitment(session: Session, project: Project) -> str:
+    """The Patchwork ID that Quilt records for a change that no one person made: the admin who last changed the
+    project's providers, or else whoever made the last change of its budget. Quilt refuses an event without one."""
+    return session.scalar(
+        sa.select(AuditEvent.actor_sub)
+        .where(AuditEvent.project_id == project.id, AuditEvent.action == AUDIT_PROVIDERS_CHANGED)
+        .order_by(AuditEvent.created_at.desc())
+        .limit(1)
+    ) or session.scalar(
+        sa.select(User.weave_sub)
+        .join(BudgetEntry, BudgetEntry.actor_id == User.id)
+        .where(BudgetEntry.project_id == project.id)
+        .order_by(BudgetEntry.created_at.desc(), BudgetEntry.id)
+        .limit(1)
+    )
+
+
 def _sync_cash_commitment(session: Session, project: Project, *, external_id: str, now: datetime) -> None:
-    """Release all that Quilt has committed for a project that needs no cash (`needs_no_cash`), and commit what is
-    left of its budget again once it may use a cash provider. Never commits more than was released this way.
+    """Keep only what can become cash spend committed in Quilt: nothing for a project that needs no cash
+    (`needs_no_cash`), else the budget less what the project spent without cash (partner compute, a cloud's credits).
+    `withheld` is what these events took out of Quilt's commitment so far, and it should equal that spend.
 
     Runs last, on what Quilt knows after this sync's own events: a correction of old cash spend can give Quilt a
     commitment back. While any event of the project waits as refused, none is added: an admin's Retry would then apply
-    both. A dismissed one is replaced by an event with the amount that is right by then, and a commitment sent after a
-    release that was dismissed is released again."""
+    both. A dismissed one doesn't count, so the next sync makes up for it with the amount that is right by then."""
     no_cash = needs_no_cash(session, project)
     count = 0
     session.flush()
@@ -387,33 +411,28 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
     }
     if any(row.state is QuiltOutboxState.FAILED for row in rows.values()):
         return
-    withheld = 0  # released this way, and not committed again
-    excess = 0  # committed this way, though Quilt never had the release before it
+    withheld = 0
     while (row := rows.get(event_id("cash_commitment", project.id, count))) is not None:
         count += 1
-        if row.state is QuiltOutboxState.SKIPPED:
-            continue
-        amount = row.payload["amount_cents"]
-        if row.type == BUDGET_RELEASED:
-            undone = min(excess, amount)
-            excess -= undone
-            withheld += amount - undone
-        elif withheld:
-            withheld = 0  # it committed all that was left; the rest was spent without cash
-        else:
-            excess += amount
-    if not no_cash and not withheld and not excess:
+        if row.state is not QuiltOutboxState.SKIPPED:
+            withheld += row.payload["amount_cents"] * (1 if row.type == BUDGET_RELEASED else -1)
+    latest = budget.latest_snapshot(session, project)
+    not_cash_spend = latest.estimated_spend_cents - latest.cash_cents if latest is not None else 0
+    if not no_cash and withheld == not_cash_spend:
         return
 
     replay = _replay(session, external_id)
-    # What Krater has left, less what Quilt has: it covers its overspend with a commitment first.
+    # What Krater has left, less what Quilt has: it covers its overspend with a commitment first. Neither way goes
+    # past it.
     missing = max(0, budget.remaining_cents(session, project)) - replay.remaining_cents + replay.overspend_cents
     if no_cash:
         type, amount = BUDGET_RELEASED, replay.remaining_cents
-    elif withheld:
-        type, amount = BUDGET_COMMITTED, min(withheld, missing)
+    elif withheld > not_cash_spend:
+        type, amount = BUDGET_COMMITTED, min(withheld - not_cash_spend, missing)
     else:
-        type, amount = BUDGET_RELEASED, min(excess, -missing, replay.remaining_cents)
+        type, amount = BUDGET_RELEASED, min(not_cash_spend - withheld, -missing, replay.remaining_cents)
+        if amount < SPENT_RELEASE_MIN_CENTS and project.status not in _CLOSED:
+            return
     if amount <= 0:
         return
     _enqueue(
@@ -424,13 +443,7 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
         data={
             "external_id": external_id,
             "amount_cents": amount,
-            # The admin whose change of the project's providers this follows from.
-            "actor_sub": session.scalar(
-                sa.select(AuditEvent.actor_sub)
-                .where(AuditEvent.project_id == project.id, AuditEvent.action == AUDIT_PROVIDERS_CHANGED)
-                .order_by(AuditEvent.created_at.desc())
-                .limit(1)
-            ),
+            "actor_sub": _answers_for_commitment(session, project),
         },
         occurred_at=now,
     )
