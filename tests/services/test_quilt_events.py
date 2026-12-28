@@ -615,8 +615,8 @@ def test_a_dismissed_release_is_replaced_with_the_amount_right_by_then(
     row = _rows(db_session, project)[-1]
     row.state = QuiltOutboxState.FAILED
     db_session.flush()
-    quilt_events.admin_dismiss(db_session, admin, row_id=row.id, reason="Wrong.")
     _partner_spend(db_session, project, 1_000, cash=1_000)
+    quilt_events.admin_dismiss(db_session, admin, row_id=row.id, reason="Wrong.")
     assert _budget_events(db_session, project)[-1] == (BUDGET_RELEASED, 69_000)
 
 
@@ -706,6 +706,77 @@ def test_a_completed_mixed_project_leaves_nothing_committed(
     projects.withdraw(db_session, admin, project=project, reason="Done.")
     assert _budget_events(db_session, project)[1:] == [(BUDGET_RELEASED, 6_950), (BUDGET_RELEASED, 50)]
     assert quilt_events._replay(db_session, str(project.id)).remaining_cents == 0
+
+
+def _quilt_has(session: Session, project: Project) -> int:
+    return quilt_events._replay(session, str(project.id)).remaining_cents
+
+
+def test_a_budget_cut_while_limited_does_not_hide_later_spend_without_cash(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=10_000)
+    _allow(db_session, admin, project, ["partner"])
+    _cut(db_session, project, admin, 6_000)
+    _allow(db_session, admin, project, ["partner", "vast"])
+    assert _quilt_has(db_session, project) == 4_000
+    _partner_spend(db_session, project, 3_000)
+    assert _quilt_has(db_session, project) == 1_000
+
+
+def test_a_cut_below_the_spend_and_a_later_grant_leave_what_krater_has(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=10_000)
+    _partner_spend(db_session, project, 4_000)
+    _cut(db_session, project, admin, 9_000)
+    assert _quilt_has(db_session, project) == 0
+    budget.add_entry(
+        db_session,
+        project=project,
+        kind=BudgetEntryKind.ADMIN_ADJUSTMENT,
+        amount_cents=9_000,
+        actor=admin,
+        reason="More.",
+    )
+    quilt_events.sync_project(db_session, project)
+    assert _quilt_has(db_session, project) == budget.remaining_cents(db_session, project) == 6_000
+
+
+def test_small_changes_of_spend_without_cash_send_nothing(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=100_000)
+    _partner_spend(db_session, project, 999)
+    assert _budget_events(db_session, project) == [(BUDGET_COMMITTED, 100_000)]
+    _partner_spend(db_session, project, 1_000)
+    sent = [(BUDGET_COMMITTED, 100_000), (BUDGET_RELEASED, 1_000)]
+    assert _budget_events(db_session, project) == sent
+    _partner_spend(db_session, project, 999)
+    assert _budget_events(db_session, project) == sent
+
+    # A closed project never gets a commitment, only the release of its rest.
+    projects.withdraw(db_session, admin, project=project, reason="Done.")
+    before = _budget_events(db_session, project)
+    _partner_spend(db_session, project, 500)
+    assert _budget_events(db_session, project) == before
+
+
+@pytest.mark.parametrize("dismiss", [False, True])
+def test_the_commitment_is_right_at_once_after_an_admin_unblocks_a_project(
+    db_session: Session, member: Actor, reviewer: Actor, admin: Actor, weave, dismiss: bool
+) -> None:
+    project = _approved(db_session, member, reviewer, weave=weave, budget_cents=10_000)
+    _partner_spend(db_session, project, 2_000)
+    row = _rows(db_session, project)[-1]
+    row.state = QuiltOutboxState.FAILED
+    _partner_spend(db_session, project, 5_000)
+    assert _rows(db_session, project)[-1] is row
+
+    act = quilt_events.admin_dismiss if dismiss else quilt_events.admin_retry
+    act(db_session, admin, row_id=row.id, reason="Decided.")
+    assert _budget_events(db_session, project)[-1] == (BUDGET_RELEASED, 5_000 if dismiss else 3_000)
+    assert _quilt_has(db_session, project) == 5_000
 
 
 def test_the_outbox_row_is_part_of_the_callers_transaction(db_session: Session, member: Actor) -> None:

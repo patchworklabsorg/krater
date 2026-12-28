@@ -17,7 +17,8 @@ and adds only the difference:
 - a project that may run only on providers Patchwork pays no cash for (partner compute, a cloud's credits) ->
   `budget.released` of all that Quilt has committed, as Quilt puts cash aside for a commitment. If an admin lets it
   use a cash provider later -> `budget.committed` of what is left of its budget;
-- spend without cash of a project that may use both kinds -> `budget.released`, from $1 on.
+- spend without cash of a project that may use both kinds -> `budget.released`, in steps of 1% of its budget
+  and at least $1.
 
 Because it is a diff, calling it again changes nothing, and the backfill (`backfill_all`) is the same
 function run over every project. Event ids are uuid5 values from the source rows, so the backfill and the
@@ -74,9 +75,10 @@ SPEND_CORRECTED = "spend.corrected"
 #: Why a total went down. Only reconciliation with Vast's final charges lowers one (`krater.compute.reconcile`).
 SPEND_CORRECTION_REASON = "Reconciled with the compute provider's charges for machines that have finished."
 
-#: The least that is released for spend without cash while a project is open: spend moves each minute, and an event for
-#: each cent would fill Quilt's ledger. A closed project's rest is released whatever it is.
-SPENT_RELEASE_MIN_CENTS = 100
+#: The least that is committed or released for spend without cash while a project is open: spend moves each minute, and
+#: an event for each cent would fill Quilt's ledger. A release also waits for 1% of the budget, so that a project sends
+#: about 100 of them at most. A closed project's rest is released whatever it is.
+SPENT_MIN_CENTS = 100
 
 _CLOSED = (ProjectStatus.COMPLETED, ProjectStatus.WITHDRAWN)
 
@@ -398,11 +400,12 @@ def _answers_for_commitment(session: Session, project: Project) -> str:
 def _sync_cash_commitment(session: Session, project: Project, *, external_id: str, now: datetime) -> None:
     """Keep only what can become cash spend committed in Quilt: nothing for a project that needs no cash
     (`needs_no_cash`), else the budget less what the project spent without cash (partner compute, a cloud's credits).
-    `withheld` is what these events took out of Quilt's commitment so far, and it should equal that spend.
+    `withheld` is what is out of Quilt's commitment because of these events, and it should equal that spend. A ledger
+    cut that Quilt had no commitment left for takes its part of it.
 
     Runs last, on what Quilt knows after this sync's own events: a correction of old cash spend can give Quilt a
     commitment back. While any event of the project waits as refused, none is added: an admin's Retry would then apply
-    both. A dismissed one doesn't count, so the next sync makes up for it with the amount that is right by then."""
+    both. A dismissed one doesn't count, so it's made up for with the amount that is right by then."""
     no_cash = needs_no_cash(session, project)
     count = 0
     session.flush()
@@ -418,20 +421,30 @@ def _sync_cash_commitment(session: Session, project: Project, *, external_id: st
             withheld += row.payload["amount_cents"] * (1 if row.type == BUDGET_RELEASED else -1)
     latest = budget.latest_snapshot(session, project)
     not_cash_spend = latest.estimated_spend_cents - latest.cash_cents if latest is not None else 0
-    if not no_cash and withheld == not_cash_spend:
-        return
+    if not no_cash and not count and not not_cash_spend:
+        return  # Only ever cash: the ledger and the spend say it all.
+    cuts = session.scalars(
+        sa.select(BudgetEntry).where(BudgetEntry.project_id == project.id, BudgetEntry.amount_cents < 0)
+    )
+    for cut in cuts:
+        # The payload has what was asked of Quilt, also for a dismissed event: an admin decided on that part.
+        if (row := rows.get(event_id("budget", cut.id))) is not None:
+            withheld += cut.amount_cents + row.payload["amount_cents"]
 
     replay = _replay(session, external_id)
     # What Krater has left, less what Quilt has: it covers its overspend with a commitment first. Neither way goes
     # past it.
     missing = max(0, budget.remaining_cents(session, project)) - replay.remaining_cents + replay.overspend_cents
+    closed = project.status in _CLOSED
     if no_cash:
         type, amount = BUDGET_RELEASED, replay.remaining_cents
     elif withheld > not_cash_spend:
         type, amount = BUDGET_COMMITTED, min(withheld - not_cash_spend, missing)
+        if closed or amount < SPENT_MIN_CENTS:
+            return
     else:
         type, amount = BUDGET_RELEASED, min(not_cash_spend - withheld, -missing, replay.remaining_cents)
-        if amount < SPENT_RELEASE_MIN_CENTS and project.status not in _CLOSED:
+        if not closed and amount < max(SPENT_MIN_CENTS, budget.ceiling_cents(session, project) // 100):
             return
     if amount <= 0:
         return
@@ -583,6 +596,13 @@ def _admin_row(session: Session, actor: Actor, row_id: uuid.UUID, reason: str) -
     return row
 
 
+def _sync_after_admin(session: Session, row: QuiltOutbox) -> None:
+    """Set the commitment right now that `row` is decided: nothing else syncs a project that runs nothing. Only the
+    commitment: a full `sync_project` would send a dismissed change of the submission again."""
+    project = session.get(Project, uuid.UUID(row.external_id), with_for_update=True, populate_existing=True)
+    _sync_cash_commitment(session, project, external_id=row.external_id, now=datetime.now(UTC))
+
+
 def _audit(session: Session, actor: Actor, action: str, row: QuiltOutbox, reason: str) -> AuditEvent:
     project = session.get(Project, uuid.UUID(row.external_id))
     return audit.record(
@@ -607,6 +627,7 @@ def admin_retry(session: Session, actor: Actor, *, row_id: uuid.UUID, reason: st
     row.next_attempt_at = None
     session.flush()
     _audit(session, actor, "quilt_event_retry", row, reason)
+    _sync_after_admin(session, row)
     return row
 
 
@@ -628,6 +649,7 @@ def admin_dismiss(session: Session, actor: Actor, *, row_id: uuid.UUID, reason: 
     row.next_attempt_at = None
     session.flush()
     _audit(session, actor, "quilt_event_dismiss", row, reason)
+    _sync_after_admin(session, row)
     return row
 
 
