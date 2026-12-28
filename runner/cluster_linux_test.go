@@ -117,12 +117,13 @@ func TestPacketsArriveAsTheyWereSent(t *testing.T) {
 				packet[at] = byte(round + i*7 + at)
 			}
 			packet[0] = transportData
-			if _, err := syscall.Write(source, packet); err != nil {
+			if err := uninterrupted(func() (err error) { _, err = syscall.Write(source, packet); return err }); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for i, size := range sizes {
-			n, err := syscall.Read(sink, received)
+			n := 0 // a signal ends a read with a timeout: read again then
+			err := uninterrupted(func() (err error) { n, err = syscall.Read(sink, received); return err })
 			if err != nil || n != size {
 				t.Fatalf("round %d, packet %d has %d bytes, not %d: %v", round, i, n, size, err)
 			}
@@ -165,9 +166,10 @@ func TestAJobsNetworkIsCountedAndDoesntGoDownWithNewLinks(t *testing.T) {
 	move := func(from, to, size int) {
 		t.Helper()
 		_ = syscall.SetsockoptTimeval(to, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5})
-		_, err := syscall.Write(from, make([]byte, size))
-		must(t, err)
-		if n, err := syscall.Read(to, make([]byte, 2000)); err != nil || n != size {
+		must(t, uninterrupted(func() (err error) { _, err = syscall.Write(from, make([]byte, size)); return err }))
+		// With a receive timeout, a socket's read ends with EINTR at any signal, also the runtime's own: then it reads again.
+		n := 0
+		if err := uninterrupted(func() (err error) { n, err = syscall.Read(to, make([]byte, 2000)); return err }); err != nil || n != size {
 			t.Fatalf("%d bytes arrived of %d: %v", n, size, err)
 		}
 	}

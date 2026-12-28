@@ -51,16 +51,19 @@ type siteMachine struct {
 	port  int
 }
 
-// slowly writes at `rate` bytes a second; 0: at once.
-func slowly(w io.Writer, data []byte, rate int) (n int) {
+// slowly writes at `rate` bytes a second; 0: at once. It counts each part in sent before writing it: a reader may
+// have the last bytes and be done before Write returns, and a test that looks then must find them counted.
+func slowly(w io.Writer, data []byte, rate int, sent *atomic.Int64) {
 	for len(data) > 0 {
 		part := data[:min(len(data), max(rate/100, 1))]
 		if rate == 0 {
 			part = data
 		}
+		sent.Add(int64(len(part)))
 		m, err := w.Write(part)
-		if n += m; err != nil {
-			return n
+		if err != nil {
+			sent.Add(int64(m - len(part)))
+			return
 		}
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
@@ -69,7 +72,6 @@ func slowly(w io.Writer, data []byte, rate int) (n int) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	return n
 }
 
 func newSite(t *testing.T, machines, size, block, rate int) *aSite {
@@ -80,7 +82,7 @@ func newSite(t *testing.T, machines, size, block, rate int) *aSite {
 		var from, to int
 		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
 		w.WriteHeader(http.StatusPartialContent)
-		s.stored.Add(int64(slowly(w, s.content[from:to+1], rate)))
+		slowly(w, s.content[from:to+1], rate, &s.stored)
 	}))
 	t.Cleanup(s.store.Close)
 	s.file = largeFile{ID: hexSum(s.content), Stored: "m", End: int64(size), SHA256: hexSum(s.content), BlockBytes: int64(block)}

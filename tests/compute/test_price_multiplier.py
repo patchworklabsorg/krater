@@ -383,8 +383,10 @@ def test_a_stopped_provider_rents_nothing(db_session, admin, member, project, cl
     provider_settings.resume(db_session, admin, "vast", reason="Fixed", now=NOW + timedelta(minutes=1))
     _pass(db_session, client, NOW + timedelta(minutes=2))
     assert job.state is ComputeJobState.STARTING
-    actions = list(db_session.scalars(sa.select(AuditEvent.action).where(AuditEvent.action.like("compute_provider%"))))
-    assert actions == [provider_settings.AUDIT_PAUSE, provider_settings.AUDIT_PAUSE, provider_settings.AUDIT_RESUME]
+    # The rows of one transaction share their created_at, and Postgres gives them in no set order without one.
+    stopping = sa.select(AuditEvent.action).where(AuditEvent.action.like("compute_provider%"))
+    pause, resume = provider_settings.AUDIT_PAUSE, provider_settings.AUDIT_RESUME
+    assert sorted(db_session.scalars(stopping)) == sorted([pause, pause, resume])
 
 
 # -- Live prices ---------------------------------------------------------------------------------------------
