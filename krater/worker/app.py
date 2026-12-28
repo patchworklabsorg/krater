@@ -77,7 +77,7 @@ from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
 from krater.stash.access import AccessChecker
-from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store, places
 from krater.weave import WeaveUnavailableError, get_weave_client
 
 logger = logging.getLogger(__name__)
@@ -524,7 +524,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
             store,
             get_object_store(),
             images if images is not store else None,
-            job_images_apart=bool(get_settings().compute_image_s3_endpoint_url),
+            job_images_apart=places.apart(get_settings(), places.IMAGES),
             now=now,
         )
         session.commit()

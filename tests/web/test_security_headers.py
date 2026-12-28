@@ -49,6 +49,7 @@ def test_csp_lets_the_browser_upload_to_the_image_store_only_with_uploads_on(
     settings = get_settings()
     monkeypatch.setattr(settings, "compute_mode", "vast")
     monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
+    monkeypatch.setattr(settings, "compute_image_s3_endpoint_url", "http://images:8333")
     monkeypatch.setattr(settings, "compute_image_s3_public_endpoint_url", "https://images.example.com/")
     assert "images.example.com" not in client.get("/").headers["Content-Security-Policy"]
 
@@ -57,6 +58,18 @@ def test_csp_lets_the_browser_upload_to_the_image_store_only_with_uploads_on(
     # The command bar's peers follow on the same directive, so match the start of it rather than the whole.
     assert "connect-src 'self' https://files.example.com https://images.example.com " in csp
     assert csp.count("images.example.com") == 1  # to connect to, and nothing else
+
+
+def test_csp_lets_the_browser_reach_a_compute_store_of_its_own(client: TestClient, monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
+    monkeypatch.setattr(settings, "compute_s3_endpoint_url", "https://jobs.example.com")
+
+    csp = client.get("/").headers["Content-Security-Policy"]
+    assert "connect-src 'self' https://files.example.com https://jobs.example.com " in csp
+    # A form's redirect to a file: `POST /admin/archives/{id}/files/{id}`.
+    assert "form-action 'self' https://files.example.com https://jobs.example.com;" in csp
+    assert csp.count("jobs.example.com") == 2
 
 
 def test_csp_falls_back_to_self_only_without_a_configured_s3_origin(client: TestClient, monkeypatch) -> None:

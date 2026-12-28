@@ -3,6 +3,8 @@
 Nothing outside this package should import `boto3`/know the bucket's endpoints or credentials -- go
 through `ObjectStore` (via `get_object_store`). See `docs/dev/storage.md` for the SeaweedFS container
 this backs in dev, and `docs/SPEC.md` ("Completion flow & public gallery") for the feature.
+`krater.storage.places` says which service each of the three stores is on, and `krater.storage.moving` is what the
+compute store is while it moves to another one.
 """
 
 from __future__ import annotations
@@ -10,17 +12,19 @@ from __future__ import annotations
 from functools import lru_cache
 
 from krater.config import get_settings
+from krater.storage import places
 from krater.storage.client import ObjectStore
 from krater.storage.errors import StorageError, StorageUnavailableError
 from krater.storage.fake import FakeObjectStore
 from krater.storage.live import S3ObjectStore
-from krater.storage.types import ObjectMeta, PresignedPost
+from krater.storage.moving import MovingObjectStore, Scope
+from krater.storage.places import COMPUTE, GALLERY, IMAGES
+from krater.storage.types import ObjectMeta
 
 __all__ = [
     "FakeObjectStore",
     "ObjectMeta",
     "ObjectStore",
-    "PresignedPost",
     "S3ObjectStore",
     "StorageError",
     "StorageUnavailableError",
@@ -30,6 +34,16 @@ __all__ = [
 ]
 
 
+def _build(store: str) -> ObjectStore:
+    settings = get_settings()
+    if settings.s3_mode == "fake":
+        return FakeObjectStore()
+    found = [S3ObjectStore(side.settings(settings), bucket=side.bucket) for side in places.sides(settings, store)]
+    if len(found) == 1:
+        return found[0]
+    return MovingObjectStore(*found, Scope(without=(places.IMAGES_PREFIX,)))
+
+
 @lru_cache
 def get_object_store() -> ObjectStore:
     """The process-wide `ObjectStore`, chosen by `settings.s3_mode`.
@@ -37,38 +51,20 @@ def get_object_store() -> ObjectStore:
     Cached like `krater.slack.get_slack_client`; override in tests by passing a `FakeObjectStore`
     directly to the service functions instead of going through this factory.
     """
-    settings = get_settings()
-    if settings.s3_mode == "fake":
-        return FakeObjectStore()
-    return S3ObjectStore(settings)
+    return _build(GALLERY)
 
 
 @lru_cache
 def get_compute_store() -> ObjectStore:
-    """The store for Krater Compute's checkpoints and outputs: the same storage, its own bucket."""
-    settings = get_settings()
-    if settings.s3_mode == "fake":
-        return FakeObjectStore()
-    return S3ObjectStore(settings, bucket=settings.compute_s3_bucket)
+    """The store for Krater Compute's files: a bucket on the main storage, or on a service of its own."""
+    return _build(COMPUTE)
 
 
 @lru_cache
 def get_job_image_store() -> ObjectStore:
     """Where Krater keeps the images it runs jobs from (`krater.compute.image_import`, `krater.compute.image_copy`):
-    the compute bucket, unless images have a bucket or a whole S3 service of their own."""
+    the compute bucket, unless images have a bucket on the main storage or a whole S3 service of their own."""
     settings = get_settings()
-    endpoint = settings.compute_image_s3_endpoint_url
-    own_bucket = settings.compute_image_s3_bucket not in ("", settings.compute_s3_bucket)
-    if settings.s3_mode == "fake" or not (endpoint or own_bucket):
+    if settings.s3_mode == "fake" or places.sides(settings, IMAGES) == places.sides(settings, COMPUTE):
         return get_compute_store()
-    if endpoint:
-        settings = settings.model_copy(
-            update={
-                "s3_endpoint_url": endpoint,
-                "s3_public_endpoint_url": settings.compute_image_s3_public_endpoint_url or endpoint,
-                "s3_region": settings.compute_image_s3_region,
-                "s3_access_key_id": settings.compute_image_s3_access_key_id,
-                "s3_secret_access_key": settings.compute_image_s3_secret_access_key,
-            }
-        )
-    return S3ObjectStore(settings, bucket=settings.compute_image_s3_bucket)
+    return _build(IMAGES)

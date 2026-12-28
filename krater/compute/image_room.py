@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from krater.config import Settings
 from krater.models import DefinitionBuild, SifUpload, StorageUsage
 from krater.models.sif_upload import SIF_UPLOADING
-from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store
+from krater.storage import ObjectStore, get_compute_store, get_job_image_store, get_object_store, places
 
 GB = 1024**3
 #: The transaction lock of `require`. Two numbers, so it is never `image_copy._lock_blobs`' one.
@@ -62,12 +62,13 @@ class Room:
 
 
 def last_count(session: Session, settings: Settings, *, now: datetime) -> tuple[int, datetime] | None:
-    """The bytes in the buckets by the hourly count (`compute_watch.record_storage`), and when that was. `None` without
-    a recent one, or where the images have a service of their own, which that count doesn't tell apart."""
-    size, at = session.execute(sa.select(sa.func.sum(StorageUsage.bytes), sa.func.min(StorageUsage.observed_at))).one()
-    if at is None or at < now - COUNT_LASTS or settings.compute_image_s3_endpoint_url:
-        return None
-    return int(size), at
+    """The bytes in the compute store's space (`compute_room`) by the hourly count (`compute_watch.record_storage`), and
+    when that was. `None` without a recent one."""
+    from krater.services import compute_watch  # it needs this package
+
+    size, _, _ = compute_watch.storage_totals(session, settings)
+    at = session.scalar(sa.select(sa.func.min(StorageUsage.observed_at)))
+    return None if at is None or at < now - COUNT_LASTS else (size, at)
 
 
 def require(
@@ -113,11 +114,30 @@ def _coming(session: Session, besides: DefinitionBuild | None) -> dict[uuid.UUID
 
 
 def room_for(settings: Settings) -> Room:
-    images = get_job_image_store()
-    if settings.compute_image_s3_endpoint_url:
-        # Its own service: nothing else is in it, so there is nothing to keep room for.
-        return Room([images], settings.compute_image_store_capacity_gb * GB, 0)
-    stores = [get_object_store(), get_compute_store()]
-    if images is not stores[1]:
-        stores.append(images)
-    return Room(stores, settings.compute_store_capacity_gb * GB, settings.compute_image_reserve_percent)
+    """The room that images go into."""
+    return _room(settings, places.written(settings, places.IMAGES))
+
+
+def compute_room(settings: Settings) -> Room:
+    """The room that checkpoints, outputs and models go into, with whatever else shares it."""
+    return _room(settings, places.written(settings, places.COMPUTE))
+
+
+def _room(settings: Settings, wanted: places.Place) -> Room:
+    stores: dict[tuple[str, str], ObjectStore] = {}
+    getters = {
+        places.GALLERY: get_object_store,
+        places.COMPUTE: get_compute_store,
+        places.IMAGES: get_job_image_store,
+    }
+    for name, get in getters.items():
+        sides = places.sides(settings, name)
+        for at, side in enumerate(sides):
+            if side.space == wanted.space:
+                store = get()
+                # A store that moves is on two services: count the bucket on this one.
+                one = store if len(sides) == 1 else (store.write, store.other)[at]
+                stores.setdefault((side.endpoint_url, side.bucket), one)
+    # On a service of their own, images have nothing to keep room for.
+    reserve = 0 if wanted.space == places.IMAGES else settings.compute_image_reserve_percent
+    return Room(list(stores.values()), wanted.capacity_gb * GB, reserve)

@@ -7,10 +7,12 @@ alike -- whatever comes back from `call_next` gets the same headers stamped on b
 The CSP is the interesting one: `default-src 'self'` with no `'unsafe-inline'` anywhere, which is why
 every template's JS lives in `krater/web/static/js/*.js` (loaded via `<script src>`) instead of an inline
 `<script>` or an `on*=` attribute -- either would be silently blocked. The one deliberate exception is the
-S3-compatible object store's public origin (`KRATER_S3_PUBLIC_ENDPOINT_URL`), added to `img-src` (gallery
-thumbnails, presigned `GET` URLs), `connect-src` (the screenshot widget's `fetch` straight to storage) and
-`form-action` (belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`). While a team
-can upload a SIF (`krater.compute.sif_upload`), `connect-src` also has the store for job images.
+public origin of the S3-compatible object stores (`krater.storage.places`): the gallery's in `img-src` (thumbnails,
+presigned `GET` URLs), `connect-src` (the screenshot widget's `fetch` straight to storage) and `form-action`
+(belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`), and the compute store's in
+`connect-src` (inputs go up and files come down by `fetch`) and `form-action` (Chrome holds a form's redirect to it too,
+and an archived file's download is one). While a team can upload a SIF
+(`krater.compute.sif_upload`), `connect-src` also has the store for job images.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from starlette.responses import Response
 
 from krater.compute.sif_upload import possible as sif_uploads_possible
 from krater.config import Settings
+from krater.storage import places
 from krater.web import command_bar
 
 #: Locked down to nothing: this app embeds nothing and needs none of these.
@@ -41,28 +44,28 @@ def _origin(url: str) -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _with_self(settings: Settings, *stores: str) -> str:
+    """`'self'` and the origins that the files of `stores` come from and go to, each once."""
+    origins = (_origin(url) for url in places.public_urls(settings, *stores))
+    return " ".join(["'self'", *dict.fromkeys(origin for origin in origins if origin)])
+
+
 def build_csp(settings: Settings) -> str:
     """The `Content-Security-Policy` header value for `settings`."""
-    s3_origin = _origin(settings.s3_public_endpoint_url)
-    img_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
-    connect_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
-    if sif_uploads_possible(settings):
-        images = settings.compute_image_s3_public_endpoint_url or settings.compute_image_s3_endpoint_url
-        images_origin = _origin(images or "")
-        if images_origin and images_origin != s3_origin:
-            connect_src += f" {images_origin}"
+    gallery = _with_self(settings, places.GALLERY)
+    fetched = (places.GALLERY, places.COMPUTE, *((places.IMAGES,) if sif_uploads_possible(settings) else ()))
+    connect_src = _with_self(settings, *fetched)
     # The ⌘K command bar asks each peer Patchwork app for its own rows, from the browser, with the person's
     # cookie for that app. Only the origins in the vendored registry for this environment, so staging never
     # reaches production (see krater.web.command_bar.environment).
     for peer in command_bar.peer_origins(settings):
         connect_src += f" {peer}"
-    form_action = "'self'" + (f" {s3_origin}" if s3_origin else "")
 
     directives = [
         "default-src 'self'",
-        f"img-src {img_src}",
+        f"img-src {gallery}",
         f"connect-src {connect_src}",
-        f"form-action {form_action}",
+        f"form-action {_with_self(settings, places.GALLERY, places.COMPUTE)}",
         "frame-ancestors 'none'",
         "base-uri 'self'",
         "object-src 'none'",
