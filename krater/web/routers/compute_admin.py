@@ -63,7 +63,7 @@ from krater.web.deps import require_admin
 from krater.web.flash import flash
 from krater.web.forms import PostedForm
 from krater.web.templates import templates
-from krater.worker.app import after_override, kick_compute
+from krater.worker.app import after_override, kick_compute, kick_quilt_delivery
 
 router = APIRouter()
 
@@ -912,6 +912,7 @@ def update_project_providers(
         db_session.rollback()
         return _project_page(request, db_session, project, provider_errors=exc.errors, status_code=422)
     db_session.commit()
+    kick_quilt_delivery()
     flash(request, "Providers for this project saved.", "success")
     return RedirectResponse(f"/admin/compute/projects/{project.id}#providers", status_code=303)
 

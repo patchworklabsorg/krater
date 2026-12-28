@@ -69,6 +69,7 @@ from krater.services import (
     ospool_grants,
     people,
     price_history,
+    quilt_events,
     result_archive,
     slack_notify,
     slack_reviews,
@@ -1436,6 +1437,15 @@ def quilt_deliver(timestamp: int) -> None:
     """Send due outbox rows to Quilt. A no-op while `KRATER_QUILT_URL` is blank."""
     del timestamp
     _quilt_deliver()
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name="quilt_sync_limited")
+def quilt_sync_limited(timestamp: int) -> None:
+    """Give Quilt's commitment back for projects that can't spend cash any more (`quilt_events.needs_no_cash`)."""
+    del timestamp
+    with _session("quilt_sync_limited", "quilt") as session:
+        quilt_events.sync_limited_projects(session)
 
 
 @app.task(name="quilt_deliver_now", queueing_lock=QUILT_KICK_LOCK)

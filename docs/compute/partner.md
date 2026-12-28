@@ -179,7 +179,8 @@ unlimited free compute and grant reports can say what it was worth.
   price doesn't change a running job's or a past month's.
 - **Budgets.** The notional spend counts against the project's budget like real spend: Krater holds budget before it
   starts a job and stops the project's jobs at its budget. Because the provider's funding is `credits`, it stays out of
-  cash spend (`spend_snapshots.cash_spend_cents`), so Quilt sees no cash for it.
+  cash spend (`spend_snapshots.cash_spend_cents`), so Quilt sees no cash for it. A project that may use only partner compute also has nothing committed in Quilt
+  (docs/quilt-integration.md).
 
 ## The agent
 
