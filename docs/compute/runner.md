@@ -1,6 +1,6 @@
 # Krater Compute runner
 
-The runner (`runner/`, Go, standard library only) is the only Krater code on a rented machine. The Dockerfile's
+The runner (`runner/`, Go; besides the standard library only two modules, for a job's [shell](shell.md)) is the only Krater code on a rented machine. The Dockerfile's
 `runner` stage builds it as a static linux/amd64 binary, and the portal serves it at `/runner/v1/krater-runner`.
 
 ## How a job starts
@@ -335,6 +335,7 @@ if something of the job is left, or came to the host.
   internet did not answer the job. 77: the test could not be prepared. 69, 76 and 77 say nothing against the sandbox.
 - `--echo` must answer over IPv4. The host asks it too, without a proxy, to know the address that a job must not have.
 - One test runs at a time for a folder. It removes what a test that was killed left there.
+- `--shell` gives the sandbox terminals too, and also tries to get out of a job's [shell](shell.md).
 - `--offline` leaves the internet out. Its result does not prove the machine, and says so.
 - It writes small marker files beside the job folder, in the temporary folder and in the user's home folder if the runner
   can see it, and removes them. It changes nothing else on the machine.
@@ -814,7 +815,7 @@ logs or the project's inputs. The organization's Vast key never reaches a machin
 ## Tests
 
 ```bash
-docker run --rm -v "$PWD/runner:/src" -w /src golang:1.25 go test -race ./...
+docker run --rm -v "$PWD/runner:/src" -w /src golang:1.26 go test -race ./...
 ```
 
 The sandbox's own tests need a machine set up for them: see "Testing the sandbox".

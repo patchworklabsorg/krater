@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -63,6 +64,16 @@ always use nv = no
 always use rocm = no
 `
 
+// conf is apptainerConf, and for a job with a shell also a terminal of the sandbox's own (devpts).
+func (b *apptainerBox) conf() []byte {
+	if b.hasTerminals() {
+		return []byte(strings.Replace(apptainerConf, "mount devpts = no\n", "mount devpts = yes\n", 1))
+	}
+	return []byte(apptainerConf)
+}
+
+func (b *apptainerBox) hasTerminals() bool { return b.Shell != nil || b.testShell }
+
 // apptainerBox starts a job's command with Apptainer, from a SIF file, as a normal user (docs/compute/runner.md "The
 // sandbox").
 type apptainerBox struct {
@@ -74,6 +85,7 @@ type apptainerBox struct {
 	Shared    string // the project's shared folder, or blank
 	Models    string // the job's links to files of public models, which it sees at modelsPath and can't write; or blank
 	SharedEnv []string
+	Shell     *shellHost // of a job that may have a shell (shell.go); nil: no terminals, and nothing comes in
 	GPUs      []GPUDevice
 	Cgroup    cgroup
 	Limits    Limits
@@ -87,8 +99,10 @@ type apptainerBox struct {
 	alter      func(args []string) []string
 	alterOrder func(*guardOrder)
 	// Set by sandbox-check: the guard tries to get out, and no command runs.
-	escape *escapeTargets
-	nonce  string // of the last start
+	escape        *escapeTargets
+	manyTerminals bool   // leaves out the limit on them
+	testShell     bool   // also with the shell on
+	nonce         string // of the last start
 
 	mu       sync.Mutex
 	starting bool
@@ -158,7 +172,7 @@ func (b *apptainerBox) buildProbe() (string, error) {
 	if err := os.MkdirAll(empty, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(b.Run, "apptainer.conf"), []byte(apptainerConf), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(b.Run, "apptainer.conf"), b.conf(), 0o600); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -269,7 +283,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	order := guardOrder{Nonce: hex.EncodeToString(nonce), Command: command, Env: slices.Concat(env, b.SharedEnv),
 		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != "",
 		Models: b.Models != "",
-		Escape: b.escape}
+		Escape: b.escape, Shell: b.hasTerminals()}
 	if team != nil {
 		order.Cluster = clusterAddress(team.Number).String()
 	}
@@ -281,11 +295,18 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return nil, false, err
 	}
-	stdinR, stdinW, err := os.Pipe()
+	// Of a job with a shell it is a socket pair, which the guard leaves to the helper (shell_linux.go).
+	withShell := b.Shell != nil && command != ""
+	stdinR, stdinW, err := inputFor(withShell)
 	if err != nil {
 		return nil, false, err
 	}
-	defer stdinW.Close()
+	kept := false
+	defer func() {
+		if !kept {
+			stdinW.Close()
+		}
+	}()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		stdinR.Close()
@@ -340,7 +361,9 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if _, err := stdinW.Write(data); err != nil {
 		return refuse(fmt.Errorf("the guard took no order: %w", err))
 	}
-	stdinW.Close()
+	if !withShell {
+		stdinW.Close()
+	}
 	select {
 	case err = <-verdict.verdict:
 	case <-copied: // the output ended: a verdict in it is there by now
@@ -358,8 +381,41 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	b.mu.Lock()
 	b.peers = links.peers
 	b.mu.Unlock()
+	if withShell {
+		kept = true
+		b.Shell.attach(stdinW, order.command())
+	}
 	return cmd, false, nil
 }
+
+// inputFor makes the guard's standard input, and the runner's end of it.
+func inputFor(shell bool) (*os.File, net.Conn, error) {
+	if !shell {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		return r, pipeEnd{w}, nil
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	theirs, ours := os.NewFile(uintptr(pair[0]), "guard"), os.NewFile(uintptr(pair[1]), "runner")
+	defer ours.Close()
+	conn, err := net.FileConn(ours) // a copy
+	if err != nil {
+		theirs.Close()
+		return nil, nil, err
+	}
+	return theirs, conn, nil
+}
+
+// pipeEnd is a pipe where a connection is asked for: only what start uses.
+type pipeEnd struct{ *os.File }
+
+func (pipeEnd) LocalAddr() net.Addr  { return nil }
+func (pipeEnd) RemoteAddr() net.Addr { return nil }
 
 var errEnded = errors.New("the sandbox ended before it was checked")
 
@@ -406,7 +462,16 @@ func (b *apptainerBox) waitForGuard(ended <-chan struct{}, names []string) error
 					wrong = append(wrong, "a program runs beside the guard before the sandbox is checked")
 				}
 			}
+			if b.hasTerminals() && len(wrong) == 0 && !b.manyTerminals {
+				if err := limitTerminals(pid); err != nil {
+					return err
+				}
+			}
 			wrong = append(wrong, checkFromHost(pid, b.mountedFrom(), names)...)
+			if b.hasTerminals() || b.escape != nil {
+				mounts, _ := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", pid))
+				wrong = append(wrong, hostTerminals(string(mounts), b.hasTerminals())...)
+			}
 			if len(wrong) > 0 {
 				return errors.New(strings.Join(wrong, "; "))
 			}
@@ -441,7 +506,7 @@ func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan,
 		fmt.Fprintf(&resolv, "nameserver %s\n", r)
 	}
 	files := map[string][]byte{
-		"apptainer.conf": []byte(apptainerConf), "seccomp.json": profile, "resolv.conf": []byte(resolv.String()),
+		"apptainer.conf": b.conf(), "seccomp.json": profile, "resolv.conf": []byte(resolv.String()),
 		"hosts": []byte("127.0.0.1 localhost " + boxHostname + "\n"),
 	}
 	if team != nil {
@@ -544,6 +609,7 @@ func (b *apptainerBox) end() error {
 	copied, links := b.copied, b.links
 	b.links, b.peers = nil, nil
 	b.mu.Unlock()
+	b.Shell.detach()
 	err := b.Cgroup.child("box").kill(20 * time.Second)
 	if links != nil {
 		links.Close()

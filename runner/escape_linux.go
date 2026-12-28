@@ -116,6 +116,9 @@ func escapeTest(order guardOrder) int {
 	} {
 		part(e, t)
 	}
+	if order.Shell {
+		escapeShell(e, order)
+	}
 	// Something that ignores the end of the test: the host looks if it is gone.
 	left := exec.Command(guardPath, "escape-sleep")
 	left.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -572,11 +575,12 @@ func sandboxCheck(args []string) int {
 	flags := flag.NewFlagSet("sandbox-check", flag.ContinueOnError)
 	echo := flags.String("echo", "", "an https address, or tcp://host:port, that answers with the caller's address")
 	offline := flags.Bool("offline", false, "leave out what needs the internet; the machine isn't proven then")
+	shell := flags.Bool("shell", false, "test a job's sandbox with a shell too: it has terminals and a way in")
 	if flags.Parse(args) != nil || flags.NArg() != 1 || (*echo == "") == !*offline {
-		fmt.Println("usage: krater-runner sandbox-check (--echo <address> | --offline) <job folder>")
+		fmt.Println("usage: krater-runner sandbox-check [--shell] (--echo <address> | --offline) <job folder>")
 		return SetupFailed
 	}
-	failed, err := runSandboxCheck(flags.Arg(0), *echo, os.Stdout)
+	failed, err := runSandboxCheck(flags.Arg(0), *echo, *shell, os.Stdout)
 	switch {
 	case errors.Is(err, errNoRelay), errors.Is(err, errNoEcho):
 		fmt.Println("the test could not run:", err)
@@ -607,7 +611,7 @@ var (
 	errNotReady   = errors.New("the test couldn't be prepared")
 )
 
-func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
+func runSandboxCheck(folder, echo string, shell bool, out io.Writer) (bad bool, err error) {
 	folder, err = filepath.Abs(folder)
 	if err != nil {
 		return false, err
@@ -807,7 +811,7 @@ func runSandboxCheck(folder, echo string, out io.Writer) (bad bool, err error) {
 			return false, err
 		}
 	}
-	box.escape = &t
+	box.escape, box.testShell = &t, shell
 	said := &bytes.Buffer{}
 	cmd, _, err := box.start(box.SIF, "", nil, said)
 	if err != nil {

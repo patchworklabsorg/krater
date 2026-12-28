@@ -591,6 +591,16 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		}
 		api.Cluster = team
 	}
+	if info.Shell != nil && info.Shell.Offered {
+		if box, ok := cfg.Sandbox.(interface{ OfferShell(*shellHost) }); !ok {
+			logf("this machine can't have a shell in a job, so this one has none")
+		} else if shell, err := newShellHost(api); err != nil {
+			logf("this job has no shell: %v", err)
+		} else {
+			box.OfferShell(shell)
+			api.Shell = shell
+		}
+	}
 	secrets := secretEnv(info.Secrets)
 	if len(secrets) > 0 {
 		logf("%d project secrets in the command's environment", len(secrets))
@@ -712,6 +722,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 					limitStopped.Store(true)
 				}
 				logf("%s", why)
+				api.Shell.notice("The job is being stopped, and this shell ends with it.")
 				terminate()
 				go func() {
 					for end := time.Now().Add(30 * time.Second); time.Now().Before(stops.killBy(end)); {
@@ -796,6 +807,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	ctx = whole
 	cancelLoops()
 	wg.Wait()
+	api.Shell.wait(20 * time.Second) // Krater hears how a session ended before it hears of the job's end
 	if cfg.SelfStop.Fired() {
 		// Not the job's own end: report nothing, or Krater would finish the job when it's back. The machine stops,
 		// and Krater starts it again; the command then resumes from its checkpoints.
@@ -1085,7 +1097,7 @@ func heartbeatLoop(ctx context.Context, api *API, every time.Duration, gpu func(
 	sampler := newGPUSampler(gpu)
 	sampler.take() // so the first heartbeat already carries a sample
 	go sampler.run(ctx, 15*time.Second)
-	ticker := time.NewTicker(every)
+	now, ticker := every, time.NewTicker(every)
 	defer ticker.Stop()
 	for {
 		beat := map[string]any{"phase": "running"}
@@ -1112,6 +1124,10 @@ func heartbeatLoop(ctx context.Context, api *API, every time.Duration, gpu func(
 			} else {
 				return
 			}
+		}
+		if next := api.Shell.beatEvery(every); next != now {
+			ticker.Reset(next)
+			now = next
 		}
 		select {
 		case <-ctx.Done():
