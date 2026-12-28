@@ -2,7 +2,9 @@
 
 Every `--every` seconds it lists the account's instances with `--prefix`, reads their charges, and destroys every one
 of them (verifying each by id) when the charges pass `--cap` dollars or `--deadline` minutes pass. It never touches
-instances without the prefix, and it prints no secrets.
+instances without the prefix, and it prints no secrets. Unlike Krater (`krater.providers.labels.owns`), it takes
+every label that starts with the prefix, also one Krater didn't make, so give a prefix that no other deployment's on
+the account starts with.
 
     uv run python scripts/dev/compute_watchdog.py --key-file ../staging/vast_api_key \\
         --prefix krater-staging- --cap 0.25 --deadline 90

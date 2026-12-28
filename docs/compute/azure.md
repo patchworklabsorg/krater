@@ -230,8 +230,10 @@ ways (tested in `tests/compute/test_shared_subscription.py`):
 - the firewall refuses 169.254.169.254 and 168.63.129.16, and the script checks before the upload that it still does,
   and that neither answers.
 
-A `%post` that becomes root can open the firewall and read the metadata service. That tells it the subscription's id
-and its own group's name, which hold no secret, and gives it no token, since the VM has no identity.
+A `%post` that becomes root can open the firewall. The metadata service then tells it the subscription's id and its own
+group's name, which hold no secret, and gives it no token, since the VM has no identity. Azure's platform address
+serves the VM's own settings, with its custom data: the build's ticket, which only uploads a SIF for this same build
+(definition-files.md, "What stays possible"). Nothing there reaches a job's machine or the subscription.
 
 **What sharing costs.**
 
@@ -248,16 +250,20 @@ and its own group's name, which hold no secret, and gives it no token, since the
 
 **Setting it up**, after steps 1 to 6 above with one subscription:
 
-| Variable (worker) | Staging | Production |
-| --- | --- | --- |
-| `KRATER_AZURE_MODE` | `live` | `live` |
-| `KRATER_AZURE_CREDENTIALS_FILE` | the one file | the same file |
-| `KRATER_AZURE_REGIONS` | the regions | the same regions |
-| `KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION` | `true` | `true` |
-| `KRATER_AZURE_BUILD_CREDENTIALS_FILE` | blank | blank |
-| `KRATER_COMPUTE_LABEL_PREFIX` | its own, already set | its own, already set |
-| `KRATER_COMPUTE_DEFINITION_BUILDER` | `azure` (portal too) | `azure` (portal too) |
-| `KRATER_COMPUTE_PROVIDERS` | with `azure` (portal too) | with `azure` (portal too) |
+| Variable | Where | Staging | Production |
+| --- | --- | --- | --- |
+| `KRATER_AZURE_MODE` | portal and worker | `live` | `live` |
+| `KRATER_COMPUTE_PROVIDERS` | portal and worker | with `azure` | with `azure` |
+| `KRATER_COMPUTE_DEFINITION_BUILDER` | portal and worker | `azure` | `azure` |
+| `KRATER_COMPUTE_LABEL_PREFIX` | portal and worker | its own, already set | its own, already set |
+| `KRATER_AZURE_CREDENTIALS_FILE` | worker only | the one file | the same file |
+| `KRATER_AZURE_REGIONS` | worker | the regions | the same regions |
+| `KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION` | worker | `true` | `true` |
+| `KRATER_AZURE_BUILD_CREDENTIALS_FILE` | worker | blank | blank |
+
+The portal needs `KRATER_AZURE_MODE=live` too: in production, Krater refuses to start when `azure` is named in
+`KRATER_COMPUTE_PROVIDERS` or the builder is `azure` without it, or with the default label prefix. The credentials
+file stays with the worker. Each Krater also needs Azure's own transfer price cap on `/admin/compute` (step 6).
 
 **Quota**, in each region that `KRATER_AZURE_REGIONS` names, for the families Dalsv6, Dasv6 and Dasv5 (a build takes the
 cheapest size with 8 vCPUs and 16 GB in any of them) and in "Total Regional vCPUs", and the same again in "Total

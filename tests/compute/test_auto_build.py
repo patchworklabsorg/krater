@@ -5,6 +5,7 @@ is at the end."""
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import shutil
@@ -463,6 +464,28 @@ def test_a_lost_answer_never_makes_two_machines(db_session, world, approved, mon
     world.run()
 
     assert world.refs() == [_build(db_session, approved).builder_ref]
+
+
+def test_a_build_in_the_jobs_subscription_gets_no_credential(db_session, world, approved, tmp_path, monkeypatch):
+    """The real first boot's script and deployment, with the jobs' service principal shared with builds."""
+    values = {
+        "tenant_id": "tenant-7f3e9a",
+        "client_id": "client-2b8d4c",
+        "client_secret": "secret-9c1a5e",
+        "subscription_id": "sub-4d6f0b",
+    }
+    keys = tmp_path / "jobs.json"
+    keys.write_text(json.dumps(values))
+    monkeypatch.setattr(get_settings(), "azure_credentials_file", str(keys))
+    monkeypatch.setattr(get_settings(), "azure_builds_share_jobs_subscription", True)
+
+    build = _started(db_session, world, approved)
+    sent = world.script(build) + json.dumps([body for _, _, _, body in world.azure.requests])
+
+    creds = world.azure.credentials
+    for secret in (*values.values(), creds.client_secret, creds.client_id, creds.tenant_id):
+        assert secret not in sent
+    assert "identity" not in sent.lower()
 
 
 def test_a_machine_krater_doesnt_know_goes_and_others_stay(db_session, world, approved) -> None:

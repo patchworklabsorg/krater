@@ -18,7 +18,7 @@ from krater import providers
 from krater.azure import builder as azure_builder
 from krater.azure.builder import AzureBuildMachines
 from krater.azure.errors import AzureRequestFailedError
-from krater.azure.fake import FAKE_CREDENTIALS, FakeAzure
+from krater.azure.fake import FakeAzure
 from krater.azure.types import CreateVm
 from krater.compute import auto_build, build_machine, scheduler
 from krater.config import Settings, get_settings
@@ -240,7 +240,7 @@ def _keys(value: Any) -> set[str]:
 def _a_build(fake: FakeAzure) -> tuple[str, dict[str, Any]]:
     machines = AzureBuildMachines(fake.client(), prefix="build-krater-")
     ref = _build_label("build-krater-")
-    script = build_machine.__doc__ or "#!/bin/sh\n"
+    script = "#!/bin/sh\n"  # the real one: test_auto_build.py, "no credential"
     machines.create(BuildOffer(id=D4, interruptible=True, hourly_microusd=1, transfer_microusd_per_gb=1), ref, script)
     deployment = next(
         body
@@ -280,15 +280,6 @@ def test_a_build_machine_has_its_own_group_and_network_and_no_identity() -> None
     assert nsg["properties"]["securityRules"] == []
     # No identity in Azure, so it can get no token for the subscription, anywhere in the template.
     assert not {"identity", "userAssignedIdentities", "roleAssignments"} & _keys(deployment)
-
-
-def test_a_build_machine_gets_no_credential() -> None:
-    fake = FakeAzure()
-    ref, deployment = _a_build(fake)
-    sent = json.dumps(deployment) + base64.b64decode(fake.vm(ref).custom_data).decode()
-    for secret in (FAKE_CREDENTIALS.client_secret, FAKE_CREDENTIALS.client_id, FAKE_CREDENTIALS.tenant_id):
-        assert secret not in sent
-    assert FAKE_CREDENTIALS.subscription_id not in sent
 
 
 def test_a_builds_firewall_refuses_azures_addresses_and_the_script_checks_both(monkeypatch) -> None:
