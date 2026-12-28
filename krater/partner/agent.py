@@ -404,6 +404,8 @@ def poll(
             job["env"] = row.launch_env
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
+    if live or stopping or reported or not report.available or machine.busy_at is None:
+        machine.busy_at = now
     lend = loans.answer(machine, empty=not live and not stopping and not reported, now=now)
     stays = takes_jobs and closes is not None and machine.lend_kind is None
     ahead = _prefetch(session, machine, store) if report.images is not None and stays else []

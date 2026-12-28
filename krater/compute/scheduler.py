@@ -486,6 +486,9 @@ class Scheduler:
         self.only_clusters = only_clusters
         # The machines held for a cluster this pass, and when it can start at the latest (`cluster_schedule`).
         self.held_machines: dict[str, datetime | None] = {}
+        # A job of this pass waits for nothing but a machine, and the GPUs it gets on one that is lent now.
+        self.lacks_machines = False
+        self.promised: dict[str, int] = {}
         # The machines held for a job that moves, and which job (`moves`). No other job gets one, however short.
         self.moving_to: dict[str, uuid.UUID] = {}
         self.attempt: moves.Attempt | None = None
@@ -622,6 +625,7 @@ class Scheduler:
 
     def start_step(self) -> None:
         """Start this provider's queued jobs, unless it's halted or out of credit, and record its search quota."""
+        starts = False
         moves.go_on(self)
         moves.find_machines(self, by_admin=True)
         if self.halt is not None:
@@ -639,7 +643,10 @@ class Scheduler:
             )
         else:
             self._start_queued()
+            starts = True
         moves.find_machines(self, by_admin=False)
+        if starts and not self.only_clusters:
+            self._balance_loans()
         if not self.only_clusters:
             self._name_spares()
         search_quota.record(self.session, self.client.search_quota, now=self.now, provider=self.provider.name)
@@ -654,6 +661,20 @@ class Scheduler:
             self.session.rollback()
             logger.exception("krater.compute: naming the clusters' spare machines failed")
             self._note_error("naming the clusters' spare machines", exc)
+
+    def _balance_loans(self) -> None:
+        """Lend idle machines to staging, or take some back (docs/compute/partner.md "Shared with staging")."""
+        if not self.provider.clusters:  # it knows its machines
+            return
+        own = self.provider_settings
+        try:
+            self.client.balance_loans(
+                most=own.lend_most, keep=own.lend_keep, lend=not self.lacks_machines, held=set(self.moving_to)
+            )
+        except Exception as exc:
+            self.session.rollback()
+            logger.exception("krater.compute: lending machines failed")
+            self._note_error("lending machines", exc)
 
     def _settle_clusters(self) -> None:
         for cluster_id in clusters.unsettled(self.session):
@@ -3048,6 +3069,11 @@ class Scheduler:
             if self.provider.clusters:  # it knows its machines
                 query = self._query_for(job, rental_type=rental_type, limit=limit, policy=policy)
                 job.state_reason += self.client.without_room(query, cluster=False).words(job.disk_gb)
+                self.lacks_machines = True
+                # One that got a job in this pass may have room left: the next pass knows. A job that a person moves
+                # (`moves`) still runs, or is only tried here: it takes none back.
+                if self.attempt is None and not any(offer.id in taken for offer in found):
+                    self.client.recall_for(query, skip=failed | set(self.held_machines), promised=self.promised)
             return False
         if choice is None:
             low = offers.cheapest(

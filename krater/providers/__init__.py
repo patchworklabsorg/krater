@@ -18,7 +18,7 @@ Nothing outside a provider's own package (like `krater.vast`) imports it, apart 
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -161,6 +161,20 @@ class ClusterProvider(ComputeProvider, Protocol):
 
     def bench(self, machine_ids: set[str]) -> None:
         """Keep these machines from clusters until an admin looks at them."""
+        ...
+
+    def recall(self, machine_ids: Iterable[str]) -> None:
+        """Take back those of these machines that are lent (`ClusterMachine.lent`)."""
+        ...
+
+    def recall_for(self, query: OfferQuery, *, skip: set[str], promised: dict[str, int]) -> bool:
+        """Take back a lent machine for a job of this shape, unless one that comes back has room for it. `promised` has
+        the GPUs that earlier jobs of the pass get on each. Returns whether one comes for it."""
+        ...
+
+    def balance_loans(self, *, most: int | None, keep: int | None, lend: bool, held: set[str]) -> None:
+        """Once a pass: lend idle machines, or take some back. `lend`: no job waits for a machine. `held`: the machines
+        that are kept for a job, which aren't free."""
         ...
 
 

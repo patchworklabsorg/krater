@@ -137,6 +137,10 @@ def start(sched: Scheduler, cluster_id: uuid.UUID, taken: set[str]) -> bool:
     if not placement.start:
         if _hold(sched, cluster, placement, replacing=replacing):
             cluster.held_machines, cluster.starts_by = len(placement.hold), placement.starts_by
+        # A lent machine is back within minutes, so it is asked for only when the others are free by then, too.
+        if placement.starts_by is None or placement.starts_by <= now + CLEARING:
+            sched.client.recall(placement.hold)
+        sched.lacks_machines = True
         reason = _waiting(need, placement, replacing=replacing, now=now)
         if len(placement.hold) < need.machines:
             reason += sched.client.without_room(query, cluster=True).words(lead.disk_gb)
@@ -258,7 +262,11 @@ def name_spares(sched: Scheduler) -> None:
             theirs = {row.provider_machine_id for row in rows} | clusters.lost_by(session, cluster, now=now)
             work = _work(session, found.values(), now=now)
             kept = job_models.machines_that_kept(session, lead, now=now)
-            machines = [_machine(each, work, cluster, kept) for name, each in found.items() if name not in theirs]
+            machines = [
+                _machine(each, work, cluster, kept)
+                for name, each in found.items()
+                if name not in theirs and not each.lent
+            ]
             need = Need(
                 machines=1,
                 priority=queue_priority.of_job(session, lead),

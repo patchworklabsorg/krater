@@ -19,6 +19,7 @@ from tests.compute.test_scheduler import RUNNER_SHA
 from tests.partner.support import poll
 
 STEP = timedelta(seconds=10)
+STAGING_SAVES = timedelta(minutes=5)
 _keys = itertools.count(1)
 
 
@@ -201,6 +202,7 @@ class Machine:
         self.gpus = 2
         self.loan: str | None = None  # where its agent says it is; None: it can't be lent to staging
         self.lent_at: datetime | None = None  # when it had no job left and went
+        self.back_at: datetime | None = None  # when staging has given it back
         self.polls_at = 0  # the second at which its agent polls, and half a minute later again
         self.jobs: dict[str, str] = {}  # assignment id -> phase
         self.runners: dict[str, Runner] = {}
@@ -258,11 +260,13 @@ class Fleet:
             model_parts=machine.model_parts,
         )
         machine.ahead, machine.model = answer["prefetch"], answer["prefetch_model"]
-        if machine.loan is not None and answer["lend"] != (machine.loan == "lent"):
+        if machine.loan == "home" and answer["lend"]:
             assert machine.jobs == {}
-            machine.loan = "lent" if answer["lend"] else "home"
-            machine.available = not answer["lend"]
-            machine.lent_at = self.now if answer["lend"] else None
+            machine.loan, machine.available, machine.lent_at = "lent", False, self.now
+        elif machine.loan == "lent" and not answer["lend"]:
+            machine.loan, machine.back_at = "returning", self.now + STAGING_SAVES
+        elif machine.loan == "returning" and self.now >= machine.back_at:
+            machine.loan, machine.available, machine.lent_at = "home", True, None
         for cluster in answer["forget_clusters"]:
             del machine.copies[cluster]
         for key, phase in list(machine.jobs.items()):

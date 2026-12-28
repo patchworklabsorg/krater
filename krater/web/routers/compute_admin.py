@@ -35,6 +35,7 @@ from krater.models import (
 )
 from krater.models.compute_settings import GLOBAL_ID
 from krater.partner.loans import HOURS_MAX as LEND_HOURS_MAX
+from krater.partner.loans import possible as loans_possible
 from krater.partner.loans import release as release_to_staging
 from krater.partner.loans import take_back as take_back_from_staging
 from krater.partner.machine_tokens import approve as approve_machine
@@ -165,6 +166,9 @@ _TRANSFER_FIELD = next(f for f in compute_settings.POLICY_FIELDS if f.name == "t
 #: What Krater may do for a cluster job, each a tick on the provider's form.
 CLUSTER_RULES = ("cluster_holds_machines", "cluster_stops_to_replace", "cluster_stops_to_start", "cluster_wait_is_free")
 
+#: How many machines Krater lends to staging by itself, and how many free ones it keeps.
+LOAN_FIELDS = ("lend_most", "lend_keep")
+
 
 def _whole_or_none(raw: str, field: str) -> int | None:
     if not raw:
@@ -203,6 +207,9 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "max_runtime": mine.get("max_runtime", "") if mine else _days_text(own.max_runtime_minutes),
                 "default_max_runtime": _days_text(info.max_runtime_minutes),
                 "clusters": info.clusters,
+                # Also with a number set: an admin must be able to clear it.
+                "lends": info.clusters
+                and (loans_possible(db_session) or own.lend_most is not None or own.lend_keep is not None),
                 "max_cluster_machines": mine.get("max_cluster_machines", "")
                 if mine
                 else ("" if own.max_cluster_machines is None else str(own.max_cluster_machines)),
@@ -210,6 +217,12 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "relay_shares": mine.get("relay_shares", "") if mine else ", ".join(map(str, own.relay_shares or [])),
                 "share_port": mine.get("share_port", "") if mine else str(own.share_port or ""),
                 "share_copies": mine.get("share_copies", "") if mine else str(own.share_copies or ""),
+                **{
+                    name: mine.get(name, "")
+                    if mine
+                    else ("" if getattr(own, name) is None else str(getattr(own, name)))
+                    for name in LOAN_FIELDS
+                },
                 **{rule: mine.get(rule) == "on" if mine else getattr(own, rule) for rule in CLUSTER_RULES},
                 "reason": mine["reason"] if mine else "",
                 "errors": (errors or {}) if mine else {},
@@ -720,7 +733,7 @@ def lend_partner_machine(
     """Release a machine to staging, or take it back."""
     try:
         if action == "take_back":
-            machine = take_back_from_staging(db_session, actor, machine_id, reason=reason)
+            machine = take_back_from_staging(db_session, actor, machine_id, reason=reason, now=datetime.now(UTC))
             said = f"{machine.name} comes back from staging. That can take a few minutes: staging's jobs save first."
         elif action == "release":
             number = int(hours) if hours.strip().isascii() and hours.strip().isdigit() and len(hours) < 6 else None
@@ -997,7 +1010,15 @@ def update_provider_settings(
     if "max_concurrent" in form:
         posted["max_concurrent"] = str(form.get("max_concurrent", "")).strip()
     # Only what the form sent: a page from before a deploy doesn't have these fields, and must not clear them.
-    for field in ("machine_hour", "max_runtime", "max_cluster_machines", "relay_shares", "share_port", "share_copies"):
+    for field in (
+        "machine_hour",
+        "max_runtime",
+        "max_cluster_machines",
+        "relay_shares",
+        "share_port",
+        "share_copies",
+        *LOAN_FIELDS,
+    ):
         if field in form:
             posted[field] = str(form.get(field, "")).strip()
     clusters = {}
@@ -1018,6 +1039,9 @@ def update_provider_settings(
             clusters["share_port"] = _whole_or_none(posted["share_port"], "share_port")
         if "share_copies" in posted:
             clusters["share_copies"] = _whole_or_none(posted["share_copies"], "share_copies")
+        for field in LOAN_FIELDS:
+            if field in posted:
+                clusters[field] = _whole_or_none(posted[field], field)
         if "relay_shares" in posted:
             try:
                 clusters["relay_shares"] = relays.parse(posted["relay_shares"])

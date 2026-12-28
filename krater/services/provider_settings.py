@@ -58,6 +58,7 @@ RUNTIME_MAX_MINUTES = 365 * 24 * 60
 #: What `update` gets for a setting that the request leaves as it is.
 UNCHANGED = object()
 
+LEND_MOST = 256
 RELAY_SHARES_HINT = f"Enter 2 to {relays.MOST} whole numbers from 0 to 100, such as 70, 30, and not all 0."
 
 
@@ -79,6 +80,8 @@ class ProviderSettings:
     relay_shares: list[int] | None = None
     share_port: int | None = None
     share_copies: int | None = None
+    lend_most: int | None = None
+    lend_keep: int | None = None
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -115,6 +118,8 @@ def get(session: Session, provider: str) -> ProviderSettings:
         relay_shares=row.relay_shares,
         share_port=row.share_port,
         share_copies=row.share_copies,
+        lend_most=row.lend_most,
+        lend_keep=row.lend_keep,
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -231,12 +236,15 @@ def update(
     relay_shares=UNCHANGED,
     share_port=UNCHANGED,
     share_copies=UNCHANGED,
+    lend_most=UNCHANGED,
+    lend_keep=UNCHANGED,
 ) -> None:
     """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
     project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
     machines of one job (`None`: no cluster jobs), what Krater may do for a cluster (docs/compute/clusters.md "The
     queue"), each relay server's share of the jobs (`None`: all use the first), the port on which its machines pass
-    models on to each other (`None`: they don't) and how many of them keep a model that no job uses (`None`: one). New
+    models on to each other (`None`: they don't), how many of them keep a model that no job uses (`None`: one), and how
+    many machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`). New
     rentals use them; machines already rented keep the price and the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
@@ -279,6 +287,13 @@ def update(
             errors["share_copies"] = f"{info.title}'s machines can't pass models on to each other."
         elif not 1 <= share_copies <= 64:
             errors["share_copies"] = "Enter a whole number from 1 to 64, or leave it blank for 1."
+    for name, value in {"lend_most": lend_most, "lend_keep": lend_keep}.items():
+        if value is UNCHANGED or value is None:
+            continue
+        if not info.clusters:
+            errors[name] = f"{info.title}'s machines can't be lent."
+        elif not 0 <= value <= LEND_MOST:
+            errors[name] = f"Enter a whole number from 0 to {LEND_MOST}, or leave it blank."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
@@ -296,6 +311,8 @@ def update(
         "relay_shares": relay_shares,
         "share_port": share_port,
         "share_copies": share_copies,
+        "lend_most": lend_most,
+        "lend_keep": lend_keep,
     }
     for name, value in own.items():
         if value is not UNCHANGED:

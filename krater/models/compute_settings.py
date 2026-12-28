@@ -185,6 +185,10 @@ class ComputeProviderSettings(Base):
     max_runtime_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # The most machines one job may have there at once (`krater.compute.clusters`). Null: no cluster jobs.
     max_cluster_machines: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # How many machines may be lent to staging at once before Krater lends no more by itself, and how many free ones it
+    # keeps here (`krater.partner.loans`). Null: it lends none by itself, and `krater.partner.loans.KEEP`.
+    lend_most: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    lend_keep: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # What Krater may do for a cluster: keep machines free for the next one in line, and stop smaller jobs to replace a
     # machine that a running one lost, or to start one.
     cluster_holds_machines: Mapped[bool] = mapped_column(

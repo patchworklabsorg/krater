@@ -735,10 +735,25 @@ take it back there at any time (`krater.partner.loans`). Only a machine whose ag
   gone: within 15 minutes.
 - "Keep it there, even if a job waits for it here" makes it a forced loan (`lend_kind` is `forced`, not `admin`). Only
   its end, an admin, the site's window or the partner ends that one.
+- Without that box, production takes the machine back when a job waits for it, as described next. The audit log has it.
 - Members never read that a machine went to staging, only that it is needed elsewhere. A release never counts as a failed
   start of their job. On staging the return of a machine does: a job there fails when four machines in a row go back
   while it still downloads its image.
 - Both steps are in the audit log. Hours on staging are in staging's own records, not in production's.
+
+**Krater lends by itself** when an admin sets "Idle machines to lend to staging" on `/admin/compute` (blank: off). The
+field is there once a machine's agent says `loan`. Once a pass, the scheduler (`Scheduler._balance_loans`):
+
+- lends machines that had no job for 30 minutes, up to that number, counting those that an admin released. It lends none
+  while a job waits for a machine, or with less than two hours left of the site's window.
+- keeps "Free machines to keep here" (blank: 2). When fewer are free, it takes some back.
+- takes a machine back when a job waits for nothing but a machine, one for as many jobs as fit on it. A job on several
+  machines gets lent ones before Krater stops any smaller job for it, and only once the rest are free within 10 minutes.
+- lends no machine that is held for a job that a person moves ([scheduler.md](scheduler.md) "Moving a job by hand"). Such
+  a job takes no lent machine back: it still has its own.
+
+The job waits about as long as staging takes to leave: 5.5 minutes at most, and then the removal of its files. If a
+machine isn't back after 20 minutes, Krater counts on another one.
 
 **To install it**, first run the script as usual for production's agent, then once more:
 

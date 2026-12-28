@@ -9,6 +9,7 @@ import sqlalchemy as sa
 
 from krater.config import get_settings
 from krater.models import PartnerMachine
+from krater.services import provider_settings
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import always_open, poll
 
@@ -57,15 +58,50 @@ def test_odd_hours_change_nothing(client, db_session, login_as, machine, hours) 
     assert machine.lend_kind is None
 
 
+def test_a_machine_that_krater_lent_can_be_kept_there(client, db_session, login_as, machine) -> None:
+    machine.lend_kind, machine.lend_at = "idle", datetime.now(UTC)
+    db_session.commit()
+    login_as(ADMIN_SUB)
+    page = client.get(PAGE).text
+    assert "until a job needs it" in page and "Change the loan" in page
+    assert "also when a job waits here" in _post(client, machine, action="release", hours="6", keep="true").text
+
+
+def test_an_admin_sets_how_many_are_lent(client, db_session, login_as) -> None:
+    login_as(ADMIN_SUB)
+    form = {"price_multiplier": "1", "transfer_cap": "", "reason": "a test"}
+
+    def save(**fields):
+        token = get_csrf_token(client.get("/account/ssh-keys").text)
+        return client.post("/admin/compute/providers/partner", data={"csrf_token": token, **form, **fields})
+
+    assert save(lend_most="4", lend_keep="0").status_code == 200
+    own = provider_settings.get(db_session, "partner")
+    assert (own.lend_most, own.lend_keep) == (4, 0)
+    assert 'name="lend_most" value="4"' in client.get("/admin/compute").text
+    assert save(lend_most="257").status_code == 422
+    assert save(lend_keep="two").status_code == 422
+    save()  # a page from before this field changes nothing
+    db_session.expire_all()
+    assert provider_settings.get(db_session, "partner").lend_most == 4
+    save(lend_most="", lend_keep="")
+    db_session.expire_all()
+    assert provider_settings.get(db_session, "partner").lend_most is None
+
+
 def test_an_action_that_isnt_one(client, login_as, machine) -> None:
     login_as(ADMIN_SUB)
     assert "Choose what to do" in _post(client, machine, action="sell", hours="4").text
 
 
-def test_a_machine_that_cant_be_lent_has_no_button(client, db_session, login_as) -> None:
+def test_the_pages_say_nothing_of_loans_until_a_machine_can_be_lent(client, db_session, login_as) -> None:
     poll(db_session, always_open(), datetime.now(UTC))
     login_as(ADMIN_SUB)
-    assert "Release to staging" not in client.get(PAGE).text
+    assert "staging" not in client.get(PAGE).text
+    assert "lend_most" not in client.get("/admin/compute").text
+    poll(db_session, always_open(), datetime.now(UTC), loan="home")
+    assert "Release to staging" in client.get(PAGE).text
+    assert "lend_most" in client.get("/admin/compute").text
 
 
 @pytest.mark.parametrize("sub", [MEMBER_SUB, REVIEWER_SUB])
