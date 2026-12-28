@@ -4,7 +4,9 @@
 
 Starts `weed server -s3 ...` the same way `docker-compose.yml`'s `storage` service does (see
 `docs/dev/storage.md`), against a throwaway data directory, and stops it afterwards regardless of
-outcome. Skips cleanly if no `weed` binary is configured.
+outcome. Skips cleanly if no `weed` binary is configured. `STORAGE_LIVE_ENDPOINTS` uses servers that run already
+instead, a container for one: their addresses, with commas between them, for the login of `.env.example`. Never a
+server with files that matter.
 
 It checks that the findings in `docs/dev/storage.md` still hold for SeaweedFS. `confirm_screenshot` still checks the
 stored object again: another S3 server may enforce less.
@@ -31,6 +33,8 @@ from botocore.client import Config as BotoConfig
 from krater.config import Settings
 from krater.storage.live import S3ObjectStore
 
+_ENDPOINTS = [url for url in os.environ.get("STORAGE_LIVE_ENDPOINTS", "").split(",") if url]
+
 pytestmark = pytest.mark.live
 
 _WEED_BIN = os.environ.get("STORAGE_LIVE_WEED_BIN", "")
@@ -39,7 +43,7 @@ _SECRET_KEY = "krater-live-test-secret"
 _BUCKET = "krater-screenshots-live-test"
 
 skip_without_weed = pytest.mark.skipif(
-    not (os.path.isfile(_WEED_BIN) and os.access(_WEED_BIN, os.X_OK)),
+    not _ENDPOINTS and not (os.path.isfile(_WEED_BIN) and os.access(_WEED_BIN, os.X_OK)),
     reason=f"needs a real `weed` binary: set STORAGE_LIVE_WEED_BIN (looked for {_WEED_BIN!r})",
 )
 
@@ -77,6 +81,16 @@ def _wait_until_up(url: str, *, timeout: float = 40.0) -> None:
 def weed_settings() -> Iterator[Settings]:
     """A real, local SeaweedFS S3 gateway -- started the same way `docker-compose.yml`'s `storage`
     service does (a generated identity JSON, `weed server -s3 ...`), stopped on teardown."""
+    if _ENDPOINTS:
+        yield Settings(
+            s3_mode="live",
+            s3_endpoint_url=_ENDPOINTS[0],
+            s3_public_endpoint_url=_ENDPOINTS[0],
+            s3_bucket=_BUCKET,
+            s3_access_key_id="krater",
+            s3_secret_access_key="krater-dev-secret",
+        )
+        return
     workdir = Path(tempfile.mkdtemp(prefix="krater-storage-live-"))
     data_dir = workdir / "data"
     data_dir.mkdir()
