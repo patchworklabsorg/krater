@@ -467,11 +467,11 @@ def test_a_lost_answer_never_makes_two_machines(db_session, world, approved, mon
 
 def test_a_machine_krater_doesnt_know_goes_and_others_stay(db_session, world, approved) -> None:
     build = _started(db_session, world, approved)
-    world.azure.make_group(f"{PREFIX}lost-1")
+    world.azure.make_group(f"{PREFIX}0123456789ab-1")
     world.azure.make_group("build-another-krater-1")
     world.azure.make_group("krater-test-job-1")
 
-    assert world.run().destroyed == [f"{PREFIX}lost-1"]
+    assert world.run().destroyed == [f"{PREFIX}0123456789ab-1"]
     assert world.refs() == sorted([build.builder_ref, "build-another-krater-1", "krater-test-job-1"])
 
 

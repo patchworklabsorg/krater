@@ -17,7 +17,6 @@ from typing import Any
 
 from krater.providers import Capabilities, ComputeProvider, Launch, Phase, ProviderInfo, gpus, register, registered
 from krater.providers.errors import ProviderRequestFailedError, ProviderUnavailableError
-from krater.providers.labels import owns_any
 from krater.providers.types import Charge, ChargeItem, Instance, Offer, OfferQuery, SearchQuota
 
 #: What `FakeCloud` can do unless a test says otherwise: batch jobs on demand or interruptible at the cloud's own
@@ -171,7 +170,11 @@ class FakeCloud(ComputeProvider):
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[Instance]:
         self._call("list_instances")
-        return [self._shape(i) for i, row in self.instances.items() if owns_any(row["label"], label_prefix)]
+        return [
+            self._shape(i)
+            for i, row in self.instances.items()
+            if label_prefix is None or (row["label"] or "").startswith(label_prefix)
+        ]
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         raise _Refused("fake cloud: no bids", status_code=400)

@@ -75,7 +75,7 @@ class AzureBuildMachines:
         self._client.create_instance(offer.id.removeprefix(_SPOT), request)
 
     def machines(self) -> list[Instance]:
-        return list(self._client.list_instances(label_prefix=self.prefix))
+        return [i for i in self._client.list_instances(label_prefix=self.prefix) if owns(i.label, self.prefix)]
 
     def destroy(self, ref: str) -> None:
         if not owns(ref, self.prefix):

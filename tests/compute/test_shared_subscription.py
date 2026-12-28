@@ -79,38 +79,16 @@ def test_a_label_is_only_the_kraters_whose_prefix_leaves_exactly_an_id_and_an_at
 
 
 @pytest.mark.parametrize("pair", [("krater-", "krater-prod-"), (SHORT, LONG)])
-def test_each_prefix_lists_only_its_own_azure_groups(pair: tuple[str, str]) -> None:
+def test_each_kraters_build_machines_are_only_its_own(pair: tuple[str, str]) -> None:
     staging, production = pair
     fake = FakeAzure()  # one subscription, one service principal
-    mine = {
-        staging: _vm(fake, _job_label(staging)),
-        production: _vm(fake, _job_label(production)),
-        f"build-{staging}": _vm(fake, _build_label(f"build-{staging}")),
-        f"build-{production}": _vm(fake, _build_label(f"build-{production}")),
+    groups = {
+        prefix: _vm(fake, _build_label(prefix) if prefix.startswith("build-") else _job_label(prefix))
+        for prefix in (staging, production, f"build-{staging}", f"build-{production}")
     }
-    for prefix, group in mine.items():
-        assert [i.id for i in fake.client().list_instances(label_prefix=prefix)] == [group], prefix
-    assert len(fake.client().list_instances()) == 4
-
-
-def test_vast_and_lambda_list_only_their_own_labels_too() -> None:
-    vast = FakeVast()
-    vast.add_offer(1, 1, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
-    vast.add_offer(2, 2, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
-    client = vast.client()
-    short = client.create_instance(1, CreateInstance(image="x", disk_gb=8, label=_job_label(SHORT)))
-    long = client.create_instance(2, CreateInstance(image="x", disk_gb=8, label=_job_label(LONG)))
-    assert [i.id for i in client.list_instances(label_prefix=SHORT)] == [short]
-    assert [i.id for i in client.list_instances(label_prefix=LONG)] == [long]
-
-    lam = FakeLambda()
-    lam_client = lam.client()
-    data = "#cloud-config\n"
-    short = lam_client.create_instance("gpu_1x_a10@us-east-1", LaunchRequest(label=_job_label(SHORT), user_data=data))
-    long = lam_client.create_instance("gpu_1x_a10@us-east-1", LaunchRequest(label=_job_label(LONG), user_data=data))
-    lam.settle()
-    assert [i.id for i in lam_client.list_instances(label_prefix=SHORT)] == [short]
-    assert [i.id for i in lam_client.list_instances(label_prefix=LONG)] == [long]
+    for prefix in (f"build-{staging}", f"build-{production}"):
+        machines = AzureBuildMachines(fake.client(), prefix=prefix)
+        assert [i.id for i in machines.machines()] == [groups[prefix]], prefix
 
 
 # -- The jobs' scheduler ------------------------------------------------------------------------------------------
@@ -149,6 +127,45 @@ def test_each_kraters_scheduler_sweeps_only_its_own_groups(db_session, on_azure,
 
     assert result.swept == [stray]
     assert sorted(fake.groups) == sorted([other, other_build, own_build])
+
+
+def _rent_on(client, provider: str, label: str) -> str:
+    if provider == "vast":
+        return client.create_instance(len(label), CreateInstance(image="x", disk_gb=8, label=label))
+    return client.create_instance("gpu_1x_a10@us-east-1", LaunchRequest(label=label, user_data="#cloud-config\n"))
+
+
+@pytest.mark.parametrize("provider", ["vast", "lambda"])
+@pytest.mark.parametrize(("mine", "theirs"), [(SHORT, LONG), (LONG, SHORT)])
+def test_on_vast_and_lambda_too_each_kraters_scheduler_sweeps_only_its_own(
+    db_session, monkeypatch, provider: str, mine: str, theirs: str
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_mode", "off")
+    monkeypatch.setattr(get_settings(), "compute_providers", [provider])
+    if provider == "vast":
+        fake = FakeVast()
+        for offer in (len(_job_label(mine)), len(_job_label(theirs))):
+            fake.add_offer(offer, offer, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
+    else:
+        fake = FakeLambda()
+    client = fake.client()
+    stray = _rent_on(client, provider, _job_label(mine))
+    other = _rent_on(client, provider, _job_label(theirs))
+    settings = SETTINGS.model_copy(
+        update={"compute_mode": "off", "compute_providers": [provider], "compute_label_prefix": mine}
+    )
+
+    result = scheduler.run_all(
+        db_session,
+        settings,
+        now=NOW,
+        runner_sha256=RUNNER_SHA,
+        weave_client=current_weave[0],
+        clients={provider: client},
+    )
+
+    assert result.swept == [stray]
+    assert [i.id for i in client.list_instances()] == [other]
 
 
 # -- The builds' sweep --------------------------------------------------------------------------------------------

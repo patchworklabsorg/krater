@@ -8,6 +8,10 @@ then the first would destroy the second's machines. A label is this Krater's onl
 exactly the shape above. That rest has no dash after its first one, so it can't hold a longer prefix: of two prefixes
 on one account, at most one owns a label. Labels Krater made before this check have the same shape, so no machine that
 is already running changes hands.
+
+A provider's `list_instances(label_prefix=...)` stays a plain prefix search (the cheap filter, and how a machine is
+found by its whole label); what decides whose a machine is, is this check, where the scheduler, the build sweep and
+the reconciler use the list.
 """
 
 from __future__ import annotations
@@ -23,9 +27,4 @@ def owns(label: str | None, prefix: str) -> bool:
     return label is not None and label.startswith(prefix) and _REST.fullmatch(label[len(prefix) :]) is not None
 
 
-def owns_any(label: str | None, prefix: str | None) -> bool:
-    """`owns`, where `prefix=None` means every machine (`list_instances` without a prefix)."""
-    return prefix is None or owns(label, prefix)
-
-
-__all__ = ["owns", "owns_any"]
+__all__ = ["owns"]

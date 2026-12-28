@@ -42,7 +42,7 @@ def client(fake: FakeAzure) -> AzureClient:
     return fake.client()
 
 
-def _request(label: str = "krater-test-000000000001-1", **changes) -> CreateVm:
+def _request(label: str = "krater-test-00001-", **changes) -> CreateVm:
     custom = base64.b64encode(f"#cloud-config\nenv: {SECRET_ENV}\n".encode()).decode()
     values = dict(label=label, disk_gb=32, custom_data=custom, ssh_public_key=SSH_KEY, spot=False)
     values.update(changes)
@@ -53,7 +53,7 @@ def _arm(fake: FakeAzure, method: str | None = None, contains: str = "") -> list
     return [r for r in fake.requests if (method is None or r[0] == method) and contains.lower() in r[1].lower()]
 
 
-def _running(fake: FakeAzure, client: AzureClient, label: str = "krater-test-000000000001-1", **changes) -> str:
+def _running(fake: FakeAzure, client: AzureClient, label: str = "krater-test-00001-", **changes) -> str:
     instance_id = client.create_instance(D4, _request(label, **changes))
     fake.settle()
     return instance_id
@@ -65,16 +65,16 @@ def _running(fake: FakeAzure, client: AzureClient, label: str = "krater-test-000
 def test_create_makes_a_tagged_group_then_one_deployment(fake: FakeAzure, client: AzureClient) -> None:
     instance_id = client.create_instance(D4, _request())
 
-    assert instance_id == "krater-test-000000000001-1"
-    (group_put,) = _arm(fake, "PUT", "/resourcegroups/krater-test-000000000001-1")[:1]
+    assert instance_id == "krater-test-00001-"
+    (group_put,) = _arm(fake, "PUT", "/resourcegroups/krater-test-00001-")[:1]
     _, path, query, body = group_put
     sub = FAKE_CREDENTIALS.subscription_id
-    assert path == f"/subscriptions/{sub}/resourcegroups/krater-test-000000000001-1"
+    assert path == f"/subscriptions/{sub}/resourcegroups/krater-test-00001-"
     assert query["api-version"] == "2021-04-01"
     assert body == {
         "location": "eastus2",
         "tags": {
-            "krater-label": "krater-test-000000000001-1",
+            "krater-label": "krater-test-00001-",
             "krater-size": "Standard_D4als_v6",
             "krater-priority": "on-demand",
         },
@@ -92,7 +92,7 @@ def test_create_makes_a_tagged_group_then_one_deployment(fake: FakeAzure, client
         "Microsoft.Network/networkInterfaces",
         "Microsoft.Compute/virtualMachines",
     ]
-    assert all(r["tags"] == {"krater-label": "krater-test-000000000001-1"} for r in template["resources"])
+    assert all(r["tags"] == {"krater-label": "krater-test-00001-"} for r in template["resources"])
     closed = template["resources"][0]
     assert closed["properties"] == {"securityRules": []}  # Azure's own rules let nothing in from the internet
     nic = template["resources"][3]
@@ -119,7 +119,7 @@ def test_the_custom_data_is_a_parameter_and_never_in_the_template(fake: FakeAzur
     properties = deployment[3]["properties"]
     assert properties["parameters"]["customData"] == {"value": request.custom_data}
     assert request.custom_data not in json.dumps(properties["template"])
-    shown = client._get(client._deployment_path("krater-test-000000000001-1"), api_version="2021-04-01")
+    shown = client._get(client._deployment_path("krater-test-00001-"), api_version="2021-04-01")
     assert request.custom_data not in json.dumps(shown)  # a securestring never comes back
 
 
@@ -253,7 +253,7 @@ def test_a_create_is_provisioning_until_the_vm_runs(fake: FakeAzure, client: Azu
     shown = client.show_instance(instance_id)
     assert (shown.phase, shown.stopping, shown.status) == (Phase.RUNNING, False, "running")
     assert (shown.label, shown.region, shown.size, shown.machine_id) == (
-        "krater-test-000000000001-1",
+        "krater-test-00001-",
         "eastus2",
         "Standard_D4als_v6",
         None,
@@ -342,9 +342,9 @@ def test_a_create_that_fails_for_another_reason_is_stopped_not_gone(fake: FakeAz
 
 def test_a_group_without_a_deployment_is_gone(fake: FakeAzure, client: AzureClient) -> None:
     # The deployment's PUT never reached Azure, so no machine is on its way.
-    fake.make_group("krater-test-000000000009-1")
+    fake.make_group("krater-test-00009-")
 
-    shown = client.show_instance("krater-test-000000000009-1")
+    shown = client.show_instance("krater-test-00009-")
 
     assert shown.phase is Phase.GONE and not shown.no_capacity and shown.status_msg == "the VM was never made"
 
@@ -422,8 +422,8 @@ def test_phase_for_every_case() -> None:
 
 
 def test_a_spot_machine_shows_the_spot_price_now(fake: FakeAzure, client: AzureClient) -> None:
-    spot = _running(fake, client, "krater-test-000000000001-1", spot=True)
-    on_demand = _running(fake, client, "krater-test-000000000002-1")
+    spot = _running(fake, client, "krater-test-00001-", spot=True)
+    on_demand = _running(fake, client, "krater-test-00002-")
 
     assert client.show_instance(spot).current_hourly == Decimal("0.029753")
     assert client.show_instance(on_demand).current_hourly is None
@@ -456,7 +456,7 @@ def test_a_delete_that_fails_brings_the_group_back_for_the_sweep(fake: FakeAzure
     fake.settle()
 
     (listed,) = client.list_instances(label_prefix="krater-test-")
-    assert (listed.id, listed.label) == (instance_id, "krater-test-000000000001-1")
+    assert (listed.id, listed.label) == (instance_id, "krater-test-00001-")
     assert client.destroy_instance(instance_id) is True
 
 
@@ -469,8 +469,8 @@ def test_a_refused_create_deletes_the_group_it_made(fake: FakeAzure, client: Azu
     assert refused.value.error == "QuotaExceeded" and refused.value.status_code == 400
     assert refused.value.unavailable and not refused.value.may_have_happened
     assert "quota" in str(refused.value)
-    assert len(_arm(fake, "DELETE", "/resourcegroups/krater-test-000000000001-1")) == 1
-    assert client.show_instance("krater-test-000000000001-1") is None
+    assert len(_arm(fake, "DELETE", "/resourcegroups/krater-test-00001-")) == 1
+    assert client.show_instance("krater-test-00001-") is None
 
 
 def test_a_create_turned_away_before_the_vm_says_it_made_nothing(fake: FakeAzure, client: AzureClient) -> None:
@@ -540,12 +540,12 @@ def test_lists_follow_next_link(fake: FakeAzure) -> None:
     fake.page_size = 2
     client = fake.client()
     for n in range(5):
-        client.create_instance(D4, _request(f"krater-test-{n:012d}-1"))
+        client.create_instance(D4, _request(f"krater-test-{n:05d}-"))
     fake.settle()
 
     listed = client.list_instances(label_prefix="krater-test-")
 
-    assert sorted(i.id for i in listed) == [f"krater-test-{n:012d}-1" for n in range(5)]
+    assert sorted(i.id for i in listed) == [f"krater-test-{n:05d}-" for n in range(5)]
     assert all(i.phase is Phase.RUNNING for i in listed)
     assert any("$skiptoken" in r[2] for r in fake.requests)
 
@@ -553,15 +553,15 @@ def test_lists_follow_next_link(fake: FakeAzure) -> None:
 def test_list_keeps_only_the_prefix_and_reads_deployments_only_for_groups_without_a_vm(
     fake: FakeAzure, client: AzureClient
 ) -> None:
-    _running(fake, client, "krater-test-000000000001-1")
-    _running(fake, client, "krater-other-000000000003-1")
-    client.create_instance(D4, _request("krater-test-000000000002-1"))  # no VM yet
+    _running(fake, client, "krater-test-00001-")
+    _running(fake, client, "krater-other-00003-")
+    client.create_instance(D4, _request("krater-test-00002-"))  # no VM yet
     fake.requests.clear()
 
     listed = {i.id: i.phase for i in client.list_instances(label_prefix="krater-test-")}
 
-    assert listed == {"krater-test-000000000001-1": Phase.RUNNING, "krater-test-000000000002-1": Phase.PROVISIONING}
-    assert [r[1].rsplit("/", 5)[1] for r in _arm(fake, "GET", "/deployments/")] == ["krater-test-000000000002-1"]
+    assert listed == {"krater-test-00001-": Phase.RUNNING, "krater-test-00002-": Phase.PROVISIONING}
+    assert [r[1].rsplit("/", 5)[1] for r in _arm(fake, "GET", "/deployments/")] == ["krater-test-00002-"]
 
 
 def test_charges_credit_and_keys_answer_without_azure(fake: FakeAzure, client: AzureClient) -> None:
