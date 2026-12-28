@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from krater.azure.client import AzureClient
+from krater.azure.errors import AzureRequestFailedError
 from krater.azure.fake import FakeAzure
 from krater.azure.launch import custom_data, throwaway_ssh_key
 from krater.azure.prices import disk_tier
@@ -79,8 +80,9 @@ class AzureBuildMachines:
 
     def destroy(self, ref: str) -> None:
         if not owns(ref, self.prefix):
-            # In a subscription that jobs, or another Krater, share, a wrong ref could name their machine.
-            raise ValueError(f"{ref!r} isn't one of this Krater's build machines")
+            # In a subscription that jobs, or another Krater, share, a wrong ref could name their machine. A provider
+            # error, so the pass reports it and goes on.
+            raise AzureRequestFailedError(f"{ref} isn't one of this Krater's build machines", error="not_ours")
         self._client.destroy_instance(ref)
 
 

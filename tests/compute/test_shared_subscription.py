@@ -17,6 +17,7 @@ import pytest
 from krater import providers
 from krater.azure import builder as azure_builder
 from krater.azure.builder import AzureBuildMachines
+from krater.azure.errors import AzureRequestFailedError
 from krater.azure.fake import FAKE_CREDENTIALS, FakeAzure
 from krater.azure.types import CreateVm
 from krater.compute import auto_build, build_machine, scheduler
@@ -216,7 +217,7 @@ def test_build_machines_destroy_and_create_only_their_own_labels() -> None:
     production = _vm(fake, _build_label("build-krater-prod-"))
     machines = AzureBuildMachines(fake.client(), prefix="build-krater-")
     for ref in (job, production):
-        with pytest.raises(ValueError, match="isn't one of this Krater's"):
+        with pytest.raises(AzureRequestFailedError, match="isn't one of this Krater's"):
             machines.destroy(ref)
     offer = BuildOffer(id=D4, interruptible=False, hourly_microusd=1, transfer_microusd_per_gb=1)
     with pytest.raises(AssertionError):
