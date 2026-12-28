@@ -56,6 +56,7 @@ from krater.services import (
 )
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.storage import places
 from krater.web.charts import metric_chart_svg
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import require_admin
@@ -509,9 +510,10 @@ def compute_overview_page(
             "credit_alert_cents": compute_settings.org_limits(db_session).credit_alert_cents,
             "stored_bytes": stored,
             "image_bytes": images,
-            "job_images_apart": bool(settings.compute_image_s3_endpoint_url),
+            "job_images_apart": places.apart(settings, places.IMAGES),
+            "pictures_apart": places.apart(settings, places.GALLERY),
             "counted_at": counted_at,
-            "capacity_bytes": settings.compute_store_capacity_gb * 1024**3,
+            "capacity_bytes": places.written(settings, places.COMPUTE).capacity_gb * 1024**3,
             "store_alert_percent": compute_watch.STORE_ALERT_PERCENT,
             "default_quota_gb": compute_settings.global_policy(db_session).storage_quota_gb,
             "checks_estimate_microusd": sum(check.estimate_microusd for check in checks),

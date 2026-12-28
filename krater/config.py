@@ -155,9 +155,9 @@ class Settings(BaseSettings):
     # storage's public host must not be the same or below it: Docker sends its login along to such a host when it
     # follows the registry's redirect (`_storage_gets_no_pull_login`). Only `/v2/` has to reach the portal there.
     compute_image_registry_host: str = ""
-    # A bucket of its own for images. Blank: `images/` in the compute bucket. With an endpoint it is on another S3
-    # service, so images take no space from checkpoints: then it needs its own keys and size. A blank public endpoint
-    # is the same as the endpoint. `krater.storage.ensure_bucket` makes the bucket if it's missing.
+    # A bucket of its own for images, on the main storage. Blank: `images/` in the compute bucket. With an endpoint
+    # it is on another S3 service, so images take no space from checkpoints: then it needs its own keys and size. A
+    # blank public endpoint is the same as the endpoint. `krater.storage.ensure_bucket` makes a missing bucket.
     compute_image_s3_bucket: str = ""
     compute_image_s3_endpoint_url: str = ""
     compute_image_s3_public_endpoint_url: str = ""
@@ -177,9 +177,24 @@ class Settings(BaseSettings):
     compute_model_store_percent: int = Field(default=40, ge=0, le=90)
     # The most that Krater downloads from Hugging Face, in MB per second: its host's line serves the site too.
     compute_model_fetch_mbytes_per_second: int = Field(default=40, ge=1)
-    # The bucket for job checkpoints and outputs, on the same S3 storage as screenshots. Machines only ever get
-    # presigned URLs for their own job's keys in it.
+    # The bucket for job checkpoints and outputs. Machines only ever get presigned URLs for their own job's keys in it.
+    # Without an endpoint it is on the same S3 storage as screenshots.
     compute_s3_bucket: str = "krater-compute"
+    # With an endpoint the bucket is on another S3 service, such as Cloudflare R2 (docs/dev/r2.md). It is there already,
+    # with its CORS rules: Krater sets up neither. A blank public endpoint is the same as the endpoint. Images don't go
+    # along, so they need a bucket or a service of their own.
+    compute_s3_endpoint_url: str = ""
+    compute_s3_public_endpoint_url: str = ""
+    compute_s3_region: str = "auto"
+    compute_s3_access_key_id: str = ""
+    compute_s3_secret_access_key: str = ""
+    # How much of that service Krater may fill, in GB, as `compute_store_capacity_gb`. A hosted service has no end, so
+    # it is what you want to pay for.
+    compute_s3_capacity_gb: int = Field(default=0, ge=0)
+    # While the files move there from the main storage: `compute_s3_old_bucket` is where they were, and Krater reads
+    # both and writes to the one that this names. `krater.storage.move` copies them. Blank: only the settings above.
+    compute_s3_move: Literal["", "old", "new"] = ""
+    compute_s3_old_bucket: str = ""
     # Keep a completed project's results for admins when its files are deleted (docs/compute/result-archive.md). Turn on
     # only once members can read about it. Projects completed while it was on are archived even if it is off later.
     result_archive_enabled: bool = False
@@ -456,15 +471,46 @@ class Settings(BaseSettings):
             r"[A-Za-z0-9.-]+(:\d+)?", self.compute_image_registry_host
         ):
             raise ValueError("KRATER_COMPUTE_IMAGE_REGISTRY_HOST is a host name, with no https:// and no path")
-        own = self.compute_image_s3_public_endpoint_url or self.compute_image_s3_endpoint_url
-        public = own or self.s3_public_endpoint_url
+        from krater.storage import places  # it needs this module
+
         runner = self.compute_image_registry_host or urlsplit(self.compute_runner_url or self.base_url).netloc
-        storage, registry = urlsplit(public).hostname or "", urlsplit(f"//{runner}").hostname or ""
-        if registry not in ("localhost", "127.0.0.1") and f".{storage}".endswith(f".{registry}"):
+        registry = urlsplit(f"//{runner}").hostname or ""
+        for public in places.public_urls(self, places.IMAGES):
+            storage = urlsplit(public).hostname or ""
+            if registry not in ("localhost", "127.0.0.1") and f".{storage}".endswith(f".{registry}"):
+                raise ValueError(
+                    f"KRATER_COMPUTE_IMAGE_IMPORTS: machines would pull images from {registry} and be sent on to "
+                    f"{storage} with their login. Set KRATER_COMPUTE_IMAGE_REGISTRY_HOST to a host name that storage "
+                    "isn't below."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _compute_service_is_complete(self) -> Settings:
+        # Without this, a missing key would only show at the first upload.
+        if not self.compute_s3_endpoint_url:
+            for name in ("public_endpoint_url", "move"):
+                if getattr(self, f"compute_s3_{name}"):
+                    raise ValueError(f"KRATER_COMPUTE_S3_{name.upper()} needs KRATER_COMPUTE_S3_ENDPOINT_URL")
+            return self
+        needed = {
+            "BUCKET": self.compute_s3_bucket,
+            "ACCESS_KEY_ID": self.compute_s3_access_key_id,
+            "SECRET_ACCESS_KEY": self.compute_s3_secret_access_key,
+            "CAPACITY_GB": self.compute_s3_capacity_gb,
+            "OLD_BUCKET": self.compute_s3_old_bucket or not self.compute_s3_move,
+        }
+        if missing := [f"KRATER_COMPUTE_S3_{name}" for name, value in needed.items() if not value]:
+            raise ValueError(f"KRATER_COMPUTE_S3_ENDPOINT_URL needs {', '.join(missing)}")
+        if not (self.compute_image_s3_bucket or self.compute_image_s3_endpoint_url):
             raise ValueError(
-                f"KRATER_COMPUTE_IMAGE_IMPORTS: machines would pull images from {registry} and be sent on to {storage} "
-                "with their login. Set KRATER_COMPUTE_IMAGE_REGISTRY_HOST to a host name that storage isn't below."
+                "KRATER_COMPUTE_S3_ENDPOINT_URL: the images that jobs run from would go there too. Set "
+                "KRATER_COMPUTE_IMAGE_S3_BUCKET to their bucket on the main storage. If they are in the old compute "
+                "bucket, that one's name leaves them where they are (docs/dev/r2.md)"
             )
+        new = (self.compute_s3_endpoint_url.rstrip("/"), self.compute_s3_bucket)
+        if self.compute_s3_move and new == (self.s3_endpoint_url.rstrip("/"), self.compute_s3_old_bucket):
+            raise ValueError("KRATER_COMPUTE_S3_MOVE: the old bucket and the new one are the same")
         return self
 
     @model_validator(mode="after")

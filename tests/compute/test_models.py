@@ -333,7 +333,7 @@ def listings(store, monkeypatch) -> list[str]:
 
     monkeypatch.setattr(store, "list_prefix", list_prefix)
     monkeypatch.setattr(store, "list_multipart_uploads", lambda prefix: seen.append("uploads") or uploads(prefix))
-    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: Room([store], 10_000_000, 40))
+    monkeypatch.setattr(model_fetch.image_room, "compute_room", lambda settings: Room([store], 10_000_000, 40))
     monkeypatch.setitem(model_fetch._leftovers, "possible", True)
     return seen
 
@@ -368,7 +368,7 @@ def test_what_came_since_the_count_is_in_it_too(db_session, submit, fetch, hub, 
     _count(db_session, 0, NOW - timedelta(minutes=5))
     fetch()
     room = Room([store], (first.total_bytes * 3 // 2) * 100 // 60, 40)
-    monkeypatch.setattr(model_fetch.image_room, "room_for", lambda settings: room)
+    monkeypatch.setattr(model_fetch.image_room, "compute_room", lambda settings: room)
     submit("acme/b")
     assert "storage for models is full" in fetch().error and listings[-1] == "all"
 

@@ -191,6 +191,10 @@ inbound from outside the site:
 - Krater's own host (`KRATER_COMPUTE_RUNNER_URL`): the poll, the runner's download and the runner's API;
 - Krater's storage host (`KRATER_S3_PUBLIC_ENDPOINT_URL`): the job's image, inputs, checkpoints and outputs, by
   presigned URL;
+- the storage host for jobs' files (`KRATER_COMPUTE_S3_PUBLIC_ENDPOINT_URL`, or `KRATER_COMPUTE_S3_ENDPOINT_URL` without
+  it), if they have a store of their own: then inputs, checkpoints and outputs go there. With Cloudflare R2, allow **only
+  our account's own host name**, and only for the agent and the runner. Never `*.r2.cloudflarestorage.com` or Cloudflare's
+  address ranges: other people's buckets are there too, and a job could send files to them. Jobs get no direct way there;
 - the storage host for images (`KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL`, or `KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`
   without it), if images have a store of their own: then the job's image comes from there.
 

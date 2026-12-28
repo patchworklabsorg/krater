@@ -38,7 +38,14 @@ from krater.storage.client import DEFAULT_DOWNLOAD_EXPIRES_SECONDS, DEFAULT_UPLO
 from krater.storage.errors import StorageUnavailableError
 from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
-_BOTO_CONFIG = BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"})
+#: boto3 has added a CRC32 checksum of its own to every upload since 1.36, and not every S3 service takes those headers:
+#: R2's documentation names some that it refuses. `when_required` is what it did before.
+_BOTO_CONFIG = BotoConfig(
+    signature_version="s3v4",
+    s3={"addressing_style": "path"},
+    request_checksum_calculation="when_required",
+    response_checksum_validation="when_required",
+)
 #: `quick`: boto3's own limits are a minute for each connect and each read, and several tries.
 _QUICK_CONFIG = _BOTO_CONFIG.merge(
     BotoConfig(connect_timeout=3, read_timeout=15, retries={"total_max_attempts": 2, "mode": "standard"})
@@ -47,6 +54,9 @@ _QUICK_CONFIG = _BOTO_CONFIG.merge(
 #: `put_stream`'s part size, and the most parts S3 takes: a bigger object gets bigger parts.
 _PART_BYTES = 16 * 1024 * 1024
 _MAX_PARTS = 10_000
+
+#: What `check_access` writes and deletes.
+SETUP_CHECK_KEY = "setup-check"
 
 #: Lets a browser upload straight to the bucket and load thumbnails from it via presigned URLs, once the
 #: storage endpoint is on a different origin from the portal. Verified against real SeaweedFS; see
@@ -79,10 +89,30 @@ def upload_cors_rules(origin: str) -> list[dict[str, Any]]:
 _BUCKET_ALREADY_EXISTS_CODES = ("BucketAlreadyOwnedByYou", "BucketAlreadyExists")
 
 
+#: The metadata of a copy that `krater.storage.move` made: the ETag of what it is a copy of.
+COPY_OF = "krater-copy-of"
+
+
+def bare_etag(answer: dict[str, Any]) -> str | None:
+    return (answer.get("ETag") or "").strip('"') or None
+
+
+def _proxied(settings: Settings, config: BotoConfig) -> BotoConfig:
+    """On the import worker, which fetches models too, `config` with its egress proxy: its only way to a hosted service.
+    The storage beside it answers on http, past the proxy."""
+    if not settings.compute_image_egress_proxy:
+        return config
+    return config.merge(BotoConfig(proxies={"https": settings.compute_image_egress_proxy}))
+
+
 def _is_not_found(exc: ClientError) -> bool:
     error = exc.response.get("Error", {})
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     return error.get("Code") in ("404", "NoSuchKey", "NotFound") or status == 404
+
+
+def _is_denied(exc: ClientError) -> bool:
+    return exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (401, 403)
 
 
 def _is_invalid_range(exc: ClientError) -> bool:
@@ -129,15 +159,9 @@ class S3ObjectStore:
         endpoints = {settings.s3_endpoint_url}
         if urlsplit(settings.s3_public_endpoint_url).hostname not in ("localhost", "127.0.0.1", "::1"):
             endpoints.add(settings.s3_public_endpoint_url)
-        config = BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"})
-        proxied = config.merge(BotoConfig(proxies={"https": settings.compute_image_egress_proxy}))
+        config = _proxied(settings, BotoConfig(signature_version=UNSIGNED, s3={"addressing_style": "path"}))
         return [
-            boto3.client(
-                "s3",
-                endpoint_url=url,
-                region_name=settings.s3_region,
-                config=proxied if settings.compute_image_egress_proxy and url != settings.s3_endpoint_url else config,
-            )
+            boto3.client("s3", endpoint_url=url, region_name=settings.s3_region, config=config)
             for url in sorted(endpoints)
         ]
 
@@ -149,8 +173,32 @@ class S3ObjectStore:
             region_name=settings.s3_region,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
-            config=config,
+            config=_proxied(settings, config),
         )
+
+    @property
+    def bucket(self) -> str:
+        return self._bucket
+
+    @property
+    def client(self) -> Any:
+        """For `krater.storage.move` and `krater.storage.check_service`, which need more of S3 than an `ObjectStore`
+        has."""
+        return self._internal
+
+    @property
+    def public_client(self) -> Any:
+        return self._public
+
+    def require_bucket(self) -> None:
+        """Raise when the bucket isn't there. A login that may not ask for it gets no answer to that."""
+        try:
+            self._internal.head_bucket(Bucket=self._bucket)
+        except ClientError as exc:
+            if not _is_denied(exc):
+                raise StorageUnavailableError(f"no bucket {self._bucket!r}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageUnavailableError(f"no answer about bucket {self._bucket!r}: {exc}") from exc
 
     # -- Setup (not part of ObjectStore) ---------------------------------------------------------------
 
@@ -169,6 +217,12 @@ class S3ObjectStore:
             self._ensure_bucket_exists()
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not set up bucket {self._bucket!r}: {exc}") from exc
+
+    def check_access(self) -> None:
+        """Raise unless the login can write to the bucket and delete there. It asks nothing about the bucket itself: a
+        login for a hosted one may read and write files and no more."""
+        self.put_bytes(SETUP_CHECK_KEY, b"")
+        self.delete(SETUP_CHECK_KEY)
 
     def allow_uploads_from(self, origin: str) -> None:
         """Let pages of `origin` upload to the bucket (`upload_cors_rules`). Replaces the bucket's CORS rules."""
@@ -230,7 +284,13 @@ class S3ObjectStore:
             raise StorageUnavailableError(f"could not head {key!r}: {exc}") from exc
         except BotoCoreError as exc:
             raise StorageUnavailableError(f"could not head {key!r}: {exc}") from exc
-        return ObjectMeta(size_bytes=int(response["ContentLength"]), content_type=response.get("ContentType"))
+        return ObjectMeta(
+            size_bytes=int(response["ContentLength"]),
+            content_type=response.get("ContentType"),
+            last_modified=response.get("LastModified"),
+            etag=bare_etag(response),
+            copy_of=response.get("Metadata", {}).get(COPY_OF),
+        )
 
     def read_prefix(self, key: str, n: int) -> bytes | None:
         return self._read_range(key, f"bytes=0-{n - 1}")
@@ -305,7 +365,11 @@ class S3ObjectStore:
         try:
             client.get_object(Bucket=self._bucket, Key=key)
         except ClientError as exc:
-            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") in (401, 403):
+            if _is_denied(exc):
+                return True
+            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 400 and self.head(key) is not None:
+                # R2 calls a request without a login a bad one. With a login the same object is there, so it is the
+                # login that made the difference.
                 return True
             raise StorageUnavailableError(f"could not check that {key!r} is private: {exc}") from exc
         except BotoCoreError as exc:
@@ -329,7 +393,12 @@ class S3ObjectStore:
         try:
             pages = self._internal.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
             return [
-                ListedObject(key=item["Key"], size_bytes=int(item["Size"]), last_modified=item.get("LastModified"))
+                ListedObject(
+                    key=item["Key"],
+                    size_bytes=int(item["Size"]),
+                    last_modified=item.get("LastModified"),
+                    etag=bare_etag(item),
+                )
                 for page in pages
                 for item in page.get("Contents", [])
             ]
@@ -385,6 +454,20 @@ class S3ObjectStore:
         except (ClientError, BotoCoreError) as exc:
             raise StorageUnavailableError(f"could not list uploads under {prefix!r}: {exc}") from exc
 
+    def has_upload(self, key: str, *, upload_id: str) -> bool:
+        """Whether the multipart upload is one of this store's and unfinished. A service may call another one's upload
+        id malformed instead of unknown, so any answer that blames the request means no."""
+        try:
+            self._internal.list_parts(Bucket=self._bucket, Key=key, UploadId=upload_id, MaxParts=1)
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+            if 400 <= status < 500 and status not in (401, 403, 408, 429):
+                return False
+            raise StorageUnavailableError(f"could not look for an upload of {key!r}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise StorageUnavailableError(f"could not look for an upload of {key!r}: {exc}") from exc
+        return True
+
     def last_part_at(self, key: str, *, upload_id: str) -> datetime | None:
         try:
             pages = self._internal.get_paginator("list_parts").paginate(
@@ -405,4 +488,4 @@ class S3ObjectStore:
             raise StorageUnavailableError(f"could not abort the upload of {key!r}: {exc}") from exc
 
 
-__all__ = ["BUCKET_CORS_RULES", "S3ObjectStore", "upload_cors_rules"]
+__all__ = ["BUCKET_CORS_RULES", "COPY_OF", "S3ObjectStore", "bare_etag", "upload_cors_rules"]
