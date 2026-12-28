@@ -9,7 +9,7 @@ Things we've decided to do later, with enough context to pick each one up cold. 
   The database's nightly dump stays on skein beside the database, and the one before each production deploy on weft
   ([dev/production.md](dev/production.md#4-backups)). Where the copies should go isn't decided.
 - **A long-term storage provider.** SeaweedFS was meant to be temporary. The options are R2, B2 or S3, or keeping SeaweedFS
-  with backups.
+  with backups. The compute files are to go to R2 while Krater runs ([dev/r2.md](dev/r2.md)); nothing is moved yet.
 - **Large requests.** By default, one reviewer's approval is enough for a grant of any size
   ([dev/production.md](dev/production.md#04-open-decisions)).
 - **Partner compute in production.** It runs on staging only, and some checks on real machines are still open

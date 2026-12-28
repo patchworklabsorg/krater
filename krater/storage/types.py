@@ -33,6 +33,11 @@ class ObjectMeta:
 
     size_bytes: int
     content_type: str | None
+    last_modified: datetime | None = None
+    #: Without its quotes. It changes with the content, and isn't the same in two stores: a file in parts has another.
+    etag: str | None = None
+    #: In a copy that `krater.storage.move` made: the ETag of what it is a copy of.
+    copy_of: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,8 @@ class ListedObject:
     size_bytes: int
     # When it was last written (S3's LastModified), if the store says.
     last_modified: datetime | None = None
+    #: As in `ObjectMeta`.
+    etag: str | None = None
 
 
 @dataclass(frozen=True)

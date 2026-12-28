@@ -35,7 +35,7 @@ from krater.hub import Hub, HubError, NeedsLicense, NoSuchModel
 from krater.models import ComputeJob, ComputeJobState, ModelRequest, StoredModel, StoredModelPart
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY, MODEL_REMOVED
-from krater.storage import ObjectStore, StorageError
+from krater.storage import ObjectStore, StorageError, places
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,8 @@ class Damaged(Exception):
 
 def limit_bytes(settings: Settings) -> int:
     """What all fetched models together may take of the storage. 0: Krater fetches none."""
-    return settings.compute_store_capacity_gb * GB * settings.compute_model_store_percent // 100
+    capacity = places.written(settings, places.COMPUTE).capacity_gb
+    return capacity * GB * settings.compute_model_store_percent // 100
 
 
 class _Sums:
@@ -347,7 +348,7 @@ def _require_room(session: Session, settings: Settings, model: StoredModel, now:
     """Raises `NoRoom`. Listing the whole storage takes long when its disk is slow (up to 18 minutes before each run, in
     production), so the hourly count is asked first. Checkpoints that came since aren't in it: the reserve for them
     (`compute_image_reserve_percent`) is much more than an hour brings."""
-    room, more = image_room.room_for(settings), model.total_bytes - model.fetched_bytes
+    room, more = image_room.compute_room(settings), model.total_bytes - model.fetched_bytes
     if (count := image_room.last_count(session, settings, now=now)) is not None:
         size, at = count
         since = sa.select(sa.func.sum(StoredModel.fetched_bytes)).where(StoredModel.progress_at >= at)

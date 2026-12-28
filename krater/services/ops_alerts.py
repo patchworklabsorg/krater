@@ -59,6 +59,7 @@ from krater.models import (
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
 from krater.slack import SlackClient, SlackError
+from krater.storage import places
 
 logger = logging.getLogger(__name__)
 
@@ -479,14 +480,15 @@ def _edge_ping_stale(session: Session, settings: Settings, now: datetime) -> str
 def _store_full(session: Session, settings: Settings) -> str | None:
     from krater.services import compute_watch
 
-    capacity = settings.compute_store_capacity_gb * 1024**3
+    capacity_gb = places.written(settings, places.COMPUTE).capacity_gb
+    capacity = capacity_gb * 1024**3
     if capacity <= 0:
         return None
-    used, _, observed = compute_watch.storage_totals(session)
+    used, _, observed = compute_watch.storage_totals(session, settings)
     if observed is None or used * 100 < capacity * compute_watch.STORE_ALERT_PERCENT:
         return None
     return (
-        f"{used / 1024**3:,.1f} GB stored of {settings.compute_store_capacity_gb} GB, as of {observed:%H:%M} UTC. "
+        f"{used / 1024**3:,.1f} GB stored of {capacity_gb} GB, as of {observed:%H:%M} UTC. "
         "Uploads fail for every project once it's full. See which projects use most on /admin/compute/overview."
     )
 
