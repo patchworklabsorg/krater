@@ -590,16 +590,26 @@ def _admin_row(session: Session, actor: Actor, row_id: uuid.UUID, reason: str) -
         raise NotAllowed("Only an admin may change delivery to Quilt.")
     if not (reason and reason.strip()):
         raise ValidationFailed({"reason": "A reason is required."})
-    row = session.scalars(sa.select(QuiltOutbox).where(QuiltOutbox.id == row_id).with_for_update()).first()
-    if row is None:
+    external_id = session.scalar(sa.select(QuiltOutbox.external_id).where(QuiltOutbox.id == row_id))
+    if external_id is None:
         raise NotFound(f"No Quilt event with id {row_id}.")
+    # The project first, as in `sync_project`: the audit event's foreign key takes a weaker lock on it, and a sync that
+    # holds one too would then deadlock with `_sync_after_admin`.
+    session.execute(sa.select(Project.id).where(Project.id == uuid.UUID(external_id)).with_for_update())
+    row = session.scalars(
+        sa.select(QuiltOutbox)
+        .where(QuiltOutbox.id == row_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
     return row
 
 
 def _sync_after_admin(session: Session, row: QuiltOutbox) -> None:
     """Set the commitment right now that `row` is decided: nothing else syncs a project that runs nothing. Only the
-    commitment: a full `sync_project` would send a dismissed change of the submission again."""
-    project = session.get(Project, uuid.UUID(row.external_id), with_for_update=True, populate_existing=True)
+    commitment: a full `sync_project` would send a dismissed change of the submission again. `_admin_row` has locked the
+    project."""
+    project = session.get(Project, uuid.UUID(row.external_id), populate_existing=True)
     _sync_cash_commitment(session, project, external_id=row.external_id, now=datetime.now(UTC))
 
 
