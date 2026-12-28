@@ -79,6 +79,17 @@ def test_a_box_needs_a_direct_port(db_session: Session) -> None:
     assert row.cheapest_microusd > 550_000  # 4001 has no port for SSH
 
 
+def test_a_check_asks_for_the_cpu_cores_and_memory_the_job_needs(db_session: Session) -> None:
+    fake = _market()
+    shape = _shape(db_session, cpu_cores=64, memory_gb=512)
+
+    _checked(db_session, fake, shape)
+
+    assert fake.search_bodies[-1]["cpu_cores_effective"] == {"gte": 64}
+    assert fake.search_bodies[-1]["cpu_ram"] == {"gte": 512_000}
+    assert len({shape.key, _shape(db_session).key, _shape(db_session, cpu_cores=64).key}) == 3
+
+
 def test_an_interruptible_check_sorts_by_the_bid(db_session: Session, monkeypatch) -> None:
     """Vast sorts by `dph_total`; for a bid that isn't the price paid. 4003's bid is the lowest, its on-demand price
     the second highest: with a few rows sorted by `dph_total` it would be missed."""

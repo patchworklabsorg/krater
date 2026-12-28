@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from krater.services import slack_notify
+from krater.services.application_edits import TITLE_MAX_CHARS
 from krater.slack.fake import FakeSlackClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 
@@ -66,6 +69,16 @@ def test_a_reviewer_edits_the_submitted_application(client, login_as, submitted_
     ]
     shown = client.get(f"/projects/{project.id}").text
     assert "How the compute is used" in shown and "Clearer for the funder." in shown
+
+
+def test_the_title_may_be_as_long_as_the_teams_form_allows(client, login_as, submitted_project) -> None:
+    project = submitted_project(login_as(MEMBER_SUB))
+    login_as(REVIEWER_SUB)
+
+    page = client.get(f"/projects/{project.id}/application/edit").text
+
+    title = re.search(r'<input[^>]*name="title"[^>]*>', page)[0]
+    assert f'maxlength="{TITLE_MAX_CHARS}"' in title
 
 
 def test_a_change_without_a_reason_is_refused(client, login_as, submitted_project, db_session, deferred):
