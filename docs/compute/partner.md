@@ -690,6 +690,45 @@ job, the agent when `agentVersion` in `runner/agent.go` changes. Staging deploys
 what the branch `production` has. So `.github/CODEOWNERS` names who must approve a change to that code. Raise `agentVersion` in
 each change that installed agents need.
 
+## Shared with staging
+
+A machine works for production's Krater, and production can lend it to staging's. Two agents are on it then, and only one
+of them works at a time.
+
+**Why two agents.** The runner that a Krater serves runs outside the jobs' sandbox, with the agent's account. That
+account can read the machine's tokens, its keys for the relay and the files of all projects. Staging deploys each merge to `main`
+at once. With one agent for both, each merge could read production's secrets. So never change `krater_url` on a machine
+that has worked for production: the other Krater's runner could read what is left there.
+
+**What is apart.** `setup-machine.sh install --staging` adds the service `krater-agent-staging`, with an account, a folder,
+a configuration, a token, relay keys, a program and updates of its own. Neither account can read the other's files. The
+kernel, the GPU driver and Apptainer are the same for both, so a fault in one of these could let a job of staging's reach
+production's files.
+
+**Who starts it.** Only the service `krater-agent-share`, which runs as root. Production's agent asks it in a file, and
+each ask has a new id. The answer has the same id, and `home` means that no process of staging's is left. Production's
+agent takes no job before it has that answer to its last ask.
+
+**When a loan ends**, staging's agent has 3.5 minutes to save its jobs, and after 5.5 minutes systemd ends all that is
+left. That needs nothing from staging's Krater or its agent. Then the helper removes staging's images, models and shared
+files, so that production has its disk back. The token, the keys and the list of jobs stay. A loan also ends when
+production's agent stops or doesn't renew its ask for 2.5 minutes, and when the helper stops.
+
+**To install it**, first run the script as usual for production's agent, then once more:
+
+```bash
+sudo bash setup-machine.sh install --staging --runner krater-runner --sha256 <sum> --config staging.json --token staging-token
+```
+
+`staging.json` needs places at the relay of its own: the script prints two more keys for the relay's operator. The relay
+takes 64 places at most. Keep `image_cache_gb` and `shared_gb` small there, because this disk is not production's while
+the loan lasts. An admin of staging approves the machine once, during its first loan.
+
+**To remove it**: `sudo bash setup-machine.sh remove --staging --purge`. Production's agent runs on. To see the loans:
+`journalctl -u krater-agent-share`.
+
+`runner/test-share.sh` proves this on a virtual machine.
+
 ## Usage
 
 `krater.services.partner_usage` reads partner compute's use from Krater's own rental records (`compute_instances` of

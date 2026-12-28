@@ -280,6 +280,21 @@ jobs:
         working-directory: runner
         run: sudo KRATER_DISPOSABLE=1 bash test-update.sh
 
+  agent-share:
+    # A partner machine's second agent, for staging, and the helper that lends it the machine (docs/compute/partner.md
+    # "Shared with staging"). Not on main, as above.
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [loan, asks, ends]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the loans
+        working-directory: runner
+        run: sudo KRATER_DISPOSABLE=1 bash test-share.sh ${{ matrix.part }}
+
   image:
     # The portal's image for weft, built here rather than on weft, whose builds starved the host for minutes
     # (2026-11-12). Pushed for each commit on main as ghcr.io/patchworklabsorg/krater:<full sha>; the infra
