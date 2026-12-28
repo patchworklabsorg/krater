@@ -277,6 +277,23 @@ def test_the_grant_report_has_monthly_totals_and_no_site_codes(client: TestClien
     assert "PTN-" not in report.text
 
 
+def test_the_report_says_what_the_hours_were_for(client: TestClient, login_as, db_session, used, monkeypatch) -> None:
+    login_as(ADMIN_SUB)
+    assert "staging has a report of its own" not in client.get("/admin/compute/partner").text
+    poll(db_session, always_open(), datetime.now(UTC), loan="home")  # from now on a machine can be lent
+    assert "staging has a report of its own" in client.get("/admin/compute/partner").text
+    lines = client.get("/admin/compute/partner?format=csv").text.splitlines()
+    assert lines[:2] == ["month,gpu_hours,notional_value_usd,use", "2026-12,4.0,0.60,projects"]
+
+    db_session.execute(sa.update(PartnerMachine).values(loan=None))
+    db_session.commit()
+    monkeypatch.setattr(get_settings(), "compute_partner_use", "testing")
+    report = client.get("/admin/compute/partner?format=csv")
+    assert report.text.splitlines()[1] == "2026-12,4.0,0.60,testing"
+    assert "partner-compute-testing.csv" in report.headers["content-disposition"]
+    assert "own testing" in client.get("/admin/compute/partner").text
+
+
 def test_the_report_by_site_splits_each_month_by_code(client: TestClient, login_as, db_session, project, used) -> None:
     job = _job(db_session, project, login_as(MEMBER_SUB), name="third")
     _rental(db_session, job, machine="PTN-7007/m-1", at=datetime(2026, 12, 31, tzinfo=UTC), hours=5, microusd=70_000)

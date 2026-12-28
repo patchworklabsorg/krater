@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     # account with this prefix that it has no record of, so give each Krater (staging, production) sharing a Vast
     # account its own prefix, and never start another tool's labels with it.
     compute_label_prefix: str = DEFAULT_COMPUTE_LABEL_PREFIX
+    # What partner machines are used for here, as the grant report says: `projects`, or `testing` on a staging that
+    # production lends machines to (docs/compute/partner.md "Shared with staging").
+    compute_partner_use: Literal["projects", "testing"] = "projects"
     # Where a rented machine reaches Krater: the runner downloads itself from here and reports to it. Blank means
     # `base_url`; local staging sets its public tunnel URL.
     compute_runner_url: str = ""
