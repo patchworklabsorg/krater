@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.7.0"
+const agentVersion = "1.8.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -48,8 +48,9 @@ type agentHost interface {
 	InUse() bool                 // someone sits at the machine
 	// Start runs `<runner> sif-job <folder>`. The folder is ready but for job.json.
 	Start(id, folder, runner string, spec JobSpec) (jobProcess, error)
-	// Prove runs the escape test in the folder with the agent's own program, and returns its exit code.
-	Prove(ctx context.Context, folder string, spec JobSpec) int
+	// Prove runs the escape test in the folder with the agent's own program, and returns its exit code. shell: in the
+	// sandbox of a job that has a shell.
+	Prove(ctx context.Context, folder string, spec JobSpec, shell bool) int
 	// Leftovers ends what an earlier agent left running, and returns the ids of jobs whose processes don't end.
 	Leftovers() []string
 	// EndOld tries again to end one of those, and says if it is gone. It leaves all others alone.
@@ -98,8 +99,11 @@ type Agent struct {
 	// found a hole.
 	proven, proving bool
 	relays          relayServers
-	relayAway       bool      // the last job or test had no answer from the relay
-	proveAt         time.Time // not before
+	// The same test in the sandbox of a job with a shell, which has terminals and a way in. Until it passes, the
+	// machine's jobs have no shell. They come all the same.
+	shells    shellProof
+	relayAway bool      // the last job or test had no answer from the relay
+	proveAt   time.Time // not before
 	// The runner that didn't take a job from this agent, by its sum. No job comes until Krater serves another one.
 	misfit   string
 	servedAt time.Time // when Krater was last asked for the runner that it serves
@@ -172,6 +176,7 @@ type pollRequest struct {
 	Disk         *diskReport `json:"disk,omitempty"` // not there while no new job may come
 	Available    bool        `json:"available"`
 	AgentVersion string      `json:"agent_version"`
+	ShellProven  bool        `json:"shell_proven"` // its jobs can have a shell (shellProof)
 	Jobs         []pollJob   `json:"jobs"`
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
@@ -642,7 +647,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, Jobs: []pollJob{}, Available: a.available(m),
+	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, ShellProven: a.proven && a.shells.passed, Jobs: []pollJob{}, Available: a.available(m),
 		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
 	if a.loan.here {
 		r.Loan = a.loan.state

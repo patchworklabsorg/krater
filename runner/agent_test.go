@@ -194,22 +194,23 @@ func (p *fakeProcess) Kill() error {
 }
 
 type fakeHost struct {
-	mu       sync.Mutex
-	gpus     []GPU
-	gpuErr   error
-	free     int64
-	inUse    bool
-	started  map[string]*fakeProcess
-	left     []string
-	ending   []string // the ids that EndOld was asked for
-	startErr error
-	hang     chan struct{}    // when set, the driver answers when it closes
-	asked    int              // questions to the driver that have no answer yet
-	images   string           // when set, the files there take of `free`
-	used     map[string]int64 // by the folder's name, or with that of the folder above it
-	proof    int
-	proofs   []JobSpec
-	proofing chan struct{} // when set, a proof takes until it closes
+	mu                      sync.Mutex
+	gpus                    []GPU
+	gpuErr                  error
+	free                    int64
+	inUse                   bool
+	started                 map[string]*fakeProcess
+	left                    []string
+	ending                  []string // the ids that EndOld was asked for
+	startErr                error
+	hang                    chan struct{}    // when set, the driver answers when it closes
+	asked                   int              // questions to the driver that have no answer yet
+	images                  string           // when set, the files there take of `free`
+	used                    map[string]int64 // by the folder's name, or with that of the folder above it
+	proof                   int
+	proofs                  []JobSpec
+	proofing                chan struct{} // when set, a proof takes until it closes
+	shellProof, shellProofs int           // the exit code of the test with a shell, and how many there were
 
 	addresses []localAddress
 
@@ -321,10 +322,15 @@ func (h *fakeHost) Start(id, folder, runner string, spec JobSpec) (jobProcess, e
 	return p, nil
 }
 
-func (h *fakeHost) Prove(ctx context.Context, _ string, spec JobSpec) int {
+func (h *fakeHost) Prove(ctx context.Context, _ string, spec JobSpec, shell bool) int {
 	h.mu.Lock()
-	h.proofs = append(h.proofs, spec)
 	code, wait := h.proof, h.proofing
+	if shell {
+		h.shellProofs++
+		code = h.shellProof
+	} else {
+		h.proofs = append(h.proofs, spec)
+	}
 	h.mu.Unlock()
 	if wait != nil {
 		select {
@@ -377,7 +383,7 @@ func againAgent(t *testing.T, k *pollKrater, h *fakeHost, c *AgentConfig, state 
 	if err := a.Setup(); err != nil {
 		t.Fatal(err)
 	}
-	a.proven = true
+	a.proven, a.shells.passed = true, true
 	t.Cleanup(func() { // nothing may write to the folder when the test removes it
 		h.set(func() {
 			for _, p := range h.started {
@@ -1382,6 +1388,64 @@ func TestAMachineTakesNoJobBeforeItsSandboxHeld(t *testing.T) {
 	}
 }
 
+func TestOnlyAMachineWhoseSandboxHoldsWithAShellSaysSo(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	a.shells = shellProof{}
+	done := func() bool { a.mu.Lock(); defer a.mu.Unlock(); return !a.proving }
+	tests := func() int { h.mu.Lock(); defer h.mu.Unlock(); return h.shellProofs }
+	test := func() {
+		a.prove(context.Background()) // Krater hears first that no new job should come
+		a.pollAll()
+		a.prove(context.Background())
+		until(t, "the test ended", done)
+		a.pollAll()
+	}
+	a.pollAll()
+	if k.last().ShellProven || !k.last().Available {
+		t.Errorf("before the test: %+v", k.last())
+	}
+	// No answer says nothing: again after 10 minutes, and not before.
+	h.shellProof = ExitNoRelay
+	test()
+	test()
+	if k.last().ShellProven || !k.last().Available || tests() != 1 {
+		t.Errorf("no answer: %+v after %d tests", k.last(), tests())
+	}
+	a.shells.at, h.shellProof = time.Time{}, 0
+	test()
+	if !k.last().ShellProven || !k.last().Available || tests() != 2 {
+		t.Errorf("it holds: %+v after %d tests", k.last(), tests())
+	}
+	// A job that finds a hole takes it back with everything else.
+	a.doubt()
+	a.pollAll()
+	if k.last().ShellProven || k.last().Available {
+		t.Errorf("after a doubt: %+v", k.last())
+	}
+	// A hole: the test without a shell runs again, and no new job comes before it passed. If it does, only the shell
+	// makes the hole, and other jobs come again. If not, the machine is out.
+	for _, plain := range []int{0, 1} {
+		a.proven, a.proveAt, a.shells = true, time.Time{}, shellProof{}
+		h.set(func() { h.proofs, h.shellProofs, h.proof, h.shellProof = nil, 0, 0, 1 })
+		test()
+		if k.last().ShellProven || k.last().DiskFreeGB != 0 || tests() != 1 || len(h.proofs) != 0 {
+			t.Errorf("after a hole: %+v", k.last())
+		}
+		h.set(func() { h.proof = plain })
+		a.prove(context.Background())
+		until(t, "the test without a shell ended", done)
+		a.pollAll()
+		if k.last().ShellProven || k.last().Available != (plain == 0) || plain == 0 && k.last().DiskFreeGB == 0 || len(h.proofs) != 1 {
+			t.Errorf("and the test without a shell ends with %d: %+v after %d tests", plain, k.last(), len(h.proofs))
+		}
+		test() // and no other one with a shell
+		if tests() != 1 {
+			t.Errorf("%d tests with a shell", tests())
+		}
+	}
+}
+
 func TestAJobWhoseSandboxFailsTakesTheMachineOut(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
 	a := newAgent(t, k, h)
@@ -1467,7 +1531,7 @@ func TestATestThatSaysNothingAboutTheSandboxEndsNoJob(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	a.relayAway, a.proving = true, true
-	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0, 0, false)
+	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0, 0, false, false)
 	if !a.proven || !a.relayAway || time.Until(a.proveAt).Round(time.Minute) != testAgain {
 		t.Errorf("after the limit: proven %v, again in %s", a.proven, time.Until(a.proveAt))
 	}

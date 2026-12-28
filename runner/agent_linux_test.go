@@ -186,6 +186,7 @@ func TestSandboxTheAgentRunsJobs(t *testing.T) {
 	f := newFakeKrater(t)
 	f.command = "echo $CUDA_VISIBLE_DEVICES; exit 0"
 	r := newRealAgent(t, f, nil)
+	r.shells.passed = true // that test has its own; this Krater gives jobs while it runs, which the real one doesn't
 	stop := r.start(t)
 	within(t, 2*time.Minute, "the machine is available", func() bool { return len(r.k.seen()) > 0 && r.k.last().Available })
 
@@ -303,10 +304,11 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 			if err := os.Mkdir(folder, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil)); got != c.want {
+			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil), false); got != c.want {
 				t.Fatalf("the escape test ended with %d, not %d", got, c.want)
 			}
 			_ = os.RemoveAll(folder)
+			r.shells = shellProof{}
 			r.start(t)
 			within(t, 2*time.Minute, "the test ran", func() bool {
 				r.mu.Lock()
@@ -315,6 +317,13 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 			})
 			if report, _ := r.request(r.machines[0]); report.Available != (c.want == 0) {
 				t.Errorf("available: %v", report.Available)
+			}
+			if c.want == 0 {
+				within(t, 2*time.Minute, "the test with a shell ran, and it holds too", func() bool {
+					r.pollAll()
+					report, _ := r.request(r.machines[0])
+					return report.ShellProven
+				})
 			}
 			if _, err := os.Lstat(string(testService.child(proveCgroup))); err == nil {
 				t.Error("the escape test left its cgroup")
@@ -359,7 +368,7 @@ func TestAnAccountThatCanBecomeRootStartsNoJob(t *testing.T) {
 	if _, err := h.start("job-x", t.TempDir(), JobSpec{}, exec.Command("/bin/touch", marker)); !errors.Is(err, errAccount) {
 		t.Errorf("a job: %v", err)
 	}
-	if code := h.Prove(context.Background(), t.TempDir(), JobSpec{}); code != ExitUnsafe {
+	if code := h.Prove(context.Background(), t.TempDir(), JobSpec{}, false); code != ExitUnsafe {
 		t.Errorf("an escape test: %d", code)
 	}
 	if _, err := os.Lstat(marker); err == nil {
