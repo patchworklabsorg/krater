@@ -252,6 +252,8 @@ _UNSTARTED_REASONS = (ENDED_BY_PROVIDER, FETCH_TOO_SLOW, HOST_FAILED, RUNNER_NOT
 #: `destroy_reason` of a machine whose job made room for a cluster (`krater.compute.cluster_schedule`). It isn't a
 #: failure of the job's, which keeps its place in the queue.
 MADE_ROOM = "made room for a cluster"
+#: `destroy_reason` of a machine that an admin released to another Krater (`Instance.leave`): not the job's failure.
+NEEDED_ELSEWHERE = "needed elsewhere"
 MODEL_LATE = "The rest of its model took too long to come from Hugging Face"
 #: A machine that got no whole model in this time leaves (`model_fetch.START_AHEAD` is how long it should take).
 MODEL_WAIT = timedelta(minutes=30)
@@ -264,6 +266,7 @@ _REQUEUE_REASONS = (
     FETCH_TOO_SLOW,
     UNAVAILABLE,
     MADE_ROOM,
+    NEEDED_ELSEWHERE,
     moves.MOVED,
     clusters.MACHINE_LOST,
     clusters.SITE_QUIET,
@@ -1341,22 +1344,23 @@ class Scheduler:
         # At most `ENDING_LEAD_MAX` ahead, below the hour a partner offer needs left (`MIN_WINDOW_LEFT`): a longer box
         # sync deadline would end each new job in the pass after it starts.
         lead = min(timedelta(minutes=policy.box_sync_deadline_minutes), ENDING_LEAD_MAX)
-        if seen.ends_at - self.now > lead:
+        if seen.ends_at - self.now > lead and not seen.leave:
             return False
         # No clock time: when a partner's machines are free is private.
         why = f"{self.provider.title_for(self.session, job.project)} takes the machine back soon"
+        reason = NEEDED_ELSEWHERE if seen.leave else ENDED_BY_PROVIDER
         saved = None
         if row.state is ComputeInstanceState.RUNNING:
-            saved = self._save_first(row, job, policy, why=why, reason=ENDED_BY_PROVIDER)
+            saved = self._save_first(row, job, policy, why=why, reason=reason)
             if saved is None and self.now < seen.ends_at:
                 return True  # still saving
         note = {True: " Its checkpoints were saved first.", False: " Its checkpoints weren't confirmed saved."}
         _event(
             self.session, job, "ending", f"Ending the machine: {why}.{note.get(saved, '')}", now=self.now, instance=row
         )
-        if self._never_starts(row, job, "the machine's free time ended"):
+        if not seen.leave and self._never_starts(row, job, "the machine's free time ended"):
             return True
-        if self._destroy(row, ENDED_BY_PROVIDER) and self._still_active(job):
+        if self._destroy(row, reason) and self._still_active(job):
             _requeue(
                 self.session,
                 job,
@@ -2548,6 +2552,7 @@ class Scheduler:
             FETCH_TOO_SLOW: "The image download took too long",
             UNAVAILABLE: f"{title} had no machine to give",
             MADE_ROOM: "Its machine was needed for a cluster",
+            NEEDED_ELSEWHERE: "Its machine was needed elsewhere",
             moves.MOVED: "Moving to another machine",
             clusters.MACHINE_LOST: "Its machine was lost",
             clusters.SITE_QUIET: "Krater couldn't reach its machines",

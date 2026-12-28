@@ -125,6 +125,8 @@ class Instance:
     fetching: bool = False
     #: It counts as gone only because it stopped reporting. The other machines of a cluster may still hear it.
     silent: bool = False
+    #: The machine is wanted back now: its job saves at once, and `ends_at` is when it must be gone.
+    leave: bool = False
 
     def status_detail(self) -> dict[str, Any]:
         """What the provider said about the machine's state, kept on a "paused" event. A provider with more to say

@@ -268,7 +268,7 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     for row in rows:
         jobs, in_use = live.get(row.id, (0, 0))
         free = row.num_gpus - in_use
-        gets_jobs = polling(row, now) and row.trusted and row.available and free > 0
+        gets_jobs = polling(row, now) and row.trusted and row.available and row.lend_kind is None and free > 0
         lines.append(
             MachineLine(
                 row,
@@ -291,7 +291,12 @@ def without_disk(session: Session, job: ComputeJob, *, now: datetime) -> list[tu
     admins only: it names machines."""
     machines = session.scalars(
         sa.select(PartnerMachine)
-        .where(PartnerMachine.available, PartnerMachine.trusted, PartnerMachine.last_seen_at >= now - AGENT_FRESH)
+        .where(
+            PartnerMachine.available,
+            PartnerMachine.lend_kind.is_(None),
+            PartnerMachine.trusted,
+            PartnerMachine.last_seen_at >= now - AGENT_FRESH,
+        )
         .order_by(PartnerMachine.site_code, PartnerMachine.machine_key)
     )
     cluster = job.cluster_id is not None

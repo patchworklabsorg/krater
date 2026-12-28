@@ -140,7 +140,37 @@
                 <td><a href="/admin/compute/partner/machines/{{ machine.id }}"><code>{{ machine.machine_key }}</code></a>{% if machine.agent_version %}<div class="muted">agent {{ machine.agent_version }}</div>{% endif %}{% if line.use %}<div class="muted">{{ line.use }}</div>{% endif %}</td>
                 <td>{{ machine.num_gpus }} &times; {{ machine.gpu_name }}<div class="muted">{{ line.gpus_in_use }} in use{% if machine.cuda %} · CUDA {{ machine.cuda }}{% endif %}</div></td>
                 <td class="num">{{ line.jobs }}</td>
-                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.cluster_benched_at or line.kept_out_until %}
+                <td>{% if not machine.trusted %}<span class="badge badge--warn">Not approved</span> <span class="muted">gets no jobs</span>{% elif not line.polling %}<span class="badge badge--bad">Not polling</span> <span class="muted">gets no new jobs</span>{% elif machine.lend_kind or machine.loan in ("lent", "returning", "leaving") %}<span class="badge badge--info">{% if not machine.lend_kind %}Coming back{% elif machine.loan == "lent" %}Lent to staging{% else %}Going to staging{% endif %}</span> <span class="muted">{% if not machine.lend_kind %}staging's jobs save first{% else %}{% if line.jobs %}once its jobs have saved, {% endif %}until {{ machine.lend_until | when }}{% if machine.lend_kind == "forced" %}, also when a job waits here{% endif %}{% endif %}</span>{% elif machine.available %}Yes{% else %}<span class="badge badge--info">Partner using it</span>{% endif %}{% if machine.lend_kind %}
+                    <details>
+                      <summary>Take it back</summary>
+                      <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/lend" class="form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="field">
+                          <label for="back-{{ machine.id }}">Reason (required)</label>
+                          <input type="text" id="back-{{ machine.id }}" name="reason" required>
+                        </div>
+                        <button type="submit" name="action" value="take_back" class="button">Take it back from staging</button>
+                      </form>
+                    </details>
+                  {% elif machine.loan and machine.trusted %}
+                    <details>
+                      <summary>Release to staging</summary>
+                      <form method="post" action="/admin/compute/partner/machines/{{ machine.id }}/lend" class="form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="field">
+                          <label for="hours-{{ machine.id }}">Hours</label>
+                          <input type="number" id="hours-{{ machine.id }}" name="hours" min="1" max="{{ lend_hours_max }}" value="4" required>
+                        </div>
+                        <label><input type="checkbox" name="keep" value="true"> Keep it there, even if a job waits for it here</label>
+                        {% if line.jobs %}<label><input type="checkbox" name="stop_jobs" value="true" required> {% if line.jobs == 1 %}Stop the job on it. It saves first and goes on elsewhere{% else %}Stop the {{ line.jobs }} jobs on it. They save first and go on elsewhere{% endif %}</label>{% endif %}
+                        <div class="field">
+                          <label for="lend-{{ machine.id }}">Reason (required)</label>
+                          <input type="text" id="lend-{{ machine.id }}" name="reason" required>
+                        </div>
+                        <button type="submit" name="action" value="release" class="button">Release to staging</button>
+                      </form>
+                    </details>
+                  {% endif %}{% if machine.cluster_benched_at or line.kept_out_until %}
                     {% if line.kept_out_until %}<div><span class="badge badge--bad">Left out</span> <span class="muted">until {{ line.kept_out_until | when }}: a job failed to start on it. No new job starts there before that.</span></div>{% endif %}
                     {% if machine.cluster_benched_at %}<div><span class="badge badge--bad">Not for clusters</span> <span class="muted">since {{ machine.cluster_benched_at | when }}: jobs on several machines lost it again and again.{% if not line.kept_out_until %} Other jobs still run on it.{% endif %}</span></div>{% endif %}
                     <details>

@@ -17,7 +17,7 @@
 <section class="card" aria-labelledby="now-head">
   <h2 id="now-head">Newest figures</h2>
   {% if not machine.available %}
-    <p><span class="badge badge--info">Partner using it</span> Krater measures nothing while the partner uses the machine.</p>
+    {% if machine.loan and machine.loan != "home" %}<p><span class="badge badge--info">With staging</span> Staging's Krater measures it meanwhile.</p>{% else %}<p><span class="badge badge--info">Partner using it</span> Krater measures nothing while the partner uses the machine.</p>{% endif %}
   {% elif use.latest %}
     {% set latest = use.latest %}
     <p class="muted">{% if use.fresh %}As of {{ machine.use_at | when }}.{% else %}Old: nothing came since {{ machine.use_at | when }}.{% endif %}</p>

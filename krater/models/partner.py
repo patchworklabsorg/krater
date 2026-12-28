@@ -86,6 +86,13 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     def _trusted(cls) -> sa.ColumnElement[bool]:
         return sa.or_(cls.token_sha256.is_not(None), cls.site_token_ok)
 
+    #: Where it is, as the agent said, when it can be lent to staging (`krater.partner.loans.STATES`). Null: it can't.
+    loan: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    #: The order to lend it: why, since when and until when. Null: it works here. While it is set, no job starts on it.
+    lend_kind: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    lend_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    lend_until: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
     #: Since when it gets no cluster work, because clusters lost it again and again (`krater.compute.clusters`). An
     #: admin clears it. Other jobs still run on it.
     cluster_benched_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)

@@ -44,7 +44,7 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import machine_tokens, model_sharing, models_ahead
+from krater.partner import loans, machine_tokens, model_sharing, models_ahead
 from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
@@ -122,6 +122,8 @@ class Poll:
     share: dict[str, Any] | None = None
     #: How many servers of the relay its settings name.
     relays: int = 1
+    #: Where a machine is that can be lent to staging (`krater.partner.loans`). `None`: it can't.
+    loan: str | None = None
     #: The machine's own use. `None`: not said, or nothing usable.
     use: machine_use.Reading | None = None
     #: The plain figures of its disk (`PartnerMachine.disk`). `None`: not said, or not usable.
@@ -238,6 +240,7 @@ def parse(body: dict[str, Any]) -> Poll:
         shares_models=body.get("shares_models") is True,
         share=model_sharing.parse(body.get("share")),
         relays=body["relays"] if _whole(body.get("relays"), 1, relays.MOST) else 1,
+        loan=body["loan"] if body.get("loan") in loans.STATES else None,
         use=machine_use.parse(body.get("use")),
         disk=_disk(body.get("disk")),
     )
@@ -311,6 +314,7 @@ def poll(
     machine.gpu_name, machine.num_gpus, machine.gpu_ram_mb = report.gpu_name, report.num_gpus, report.gpu_ram_mb
     machine.cuda, machine.disk_free_gb, machine.disk = report.cuda, report.disk_free_gb, report.disk
     machine.available, machine.agent_version, machine.last_seen_at = report.available, report.agent_version, now
+    machine.loan = report.loan
     over = clusters.over_ones(session, report.clusters)
     machine.clusters = sorted(str(each) for each in report.clusters if each not in over)
     machine.images = list(report.images or ())
@@ -400,16 +404,23 @@ def poll(
             job["env"] = row.launch_env
             row.delivered_at = row.delivered_at or now
         jobs.append(job)
-    ahead = _prefetch(session, machine, store) if report.images is not None and takes_jobs and closes else []
+    lend = loans.answer(machine, empty=not live and not stopping and not reported, now=now)
+    stays = takes_jobs and closes is not None and machine.lend_kind is None
+    ahead = _prefetch(session, machine, store) if report.images is not None and stays else []
     model = (
         models_ahead.for_machine(session, store, machine, now=now, in_parts=report.model_parts)
-        if report.fetches_models and takes_jobs and closes
+        if report.fetches_models and stays
         else None
     )
     forget = model_sharing.spare_files(session, machine, now=now)  # last: it takes a lock
     leaving = bool(stop) or bool(stopping)
     used = {index for row in live.values() for index in row.gpu_indexes}
-    free = takes_jobs and closes is not None and len(used) < machine.num_gpus
+    # One that goes to staging or comes back is asked for soon, too.
+    free = (
+        (stays and len(used) < machine.num_gpus)
+        or machine.lend_kind is not None
+        or machine.loan not in (None, loans.HOME)
+    )
     session.commit()
     if ended and freed is not None and _partner_job_waits(session):
         freed()
@@ -421,6 +432,7 @@ def poll(
         "stop": stop,
         "prefetch": ahead,
         "prefetch_model": model,
+        "lend": lend,
         "relays": relays.order(shares, report.relays),
         "share": {"port": share_port} if share_port is not None else None,
         "forget_files": forget,

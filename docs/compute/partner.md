@@ -727,6 +727,19 @@ left. It asks for the machine back when Krater does, when Krater didn't answer f
 window ends, and at once when the partner pauses or uses the machine. So the partner needs to pause only production's
 agent. After each start it asks for the machine back first. An agent before 1.7.0 can't lend.
 
+**An admin releases a machine** on production's `/admin/compute/partner`, for 1 to 168 hours and with a reason, and can
+take it back there at any time (`krater.partner.loans`). Only a machine whose agent says `loan` has the form.
+
+- From then on the machine gets no job here. If jobs run on it, the admin must tick a box to stop them. They save their
+  checkpoints and go back in the queue, as when a site's window closes, and the machine goes when the last one is
+  gone: within 15 minutes.
+- "Keep it there, even if a job waits for it here" makes it a forced loan (`lend_kind` is `forced`, not `admin`). Only
+  its end, an admin, the site's window or the partner ends that one.
+- Members never read that a machine went to staging, only that it is needed elsewhere. A release never counts as a failed
+  start of their job. On staging the return of a machine does: a job there fails when four machines in a row go back
+  while it still downloads its image.
+- Both steps are in the audit log. Hours on staging are in staging's own records, not in production's.
+
 **To install it**, first run the script as usual for production's agent, then once more:
 
 ```bash

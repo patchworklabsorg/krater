@@ -80,7 +80,10 @@ def _is_for(session: Session, job: ComputeJob, machine: PartnerMachine, now: dat
         each
         for each in session.scalars(
             sa.select(PartnerMachine).where(
-                PartnerMachine.available, PartnerMachine.trusted, PartnerMachine.last_seen_at >= now - AGENT_FRESH
+                PartnerMachine.available,
+                PartnerMachine.lend_kind.is_(None),
+                PartnerMachine.trusted,
+                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
             )
         )
         if could_run(each, job)
