@@ -303,3 +303,30 @@ def test_a_host_that_polls_as_two_machines_has_one_copy(db_session, site) -> Non
     assert _idle(site, 3) == []
     site(2, files=[FILE])  # a host of its own after all
     assert _idle(site, 3) == [FILE]
+
+
+def test_a_machine_that_began_sharing_since_it_was_read_is_counted(db_session, site) -> None:
+    """Issue 341: another machine's poll commits its `share` after this session loaded that machine without one."""
+    _, one = site(1, files=[FILE])
+    one_id = one.id
+    db_session.execute(
+        sa.update(PartnerMachine)
+        .where(PartnerMachine.id == one_id)
+        .values(share=None)
+        .execution_options(synchronize_session=False)
+    )
+    db_session.expire_all()
+    loaded = db_session.get(PartnerMachine, one_id)
+    assert loaded.share is None  # what this session now holds
+    db_session.execute(
+        sa.update(PartnerMachine)
+        .where(PartnerMachine.id == one_id)
+        .values(share={"files": [FILE], "addresses": []})
+        .execution_options(synchronize_session=False)
+    )
+    assert loaded.share is None  # still, as in the poll that failed
+
+    have, say = model_sharing.machines_with(db_session, MODEL)
+
+    assert loaded.name in say
+    assert loaded.name in have

@@ -295,10 +295,18 @@ def machines_with(session: Session, model: StoredModel) -> tuple[set[str], set[s
     """The names of the machines that say they have all large files of `model`, and of all that say what they have."""
     needed = file_ids(model, only=_large(model))
     have, say = set(), set()
-    for machine in session.scalars(sa.select(PartnerMachine).where(PartnerMachine.share.is_not(None))):
-        say.add(machine.name)
-        if needed and needed <= set(machine.share["files"]):
-            have.add(machine.name)
+    # Only the columns, not the machines: a machine already in the session keeps the `share` it was loaded with, which
+    # can be None while the database's is not (another machine's poll committed it in between).
+    rows = session.execute(
+        sa.select(PartnerMachine.site_code, PartnerMachine.machine_key, PartnerMachine.share).where(
+            PartnerMachine.share.is_not(None)
+        )
+    )
+    for site_code, machine_key, share in rows:
+        name = f"{site_code}/{machine_key}"  # as `PartnerMachine.name`
+        say.add(name)
+        if needed and needed <= set((share or {}).get("files", ())):
+            have.add(name)
     return have, say
 
 
