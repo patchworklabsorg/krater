@@ -213,12 +213,20 @@ def test_the_room_counts_every_bucket_of_the_shared_store_but_not_another_servic
     assert image_room.room_for(ON).stores == [stores["screens"], stores["compute"]]
 
     monkeypatch.setattr(image_room, "get_job_image_store", lambda: stores["images"])
-    assert image_room.room_for(ON).stores == list(stores.values())
+    own_bucket = ON.model_copy(update={"compute_image_s3_bucket": "images"})
+    assert image_room.room_for(own_bucket).stores == list(stores.values())
 
     apart = ON.model_copy(
         update={"compute_image_s3_endpoint_url": "https://s3.example.com", "compute_image_store_capacity_gb": 7}
     )
     assert image_room.room_for(apart) == image_room.Room([stores["images"]], 7 * GB, 0)
+    # What isn't an image, a model for one, still goes where the checkpoints are.
+    assert image_room.compute_room(apart).stores == [stores["screens"], stores["compute"]]
+
+    # And with a service of its own for the compute store, the pictures take none of its space.
+    apart = own_bucket.model_copy(update={"compute_s3_endpoint_url": "https://s3.example.com"})
+    assert image_room.compute_room(apart).stores == [stores["compute"]]
+    assert image_room.room_for(apart).stores == [stores["screens"], stores["images"]]
 
 
 def _upload_that_goes_on(db_session, project, member, size: int) -> DefinitionBuild:

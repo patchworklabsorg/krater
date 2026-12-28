@@ -10,7 +10,8 @@ it was given.
 the images its jobs run from, and the images (screenshots, gallery) that share the same store. These are stored bytes.
 Members are charged for the first against their quota, not for the second, which they can't delete. The store's disk use
 is higher: SeaweedFS frees a deleted file's space only when it compacts a volume. `KRATER_COMPUTE_STORE_CAPACITY_GB` (0
-= unknown, the default) says how big the store is, for the overview and the "storage nearly full" alert.
+= unknown, the default) says how big the store is, for the overview and the "storage nearly full" alert. For a compute
+store on a service of its own that is `KRATER_COMPUTE_S3_CAPACITY_GB`.
 
 **Storage writes.** The count can't tell that the store is full. SeaweedFS gives each bucket volumes of its own out of
 one limit, so with none left a bucket refuses every upload while the stored bytes are far under that limit (krater#227:
@@ -40,7 +41,7 @@ from sqlalchemy.orm import Session
 
 from krater import net_errors
 from krater.compute import clusters, image_cleanup, image_import
-from krater.config import get_settings
+from krater.config import Settings, get_settings
 from krater.models import (
     ComputeClusterState,
     ComputeEvent,
@@ -61,7 +62,7 @@ from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
 from krater.models.sif_upload import ENDED_SIF_STATES
 from krater.services import audit, compute_settings, result_archive
-from krater.storage import ObjectStore, StorageError
+from krater.storage import ObjectStore, StorageError, places
 from krater.storage.types import ListedObject
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,9 @@ def record_storage(
                 project_id = None
         if project_id is not None and project_id in known:
             add(f"project:{project_id}", project_id, item.size_bytes)
+        elif job_images_apart and item.key.startswith(image_import.IMAGES_PREFIX):
+            # From before the images moved: they take space here still, and are counted for their projects there.
+            add(SCOPE_COMPUTE_OTHER, None, item.size_bytes)
         else:
             add_job_image(item)
     if image_store is not None:
@@ -162,7 +166,8 @@ def record_storage(
             counts = {scope: entry for scope, entry in counts.items() if not scope.startswith(SCOPE_JOB_IMAGES)}
             outdated = outdated.where(~StorageUsage.scope.startswith(SCOPE_JOB_IMAGES))
     elif job_image_store is not None:
-        for item in job_image_store.list_prefix(""):
+        # Not the whole bucket: it can be the one that the compute files are moving from.
+        for item in job_image_store.list_prefix(image_import.IMAGES_PREFIX):
             add_job_image(item)
         total = sum(entry[1] for entry in counts.values())
 
@@ -207,12 +212,18 @@ def _stored_bytes(session: Session, where: sa.ColumnElement[bool]) -> dict[uuid.
     return {project_id: int(size) for project_id, size in rows}
 
 
-def storage_totals(session: Session) -> tuple[int, int, datetime | None]:
-    """(all bytes in the main store, image bytes, when counted) from the last count. Job images on a service of their
-    own take no space from that store."""
+def storage_totals(session: Session, settings: Settings | None = None) -> tuple[int, int, datetime | None]:
+    """(all bytes in the compute store's space, image bytes, when counted) from the last count. Job images and pictures
+    on a service of their own take no space from it."""
+    settings = settings or get_settings()
     rows = session.scalars(sa.select(StorageUsage)).all()
-    apart = bool(get_settings().compute_image_s3_endpoint_url)
-    total = sum(row.bytes for row in rows if not (apart and row.scope.startswith(SCOPE_JOB_IMAGES)))
+    job_images_apart, pictures_apart = (places.apart(settings, store) for store in (places.IMAGES, places.GALLERY))
+    total = sum(
+        row.bytes
+        for row in rows
+        if not (job_images_apart and row.scope.startswith(SCOPE_JOB_IMAGES))
+        and not (pictures_apart and row.scope == SCOPE_IMAGES)
+    )
     images = sum(row.bytes for row in rows if row.scope == SCOPE_IMAGES)
     observed = max((row.observed_at for row in rows), default=None)
     return total, images, observed
