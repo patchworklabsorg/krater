@@ -31,7 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, job_refs, limits, moves, preparing, sif
+from krater.compute import clusters, job_refs, job_shell, limits, moves, preparing, sif
 from krater.compute.stored_usage import USAGE_CACHE_SECONDS, cached_usage, forget_stored, keep_listed
 from krater.config import Settings
 from krater.models import (
@@ -156,6 +156,8 @@ class StartInfo:
     # One of the machines of a cluster job (`krater.compute.clusters`): its number, from 1, and how many there are. The
     # runner then joins the others before it starts the command.
     cluster: dict[str, Any] | None = None
+    # The job can have a shell (`krater.compute.job_shell`): the runner makes it ready.
+    shell: dict[str, Any] | None = None
 
     def wire(self) -> dict:
         """The JSON body of the answer to /start."""
@@ -166,6 +168,8 @@ class StartInfo:
             del body["cluster"]
         if self.model is None:
             del body["model"]
+        if self.shell is None:
+            del body["shell"]
         return body
 
 
@@ -271,6 +275,7 @@ def start(
     keys = tuple(box_access.authorized_keys(session, job, now=now)) if job.kind is ComputeJobKind.BOX else ()
     secrets_env = project_secrets.environment(session, job.project_id, settings)
     # The provider this machine was rented from, whichever providers are enabled now.
+    with_shell = job_shell.started(session, instance, now=now)
     provider = providers.info(instance.provider) or providers.active(settings)
     if provider is None or provider.capabilities.self_stop:
         self_stop_seconds = compute_settings.effective_policy(session, job.project).runner_self_stop_minutes * 60
@@ -298,6 +303,7 @@ def start(
         if job.cluster is not None
         else None,
         heartbeat_seconds=clusters.HEARTBEAT_SECONDS if job.cluster is not None else HEARTBEAT_SECONDS,
+        shell={"offered": True} if with_shell else None,
     )
 
 
@@ -367,6 +373,8 @@ class HeartbeatReply:
     cluster: dict[str, Any] | None = None
     # How long the job has until its max runtime or spend cap (`limits.wire`). None: the runner has nothing to stop.
     limit: dict[str, Any] | None = None
+    # A job that can have a shell: the session that may be open now, or none (`job_shell.beat`).
+    shell: dict[str, Any] | None = None
 
 
 def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, Any], *, now: datetime) -> HeartbeatReply:
@@ -377,6 +385,8 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     if isinstance(kept.get("phase"), str):
         kept["phase"] = kept["phase"][:32]
     before = instance.last_heartbeat
+    if instance.shell_offered:
+        kept["shell"] = job_shell.said(payload.get("shell"))
     instance.last_heartbeat_at = now
     instance.last_heartbeat = kept
     _record_net_use(instance, kept, now=now)
@@ -393,7 +403,8 @@ def heartbeat(session: Session, instance: ComputeInstance, payload: dict[str, An
     session.flush()
     ended = job.state not in ACTIVE_JOB_STATES
     limit = None if ended else limits.wire(session, instance, now=now)
-    return HeartbeatReply(stop=ended, sync=wants_sync, ssh_keys=keys, cluster=together, limit=limit)
+    shell = job_shell.beat(session, instance, now=now) if instance.shell_offered else None
+    return HeartbeatReply(stop=ended, sync=wants_sync, ssh_keys=keys, cluster=together, limit=limit, shell=shell)
 
 
 def synced(session: Session, instance: ComputeInstance, *, now: datetime) -> None:

@@ -25,6 +25,7 @@ from krater.compute import (
     egress_guard,
     image_cleanup,
     image_scan,
+    job_shell,
     machine_use,
     sif_upload,
 )
@@ -788,6 +789,26 @@ def definition_builds(timestamp: int) -> None:
         session.close()
 
 
+JOB_SHELLS_LOCK = "job_shells"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="job_shells", lock=JOB_SHELLS_LOCK, queueing_lock=JOB_SHELLS_LOCK)
+def job_shells(timestamp: int) -> None:
+    """Every minute: look at the open shells in jobs, ask Weave again about each person, and end those that may not go
+    on (`krater.compute.job_shell.check`). While this doesn't run, a session ends by itself after some minutes."""
+    del timestamp
+    session = get_sessionmaker()()
+    try:
+        if ended := job_shell.check(session, get_weave_client(), now=datetime.now(UTC)):
+            logger.info("krater job_shells: ended %d", ended)
+    except Exception as exc:  # only the kind: a database error's text quotes the row
+        logger.error("krater.job_shells failed (%s)", type(exc).__name__)
+        session.rollback()
+    finally:
+        session.close()
+
+
 BUILD_MACHINES_LOCK = "definition_build_machines"
 
 
@@ -1111,6 +1132,8 @@ _OVERRIDES = {
     "stay": "Stopped the move of {name}: it stays on its machine.",
     "limits": "Changed the limits of {name}: {changed}.",
     "priority": "Changed the priority of {name}: {changed}.",
+    "shell": "Opened a shell in {name}.",
+    "end-shell": "Ended the shell that was open in {name}.",
 }
 
 

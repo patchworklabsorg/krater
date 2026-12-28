@@ -116,4 +116,28 @@
     </div>
   </form>
 </section>
+
+<section class="card form-card" id="shells" aria-labelledby="shells-title">
+  <h2 id="shells-title">Shells in running jobs</h2>
+  <p>
+    {% if shells_allowed %}A member of this project can open a terminal in their own running job, as in every project.
+    It has the job's own rights, never root or <code>sudo</code>. If you stop it, open sessions end within a minute. The
+    jobs go on.
+    {% else %}An admin stopped shells, so nobody can open a terminal in this project's jobs. If you allow them again, that
+    holds for jobs that start from then on.{% endif %}
+  </p>
+  {% if not shells_on %}<p class="notice notice--warn" role="status">Shells are off for every provider, so nothing changes until you turn them on in <a href="/admin/compute">the providers' settings</a>.</p>{% endif %}
+  <form method="post" action="/admin/compute/projects/{{ project.id }}/shells" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="allow" value="{{ 'no' if shells_allowed else 'yes' }}">
+    <div class="field">
+      <label for="shells-reason">Reason (required)</label>
+      <textarea id="shells-reason" name="reason" rows="2"></textarea>
+      {% if shell_errors.shell_reason %}<p class="field-error">{{ shell_errors.shell_reason }}</p>{% endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="button {{ 'button--danger' if shells_allowed else 'button--primary' }}">{{ "Stop shells" if shells_allowed else "Allow shells" }}</button>
+    </div>
+  </form>
+</section>
 {% endblock %}

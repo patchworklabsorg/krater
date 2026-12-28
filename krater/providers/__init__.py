@@ -274,6 +274,9 @@ class ProviderInfo:
     #: A person may move a running job to another of its machines (`krater.compute.moves`): its client is a
     #: `MovingProvider`, and an offer that Krater saw a moment ago is still there to be held.
     moves_jobs: bool = False
+    #: Jobs there can have a shell (`krater.compute.job_shell`), once an admin turns shells on for the provider. Its
+    #: machines run the job in a sandbox, and the runner beside it.
+    shells: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -545,5 +548,6 @@ register(
         relay=True,
         own_offers=True,
         moves_jobs=True,
+        shells=True,
     )
 )

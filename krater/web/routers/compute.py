@@ -21,7 +21,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, image_scan, model_fetch, moves, preparing, sif_upload
+from krater.compute import clusters, image_scan, job_shell, model_fetch, moves, preparing, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -1280,6 +1280,8 @@ def job_page(
             log = compute_files.log_tail(store, actor, job=job, attempt=attempt)
         except StorageError:
             files_error = True
+    # For the team and admins: a reviewer doesn't see who was in a team's job.
+    shells = job_shell.history(db_session, job) if job_shell.possible(job) and (is_team or actor.is_admin) else []
     priority = queue_priority.of_job(db_session, job)
     scan, image = None, image_scan.image_of(job)
     if get_settings().compute_image_scans and image is not None:
@@ -1350,6 +1352,16 @@ def job_page(
             "can_go_on": is_team and actor.is_member and _can_go_on(job, files),
             "can_mark_final": (result_archive.enabled() or result_archive.is_kept(db_session, project))
             and result_archive.can_mark(db_session, actor, job),
+            "shell_sessions": shells,
+            "shell_names": people.names(weave_client, [row.user for row in shells]) if shells else {},
+            "shell_open": next((row for row in shells if row.ended_at is None), None),
+            "shell_reasons": job_shell.REASONS,
+            "may_open_shell": job_shell.possible(job)
+            and job.state is ComputeJobState.RUNNING
+            and job_shell.may_open(actor, job),
+            "why_no_shell": job_shell.why_not_now(db_session, job, now=datetime.now(UTC)),
+            "current_user_id": actor.user.id,
+            "can_end_shell": is_team or actor.is_admin,
             "can_stop": (is_team or actor.is_admin)
             and job.kind is ComputeJobKind.BOX
             and job.state is ComputeJobState.RUNNING,
@@ -1720,6 +1732,7 @@ _ACTIONS = {
     "stop": (compute_jobs.stop_box, "Stopping: the box saves /workspace first."),
     "resume": (compute_jobs.resume_box, "Resuming on the same machine."),
     "move": (compute_jobs.move_box, "Starting it elsewhere from its last saved workspace."),
+    "end-shell": (job_shell.end_shell, "The shell is ending: it is gone within a minute."),
     "mark-final": (result_archive.mark_final, "Marked as a final run."),
     "stay": (job_moves.stop, "The job stays where it is."),
     "unmark-final": (result_archive.unmark_final, "No longer marked as a final run."),
@@ -1792,7 +1805,8 @@ def job_action(
     try:
         # Resuming starts paying for the GPU again, so it checks the team's verification in Weave.
         extra = {"weave_client": weave_client} if action == "resume" else {}
-        if action in compute_jobs.AUDIT_OVERRIDES:
+        with_reason = action in compute_jobs.AUDIT_OVERRIDES or action == "end-shell"
+        if with_reason:
             extra["reason"] = reason
         if action == "move" and job.kind is ComputeJobKind.JOB:
             service, message = job_moves.move, "Moving. Its history below says how it goes."
@@ -1812,7 +1826,7 @@ def job_action(
         flash(request, text, "error")
     else:
         db_session.commit()
-        if action in compute_jobs.AUDIT_OVERRIDES:
+        if with_reason and (action != "end-shell" or reason):
             after_override(job, actor, action, reason=reason)
         if action in ("move", "stay") and job.provider == "partner":
             kick_compute()

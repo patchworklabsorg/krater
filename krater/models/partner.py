@@ -114,6 +114,9 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     #: the partner uses the machine and outside the site's hours.
     use: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     use_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    #: Whether the escape test with a shell held there (docs/compute/shell.md), as its agent last said. Only then its
+    #: jobs can have one. Null: the agent is from before shells and says nothing.
+    shell_proven: Mapped[bool | None] = mapped_column(sa.Boolean, nullable=True)
 
     @property
     def name(self) -> str:

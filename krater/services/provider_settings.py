@@ -20,6 +20,7 @@ project passes, narrowed by the project's own list when an admin set one (`Proje
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -55,6 +56,13 @@ CLUSTER_MOST = 64
 MACHINE_HOUR_MAX = 100_000_000
 RUNTIME_MAX_MINUTES = 365 * 24 * 60
 
+#: The limits of shells in jobs (`krater.compute.job_shell`), what each is, and the most of it.
+SHELL_LIMITS = {
+    "shell_minutes": ("minutes", 8 * 60),
+    "shell_idle_minutes": ("minutes", 60),
+    "shell_max_mb": ("MB", 100 * 1024),
+}
+
 #: What `update` gets for a setting that the request leaves as it is.
 UNCHANGED = object()
 
@@ -82,6 +90,10 @@ class ProviderSettings:
     share_copies: int | None = None
     lend_most: int | None = None
     lend_keep: int | None = None
+    shells: bool = False
+    shell_minutes: int | None = None
+    shell_idle_minutes: int | None = None
+    shell_max_mb: int | None = None
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -120,6 +132,8 @@ def get(session: Session, provider: str) -> ProviderSettings:
         share_copies=row.share_copies,
         lend_most=row.lend_most,
         lend_keep=row.lend_keep,
+        shells=row.shells,
+        **{name: getattr(row, name) for name in SHELL_LIMITS},
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -238,14 +252,17 @@ def update(
     share_copies=UNCHANGED,
     lend_most=UNCHANGED,
     lend_keep=UNCHANGED,
+    shells=UNCHANGED,
+    shell_limits: Mapping[str, int | None] | None = None,
 ) -> None:
     """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
     project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
     machines of one job (`None`: no cluster jobs), what Krater may do for a cluster (docs/compute/clusters.md "The
     queue"), each relay server's share of the jobs (`None`: all use the first), the port on which its machines pass
-    models on to each other (`None`: they don't), how many of them keep a model that no job uses (`None`: one), and how
-    many machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`). New
-    rentals use them; machines already rented keep the price and the multiplier they were rented at."""
+    models on to each other (`None`: they don't), how many of them keep a model that no job uses (`None`: one), how many
+    machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`), whether its
+    jobs may have a shell, and `SHELL_LIMITS` (`None`: the default). New rentals use them; machines already rented keep
+    the price and the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
     if not (MULTIPLIER_MIN_BP <= price_multiplier_bp <= MULTIPLIER_MAX_BP):
@@ -294,6 +311,13 @@ def update(
             errors[name] = f"{info.title}'s machines can't be lent."
         elif not 0 <= value <= LEND_MOST:
             errors[name] = f"Enter a whole number from 0 to {LEND_MOST}, or leave it blank."
+    if shells is not UNCHANGED and shells and not info.shells:
+        errors["shells"] = f"{info.title}'s jobs can't have a shell."
+    shell_limits = dict(shell_limits or {})
+    for name, value in shell_limits.items():
+        what, most = SHELL_LIMITS[name]
+        if value is not None and not 1 <= value <= most:
+            errors[name] = f"Enter 1 to {most:,} {what}, or leave it blank."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
@@ -313,6 +337,8 @@ def update(
         "share_copies": share_copies,
         "lend_most": lend_most,
         "lend_keep": lend_keep,
+        "shells": shells,
+        **shell_limits,
     }
     for name, value in own.items():
         if value is not UNCHANGED:

@@ -544,6 +544,46 @@
     </section>
   {% endif %}
 
+  {% if may_open_shell or shell_sessions %}
+    <section class="card" id="shell" aria-labelledby="shell-head">
+      <h2 id="shell-head">Shell</h2>
+      {% if shell_open %}
+        <p><strong>{{ "Connected" if shell_open.connected else "Connecting" }}:</strong>
+          {{ shell_names.get(shell_open.user_id, "A member") }}{% if shell_open.as_admin %} (admin){% endif %}{% if cluster %},
+          on machine {{ shell_open.job.cluster_number }}{% endif %}, since {{ shell_open.created_at | when }}. It ends by
+          {{ shell_open.ends_at | clock }}.</p>
+        {% if shell_open.reason %}<p class="muted">The reason: {{ shell_open.reason }}</p>{% endif %}
+        {% if can_end_shell %}
+          <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/end-shell">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if override and shell_open.user_id != current_user_id %}
+              <label for="end-shell-reason">Reason (required)</label>
+              <input type="text" id="end-shell-reason" name="reason" maxlength="500" required>
+              <p class="field-hint">The team reads it.</p>
+            {% endif %}
+            <button type="submit" class="button button--danger">End session</button>
+          </form>
+        {% endif %}
+      {% elif may_open_shell and why_no_shell %}
+        <p>You can't open a terminal in this job now. {{ why_no_shell }}</p>
+      {% elif may_open_shell %}
+        <p>Open a terminal in the running job: <code>krater ssh {{ job.id }}</code>{% if cluster %} (machine
+          {{ job.cluster_number }}){% endif %}. It has the job's own rights, without <code>sudo</code>.</p>
+      {% endif %}
+      {% if shell_sessions | rejectattr("ended_at", "none") | list %}
+        <h3>Earlier sessions</h3>
+        <ul class="plain-list">
+          {% for row in shell_sessions if row.ended_at is not none %}
+            <li>{{ row.created_at | when }}: {{ shell_names.get(row.user_id, "a member") }}{% if row.as_admin %} (admin){% endif %}{% if cluster %},
+              machine {{ row.job.cluster_number }}{% endif %}, until {{ row.ended_at | clock }}
+              <span class="cell-sub">Ended: {{ shell_reasons.get(row.end_reason, row.end_reason) }}.{% if row.reason %} The reason: {{ row.reason }}{% endif %}</span></li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+      <p class="muted">Krater keeps who opened a shell, when and for how long. It doesn't record what was typed.</p>
+    </section>
+  {% endif %}
+
   {% if has_actions %}
     <section class="card" id="actions">
       <h2>Actions</h2>

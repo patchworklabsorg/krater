@@ -302,6 +302,9 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pull_failed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     pulled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     image_pinned: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # Krater told the runner, when it last started, to make a shell ready (`krater.compute.job_shell`). The sandbox is
+    # made with one or without, so what changes later is too late for it.
+    shell_offered: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
     provider_offer_id: Mapped[str] = mapped_column(sa.String(128), nullable=False)
     provider_machine_id: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
