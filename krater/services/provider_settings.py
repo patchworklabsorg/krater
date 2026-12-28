@@ -33,7 +33,7 @@ from krater.config import Settings, get_settings
 from krater.models import ComputeProviderSettings, Project, ProjectComputeSettings
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
 from krater.providers.pricing import multiply_microusd
-from krater.services import audit
+from krater.services import audit, quilt_events
 from krater.services.actor import Actor
 from krater.services.compute_halt import STOP_EMERGENCY, STOP_MODES, STOP_REGULAR
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -41,7 +41,7 @@ from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 AUDIT_UPDATE = "compute_provider_settings_changed"
 AUDIT_PAUSE = "compute_provider_paused"
 AUDIT_RESUME = "compute_provider_resumed"
-AUDIT_ALLOWED = "compute_project_providers_changed"
+AUDIT_ALLOWED = quilt_events.AUDIT_PROVIDERS_CHANGED
 
 #: The most a provider's own transfer cap may be, micro-dollars per GB ($1,000/TB).
 TRANSFER_CAP_MAX = 1_000_000
@@ -439,7 +439,8 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         payload={"before": before, "after": names},
         reason=reason.strip(),
     )
-    session.flush()
+    # Quilt sets cash aside only for a project that may use a cash provider.
+    quilt_events.sync_project(session, project)
 
 
 def allows(session: Session, project: Project, info: providers.ProviderInfo) -> bool:

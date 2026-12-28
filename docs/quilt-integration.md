@@ -58,6 +58,8 @@ amendments and the completion review. The `status` is Krater's project status, f
 | `BudgetEntry` with a positive amount: `initial_approval`, an amendment that adds budget, an admin adjustment up | `record_review`, `admin_decide`, `admin_adjust_budget` when Weave clears the team; otherwise the `grant_release` worker task once it does (`grants.release_ready`) | `budget.committed` | `amount_cents` (the entry's amount), `actor_sub` (the Weave sub of the entry's actor: the approver or admin, also on a release) |
 | `BudgetEntry` with a negative amount: an amendment that cuts budget, an admin adjustment down, a `reclaim` (admin, withdrawal, completion) | `record_review`, `admin_decide`, `admin_adjust_budget`, `reclaim_budget`, `withdraw` | `budget.released` | `amount_cents` (the entry's amount, capped, see below), `actor_sub` |
 | `BudgetEntry` with amount 0 (an amendment that keeps the budget) | | nothing | The row is stored as `skipped` |
+| The project may now run only on providers that take no cash, or has budget committed while it is so | `provider_settings.set_allowed`, or the next sync | `budget.released` | `amount_cents` (all that Quilt has left committed), `actor_sub` (the admin who last changed the project's providers) |
+| The project may use a cash provider again | `provider_settings.set_allowed` | `budget.committed` | `amount_cents` (what is left of the project's budget, at most what was released this way), `actor_sub` (as above) |
 | A new `SpendSnapshot` with a higher cash total | Krater Compute's spend loop and hourly reconciliation (`krater.compute.spend`, `krater.compute.reconcile`) | `spend.recorded` | `spent_cents_total` (the cumulative cash total) |
 | A new `SpendSnapshot` with a lower cash total | Hourly reconciliation, when finished machines' final charges came in under the estimate | `spend.corrected` | `spent_cents_total` and a fixed `reason` |
 
@@ -69,6 +71,12 @@ Rules of the mapping:
   provider that bills nothing (`free`) adds no spend at all. With only Vast on, the cash total is the whole total
   (`cash_spend_cents` is null) and the events are as before.
 
+- **Quilt commits nothing for a project that can't spend cash.** Quilt tops up the patch's bank account for each
+  committed cent. So when an admin limits a project to providers whose `funding` isn't `cash` (partner compute, a
+  cloud's credits), Krater releases the whole commitment in Quilt (`quilt_events.needs_no_cash`). The project keeps its
+  budget in Krater, and its jobs still count against it. A new grant for such a project is committed and released in
+  the same sync. If a cash machine still runs at that time, its last spend shows as overspend in Quilt. A project that
+  may use both kinds keeps its whole commitment, less its cash spend.
 - A grant held for the team's verification (`HeldGrant`, docs/SPEC.md "Verification before funding") sends
   nothing: it isn't in the ledger. Its `budget.committed` goes when it's released; a cancelled one never sends.
 - A project that was never submitted sends nothing. A draft that is withdrawn sends nothing.
@@ -102,6 +110,7 @@ so a retry, a second sync or the backfill always gives the same id:
 | `submission.created` | `submission.created:{project id}` |
 | `submission.updated` | `submission.updated:{project id}:{n}`, where n counts the earlier updates of the project |
 | `budget.committed`, `budget.released` | `budget:{BudgetEntry id}` |
+| `budget.released`, `budget.committed` for a change of providers | `cash_commitment:{project id}:{n}`, where n counts the earlier ones of the project |
 | `spend.recorded`, `spend.corrected` | `spend:{SpendSnapshot id}` |
 
 The outbox stores the full payload and `occurred_at`. A retry sends the same id and the same payload, so Quilt
