@@ -1,20 +1,26 @@
 """Azure's machines that build definition files (`krater.providers.builds`; docs/compute/azure.md "Definition builds").
 
-The same client, template and fake as for jobs, in a subscription of its own: a build runs code that a team wrote, so
-its account holds nothing else. The machine has no Docker and no job. Its first boot's script is Krater's, and says all
-that the machine does."""
+The same client, template and fake as for jobs. A build runs code that a team wrote, as a job does, so its machine is
+as closed as a job's: a resource group and a network of its own, no identity in Azure, no credential on the disk, and a
+firewall that refuses Azure's own addresses. It can run in a subscription of its own, or with
+`KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION` in the jobs' one, with their service principal (docs/compute/azure.md,
+"One subscription"). Its labels start with `build-` and Krater's label prefix, so neither the jobs' scheduler nor
+another Krater's builds take its machines for their own (`krater.providers.labels`). The machine has no Docker and no
+job. Its first boot's script is Krater's, and says all that the machine does."""
 
 from __future__ import annotations
 
 import logging
 
 from krater.azure.client import AzureClient
+from krater.azure.errors import AzureRequestFailedError
 from krater.azure.fake import FakeAzure
 from krater.azure.launch import custom_data, throwaway_ssh_key
 from krater.azure.prices import disk_tier
 from krater.azure.types import CreateVm
 from krater.config import Settings
 from krater.providers.builds import CPU_CORES, DISK_GB, MEMORY_GB, BuildOffer
+from krater.providers.labels import owns
 from krater.providers.money import usd_to_microusd
 from krater.providers.types import Instance, OfferQuery, RentalType
 
@@ -59,7 +65,7 @@ class AzureBuildMachines:
 
     def create(self, offer: BuildOffer, ref: str, script: str) -> None:
         tier = disk_tier(DISK_GB)
-        assert tier is not None and ref.startswith(self.prefix)
+        assert tier is not None and owns(ref, self.prefix)
         request = CreateVm(
             label=ref,
             disk_gb=tier[0],
@@ -70,9 +76,13 @@ class AzureBuildMachines:
         self._client.create_instance(offer.id.removeprefix(_SPOT), request)
 
     def machines(self) -> list[Instance]:
-        return list(self._client.list_instances(label_prefix=self.prefix))
+        return [i for i in self._client.list_instances(label_prefix=self.prefix) if owns(i.label, self.prefix)]
 
     def destroy(self, ref: str) -> None:
+        if not owns(ref, self.prefix):
+            # In a subscription that jobs, or another Krater, share, a wrong ref could name their machine. A provider
+            # error, so the pass reports it and goes on.
+            raise AzureRequestFailedError(f"{ref} isn't one of this Krater's build machines", error="not_ours")
         self._client.destroy_instance(ref)
 
 
@@ -82,7 +92,10 @@ _cached: tuple[object, AzureBuildMachines] | None = None
 
 def get_build_machines(settings: Settings) -> AzureBuildMachines | None:
     """The worker's build machines, or `None` when there are none it may use: no credentials, the jobs' own
-    subscription, or the fake in production."""
+    subscription without `azure_builds_share_jobs_subscription`, or the fake in production.
+
+    With that setting, the build credentials file may be left blank, and then builds use the jobs' one. A build file
+    that is named but can't be read is still `None`: never the jobs' by mistake."""
     from krater.azure import live_client, read_credentials
 
     global _cached
@@ -96,13 +109,21 @@ def get_build_machines(settings: Settings) -> AzureBuildMachines | None:
         if _cached is None or _cached[0] != key:
             _cached = (key, AzureBuildMachines(FakeAzure().client(regions=tuple(regions)), prefix=prefix))
         return _cached[1]
-    credentials = read_credentials(settings.azure_build_credentials_file)
+    share = settings.azure_builds_share_jobs_subscription
+    if share and not settings.azure_build_credentials_file.strip():
+        credentials = read_credentials(settings.azure_credentials_file)
+    else:
+        credentials = read_credentials(settings.azure_build_credentials_file)
     if credentials is None:
         return None
-    jobs = read_credentials(settings.azure_credentials_file)
-    if jobs is not None and jobs.subscription_id.lower() == credentials.subscription_id.lower():
-        logger.error("krater.azure: definition builds need a subscription of their own, not the one that jobs run in")
-        return None
+    if not share:
+        jobs = read_credentials(settings.azure_credentials_file)
+        if jobs is not None and jobs.subscription_id.lower() == credentials.subscription_id.lower():
+            logger.error(
+                "krater.azure: definition builds are in the jobs' subscription: set "
+                "KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION=true to allow it (docs/compute/azure.md)"
+            )
+            return None
     key = (credentials, tuple(regions), prefix)
     if _cached is None or _cached[0] != key:
         client = live_client(credentials, regions=regions, timeout_seconds=settings.azure_timeout_seconds)

@@ -181,6 +181,15 @@ def test_charges_for_an_unknown_krater_instance_are_flagged(db_session, client, 
     assert db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == reconcile.AUDIT_UNKNOWN_CHARGES)).one()
 
 
+def test_charges_for_another_kraters_longer_prefix_are_not_flagged(db_session, client, fake) -> None:
+    # SETTINGS' prefix is `krater-job-`; another Krater on the account has `krater-job-b-`.
+    fake.add_offer(3003, 3003, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
+    theirs = client.create_instance(3003, CreateInstance(image="x", disk_gb=8, label="krater-job-b-ffffffffffff-1"))
+    fake.add_charge(theirs, gpu="0.010")
+
+    assert _reconcile(db_session, client).unknown_sources == []
+
+
 def test_unknown_charges_are_flagged_once(db_session, client, fake) -> None:
     fake.add_offer(3002, 3002, "RTX 3060", dph_base=0.1, min_bid=0.05, storage_cost=0.1, gpu_ram_mb=12288)
     stray = client.create_instance(3002, CreateInstance(image="x", disk_gb=8, label="krater-job-eeeeeeeeeeee-1"))

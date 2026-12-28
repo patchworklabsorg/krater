@@ -98,6 +98,7 @@ from krater.providers import (
     ProviderUnavailableError,
     pricing,
 )
+from krater.providers.labels import owns
 from krater.providers.money import microusd_to_usd, usd_to_microusd
 from krater.providers.types import NOT_TAKEN_UP, Instance, Offer, OfferQuery, RentalType
 from krater.registry import ImageUnavailable, Registry, RegistryError, parse_reference
@@ -604,7 +605,10 @@ class Scheduler:
         """This provider's machines: settle lost creates, sweep what Krater doesn't know, watch the rest. Without the
         list, each machine is asked for by its id: runtime, spend and budget stops can't wait for the list to work."""
         try:
-            listing = {i.id: i for i in self.client.list_instances(label_prefix=self.prefix)}
+            # The provider filters by prefix only; `owns` leaves out another Krater's machines whose longer prefix
+            # starts with this one, which the sweep would destroy otherwise.
+            listed = self.client.list_instances(label_prefix=self.prefix)
+            listing = {i.id: i for i in listed if owns(i.label, self.prefix)}
         except ProviderError as exc:
             logger.exception("krater.compute: listing %s's machines failed", self.provider.name)
             self._note_error(f"{self.provider.title}: listing its machines", exc)

@@ -41,6 +41,7 @@ from krater.models import (
     SpendReconciliation,
 )
 from krater.providers import ComputeProvider, pricing
+from krater.providers.labels import owns
 from krater.providers.money import usd_to_microusd
 from krater.services import audit, budget, compute_settings
 from krater.services.compute_jobs import AUDIT_TRANSFER_WARNING
@@ -120,7 +121,7 @@ def run(
         )
     )
     for instance_id, label in labels.items():
-        if instance_id not in known and (label or "").startswith(settings.compute_label_prefix):
+        if instance_id not in known and owns(label, settings.compute_label_prefix):
             result.unknown_sources.append(f"instance-{instance_id}")
     if result.unknown_sources:
         logger.warning(
