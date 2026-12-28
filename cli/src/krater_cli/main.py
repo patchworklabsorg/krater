@@ -40,7 +40,7 @@ from urllib.parse import quote
 
 import httpx
 
-from krater_cli import __version__, auth, follow, jobfile, local, private_keys, resolve, store
+from krater_cli import __version__, auth, follow, jobfile, local, private_keys, resolve, shell, store
 from krater_cli import code as code_mod
 from krater_cli import init as init_mod
 from krater_cli.api import Krater, KraterError
@@ -487,7 +487,12 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--machine", metavar="ID", help="which machine (admins only)")
             command.add_argument("--yes", action="store_true", help="don't ask, even if work could be lost")
 
-    ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
+    ssh = commands.add_parser(
+        "ssh",
+        help="SSH into a running box, or open a shell in your own running job (extra arguments after -- go to ssh)",
+    )
+    ssh.add_argument("--machine", type=int, metavar="N", help="of a job on several machines: which one (default 1)")
+    ssh.add_argument("--reason", help="for admins, in a team's job: why (the team sees it)")
     ssh.add_argument("job", help=job_help)
     ssh.add_argument("ssh_args", nargs=argparse.REMAINDER)
     open_ = commands.add_parser("open", help="open a job's or a project's page in your browser")
@@ -756,6 +761,26 @@ def ssh_command(host: str, port: int, extra: list[str]) -> list[str]:
     if remote[:1] == ["--"]:
         remote = remote[1:]
     return ["ssh", "-p", str(port), *options, f"root@{host}", *remote]
+
+
+def _job_shell(krater: Krater, job: dict, args: argparse.Namespace, *, say, which, call) -> int:
+    """`krater ssh` on a job: a shell in it, for the member who queued it, or an admin with a reason."""
+    if "shell" not in job:
+        say(f"{job['name']} is a job, and this Krater has no shells in jobs yet; only boxes take SSH.")
+        return 1
+    machine, reason, extra = shell.own_options(args)
+    command = ssh_command(shell.HOST, 0, extra)[3:]  # only for how it splits ssh's options from the command
+    at = command.index(f"root@{shell.HOST}")
+    options, remote = command[:at], command[at + 1 :]
+    shell.command(options, remote, "")  # refuses what can't work before a session is opened
+    if which("ssh") is None:
+        say("No ssh command found. Install OpenSSH's client, then try again.")
+        return 1
+    body = {name: value for name, value in (("machine", machine), ("reason", reason)) if value}
+    opened = krater.post(f"/jobs/{job['id']}/shell", body)
+    return shell.connect(
+        opened, name=job["name"], url=krater.creds["url"], options=options, remote=remote, say=say, call=call
+    )
 
 
 def _connect(command: list[str]) -> int:
@@ -1519,6 +1544,7 @@ def run(
     open_url: Callable[[str], object] = webbrowser.open,
     run_local: Callable[[local.LocalRun], local.Outcome] = local.execute,
     which: Callable[[str], str | None] = shutil.which,
+    call_ssh: Callable[..., int] = subprocess.call,
 ) -> int:
     args = _parser().parse_args(list(argv))
 
@@ -1759,6 +1785,8 @@ def run(
                         f"  ssh: krater ssh {resolve.short(job['id'])}  "
                         f"(ssh -p {machine['ssh_port']} root@{machine['ssh_host']})"
                     )
+            if (job.get("shell") or {}).get("ready"):
+                say(f"  shell: krater ssh {resolve.short(job['id'])}")
             for row in (job.get("cluster") or {}).get("members", []):
                 here = " (above)" if row["id"] == job["id"] else ""
                 ended = f", exit code {row['exit_code']}" if row["exit_code"] is not None else ""
@@ -1932,8 +1960,11 @@ def run(
         job = krater.get(f"/jobs/{resolve.resolve_job(krater, args.job)}")
         machine = job.get("machine") or {}
         if job["kind"] != "box":
-            say(f"{job['name']} is a job, not a box; only boxes take SSH.")
-            return 1
+            try:
+                return _job_shell(krater, job, args, say=say, which=which, call=call_ssh)
+            except shell.ShellError as exc:
+                say(str(exc))
+                return 2
         if job["state"] != "running":
             # A machine can have an address long before the box is up (starting) or after it is gone (stopped).
             yet = " yet" if job["state"] in ("queued", "starting") else ""

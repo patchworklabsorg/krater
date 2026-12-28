@@ -41,10 +41,10 @@ One session at a time is fixed. The same person who opens another one takes over
 names, and the page and the CLI say which. It ends when that machine is replaced, or when the job's machines start
 another round.
 
-**When access ends, the session ends.** Krater looks at each heartbeat of the job, every 15 seconds while a
-shell is open, and stops naming the session when: the person left the team, an admin turned shells off for the project or the provider, the site no longer
-agrees, or the key was taken off the account. Each minute the worker asks Weave again about the person. If Weave can't
-answer for a while, the session ends too.
+**When access ends, the session ends.** Krater looks at each heartbeat of the job, every 15 seconds while a shell
+is open, and stops naming the session when: the person left the team, an admin turned shells off for the project or the
+provider, the site no longer agrees, or the key was taken off the account. Each minute the worker asks Weave again about
+the person. If Weave can't answer for a while, the session ends too.
 
 ## Turning it on
 
@@ -52,8 +52,8 @@ All of these are needed, in this order. Projects need nothing: an admin can stop
 for this project**, with a reason, and only an admin who isn't on its team can allow them again.
 
 1. **The gateway** runs, and the proxy sends its two addresses there ("The gateway" below).
-2. **The machine's agent** has its
-   part of this (1.8.0), and its [escape test with a shell](partner.md#the-machine-agent) passed.
+2. **The machine's agent** has its part of this (1.8.0), and its
+   [escape test with a shell](partner.md#the-machine-agent) passed.
 3. **The partner agreed**: `"shells": true` for the site in the [sites file](partner.md#the-sites-file).
 4. **The provider**: an admin ticks "Shells in running jobs" on `/admin/compute`, with a reason.
 
