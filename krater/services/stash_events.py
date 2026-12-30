@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import StashArchive, StashEvent, StashFollow, StashLastArchive
+from krater.models import StashArchive, StashEvent, StashFollow, StashLastArchive, StashOutputArchive
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def mark(session: Session, *, now: datetime) -> None:
         known = 0
         # More than one row can have an id: two links of one project that Stash takes for the same URL.
         if event.archive_id is not None:
-            for table in (StashArchive, StashLastArchive):
+            for table in (StashArchive, StashLastArchive, StashOutputArchive):
                 known += session.execute(
                     sa.update(table)
                     .where(table.archive_id == event.archive_id)
@@ -105,7 +105,11 @@ def mark(session: Session, *, now: datetime) -> None:
 
 
 def settle(
-    row: StashArchive | StashLastArchive | StashFollow, due: datetime | None, *, now: datetime, read: bool
+    row: StashArchive | StashLastArchive | StashOutputArchive | StashFollow,
+    due: datetime | None,
+    *,
+    now: datetime,
+    read: bool,
 ) -> None:
     """After a read of `row`, which was due at `due`: nothing more waits when Stash answered (`read`), else try again
     after `RETRY_AFTER`. An event that came during the read has moved the time, and gets a read of its own."""

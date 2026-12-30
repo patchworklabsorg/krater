@@ -440,7 +440,8 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
 7. **Progress updates and top-ups.** While a project is approved (or its completion is in review) its team posts
    progress updates (`project_updates`, Markdown): the team, reviewers and admins read them on the project page, and
    Krater posts each to the project's channel (from the worker, and the periodic Slack job posts any it missed for 3
-   days). Each records the ceiling, the spend and the jobs and boxes started since the previous update. A **top-up
+   days). An update can list published work (`links`: datasets, models, demos), and Stash copies each one again every
+   time an update lists it (`docs/stash-integration.md`). Each records the ceiling, the spend and the jobs and boxes started since the previous update. A **top-up
    request** is an update with an amount and a reason (the progress is optional, though that's what it's for): it
    opens and submits an amendment with the approved answers unchanged and a new total of the ceiling plus the amount
    (`revision_id`), so it is reviewed and granted exactly like an amendment (step 6), with the reason and progress

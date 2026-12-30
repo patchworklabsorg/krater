@@ -332,7 +332,7 @@ can't be made (Windows without developer mode) it writes `NAME.symlink` saying w
 ### Progress updates
 
 `krater update <project> -m TEXT` (or `-f FILE`, `-` for standard input) posts a progress update with
-`POST /projects/{id}/updates {"body": ...}`; `krater updates <project>` lists them from `GET /projects/{id}/updates`
+`POST /projects/{id}/updates {"body": ...}`, with `"links": [...]` for each `--link URL` (published work); `krater updates <project>` lists them from `GET /projects/{id}/updates`
 (newest first, each with the budget when it was posted and any top-up's outcome). A top-up request is made on the web
 (`topup_url` in the listing): it submits an amendment, which asks for the Submission Criteria box and passes the same
 Slack and demographics checks as a submission.

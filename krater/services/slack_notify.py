@@ -1464,6 +1464,11 @@ def _update_message(session: Session, slack_client: SlackClient, update: Project
         if len(body) > _MAX_UPDATE_EXCERPT_LENGTH:
             body = body[:_MAX_UPDATE_EXCERPT_LENGTH].rstrip() + "…"
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _escape_mrkdwn(body)}})
+    if update.links:
+        published = "\n".join(f"• {_escape_mrkdwn(link)}" for link in update.links)
+        if len(published) > _MAX_UPDATE_EXCERPT_LENGTH:
+            published = published[:_MAX_UPDATE_EXCERPT_LENGTH].rstrip() + "…"
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Published work:*\n{published}"}})
     if update.is_topup:
         ask = (
             f"*Asks for {format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"

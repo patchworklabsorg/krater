@@ -247,3 +247,36 @@ def test_an_application_missing_new_answers_points_to_a_full_amendment(db_sessio
 
     assert "full amendment" in caught.value.errors["application"]
     assert "training_data" in caught.value.errors["application"]
+
+
+def test_an_update_and_a_topup_keep_the_published_work(db_session, member, reviewer, weave) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    url = "https://huggingface.co/someone/rover"
+
+    update = project_updates.post(db_session, member, project=project, body="Done.", links=[f" {url} ", "", url])
+    topup = project_updates.request_topup(
+        db_session,
+        member,
+        project=project,
+        amount_cents=2_500,
+        reason="Two more runs.",
+        links=[url],
+        criteria_read=True,
+    )
+
+    assert (update.links, topup.links) == ([url], [url])
+
+
+def test_bad_published_work_is_refused_with_the_other_errors(db_session, member, reviewer, weave) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+
+    for bad in (["someone/rover"], ["https://user:token@example.com/"], [f"https://e.com/{n}" for n in range(11)]):
+        with pytest.raises(ValidationFailed) as caught:
+            project_updates.post(db_session, member, project=project, body=" ", links=bad)
+        assert set(caught.value.errors) == {"body", "links"}
+    with pytest.raises(ValidationFailed) as caught:
+        project_updates.request_topup(
+            db_session, member, project=project, amount_cents=None, reason="More.", links=["nope"], criteria_read=True
+        )
+    assert {"amount", "links"} <= set(caught.value.errors)
+    assert db_session.scalar(sa.select(sa.func.count()).select_from(ProjectUpdate)) == 0

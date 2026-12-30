@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
@@ -34,6 +34,9 @@ class ProjectUpdate(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     author_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=False)
     # What the team has done, in Markdown (`krater.web.textfmt.markdown`). Empty only on a top-up request.
     body: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
+    # Work the team has published so far (a dataset, a model, a demo), which Krater asks Stash to copy each time an
+    # update lists it (`StashOutputArchive`). Absolute http(s) URLs only (`krater.services.projects.clean_links`).
+    links: Mapped[list[str]] = mapped_column(ARRAY(sa.String), nullable=False, default=list, server_default="{}")
     # A top-up request: how much more the team asks for, and why. Both null on a plain update.
     topup_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     topup_reason: Mapped[str | None] = mapped_column(sa.Text, nullable=True)

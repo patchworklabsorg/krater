@@ -388,6 +388,20 @@
       {% endif %}
     </div>
   {% endif %}
+  {% if output_problems %}
+    <div class="notice notice--warn" role="status">
+      <p><strong>We can't back up some of your published work.</strong> Fix the link{% if can_post_update %}, then list it again in a new update{% endif %}.</p>
+      <ul class="archives">
+        {% for problem in output_problems %}
+          <li>
+            <span class="badge badge--{{ problem.tone }}">{{ problem.label }}</span>
+            <span>{{ problem.url }}</span>
+            <span class="archives__detail">{{ problem.detail }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
   {% for view in updates %}
     {% set update = view.update %}
     <article class="revision">
@@ -400,6 +414,10 @@
         {% endif %}
       </div>
       {% if update.body %}<div class="write-up prose">{{ update.body | markdown }}</div>{% endif %}
+      {% if update.links %}
+        <p><strong>Published work</strong></p>
+        <ul class="link-list">{% for link in update.links %}<li><a href="{{ link }}">{{ link }}</a></li>{% endfor %}</ul>
+      {% endif %}
       {% if update.is_topup %}
         <p><strong>Asked for {{ update.topup_cents | dollars }} more:</strong> {{ update.topup_reason | nl2br }}</p>
         {% if update.revision and update.revision.outcome.value == "approved" and update.revision.granted_other_amount %}

@@ -6,7 +6,7 @@ import pytest
 import sqlalchemy as sa
 
 from krater.config import get_settings
-from krater.models import ProjectUpdate, RevisionKind, RevisionOutcome
+from krater.models import ProjectUpdate, RevisionKind, RevisionOutcome, StashArchiveState, StashOutputArchive
 from krater.services import budget
 from krater.slack import get_slack_client
 from krater.weave import StubWeaveClient
@@ -230,3 +230,50 @@ def test_an_update_whose_slack_post_cant_be_queued_is_still_posted(client, proje
     )
 
     assert posted.status_code == 201
+
+
+DATASET = "https://huggingface.co/datasets/someone/rover-data"
+
+
+def test_the_team_lists_published_work(client, db_session, project, login_as, deferred) -> None:
+    response = _post(client, project, body="Published the data.", links=f"{DATASET}\r\n\r\nhttps://demo.example.com/")
+
+    assert response.status_code == 303
+    assert db_session.scalars(sa.select(ProjectUpdate)).one().links == [DATASET, "https://demo.example.com/"]
+    assert f'<a href="{DATASET}">' in client.get(f"/projects/{project.id}").text
+    login_as(REVIEWER_SUB)
+    page = client.get(f"/projects/{project.id}").text
+    assert f'<a href="{DATASET}">' in page
+    assert "back up some of your published work" not in page
+
+
+def test_a_bad_published_link_keeps_what_the_team_typed(client, db_session, project, deferred) -> None:
+    response = _post(client, project, body="Published.", links="someone/rover-data")
+
+    assert response.status_code == 422
+    assert "not a full http:// or https:// URL" in response.text
+    assert ">someone/rover-data</textarea>" in response.text
+    assert deferred == []
+
+
+def test_the_team_hears_about_published_work_stash_cant_copy(client, db_session, project, login_as, deferred) -> None:
+    _post(client, project, body="Published.", links=DATASET)
+    row = db_session.scalars(sa.select(StashOutputArchive)).one()
+    row.state, row.archive_status, row.problem_code = StashArchiveState.ARCHIVED, "failed", "not_public"
+    db_session.commit()
+
+    assert "back up some of your published work" in client.get(f"/projects/{project.id}").text
+    login_as(REVIEWER_SUB)
+    assert "back up some of your published work" not in client.get(f"/projects/{project.id}").text
+
+
+def test_the_api_takes_published_work(client, project, api_on, deferred) -> None:
+    url = f"/api/v1/projects/{project.id}/updates"
+    posted = client.post(url, json={"body": "Done.", "links": [DATASET]}, headers=_as(MEMBER_SUB))
+    assert posted.status_code == 201, posted.text
+    assert client.get(url, headers=_as(MEMBER_SUB)).json()["updates"][0]["links"] == [DATASET]
+
+    for bad in (DATASET, [1], None):
+        assert client.post(url, json={"body": "Done.", "links": bad}, headers=_as(MEMBER_SUB)).status_code == 400
+    refused = client.post(url, json={"body": "Done.", "links": ["nope"]}, headers=_as(MEMBER_SUB))
+    assert refused.status_code == 422

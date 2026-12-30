@@ -53,6 +53,18 @@
       {% if errors.body %}<p class="field-error" id="update-body-error">{{ errors.body }}</p>{% endif %}
     </div>
 
+    <div class="field">
+      <label for="update-links">Published work (optional)</label>
+      <textarea id="update-links" name="links" rows="3" aria-describedby="update-links-hint{% if errors.links %} update-links-error{% endif %}"
+                {% if errors.links %}aria-invalid="true"{% endif %}>{{ posted.links or '' }}</textarea>
+      <p class="field-hint" id="update-links-hint">
+        Datasets, models, demos and papers you've put online, on Hugging Face for example: one full https:// link per
+        line, {{ max_links }} at most. Make them public. Patchwork keeps a private backup copy of each. List one again
+        when it changes, and we copy it again.
+      </p>
+      {% if errors.links %}<p class="field-error" id="update-links-error">{{ errors.links }}</p>{% endif %}
+    </div>
+
     {% if topup %}
       <div class="field">
         <label for="update-amount">How much more (USD)</label>

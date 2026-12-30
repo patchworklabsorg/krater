@@ -2,7 +2,8 @@
 
 Krater archives every link a team gives it: the project's repository (`Project.repo_url`), the demo of a completion
 (`ProjectRevision.demo_url`), the revision's other links (`ProjectRevision.links`: slides, a paper, a video), each
-http(s) link written in the revision's write-up (`TEXT_SOURCES`), and each link in a progress update. The other
+http(s) link written in the revision's write-up (`TEXT_SOURCES`), and each link in a progress update. The published
+work an update lists (`ProjectUpdate.links`) gets a new archive each time (`StashOutputArchive`). The other
 answers (the summary, the team's past experience and the rest) are left out: their links point at earlier work and
 outside sources, not at the project. `sync_project` and `sync_update` write one `stash_archives` row per project and
 URL, in the caller's transaction, so a row exists exactly when the submission or update that carries the URL
@@ -35,6 +36,7 @@ from krater.models import (
     StashArchiveState,
     StashFollow,
     StashLastArchive,
+    StashOutputArchive,
 )
 from krater.services import repo_access
 
@@ -42,6 +44,7 @@ SOURCE_REPO = "repo_url"
 SOURCE_DEMO = "demo_url"
 SOURCE_LINKS = "links"
 SOURCE_UPDATE = "update"
+SOURCE_OUTPUT = StashOutputArchive.source
 #: The revision's written answers whose links are archived too. Only the write-up describes the project itself; the
 #: other answers link to a member's earlier work, a contest, a dataset and the like, which are not what the team
 #: submits. Their labels stay in `SOURCE_LABELS` for the rows Krater added before.
@@ -53,6 +56,7 @@ SOURCE_LABELS = {
     SOURCE_DEMO: "Demo",
     SOURCE_LINKS: "Other link",
     SOURCE_UPDATE: "Update",
+    SOURCE_OUTPUT: "Published work",
     "summary": "Summary",
     "experience": "Experience",
     "write_up": "Write-up",
@@ -213,13 +217,38 @@ def sync_project(session: Session, project: Project, revision: ProjectRevision |
 
 
 def sync_update(session: Session, update: ProjectUpdate) -> int:
-    """Add a pending row for each link in a progress update (its body and a top-up's reason) that the project has
-    no row for yet. Returns how many were added. Call it in the transaction that posts the update."""
+    """Add a pending row for each piece of published work the update lists, and for each other link in its body and a
+    top-up's reason that the project has no row for yet. Returns how many were added. Call it in the transaction that
+    posts the update; again, it adds nothing."""
     project = session.get(Project, update.project_id)
     if project is None:
         return 0
     texts = ((SOURCE_UPDATE, update.body), (SOURCE_UPDATE, update.topup_reason or ""))
-    return _insert(session, project, _text_links(texts, None))
+    outputs = set(update.links or [])
+    mentioned = [link for link in _text_links(texts, None) if link[1] not in outputs]
+    return _insert_outputs(session, update) + _insert(session, project, mentioned)
+
+
+def _insert_outputs(session: Session, update: ProjectUpdate) -> int:
+    if not update.links:
+        return 0
+    stmt = (
+        insert(StashOutputArchive)
+        .values(
+            [
+                {
+                    "project_id": update.project_id,
+                    "update_id": update.id,
+                    "url": url,
+                    "state": StashArchiveState.PENDING,
+                }
+                for url in update.links
+            ]
+        )
+        .on_conflict_do_nothing(constraint="uq_stash_output_archives_update_id_url")
+        .returning(StashOutputArchive.id)
+    )
+    return len(session.execute(stmt).all())
 
 
 #: Projects with nothing submitted to archive, or nobody left to review them.
@@ -280,6 +309,16 @@ def last_for_project(session: Session, project: Project) -> list[StashLastArchiv
     return list(session.scalars(stmt))
 
 
+def outputs_for_project(session: Session, project: Project) -> list[StashOutputArchive]:
+    """The archives of the published work the project's updates list, oldest first."""
+    stmt = (
+        sa.select(StashOutputArchive)
+        .where(StashOutputArchive.project_id == project.id)
+        .order_by(StashOutputArchive.seq)
+    )
+    return list(session.scalars(stmt))
+
+
 def for_project(session: Session, project: Project) -> list[StashArchive]:
     """The project's archive rows, oldest first."""
     stmt = sa.select(StashArchive).where(StashArchive.project_id == project.id).order_by(StashArchive.seq)
@@ -290,12 +329,15 @@ def cancel_pending(session: Session, project: Project) -> int:
     """Mark the project's rows that Stash hasn't been asked about yet as `skipped`, so the sender never asks:
     nobody reviews a withdrawn project, so its links need no copy. Rows Stash already has stay. Returns how many
     rows were skipped. Call it in the transaction that withdraws the project."""
-    stmt = (
-        sa.update(StashArchive)
-        .where(StashArchive.project_id == project.id, StashArchive.state == StashArchiveState.PENDING)
-        .values(state=StashArchiveState.SKIPPED, next_attempt_at=None)
-    )
-    return session.execute(stmt).rowcount or 0
+    skipped = 0
+    for table in (StashArchive, StashOutputArchive):
+        stmt = (
+            sa.update(table)
+            .where(table.project_id == project.id, table.state == StashArchiveState.PENDING)
+            .values(state=StashArchiveState.SKIPPED, next_attempt_at=None)
+        )
+        skipped += session.execute(stmt).rowcount or 0
+    return skipped
 
 
 @dataclass(frozen=True)
@@ -335,7 +377,7 @@ _PROBLEM_LABELS = {
 }
 
 
-def display(row: StashArchive | StashLastArchive) -> ArchiveDisplay:
+def display(row: StashArchive | StashLastArchive | StashOutputArchive) -> ArchiveDisplay:
     """How the project page shows one row."""
     detail = problem_code = None
     if row.state is StashArchiveState.PENDING:
@@ -368,6 +410,15 @@ _TEAM_HINTS = {
 }
 
 
+def output_problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay]:
+    """The published work of the team's last update with links that Stash could not copy because of the link itself.
+    The next update with links replaces the list, so the team isn't told for ever about a link it has replaced."""
+    rows = outputs_for_project(session, project)
+    latest = [row for row in rows if row.update_id == rows[-1].update_id]
+    lines = [(row, display(row)) for row in latest]
+    return [replace(line, detail=_team_hint(row)) for row, line in lines if line.problem_code in _TEAM_HINTS]
+
+
 def problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay]:
     """The archives whose problem the team can fix (`StashArchive.submitter_can_fix`): a private link, or a link
     that leads nowhere, among the links the project submits today. The project page tells the team about these,
@@ -392,7 +443,7 @@ _PRIVATE_REPO_HINT = (
 )
 
 
-def _team_hint(row: StashArchive) -> str:
+def _team_hint(row: StashArchive | StashOutputArchive) -> str:
     """The team's sentence for a problem it can fix. A private GitHub repository gets the pwlbot invitation, but
     only when Stash has a GitHub token: its own hint then names pwlbot (Stash's `docs/api.md`)."""
     if row.problem_code == "not_public" and repo_access.is_github(row.url) and _GITHUB_BOT in (row.problem_hint or ""):
@@ -406,6 +457,7 @@ __all__ = [
     "SOURCE_DEMO",
     "SOURCE_LABELS",
     "SOURCE_LINKS",
+    "SOURCE_OUTPUT",
     "SOURCE_REPO",
     "SOURCE_UPDATE",
     "TEXT_SOURCES",
@@ -418,6 +470,8 @@ __all__ = [
     "for_project",
     "last_for_project",
     "latest_submitted_revision",
+    "output_problems_for_team",
+    "outputs_for_project",
     "submission_urls",
     "sync_project",
     "sync_update",

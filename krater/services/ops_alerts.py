@@ -56,6 +56,7 @@ from krater.models import (
     StashArchive,
     StashArchiveState,
     StashLastArchive,
+    StashOutputArchive,
     WorkerHeartbeat,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
@@ -252,7 +253,7 @@ def _stash_backlog(session: Session, settings: Settings, now: datetime) -> str |
     # As `_quilt_backlog`: measured from the first attempt. A run that never gets to try opens the "stash" task alert.
     waiting = (
         session.scalar(sa.select(sa.func.min(table.first_attempted_at)).where(table.state == StashArchiveState.PENDING))
-        for table in (StashArchive, StashLastArchive)
+        for table in (StashArchive, StashLastArchive, StashOutputArchive)
     )
     oldest = min((at for at in waiting if at is not None), default=None)
     if oldest is None or now - oldest < QUILT_BACKLOG_AGE:

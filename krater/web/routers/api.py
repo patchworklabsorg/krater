@@ -1019,6 +1019,7 @@ def _update_json(view: project_updates.UpdateView, names: dict) -> dict:
         "author": names.get(update.author_id, "A former team member"),
         "created_at": update.created_at.isoformat(),
         "body": update.body,
+        "links": update.links,
         "topup_cents": update.topup_cents,
         "topup_reason": update.topup_reason,
         "topup_outcome": revision.outcome.value if revision is not None else None,
@@ -1055,8 +1056,11 @@ def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db)
     project = _project(db_session, actor, project_id)
     if body is None or not isinstance(body.get("body"), str):
         return _error(400, 'Send a JSON object with the update as "body".')
+    links = body.get("links", [])
+    if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
+        return _error(400, 'Send "links" as a list of URLs.')
     try:
-        update = project_updates.post(db_session, actor, project=project, body=body["body"])
+        update = project_updates.post(db_session, actor, project=project, body=body["body"], links=links)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)

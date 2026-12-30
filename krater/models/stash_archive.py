@@ -136,3 +136,31 @@ class StashLastArchive(StashRequestMixin, UUIDPrimaryKeyMixin, TimestampMixin, B
 
     def __repr__(self) -> str:
         return f"<StashLastArchive project_id={self.project_id} url={self.url!r} state={self.state.value}>"
+
+
+class StashOutputArchive(StashRequestMixin, UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """The archive Krater asks Stash for when an update lists published work (`ProjectUpdate.links`): a dataset, a
+    model, a demo. One row per update and URL, so work that changes gets a new copy each time an update lists it. A
+    table of its own, because `stash_archives` has one row per project and URL."""
+
+    __tablename__ = "stash_output_archives"
+    __table_args__ = (
+        sa.UniqueConstraint("update_id", "url", name="uq_stash_output_archives_update_id_url"),
+        sa.Index("ix_stash_output_archives_state_seq", "state", "seq"),
+    )
+
+    source: ClassVar[str] = "output"
+    revision_id: ClassVar[None] = None
+
+    update_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("project_updates.id"), nullable=False
+    )
+
+    @property
+    def submission(self) -> str:
+        """The `reference.submission` of the request: a retry gets the same archive from Stash, and the next update
+        that lists the URL gets a new one."""
+        return f"{self.project_id}/update/{self.update_id}"
+
+    def __repr__(self) -> str:
+        return f"<StashOutputArchive project_id={self.project_id} url={self.url!r} state={self.state.value}>"
