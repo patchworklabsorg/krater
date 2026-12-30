@@ -227,6 +227,16 @@ To check: `systemctl status krater-edge-ping` and its journal on alastor; `curl 
 https://krater.patchworklabs.org/healthz/edge` from anywhere answers `{"status":"ok"}` (harmless: it can only make
 the check pass).
 
+## "A partner machine stopped polling"
+
+Krater has moved the machine's jobs and gives it no new ones. `/admin/compute/partner` shows every machine's last poll.
+
+- **All machines of a site at once:** ask the partner about the site's network or power.
+- **One machine:** ask the partner to look at it. If it is up, `journalctl -u krater-agent` there says why the agent
+  can't reach Krater, or who stopped it.
+- **It stays away for good, or for long on purpose:** cancel its token on that page, which ends the alert. If it comes
+  back, it asks for a new one there.
+
 ## Stuck background jobs
 
 Two alerts are about the worker's own jobs (not members' compute jobs):

@@ -492,7 +492,8 @@ Krater no longer takes it out of a reviewer channel: an admin does that in Slack
 
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
 Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed, storage
-that takes no writes), again every 6 hours while it lasts, and when it clears (`krater.services.ops_alerts`). A dead
+that takes no writes, partner machines that stopped polling), again every 6 hours while it lasts (once a day for partner
+machines), and when it clears (`krater.services.ops_alerts`). A dead
 worker can't post: `/healthz/worker` answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
 
 **Master feed channel:** one top-level post per new submission, for visibility across Ganymede. It carries no decisions.

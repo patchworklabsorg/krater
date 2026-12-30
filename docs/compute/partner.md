@@ -803,6 +803,8 @@ each machine. The notional value is what the rental accrued at its stored rate.
   (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
   start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
   taken back by the partner.
+- **A machine that isn't polling** shows since when, and how many jobs it had at its last poll. The alerts channel
+  hears of it too: see "A machine that stops polling" below.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
@@ -861,3 +863,27 @@ once" (step 12) doesn't count a cluster's machines.
 
 To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
 is running.
+
+## A machine that stops polling
+
+`krater.services.partner_silence` tells admins, in the ops alerts (`krater.services.ops_alerts`), when a machine hasn't
+polled for 15 minutes, and when it is back. An admin changes the 15 minutes on `/admin/compute` (10 to 1440).
+
+- **One message for all that stop together.** Machines whose silence began at most 5 minutes later join it. If it is a
+  whole site, it says so: that is most likely the site's network. Another machine that goes silent later gets a message
+  of its own. While machines stay silent, admins hear once a day.
+- **Back** means that it polled again for 15 minutes. A machine that went silent three times in 24 hours counts as back
+  only after 6 hours, so one that comes and goes sends no stream of messages.
+- **Not when Krater was the cause.** The worker opens no alert before agents could reach Krater for 10 minutes without a
+  break: after a start of the worker, which each deploy restarts, after a gap in its own checks, and while Krater's network
+  check fails (`krater.services.network_watch`). Where `KRATER_EDGE_PING_EXPECTED` is off, it doesn't notice that only
+  the portal was down, and that can give one message for all machines.
+- **Not for a machine that is away on purpose:** its last poll said that Krater can't use it, the site's window is closed
+  (silence counts from its start), its token was cancelled, or its site has ended. A machine that is lent to staging
+  still polls here, so its silence counts.
+- **Not on a staging whose machines are lent** (`KRATER_COMPUTE_PARTNER_USE=testing`): they stop polling there after
+  each loan.
+
+**What a poll can't say.** `available: false` is all the agent says when the partner pauses or uses the machine, and also
+when a GPU is lost, the escape test failed or the relay is away. So a machine that has such a fault first, and then goes
+silent, gives no alert. An agent that a person stops says no goodbye: that looks like a fault, and gives one.

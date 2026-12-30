@@ -172,3 +172,27 @@ def test_an_admin_shares_out_the_jobs_over_the_relays_servers(client: TestClient
     client.post(where, data=_form(page, relay_shares=""))
     db_session.expire_all()
     assert db_session.get(ComputeProviderSettings, "partner").relay_shares is None
+
+
+def test_an_admin_sets_when_a_silent_machine_is_told(client: TestClient, login_as, db_session) -> None:
+    login_as(ADMIN_SUB)
+    page = client.get("/admin/compute").text
+    where = "/admin/compute/providers/partner"
+    assert page.count('name="silent_alert_minutes"') == 1
+    assert provider_settings.silent_alert_minutes(db_session) == 15
+
+    client.post(where, data=_form(page, silent_alert_minutes="45"))
+    assert provider_settings.silent_alert_minutes(db_session) == 45
+    client.post(where, data=_form(page))  # a page from before this field
+    assert provider_settings.silent_alert_minutes(db_session) == 45
+    assert "after 45 minutes the alerts channel" in client.get("/admin/compute/partner").text
+
+    for wrong in ("9", "1441", "soon"):
+        assert client.post(where, data=_form(page, silent_alert_minutes=wrong)).status_code == 422
+    assert client.post("/admin/compute/providers/vast", data=_form(page, silent_alert_minutes="45")).status_code == 422
+    login_as(MEMBER_SUB)
+    assert client.post(where, data=_form(page, silent_alert_minutes="60")).status_code in (403, 404)
+    assert provider_settings.silent_alert_minutes(db_session) == 45
+    login_as(ADMIN_SUB)
+    client.post(where, data=_form(client.get("/admin/compute").text, silent_alert_minutes=""))
+    assert provider_settings.silent_alert_minutes(db_session) == 15
